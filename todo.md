@@ -1,20 +1,6 @@
-# codebase
-
-- Remove everything hardcoded from Rust
-- Rewrite ALL default key resolution logic from Rust to Lua
-
 # engine
 
-- Make compilation failure propagate the compile error in server output, on compilation triggered by ANY cause
-- Rename `metadata.toml` -> `album.toml`
-- Make `embedded` array a standard builtin part of `tracks`
 - Make error messages beautiful
-
-# cli
-
-### manifest
-
-- Make `dale manifest` a command you execute for each individual album specifically
 
 ### compile
 

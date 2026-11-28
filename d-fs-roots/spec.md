@@ -20,11 +20,6 @@ In addition, the current `d.fs.roots` implementation has loose input handling:
 - Strictly validate `dir`, `marker`, and `opts`, failing loudly on empty markers, non-string markers, array/table shape mistakes, unknown option keys, or non-boolean option values.
 - Add strict opt-in `opts.prune` (`boolean`, default `false`) to stop descending into subdirectories of any matched directory.
 
-## Non-Goals
-
-- Making `prune = true` the default (`reject_nesting` in `core/datamile-media/src/schema.rs` still detects accidental nested same-type entity dirs when `prune` is `false`).
-- Replacing `WalkDir` with `read_dir` in-memory matching or parallel traversal (tracked separately in Bug Reports B and C).
-
 ## API Contract
 
 ### Signature (`core/datamile-lua/src/functions/fs/mod.lua`)

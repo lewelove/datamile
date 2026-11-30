@@ -4,12 +4,32 @@ This repo does not use an external issue tracker (`gh` and remote tracker CLIs a
 
 ## Conventions
 
-- Architecture specs and phase runbooks live locally under `specs/` (for example `specs/implement.md` and `specs/<feature>/spec.md`).
+Each planned feature under `specs/<feature>/` uses up to three files:
+
+- `specs/<feature>/spec.md` — What & why: problem statement, user stories, design decisions, testing seams, and out-of-scope.
+- `specs/<feature>/implement.md` — Technical blueprint: exact files, signatures, schemas, data flows, and edge cases.
+- `specs/<feature>/tickets.md` — Ordered, compilable implementation slices (`## #1: [ ] ...`, `## #2: [x] ...`) referencing `implement.md` with per-slice scope, TDD tests, blockers, and acceptance criteria.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the local spec or runbook path referenced by the user under `specs/`. If no path was provided, check `specs/` or ask the user.
+For `<feature> #X` (for example `/implement image #2`):
+
+1. Read `specs/<feature>/tickets.md` and locate `## #X`.
+2. Read `specs/<feature>/spec.md` and `specs/<feature>/implement.md` (if present).
+3. Verify any `Blocked by:` / `Requires:` dependencies (within the feature or across `specs/`) are marked `[x]` or already landed in code before starting.
+
+If no `<feature>` or `#X` was provided, check `specs/` or ask the user.
 
 ## When a skill says "publish to the issue tracker"
 
-No issue tracker has been chosen for this repo yet. Do not create remote issues; ask the user where to write locally before creating any files.
+Write tickets locally to `specs/<feature>/tickets.md` (and `specs/<feature>/implement.md` when separating technical blueprint details from `spec.md`). Do not create remote issues.
+
+## Implementation & Completion Gate
+
+Every ticket `#X` follows `CODING_STANDARDS.md`:
+
+1. Write failing tests first (TDD) and observe them failing.
+2. Implement the slice so the entire workspace compiles with zero warnings.
+3. Run `devenv shell -- format`, `devenv shell -- lint`, and `devenv shell -- tests` until all pass.
+4. Mark `## #X: [x]` in `specs/<feature>/tickets.md`.
+

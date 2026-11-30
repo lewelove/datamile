@@ -34,10 +34,15 @@ pub fn parse_fit_mode(mode: &str) -> Option<FitMode> {
     }
 }
 
-/// Encodes the image as QOI and stores it atomically at `path`.
-pub fn save_qoi_atomic(path: &Path, img: &image::RgbImage) -> std::io::Result<()> {
-    let encoded = qoi::encode_to_vec(img.as_raw(), img.width(), img.height())
-        .map_err(std::io::Error::other)?;
+/// Encodes raw pixels as QOI and stores them atomically at `path`.
+pub fn save_qoi_atomic(
+    path: &Path,
+    raw: &[u8],
+    width: u32,
+    height: u32,
+) -> std::io::Result<()> {
+    let encoded =
+        qoi::encode_to_vec(raw, width, height).map_err(std::io::Error::other)?;
     datamile_fs::write_atomic(path, &encoded)
 }
 

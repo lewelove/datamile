@@ -132,7 +132,7 @@ async fn ensure_master_image(
             filter_type,
         };
 
-        write_master_qoi(&original_path, &blob_path_clone, &spec).ok()?;
+        write_master_qoi(&original_path, &blob_path_clone, Some(&spec)).ok()?;
         Some(())
     })
     .await;

@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail};
 use datamile_cache::FileStat;
 use datamile_cache::stat::LOCK_SUFFIX;
 use datamile_images::{
-    FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter, parse_fit_mode,
-    render_master_cached,
+    FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, filter_type_to_str,
+    parse_filter, parse_fit_mode, render_master_cached,
 };
 use datamile_lua_domain::DomainLuaEngine;
 use serde_json::{Value, json};
@@ -274,10 +274,15 @@ fn render_entries(
             continue;
         }
 
-        let master = match render_master_cached(&canonical, &render, cache_root) {
+        let master = match render_master_cached(&canonical, Some(&render), cache_root) {
             Ok(master) => master,
             Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                log::error!("image '{namespace}' ({}): {error}", canonical.display());
+                return Err(error).with_context(|| {
+                    format!("image '{namespace}' ({})", canonical.display())
+                });
+            }
         };
 
         let path_for_json = canonical.strip_prefix(root).map_or_else(
@@ -292,8 +297,8 @@ fn render_entries(
             "address": master.address,
             "width": master.rendered_width,
             "height": master.rendered_height,
-            "fit": master.fit,
-            "filter": master.filter,
+            "fit": render.fit_mode.as_str(),
+            "filter": filter_type_to_str(render.filter_type),
             "source": {
                 "file": {
                     "path": path_for_json,

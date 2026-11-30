@@ -17,6 +17,9 @@ const ADDRESS_CHARS: usize = 16;
 /// Byte separating the unscoped fields in the address digest.
 const ADDRESS_SEPARATOR: u8 = 0;
 
+/// Address tag for a master that was not resized.
+const IDENTITY_TAG: &[u8] = b"none";
+
 /// Content-addressed location: `<cache_root>/images/<address>/master.qoi`.
 const MASTER_DIR: &str = "images";
 const MASTER_FILE: &str = "master.qoi";
@@ -32,13 +35,22 @@ pub struct ImageSpec {
     pub filter_type: FilterType,
 }
 
+/// The resize that produced a master, kept in the lock so the daemon can
+/// rebuild the same bytes without the compile hook.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenderedEdit {
+    pub fit: String,
+    pub filter: String,
+    pub target_width: u32,
+    pub target_height: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderedMaster {
     pub address: String,
     pub rendered_width: u32,
     pub rendered_height: u32,
-    pub fit: String,
-    pub filter: String,
+    pub edit: Option<RenderedEdit>,
     pub source_width: u32,
     pub source_height: u32,
     pub source_format: String,
@@ -51,8 +63,8 @@ pub struct RenderedMaster {
 
 /// What a source image looks like, cached by `(canon_path, size, mtime)`.
 ///
-/// Computing it is the only step that decodes bytes; a warm render reads this
-/// probe, derives the address, and touches `master.qoi` only if it exists.
+/// Computing it reads the header only; a warm render reads this probe,
+/// derives the address, and touches `master.qoi` only if it exists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageSourceProbe {
     pub raw_hash: Vec<u8>,
@@ -75,64 +87,162 @@ pub fn master_path(cache_root: &Path, address: &str) -> PathBuf {
 }
 
 /// Blake3 over the canonical spec and source bytes, truncated to a short path
-/// segment. Canonical enum spellings keep `Lanczos` and `lanczos` from
-/// producing two addresses for the same bytes.
+/// segment.
+///
+/// Canonical enum spellings keep `Lanczos` and `lanczos` from producing two
+/// addresses for the same bytes. An absent spec hashes its own tag, so an
+/// identity master never collides with a resized one.
 #[must_use]
 pub fn compute_image_address(
-    fit_mode: FitMode,
-    width: u32,
-    height: u32,
-    filter: FilterType,
+    spec: Option<&ImageSpec>,
     source_hash_bytes: &[u8],
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(fit_mode.as_str().as_bytes());
+
+    let Some(spec) = spec else {
+        hasher.update(IDENTITY_TAG);
+        hasher.update(&[ADDRESS_SEPARATOR]);
+        hasher.update(source_hash_bytes);
+        return short_address(&hasher);
+    };
+
+    hasher.update(spec.fit_mode.as_str().as_bytes());
     hasher.update(&[ADDRESS_SEPARATOR]);
-    hasher.update(&width.to_le_bytes());
-    hasher.update(&height.to_le_bytes());
-    hasher.update(filter_type_to_str(filter).as_bytes());
+    hasher.update(&spec.target_width.to_le_bytes());
+    hasher.update(&spec.target_height.to_le_bytes());
+    hasher.update(filter_type_to_str(spec.filter_type).as_bytes());
     hasher.update(&[ADDRESS_SEPARATOR]);
     hasher.update(source_hash_bytes);
 
+    short_address(&hasher)
+}
+
+fn short_address(hasher: &blake3::Hasher) -> String {
     let digest = hasher.finalize();
     URL_SAFE_NO_PAD.encode(digest.as_bytes())[..ADDRESS_CHARS].to_string()
+}
+
+/// A spec that renders to the exact source size means the pixels must not be
+/// touched, so it collapses to the identity path before hashing.
+fn normalize_spec(spec: Option<&ImageSpec>, src_w: u32, src_h: u32) -> Option<ImageSpec> {
+    let spec = spec?;
+
+    let rendered = calculate_rendered_dimensions(
+        src_w,
+        src_h,
+        spec.target_width,
+        spec.target_height,
+        spec.fit_mode,
+    );
+
+    if rendered == (src_w, src_h) {
+        return None;
+    }
+
+    Some(*spec)
 }
 
 /// Renders the QOI master for `source_path` unless it already exists, and
 /// describes the result for the caller's lock entry.
 pub fn render_master_from_file(
     source_path: &Path,
-    spec: &ImageSpec,
+    spec: Option<&ImageSpec>,
     cache_root: &Path,
 ) -> Result<RenderedMaster, ImageError> {
     render_master_cached(source_path, spec, cache_root)
 }
 
-fn probe_source(source_path: &Path) -> Result<ImageSourceProbe, ImageError> {
-    let bytes = fs::read(source_path).map_err(|source| ImageError::SourceRead {
-        path: source_path.to_path_buf(),
+/// Every failed read reports the path it came from.
+fn source_read(path: &Path) -> impl FnOnce(std::io::Error) -> ImageError + '_ {
+    move |source| ImageError::SourceRead {
+        path: path.to_path_buf(),
         source,
-    })?;
+    }
+}
+
+/// Every failed decode reports the path it came from.
+fn decode_failure(path: &Path) -> impl FnOnce(image::ImageError) -> ImageError + '_ {
+    move |source| ImageError::Decode {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Reads the header only, so a file that is not an image is rejected before
+/// its bytes are hashed or a cache entry is written.
+fn probe_source(source_path: &Path) -> Result<ImageSourceProbe, ImageError> {
     let meta = fs::metadata(source_path)?;
     let file_meta = datamile_fs::file_meta(&meta)?;
 
-    let img = image::load_from_memory(&bytes).map_err(|source| ImageError::Decode {
-        path: source_path.to_path_buf(),
-        source,
-    })?;
-    let format = image::guess_format(&bytes).map_or_else(
-        |_| "unknown".to_string(),
+    let reader = image::ImageReader::open(source_path)
+        .map_err(source_read(source_path))?
+        .with_guessed_format()
+        .map_err(source_read(source_path))?;
+
+    let guessed_format = reader.format();
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(decode_failure(source_path))?;
+
+    // A zero-sized header cannot address a usable master, so report it as the
+    // dimension limit failure a caller of the decoder would expect.
+    if width == 0 || height == 0 {
+        return Err(ImageError::Decode {
+            path: source_path.to_path_buf(),
+            source: image::ImageError::Limits(image::error::LimitError::from_kind(
+                image::error::LimitErrorKind::DimensionError,
+            )),
+        });
+    }
+
+    let format = guessed_format.map_or_else(
+        || "unknown".to_string(),
         |format| format!("{format:?}").to_lowercase(),
     );
 
     Ok(ImageSourceProbe {
-        raw_hash: blake3::hash(&bytes).as_bytes().to_vec(),
-        width: img.width(),
-        height: img.height(),
+        raw_hash: hash_source_bytes(source_path)?,
+        width,
+        height,
         format,
         mtime: file_meta.mtime,
         byte_size: file_meta.byte_size,
     })
+}
+
+/// Streams the source through blake3 so a large file is never held in memory.
+fn hash_source_bytes(source_path: &Path) -> Result<Vec<u8>, ImageError> {
+    let mut file = fs::File::open(source_path).map_err(source_read(source_path))?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher).map_err(source_read(source_path))?;
+
+    Ok(hasher.finalize().as_bytes().to_vec())
+}
+
+/// Cached header probe for one source path.
+pub fn probe_image_cached(
+    source_path: &Path,
+    cache_root: &Path,
+) -> Result<ImageSourceProbe, ImageError> {
+    datamile_cache::read_or_compute_cached(
+        source_path,
+        cache_root,
+        IMAGE_READER_KEY,
+        probe_source,
+    )
+}
+
+/// [`probe_image_cached`] for a path that is already canonical.
+pub fn probe_image_cached_canonical(
+    canon_path: &Path,
+    cache_root: &Path,
+) -> Result<ImageSourceProbe, ImageError> {
+    datamile_cache::read_or_compute_cached_canonical(
+        canon_path,
+        cache_root,
+        IMAGE_READER_KEY,
+        probe_source,
+    )
 }
 
 /// Renders the master, reusing a cached source probe so an unchanged image is
@@ -142,61 +252,41 @@ fn probe_source(source_path: &Path) -> Result<ImageSourceProbe, ImageError> {
 /// `master.qoi` already on disk means zero image work.
 pub fn render_master_cached(
     source_path: &Path,
-    spec: &ImageSpec,
+    spec: Option<&ImageSpec>,
     cache_root: &Path,
 ) -> Result<RenderedMaster, ImageError> {
-    let probe = datamile_cache::read_or_compute_cached(
-        source_path,
-        cache_root,
-        IMAGE_READER_KEY,
-        probe_source,
-    )?;
+    let probe = probe_image_cached(source_path, cache_root)?;
+    let effective = normalize_spec(spec, probe.width, probe.height);
 
-    let address = compute_image_address(
-        spec.fit_mode,
-        spec.target_width,
-        spec.target_height,
-        spec.filter_type,
-        &probe.raw_hash,
-    );
-    let (rendered_width, rendered_height) = calculate_rendered_dimensions(
-        probe.width,
-        probe.height,
-        spec.target_width,
-        spec.target_height,
-        spec.fit_mode,
-    );
+    let address = compute_image_address(effective.as_ref(), &probe.raw_hash);
+    let (rendered_width, rendered_height) =
+        effective
+            .as_ref()
+            .map_or((probe.width, probe.height), |spec| {
+                calculate_rendered_dimensions(
+                    probe.width,
+                    probe.height,
+                    spec.target_width,
+                    spec.target_height,
+                    spec.fit_mode,
+                )
+            });
 
     let target = master_path(cache_root, &address);
     if !target.exists() {
-        let bytes = fs::read(source_path).map_err(|source| ImageError::SourceRead {
-            path: source_path.to_path_buf(),
-            source,
-        })?;
-        let img =
-            image::load_from_memory(&bytes).map_err(|source| ImageError::Decode {
-                path: source_path.to_path_buf(),
-                source,
-            })?;
-        let source_rgb = img.into_rgb8();
-        if let Some(resized) = resize_image_fit(
-            &source_rgb,
-            spec.target_width,
-            spec.target_height,
-            spec.fit_mode,
-            spec.filter_type,
-        ) && let Err(error) = save_qoi_atomic(&target, &resized)
-        {
-            log::warn!("Failed to write master image {}: {error}", target.display());
-        }
+        write_master_qoi(source_path, &target, effective.as_ref())?;
     }
 
     Ok(RenderedMaster {
         address,
         rendered_width,
         rendered_height,
-        fit: spec.fit_mode.as_str().to_string(),
-        filter: filter_type_to_str(spec.filter_type).to_string(),
+        edit: effective.map(|spec| RenderedEdit {
+            fit: spec.fit_mode.as_str().to_string(),
+            filter: filter_type_to_str(spec.filter_type).to_string(),
+            target_width: spec.target_width,
+            target_height: spec.target_height,
+        }),
         source_width: probe.width,
         source_height: probe.height,
         source_format: probe.format,
@@ -208,17 +298,32 @@ pub fn render_master_cached(
     })
 }
 
-/// Lazy fallback used by the server when a lock entry exists but its master
-/// QOI is missing.
+/// Decodes by content rather than extension, matching `probe_source`, so a
+/// misnamed file renders the format it actually holds.
+fn decode_source(source_path: &Path) -> Result<image::DynamicImage, ImageError> {
+    image::ImageReader::open(source_path)
+        .map_err(source_read(source_path))?
+        .with_guessed_format()
+        .map_err(source_read(source_path))?
+        .decode()
+        .map_err(decode_failure(source_path))
+}
+
+/// Writes the master QOI for `source_path`, either as an untouched copy or as
+/// a resize. Shared by the compile and the daemon's lazy rebuild so both
+/// produce identical bytes.
 pub fn write_master_qoi(
     source_path: &Path,
     master_qoi_path: &Path,
-    spec: &ImageSpec,
+    spec: Option<&ImageSpec>,
 ) -> Result<(), ImageError> {
-    let img = image::open(source_path).map_err(|source| ImageError::Decode {
-        path: source_path.to_path_buf(),
-        source,
-    })?;
+    let img = decode_source(source_path)?;
+    // The daemon rebuilds from the lock alone, so a 1:1 edit must write the
+    // same identity bytes the compile wrote at that address.
+    let Some(spec) = normalize_spec(spec, img.width(), img.height()) else {
+        write_identity_qoi(img, master_qoi_path)?;
+        return Ok(());
+    };
 
     let resized = resize_image_fit(
         &img.into_rgb8(),
@@ -232,6 +337,28 @@ pub fn write_master_qoi(
         height: spec.target_height,
     })?;
 
-    save_qoi_atomic(master_qoi_path, &resized)?;
+    save_qoi_atomic(
+        master_qoi_path,
+        resized.as_raw(),
+        resized.width(),
+        resized.height(),
+    )?;
+    Ok(())
+}
+
+/// Copies the pixels at their source depth: four QOI channels when the source
+/// has alpha, three otherwise.
+fn write_identity_qoi(
+    img: image::DynamicImage,
+    master_qoi_path: &Path,
+) -> Result<(), ImageError> {
+    if img.color().has_alpha() {
+        let rgba = img.into_rgba8();
+        save_qoi_atomic(master_qoi_path, rgba.as_raw(), rgba.width(), rgba.height())?;
+        return Ok(());
+    }
+
+    let rgb = img.into_rgb8();
+    save_qoi_atomic(master_qoi_path, rgb.as_raw(), rgb.width(), rgb.height())?;
     Ok(())
 }

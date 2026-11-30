@@ -37,8 +37,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Two media types share one entity dir each, so the resolver sees a real
-    /// cross product: `(Alpha, Beta) x (album, cd)`.
+    /// Two media types share one entity dir each, so both dirs are indexed as
+    /// `album` and as `cd`; the resolver always sees one media type per request.
     fn new() -> Self {
         let root = TempDir::new().expect("temp");
         let config_dir = root.path().join("config");
@@ -273,10 +273,10 @@ async fn refuses_to_run_without_a_daemon() {
     );
 }
 
-/// Every `--dir` is paired with every `--media` in argument order, and each run
-/// executes in the CLI process.
+/// Every `--dir` runs once with the one `--media`, in argument order, and each
+/// run executes in the CLI process.
 #[tokio::test]
-async fn runs_the_dir_media_cross_product_in_argument_order() {
+async fn runs_several_dirs_with_one_media_in_argument_order() {
     let fixture = Fixture::new();
     let _daemon = fixture.start_daemon().await;
 
@@ -288,8 +288,6 @@ async fn runs_the_dir_media_cross_product_in_argument_order() {
             "--dir",
             &fixture.album_dir("Alpha"),
             "--media",
-            "cd",
-            "--media",
             "album",
         ])
         .await;
@@ -297,9 +295,37 @@ async fn runs_the_dir_media_cross_product_in_argument_order() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let printed = stdout(&output);
     let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(
-        lines,
-        ["cd:Beta:", "album:Beta:", "cd:Alpha:", "album:Alpha:"]
+    assert_eq!(lines, ["album:Beta:", "album:Alpha:"]);
+}
+
+/// `--media` takes one media type, so repeating it fails at parsing before any
+/// daemon is contacted.
+#[tokio::test]
+async fn rejects_a_repeated_media_flag() {
+    let fixture = Fixture::new();
+
+    let output = fixture
+        .x(&[
+            "open_album",
+            "--dir",
+            &fixture.album_dir("Alpha"),
+            "--media",
+            "cd",
+            "--media",
+            "album",
+        ])
+        .await;
+
+    assert!(!output.status.success(), "expected a parse failure");
+    assert!(
+        stderr(&output).contains("--media"),
+        "unexpected stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).is_empty(),
+        "no run started: {}",
+        stdout(&output)
     );
 }
 

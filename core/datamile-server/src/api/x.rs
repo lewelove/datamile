@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use datamile_cache::stat::LOCK_SUFFIX;
 use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionCtx, ActionEntry};
+use datamile_lua_domain::{ActionCtx, ActionEntry, ActionPresentation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ pub struct XRequest {
     #[serde(default)]
     pub dirs: Vec<String>,
     #[serde(default)]
-    pub media: Vec<String>,
+    pub media: Option<String>,
     #[serde(default)]
     pub options: Vec<String>,
     #[serde(default = "default_true")]
@@ -116,10 +117,8 @@ pub async fn run(
         );
     }
 
-    if let Some(unknown) = request
-        .media
-        .iter()
-        .find(|media_type| !media_types.contains(media_type))
+    if let Some(unknown) = &request.media
+        && !media_types.contains(unknown)
     {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -130,18 +129,15 @@ pub async fn run(
     // A scoped action is a hard guard: an explicit media type outside its
     // declared scope fails the whole request before any target resolves.
     if let Some(scope) = &action.media
-        && !request.media.is_empty()
-        && let Some(disallowed) = request
-            .media
-            .iter()
-            .find(|media_type| !scope.contains_key(*media_type))
+        && let Some(media_type) = &request.media
+        && !scope.contains_key(media_type)
     {
-        let allowed = scope.keys().cloned().collect::<Vec<_>>().join(", ");
+        let allowed = scope_label(scope);
 
         return error_response(
             StatusCode::BAD_REQUEST,
             &format!(
-                "Action '{name}' is scoped to {allowed}; media type '{disallowed}' is outside its scope."
+                "Action '{name}' is scoped to {allowed}; media type '{media_type}' is outside its scope."
             ),
         );
     }
@@ -160,7 +156,7 @@ pub async fn run(
     }
 
     let mut runs = if request.dirs.is_empty() {
-        if !request.media.is_empty() {
+        if request.media.is_some() {
             return error_response(StatusCode::BAD_REQUEST, "media requires dirs");
         }
         if action.media.is_some() {
@@ -196,8 +192,9 @@ const fn json_error_status(rejection: &JsonRejection) -> StatusCode {
     StatusCode::UNPROCESSABLE_ENTITY
 }
 
-/// Resolve every `(dir, media)` pair in argument order. A failing pair becomes
-/// a run with an `error` and does not stop the remaining pairs.
+/// Resolve every requested dir in argument order, against the one explicit
+/// media type or else the media type the action leaves to the resolver. A
+/// failing dir becomes a run with an `error` and does not stop the rest.
 fn resolve_targets(
     logic: &LogicEngine,
     action: &ActionEntry,
@@ -207,39 +204,27 @@ fn resolve_targets(
 
     for raw in &request.dirs {
         let Ok(dir) = std::fs::canonicalize(raw) else {
-            runs.extend(dir_errors(raw, &request.media));
+            runs.push(dir_error(raw, request.media.as_deref()));
             continue;
         };
 
-        if request.media.is_empty() {
-            runs.push(resolve_default_media(logic, action, &dir));
-            continue;
-        }
-
-        for media_type in &request.media {
-            runs.push(entity_run(logic, &dir, media_type));
+        match &request.media {
+            Some(media_type) => runs.push(entity_run(logic, &dir, media_type)),
+            None => runs.push(resolve_default_media(logic, action, &dir)),
         }
     }
 
     runs
 }
 
-/// One missing directory yields one error per requested media type, or a single
-/// error when the media type is left to the resolver.
-fn dir_errors(raw: &str, media: &[String]) -> Vec<XRun> {
-    let message = format!("target directory '{raw}' does not exist; {UPDATE_HINT}");
-    let dir = Some(PathBuf::from(raw));
-
-    if media.is_empty() {
-        return vec![XRun::failed(dir, None, message)];
-    }
-
-    media
-        .iter()
-        .map(|media_type| {
-            XRun::failed(dir.clone(), Some(media_type.clone()), message.clone())
-        })
-        .collect()
+/// One missing directory yields one error, carrying the requested media type
+/// when there is one.
+fn dir_error(raw: &str, media: Option<&str>) -> XRun {
+    XRun::failed(
+        Some(PathBuf::from(raw)),
+        media.map(str::to_owned),
+        format!("target directory '{raw}' does not exist; {UPDATE_HINT}"),
+    )
 }
 
 fn resolve_default_media(logic: &LogicEngine, action: &ActionEntry, dir: &Path) -> XRun {
@@ -261,10 +246,17 @@ fn resolve_default_media(logic: &LogicEngine, action: &ActionEntry, dir: &Path) 
 
     match matches.as_slice() {
         [] if indexed.is_empty() => no_indexed(dir),
-        [] => no_matching(dir, &indexed),
+        // An indexed type outside the scope is a mismatch, not an ambiguity: no
+        // `--media` can fix it, so name what the action allows instead.
+        [] => no_matching(dir, &indexed, &scope_label(declared)),
         [only] => entity_run(logic, dir, only),
         _ => ambiguous(dir, &matches),
     }
+}
+
+/// The media types an action allows, as one list for human-readable messages.
+fn scope_label(scope: &BTreeMap<String, ActionPresentation>) -> String {
+    scope.keys().cloned().collect::<Vec<_>>().join(", ")
 }
 
 fn indexed_types(logic: &LogicEngine, dir: &Path) -> Vec<String> {
@@ -311,12 +303,12 @@ fn ambiguous(dir: &Path, types: &[String]) -> XRun {
     )
 }
 
-fn no_matching(dir: &Path, indexed: &[String]) -> XRun {
+fn no_matching(dir: &Path, indexed: &[String], allowed: &str) -> XRun {
     XRun::failed(
         Some(dir.to_path_buf()),
         None,
         format!(
-            "no matching entity at '{}' (indexed: {}); pass --media to select explicitly",
+            "no matching entity at '{}' (indexed: {}; action allows: {allowed})",
             dir.display(),
             indexed.join(", ")
         ),

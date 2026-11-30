@@ -86,7 +86,7 @@ export async function executeAction(
     body: JSON.stringify({
       name,
       dirs: dir ? [dir] : [],
-      media: media ? [media] : [],
+      media,
       options,
       execute: true
     })

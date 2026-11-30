@@ -650,39 +650,42 @@ async fn x_runs_a_generic_action_targetless() {
     assert!(!ctx.isatty);
 }
 
-/// Two media types on one directory produce one run per type.
+/// A generic action picks the media type the request names, out of the types
+/// that share one dir, and the run carries that type's lock.
 #[tokio::test]
-async fn x_resolves_a_multi_media_cross_product() {
+async fn x_resolves_each_explicit_media_type_in_a_shared_dir() {
     let dir = tempfile::tempdir().expect("temp");
     write_lock(dir.path(), ALBUM, "a");
-    write_lock(dir.path(), BOOK, "a");
+    write_lock(dir.path(), BOOK, "b");
 
     let state = test_state(engine_at(&[
         (ALBUM, "a", dir.path()),
-        (BOOK, "a", dir.path()),
+        (BOOK, "b", dir.path()),
     ]))
     .await;
     let app = crate::secured_router(state);
 
-    let response = app
-        .oneshot(json_request(
-            "/api/x",
-            &json!({
-                "name": "open_folder",
-                "dirs": [dir.path().to_string_lossy()],
-                "media": [ALBUM, BOOK],
-                "execute": false
-            }),
-        ))
-        .await
-        .unwrap();
+    for (media, id) in [(ALBUM, "a"), (BOOK, "b")] {
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/api/x",
+                &json!({
+                    "name": "open_folder",
+                    "dirs": [dir.path().to_string_lossy()],
+                    "media": media,
+                    "execute": false
+                }),
+            ))
+            .await
+            .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_json(response).await;
-    assert_eq!(body["runs"][0]["media"], json!(ALBUM));
-    assert_eq!(body["runs"][1]["media"], json!(BOOK));
-    assert_eq!(body["runs"][0]["lock"][ALBUM]["id"], json!("a"));
-    assert_eq!(body["runs"][1]["lock"][BOOK]["id"], json!("a"));
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["runs"].as_array().expect("runs").len(), 1);
+        assert_eq!(body["runs"][0]["media"], json!(media));
+        assert_eq!(body["runs"][0]["lock"][media]["id"], json!(id));
+    }
 }
 
 /// A scoped action refuses an explicit media type outside its declared scope
@@ -694,28 +697,26 @@ async fn x_rejects_an_out_of_scope_media_type() {
     let state = test_state_with_backend(engine_with(&[]), Arc::clone(&backend)).await;
     let app = crate::secured_router(state);
 
-    for media in [json!([BOOK]), json!([ALBUM, BOOK])] {
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                "/api/x",
-                &json!({
-                    "name": "open_album",
-                    "dirs": ["/library"],
-                    "media": media,
-                    "execute": true
-                }),
-            ))
-            .await
-            .expect("response");
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_album",
+                "dirs": ["/library"],
+                "media": BOOK,
+                "execute": true
+            }),
+        ))
+        .await
+        .expect("response");
 
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = body_json(response).await;
-        let error = body["error"].as_str().expect("error");
-        assert!(error.contains("open_album"), "{error}");
-        assert!(error.contains(BOOK), "{error}");
-        assert!(error.contains(ALBUM), "{error}");
-    }
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    let error = body["error"].as_str().expect("error");
+    assert!(error.contains("open_album"), "{error}");
+    assert!(error.contains(BOOK), "{error}");
+    assert!(error.contains(ALBUM), "{error}");
 
     assert!(
         payloads.lock().expect("payloads").is_empty(),
@@ -743,7 +744,7 @@ async fn x_runs_a_scoped_action_with_an_in_scope_media_type() {
             &json!({
                 "name": "open_album",
                 "dirs": [dir.path().to_string_lossy()],
-                "media": [ALBUM],
+                "media": ALBUM,
                 "execute": true
             }),
         ))
@@ -763,16 +764,16 @@ async fn x_runs_a_scoped_action_with_an_in_scope_media_type() {
     assert_eq!(ctx.media.as_deref(), Some(ALBUM));
 }
 
-/// A generic action executes once per explicit media type, each with its lock.
+/// A generic action executes once for the one explicitly named media type and
+/// keeps that type's lock.
 #[tokio::test]
-async fn x_runs_a_generic_action_across_explicit_media_types() {
+async fn x_runs_a_generic_action_with_an_explicit_media_type() {
     let dir = tempfile::tempdir().expect("temp");
-    write_lock(dir.path(), ALBUM, "a");
     write_lock(dir.path(), BOOK, "b");
     let backend = Arc::new(MockBackend::new());
     let payloads = Arc::clone(&backend.payloads);
     let state = test_state_with_backend(
-        engine_at(&[(ALBUM, "a", dir.path()), (BOOK, "b", dir.path())]),
+        engine_at(&[(BOOK, "b", dir.path())]),
         Arc::clone(&backend),
     )
     .await;
@@ -784,7 +785,7 @@ async fn x_runs_a_generic_action_across_explicit_media_types() {
             &json!({
                 "name": "open_folder",
                 "dirs": [dir.path().to_string_lossy()],
-                "media": [ALBUM, BOOK],
+                "media": BOOK,
                 "execute": true
             }),
         ))
@@ -793,16 +794,15 @@ async fn x_runs_a_generic_action_across_explicit_media_types() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let payloads = payloads.lock().expect("payloads").clone();
-    assert_eq!(payloads.len(), 2);
-    assert_eq!(payloads[0].media.as_deref(), Some(ALBUM));
-    assert_eq!(payloads[1].media.as_deref(), Some(BOOK));
-    assert!(payloads.iter().all(|ctx| ctx.lock.is_some()));
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0].media.as_deref(), Some(BOOK));
+    assert!(payloads[0].lock.is_some());
 }
 
-/// Two directories crossed with one media type produce one run per pair, each
-/// with the lock read from disk.
+/// Two directories with one media type produce one run per directory, in
+/// argument order, each with the lock read from disk.
 #[tokio::test]
-async fn x_resolves_a_multi_dir_cross_product() {
+async fn x_resolves_several_dirs_with_one_media_type() {
     let first = tempfile::tempdir().expect("temp");
     let second = tempfile::tempdir().expect("temp");
     write_lock(first.path(), ALBUM, "a");
@@ -824,7 +824,7 @@ async fn x_resolves_a_multi_dir_cross_product() {
                     first.path().to_string_lossy(),
                     second.path().to_string_lossy()
                 ],
-                "media": [ALBUM],
+                "media": ALBUM,
                 "execute": false
             }),
         ))
@@ -884,10 +884,7 @@ async fn x_rejects_bad_requests() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            json_request(
-                "/api/x",
-                &json!({"name": "open_folder", "media": ["movie"]}),
-            ),
+            json_request("/api/x", &json!({"name": "open_folder", "media": "movie"})),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -899,6 +896,23 @@ async fn x_rejects_bad_requests() {
     for (request, expected) in cases {
         assert_eq!(x_status(&app, request).await, expected);
     }
+}
+
+/// `media` is one optional media type, so an array fails at the extractor.
+#[tokio::test]
+async fn x_rejects_a_media_array() {
+    let state = test_state(engine_with(&[])).await;
+    let app = crate::secured_router(state);
+
+    let request = json_request(
+        "/api/x",
+        &json!({"name": "open_folder", "dirs": ["/library"], "media": [ALBUM, BOOK]}),
+    );
+
+    assert_eq!(
+        x_status(&app, request).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
 
 /// `execute: false` is a CLI-only mode; a browser marker rejects it.
@@ -1005,26 +1019,55 @@ async fn x_reports_unresolved_targets_in_the_run() {
     );
 
     // An explicit media type must not replace the directory error with a lock
-    // read error.
+    // read error, and it must not multiply the error per media type.
     let response = app
+        .clone()
         .oneshot(json_request(
             "/api/x",
             &json!({
                 "name": "open_folder",
                 "dirs": [missing.to_string_lossy()],
-                "media": [ALBUM],
+                "media": ALBUM,
                 "execute": false
             }),
         ))
         .await
         .unwrap();
     let body = body_json(response).await;
+    let runs = body["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["media"], json!(ALBUM));
     assert!(
-        body["runs"][0]["error"]
+        runs[0]["error"]
             .as_str()
             .expect("error")
             .contains("does not exist")
     );
+}
+
+/// A dir indexed only outside a scoped action's media types reports the
+/// mismatch instead of suggesting a `--media` the guard would reject.
+#[tokio::test]
+async fn x_reports_a_scoped_action_mismatch() {
+    let dir = tempfile::tempdir().expect("temp");
+    write_lock(dir.path(), BOOK, "b");
+    let state = test_state(engine_at(&[(BOOK, "b", dir.path())])).await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({ "name": "open_album", "dirs": [dir.path().to_string_lossy()] }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let error = body["runs"][0]["error"].as_str().expect("error");
+    assert!(error.contains(BOOK), "{error}");
+    assert!(error.contains(ALBUM), "{error}");
+    assert!(!error.contains("pass --media"), "{error}");
 }
 
 /// A client dials one normalised authority, so a wildcard bind still reaches

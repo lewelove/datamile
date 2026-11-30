@@ -221,7 +221,7 @@ struct XArgs {
     #[arg(long = "dir", value_name = "ENTITY_DIR")]
     dirs: Vec<String>,
     #[arg(long = "media", value_name = "MEDIA_TYPE")]
-    media: Vec<String>,
+    media: Option<String>,
     /// Everything after `--` reaches the action unchanged as `ctx.options`.
     #[arg(last = true, value_name = "OPTION")]
     options: Vec<String>,
@@ -253,8 +253,14 @@ impl XArgs {
         // one VM builds the request, a fresh one runs the action.
         let (base_url, dirs) = action_plan(&name, &config_path, &self.dirs)?;
         require_daemon(&base_url, &config_path).await?;
-        let runs =
-            fetch_runs(&base_url, &name, &dirs, &self.media, &self.options).await?;
+        let runs = fetch_runs(
+            &base_url,
+            &name,
+            &dirs,
+            self.media.as_deref(),
+            &self.options,
+        )
+        .await?;
 
         let engine = action_engine()?;
         engine.evaluate_config(&config_path)?;
@@ -333,7 +339,7 @@ async fn fetch_runs(
     base_url: &str,
     name: &str,
     dirs: &[String],
-    media: &[String],
+    media: Option<&str>,
     options: &[String],
 ) -> Result<Vec<XRun>> {
     let response = local_client()

@@ -141,9 +141,14 @@ fn make_album(lib: &Path, name: &str, tracks: &[&str]) {
 }
 
 fn write_cover(dir: &Path) {
-    let img = image::RgbImage::from_fn(8, 8, |_, _| image::Rgb([10, 20, 30]));
-    img.save_with_format(dir.join("cover.png"), image::ImageFormat::Png)
-        .expect("cover");
+    write_square_png(&dir.join("cover.png"), 8);
+}
+
+/// Writes one square RGB PNG with `size` pixels per edge.
+fn write_square_png(path: &Path, size: u32) {
+    let img = image::RgbImage::from_fn(size, size, |_, _| image::Rgb([10, 20, 30]));
+    img.save_with_format(path, image::ImageFormat::Png)
+        .expect("png");
 }
 
 /// One entity dir with a real cover and a config that declares images through
@@ -170,6 +175,7 @@ fn image_run(decls: &str) -> ImageRun {
         &config,
         &format!(
             r#"
+            d.config({{ storage = {{ cache = "{cache}" }} }})
             local album = d.media.root("album", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml") end,
@@ -177,6 +183,7 @@ fn image_run(decls: &str) -> ImageRun {
             }})
             {decls}
             "#,
+            cache = cache.display(),
             lib = lib.display(),
         ),
     );
@@ -209,6 +216,17 @@ fn qoi_header(path: &Path) -> (u32, u32, u8) {
     let width = u32::from_be_bytes(bytes[4..8].try_into().expect("width"));
     let height = u32::from_be_bytes(bytes[8..12].try_into().expect("height"));
     (width, height, bytes[12])
+}
+
+/// Number of cached probe files under `<cache_root>/objects/`.
+fn object_count(cache: &Path) -> usize {
+    std::fs::read_dir(cache.join("objects")).map_or(0, std::iter::Iterator::count)
+}
+
+/// Runs one Lua expression and returns its value as JSON.
+fn lua_json(engine: &DomainLuaEngine, code: &str) -> Value {
+    let value: mlua::Value = engine.runtime.lua.load(code).eval().expect(code);
+    engine.runtime.from_value(value).expect("json")
 }
 
 struct Fixture {
@@ -1272,6 +1290,241 @@ fn failed_master_write_names_the_image_and_source() {
     assert!(
         message.contains("cover.png"),
         "the source path is named: {message}"
+    );
+}
+
+/// `d.fs.read_image` reports the header of a real image and stores the probe
+/// in `objects/`, which a master render of the same file then reuses.
+#[test]
+fn read_image_returns_the_header_and_reuses_the_probe_cache() {
+    let run = image_run("");
+    let engine = engine_for(&run.config);
+    let cover = run.lib.join("A/cover.png");
+
+    let info = lua_json(
+        &engine,
+        &format!("return d.fs.read_image('{}')", cover.display()),
+    );
+    assert_eq!(info["width"], json!(8));
+    assert_eq!(info["height"], json!(8));
+    assert_eq!(info["format"], json!("png"));
+
+    let alias = lua_json(
+        &engine,
+        &format!("return datamile.fs.read_image('{}')", cover.display()),
+    );
+    assert_eq!(alias["width"], json!(8));
+    assert_eq!(object_count(&run.cache), 1, "one probe file");
+
+    let master = datamile_images::render_master_cached(&cover, None, &run.cache)
+        .expect("master render");
+    assert_eq!(
+        object_count(&run.cache),
+        1,
+        "the render reuses the cached probe"
+    );
+    assert!(
+        datamile_images::master_path(&run.cache, &master.address).exists(),
+        "master written"
+    );
+
+    let photo = run.lib.join("A/photo.jpg");
+    image::RgbImage::from_fn(16, 12, |_, _| image::Rgb([10, 20, 30]))
+        .save_with_format(&photo, image::ImageFormat::Jpeg)
+        .expect("jpeg");
+    let jpeg = lua_json(
+        &engine,
+        &format!("return d.fs.read_image('{}')", photo.display()),
+    );
+    assert_eq!(jpeg["width"], json!(16));
+    assert_eq!(jpeg["height"], json!(12));
+    assert_eq!(jpeg["format"], json!("jpeg"));
+}
+
+/// A hook can read the source header and pick the edit from it: a small source
+/// copies as identity, a large one resizes.
+#[test]
+fn image_hook_can_branch_on_the_source_size() {
+    let run = image_run(
+        r#"
+        album.image("small", function(ctx)
+            local info = d.fs.read_image(ctx.path .. "/cover.png")
+            if info and info.width <= 8 then
+                return { sources = "cover.png" }
+            end
+            return { edit = { fit = { "crop", 4, 4 } }, sources = "cover.png" }
+        end)
+        album.image("large", function(ctx)
+            local info = d.fs.read_image(ctx.path .. "/large.png")
+            if info and info.width <= 8 then
+                return { sources = "large.png" }
+            end
+            return { edit = { fit = { "crop", 4, 4 } }, sources = "large.png" }
+        end)
+        "#,
+    );
+    write_square_png(&run.lib.join("A/large.png"), 32);
+
+    let compiled = run.compile().expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let small = &lock["album"]["images"]["small"][0];
+    let large = &lock["album"]["images"]["large"][0];
+
+    assert_eq!(
+        (small["width"].clone(), small["height"].clone()),
+        (json!(8), json!(8)),
+        "small source keeps its size"
+    );
+    assert!(small.get("edit").is_none(), "small source is identity");
+
+    assert_eq!(
+        (large["width"].clone(), large["height"].clone()),
+        (json!(4), json!(4)),
+        "large source is resized"
+    );
+    assert_eq!(large["edit"]["fit"], json!("crop"));
+    assert_eq!(qoi_header(&cached_master(&run.cache, small)), (8, 8, 3));
+    assert_eq!(qoi_header(&cached_master(&run.cache, large)), (4, 4, 3));
+}
+
+/// Every input that cannot be an image reads as `nil` and caches nothing.
+#[test]
+fn read_image_returns_nil_for_anything_that_is_not_an_image() {
+    let run = image_run("");
+    let engine = engine_for(&run.config);
+    let dir = run.lib.join("A");
+    write(&dir.join("notes.txt"), "not an image");
+
+    let cases = [
+        "nil".to_string(),
+        "''".to_string(),
+        format!("'{}'", dir.display()),
+        format!("'{}'", dir.join("missing.png").display()),
+        format!("'{}'", dir.join("notes.txt").display()),
+    ];
+
+    for case in cases {
+        let value = lua_json(&engine, &format!("return d.fs.read_image({case})"));
+        assert!(value.is_null(), "{case}: expected nil, got {value}");
+    }
+
+    assert_eq!(object_count(&run.cache), 0, "nothing is cached");
+}
+
+/// The reader is memoized per entity: a replaced file keeps its first header
+/// until the memo is cleared.
+#[test]
+fn read_image_is_memoized_within_one_entity() {
+    let run = image_run("");
+    let engine = engine_for(&run.config);
+    let cover = run.lib.join("A/cover.png");
+    let code = format!("return d.fs.read_image('{}').width", cover.display());
+
+    let first: u32 = engine.runtime.lua.load(&code).eval().expect("first read");
+    assert_eq!(first, 8);
+
+    write_square_png(&cover, 32);
+    let cached: u32 = engine.runtime.lua.load(&code).eval().expect("cached read");
+    assert_eq!(cached, 8, "the memo keeps the first header");
+
+    engine.runtime.clear_entity_memo();
+    let fresh: u32 = engine.runtime.lua.load(&code).eval().expect("fresh read");
+    assert_eq!(fresh, 32, "a cleared memo re-probes the file");
+}
+
+/// A lock is never an input, so reading one through `d.fs.read_image` fails the
+/// compile like every other `d.fs` reader.
+#[test]
+fn read_image_refuses_a_lock_file_while_compiling() {
+    let run = image_run(
+        r#"album.image("main", function(ctx)
+            return { sources = d.fs.read_image(ctx.path .. "/album.lock.json") }
+        end)"#,
+    );
+
+    let err = run.compile().expect_err("a lock read must fail");
+    assert!(
+        format!("{err:#}").contains("a lock is never an input"),
+        "unexpected: {err:#}"
+    );
+}
+
+/// Replacing an image outside the entity dir marks the entity dirty, because
+/// the read entered the external index like any other dependency.
+#[test]
+fn external_image_change_recompiles_its_entity() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    write_cover(&f.lib.join("A"));
+    let probe = f.external.join("size.png");
+    write_square_png(&probe, 8);
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+            local album = d.media.root("album", {{
+                init = "{lib}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+            }})
+            album.image("main", function()
+                local info = d.fs.read_image("{probe}")
+                return {{
+                    edit = {{ fit = {{ "crop", info.width, info.width }} }},
+                    sources = "cover.png",
+                }}
+            end)
+            "#,
+            cache = f.cache.display(),
+            state = f.state_dir.display(),
+            lib = f.lib.display(),
+            probe = probe.display(),
+        ),
+    );
+    let shared = shared_for(&f);
+    pass(
+        &shared,
+        &UpdateScope::All { media_type: None },
+        ForceMode::Force,
+    );
+
+    write_square_png(&probe, 4);
+
+    let states =
+        datamile_cache::load_state(&state_file(&f, "album", &f.lib)).expect("state");
+    let entry = states.values().next().expect("state entry");
+    assert!(
+        entry.files.keys().any(|path| path.ends_with("size.png")),
+        "the external probe is a recorded input: {:?}",
+        entry.files
+    );
+
+    let (result, events) = pass(
+        &shared,
+        &UpdateScope::All { media_type: None },
+        ForceMode::Preserve,
+    );
+    let lock = read_lock(&lock_path(&f.lib, "A"));
+    assert_eq!(
+        lock["album"]["images"]["main"][0]["width"],
+        json!(4),
+        "lock: {lock}"
+    );
+    assert_eq!(result.updated, 1, "{result:?}");
+    assert_eq!(
+        event_count(&events, |event| matches!(
+            event,
+            UpdateEvent::Updated { .. }
+        )),
+        1
+    );
+
+    let lock = read_lock(&lock_path(&f.lib, "A"));
+    assert_eq!(
+        lock["album"]["images"]["main"][0]["width"],
+        json!(4),
+        "lock: {lock}"
     );
 }
 

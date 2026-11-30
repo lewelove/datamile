@@ -78,8 +78,10 @@ All existing `d.*` modules (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `s
   - `d.fs.first(dir, candidates, opts?)` — returns the first matching existing file path from `candidates` (supporting exact filenames or extensions), or `nil`.
 - **Audio reader (injected by `datamile-media`):**
   - `d.fs.read_audio(path)` — probes audio tags and stream physics via `datamile-audio`, backed by `<cache_root>/objects/` (`datamile-cache`). `datamile-lua` itself remains blind to `datamile-audio`.
+- **Image reader (injected by `datamile-media`):**
+  - `d.fs.read_image(path)` — probes the image header via `datamile-images`, backed by `<cache_root>/objects/` (the same probe a **Compile** render reuses). It returns `{ width, height, format }`, where `format` is the lowercase format name (`"png"`, `"jpeg"`), or `nil` when `path` is `nil`, empty, not a file, or not a decodable image. `datamile-lua` itself remains blind to `datamile-images` and its codecs.
 - **Per-entity in-memory memoization:**
-  - During compilation of a single entity, `d.fs.read_toml`, `d.fs.read_json`, and `d.fs.read_audio` memoize their Lua result in `EngineContext` keyed by canonical file path so repeated reads across entity/nodes (`tags`, `objects`, etc.) hit RAM once. The memo map is cleared immediately after the entity finishes compiling.
+  - During compilation of a single entity, `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` memoize their Lua result in `EngineContext` keyed by canonical file path so repeated reads across entity/nodes (`tags`, `objects`, etc.) hit RAM once. The memo map is cleared immediately after the entity finishes compiling.
 - **Compile-time lock-read ban (`CompileGuard`):**
   - While an entity is compiling, reading any `*.lock.json` file via `d.fs` fails at `EngineContext::record_dependency` as a config error, while directory enumerators (`files`, `dirs`, `roots`, `first`, `dir`) filter out `*.lock.json` entries. Raw Lua `io.open` is outside `d.fs` and is neither tracked nor guarded. Locks are outputs, never inputs.
 
@@ -128,10 +130,20 @@ album.tag("albumartist", function(ctx) return ctx.album.albumartist end)
 album.object("info", function(ctx) ... end)
 album.image("main", function(ctx)
   return {
-    fit = { "crop", 1080, 1080 },
-    filter = "lanczos",
+    edit = { fit = { "crop", 1080, 1080 }, filter = "lanczos" },
     sources = ctx.cover,
   }
+end)
+```
+
+`edit` is optional. Without it, the image copies the source pixels and keeps the source size. With it, `fit` is required and `filter` defaults to `"catmullrom"`. A hook may read the source header first and pick the edit from it:
+
+```lua
+album.image("main", function(ctx)
+  local info = d.fs.read_image(ctx.cover)   -- nil when there is no cover
+  if info == nil then return nil end
+  local size = math.min(info.width, info.height, 1080)
+  return { edit = { fit = { "crop", size, size } }, sources = ctx.cover }
 end)
 ```
 
@@ -175,11 +187,11 @@ track.object("info", function(ctx) ... end)
 `ctx` is built hybridly—auto-seeded by the compiler, optionally enriched by your `ctx(ctx)` hook, and progressively filled as phases run (one Rust↔Lua boundary crossing per entity):
 1. **Auto-seeded fields:** Root entities start with `{ path, location }`; child nodes start with `{ parent = parent_ctx, item?, path, location? }`.
 2. **Manual `ctx(ctx)` hook (optional):** Mutates `ctx` in place before any `.tag`, `.object`, `id`, `.image`, or child `nodes` run.
-   - **Recommended pattern:** Run directory scans (`d.fs.files`, `d.fs.first`), shared manifest reads, and shared derivations once inside `ctx(ctx)` and pull from `ctx` in `.tag` / `.object` / `.image`. While `d.fs.read_toml`, `d.fs.read_json`, and `d.fs.read_audio` are memoized per entity, `d.fs.files`, `d.fs.first`, `d.fs.dirs`, `d.fs.read`, and Lua derivations are not; only call `d.fs.read` directly inside a hook when that single hook consumes the file.
+   - **Recommended pattern:** Run directory scans (`d.fs.files`, `d.fs.first`), shared manifest reads, and shared derivations once inside `ctx(ctx)` and pull from `ctx` in `.tag` / `.object` / `.image`. While `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` are memoized per entity, `d.fs.files`, `d.fs.first`, `d.fs.dirs`, `d.fs.read`, and Lua derivations are not; only call `d.fs.read` directly inside a hook when that single hook consumes the file.
 3. **Registered `.tag(name, fn)` hooks:** Run against `ctx` and populate `ctx.tags` (`.tag` hooks run before `ctx.objects` and `ctx.id` exist).
 4. **Registered `.object(name, fn)` hooks:** Wrapped in a lazy `ctx.objects` proxy (accessing `ctx.objects.other` evaluates `objects.other(ctx)` once and caches it; cycles raise an immediate error). `.object` hooks can read `ctx.tags` and other `ctx.objects`.
 5. **`id(ctx)` (root entity only):** Runs with `{ path, location, tags, objects, ... }` and sets `ctx.id`.
-6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }`. Returning `nil` omits that namespace; returning `{ fit, filter, sources }` delegates to `datamile-images` and emits `{ address, width, height, fit, filter, source = { file = { path, mtime, byte_size } } }` (no `hash`).
+6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }`. Returning `nil` omits that namespace. Returning `{ edit = { fit = { mode, width, height }, filter? }, sources }` delegates to `datamile-images`: `edit` is optional, `filter` defaults to `"catmullrom"`, and an edit that renders to the source size collapses to the identity master. Each emitted entry is `{ address, width, height, edit?, source = { file = { path, mtime, byte_size } } }` (no `hash`). `edit` is omitted when the image is an untouched copy of its source.
 7. **Child `nodes`:** Evaluates each child node recursively with `ctx.parent = current_ctx`, then materializes any remaining lazy objects.
 8. **Serialization:** Empty tables/nulls/empty strings are stripped, object keys sorted deterministically, and the finished entity is converted once from Lua to JSON and wrapped under `{ "<media_type>": { ... } }`.
 
@@ -202,8 +214,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
           "address": "abc123...",
           "width": 1080,
           "height": 1080,
-          "fit": "crop",
-          "filter": "lanczos",
+          "edit": { "fit": "crop", "filter": "lanczos", "width": 1080, "height": 1080 },
           "source": {
             "file": { "path": "cover.jpg", "mtime": 1700000000, "byte_size": 1048576 }
           }
@@ -228,6 +239,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
 
 - Top-level key is always the `<media_type>` name (`"album"`, `"movie"`, `"show"`, etc.).
 - Empty `nodes`, `images`, `objects`, `tags` are omitted via empty-value stripping.
+- An image entry carries `edit` only when the source was resized; a copy of the source pixels (including an edit that matches the source size) omits it.
 - Virtual nodes omit `location` completely.
 
 ## 6. Execution Pipeline (Phases 0, 1, 2)
@@ -317,7 +329,7 @@ d.cabinet("default", {
 - **Generic Search:** `search` matches against the entity's `id` plus the entity's indexed tag strings.
 - **Multi-owner Playable & CAS Image Lookups:**
   - `playable_lookup` maps each URI (`path`) to `Vec<PlayableLookupItem>` (`{ media_type, media_id, node_index, node_path, path, meta }`), retaining all owners when multiple media types share one file. As a temporary exception until MPD is retired in favour of `datamile-mpv`, `mpd_bridge` queries `playable_lookup` for `"album"`.
-  - `image_lookup` maps each CAS `address` to `{ spec: { fit, filter, target_width, target_height }, sources: Vec<(EntityKey, PathBuf)> }`. When `<cache_root>/images/<address>/master.qoi` is missing from disk, the server tries `sources` in order until an existing file is found.
+  - `image_lookup` maps each CAS `address` to `{ spec: { edit }, sources: Vec<(EntityKey, PathBuf)> }`, where `edit` is `{ fit, filter, width, height }` or `null` for an untouched copy. When `<cache_root>/images/<address>/master.qoi` is missing from disk, the server tries `sources` in order until an existing file is found.
 
 ## 9. Actions & Interfaces (`d.action`, `d.interface`)
 

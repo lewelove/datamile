@@ -39,7 +39,19 @@ A scalar or list field on an **Entity** or **Node**, produced at **Compile** tim
 A structured field on an **Entity** or **Node**, computed lazily at **Compile** time.
 
 **Image**:
-A named artwork namespace on an **Entity** or **Node**, rendered from source images at **Compile** time.
+A named artwork namespace on an **Entity** or **Node**. Its hook returns one or more source files and an optional edit (fit mode, target size, filter), and **Compile** renders them into **Image masters**.
+
+**Image master**:
+The QOI file that one **Image** renders from a source file. It holds the source pixels unchanged, or the source resized to the size the **Image** hook asks for. It lives under `<cache_root>/images/<Image address>/master.qoi`.
+_Avoid_: cached image, copy
+
+**Image address**:
+The short content hash that names an **Image master**. It covers the source bytes and the requested resize, so one source with one resize always points at one master. A resize equal to the source size uses the identity address, which means "no resize".
+_Avoid_: hash, key
+
+**Derivative**:
+A copy of an **Image master** that the **Daemon** renders for one request size. It is served to the client and never written to a **Lock**.
+_Avoid_: thumbnail, resize
 
 **Playable URI**:
 The player-facing path of a file-backed **Node**, resolved from its **Location** relative to the player's media directory.
@@ -145,6 +157,7 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - A **Media root** defines one **Media type**, scans one **Init** directory, and discovers many **Entities**
 - An **Entity** is keyed by its **Entity key**, lives in an **Entity dir**, and compiles to one **Lock**
 - An **Entity** contains nested **Nodes**, **Tags**, **Objects**, and **Images**
+- An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
 - A **Logic manifest** defines **Libraries**, **Filters**, **Groupers**, **Orders**, **Shelves**, and **Cabinets** scoped by **Media type**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, and updates the **Entity index** and **External index**
 - An **Action** receives an **Action context** resolved from the **Entity index**

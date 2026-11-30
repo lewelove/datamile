@@ -1,11 +1,22 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use datamile_images::ImageError;
 use datamile_lua::{EngineContext, LuaRuntime, read_with_entity_memo};
 use mlua::{Lua, Value};
+use serde::Serialize;
+
+/// The image header `d.fs.read_image` hands to Lua.
+#[derive(Serialize)]
+struct ImageInfo {
+    width: u32,
+    height: u32,
+    format: String,
+}
 
 /// Registers the native helpers `media.lua` and `compile_root.lua` call, plus
-/// the audio reader injected into `d.fs`.
+/// the audio and image readers injected into `d.fs`.
 pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
     let lua = &runtime.lua;
     let lua_err = |e: mlua::Error| anyhow::anyhow!("{e}");
@@ -43,7 +54,50 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
         })
     })?;
 
+    runtime.register_fs_function("read_image", |lua, path_str| {
+        let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
+            return Err(mlua::Error::external(anyhow::anyhow!(
+                "EngineContext is not initialized"
+            )));
+        };
+        let Some(raw) = path_str else {
+            return Ok(Value::Nil);
+        };
+        if raw.trim().is_empty() {
+            return Ok(Value::Nil);
+        }
+        let cache_root = ctx.cache_root.clone();
+        drop(ctx);
+        let path = datamile_fs::expand_path(&raw);
+
+        read_with_entity_memo(lua, "read_image", &path, |probe_path| {
+            probe_image(probe_path, &cache_root)
+        })
+    })?;
+
     Ok(())
+}
+
+/// Reads one image header, or `None` when the path holds no readable image.
+///
+/// A missing file, a directory and a file that does not decode are ordinary
+/// "no image here" answers, so a hook can test for one without failing the
+/// whole compile.
+fn probe_image(path: &Path, cache_root: &Path) -> Result<Option<ImageInfo>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+
+    match datamile_images::probe_image_cached_canonical(path, cache_root) {
+        Ok(probe) => Ok(Some(ImageInfo {
+            width: probe.width,
+            height: probe.height,
+            format: probe.format,
+        })),
+        Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => Ok(None),
+        Err(ImageError::Io(source)) if source.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn resolve_target(root: &Path, raw: &str) -> PathBuf {

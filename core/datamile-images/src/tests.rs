@@ -9,7 +9,7 @@ use crate::{
     calculate_rendered_dimensions, compute_image_address, derivative_filename,
     master_path, parse_filter, probe_image_cached, probe_image_cached_canonical,
     read_master_dimension, render_derivative_from_master, render_master_cached,
-    render_master_from_file, write_master_qoi,
+    render_master_from_file, write_master_at_size, write_master_qoi,
 };
 
 /// Every cached reader result lives under `<cache_root>/objects`.
@@ -18,8 +18,17 @@ const OBJECTS_DIR: &str = "objects";
 /// A 64x32 gradient source: a 2:1 aspect ratio that makes `Inside` scaling
 /// visible.
 fn write_source(dir: &Path, name: &str) -> PathBuf {
-    let img = RgbImage::from_fn(64, 32, |x, y| {
-        image::Rgb([u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 0x40])
+    write_sized_source(dir, name, 64, 32)
+}
+
+/// A gradient PNG of the given size, for geometry tests.
+fn write_sized_source(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
+    let img = RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([
+            u8::try_from(x % 256).unwrap(),
+            u8::try_from(y % 256).unwrap(),
+            0x40,
+        ])
     });
     let path = dir.join(name);
     img.save_with_format(&path, image::ImageFormat::Png)
@@ -289,6 +298,179 @@ fn identity_render_is_idempotent_and_rebuilds_byte_identically() {
         original_bytes,
         "the lazy rebuild matches the compile output"
     );
+}
+
+/// A rebuild from the rendered size writes the compile bytes, for both fit
+/// modes: crop keeps its aspect rule, inside is a plain resize.
+#[test]
+fn rebuild_at_the_rendered_size_matches_the_compile() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_source(dir.path(), "source.png");
+    let cache_root = dir.path().join("cache");
+
+    for fit_mode in [FitMode::Crop, FitMode::Inside] {
+        let spec = ImageSpec {
+            fit_mode,
+            target_width: 32,
+            target_height: 32,
+            filter_type: FilterType::Lanczos3,
+        };
+        let master = render_master_cached(&source, Some(&spec), &cache_root).unwrap();
+        let compiled = fs::read(master_path(&cache_root, &master.address)).unwrap();
+
+        let rebuilt = dir
+            .path()
+            .join(format!("rebuilt-{}.qoi", fit_mode.as_str()));
+        write_master_at_size(
+            &source,
+            &rebuilt,
+            fit_mode,
+            spec.filter_type,
+            master.rendered_width,
+            master.rendered_height,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(&rebuilt).unwrap(),
+            compiled,
+            "{fit_mode:?} rebuild matches the compile"
+        );
+    }
+}
+
+/// Aspect ratios where rounding moves the limiting axis, so the rendered size
+/// does not resolve back to itself.
+const AWKWARD_SOURCES: [(u32, u32); 10] = [
+    (1, 3),
+    (3, 1),
+    (2, 5),
+    (5, 2),
+    (3, 7),
+    (7, 3),
+    (10, 3),
+    (3, 10),
+    (16, 9),
+    (9, 16),
+];
+
+const AWKWARD_TARGETS: [(u32, u32); 4] = [(4, 4), (3, 5), (5, 3), (2, 2)];
+
+/// Replaying a rendered size as a new box drifts, which is exactly why the
+/// rebuild renders straight to the stored size. This pins the numbers that
+/// motivate `write_master_at_size`; it does not ask `Inside` to be idempotent.
+#[test]
+fn replayed_inside_boxes_drift() {
+    assert_eq!(
+        calculate_rendered_dimensions(10, 3, 4, 4, FitMode::Inside),
+        (4, 1)
+    );
+    assert_eq!(
+        calculate_rendered_dimensions(10, 3, 4, 1, FitMode::Inside),
+        (3, 1),
+        "the rendered size shrinks when replayed as a box"
+    );
+    assert_eq!(
+        calculate_rendered_dimensions(3, 10, 10, 4, FitMode::Inside),
+        (1, 4)
+    );
+    assert_eq!(
+        calculate_rendered_dimensions(3, 10, 1, 4, FitMode::Inside),
+        (1, 3),
+        "the same drift mirrored"
+    );
+}
+
+/// Every awkward aspect ratio and both fit modes rebuild to the compiled
+/// bytes, including the collapsed 1:1 edits that take the identity path.
+#[test]
+fn rebuild_matches_the_compile_for_awkward_aspect_ratios() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_root = dir.path().join("cache");
+    let mut drifting = 0;
+
+    for (src_w, src_h) in AWKWARD_SOURCES {
+        let name = format!("source-{src_w}x{src_h}.png");
+        let source = write_sized_source(dir.path(), &name, src_w, src_h);
+
+        for (target_w, target_h) in AWKWARD_TARGETS {
+            for fit_mode in [FitMode::Crop, FitMode::Inside] {
+                let spec = ImageSpec {
+                    fit_mode,
+                    target_width: target_w,
+                    target_height: target_h,
+                    filter_type: FilterType::Lanczos3,
+                };
+                let master =
+                    render_master_cached(&source, Some(&spec), &cache_root).unwrap();
+                let compiled =
+                    fs::read(master_path(&cache_root, &master.address)).unwrap();
+
+                let replayed = calculate_rendered_dimensions(
+                    src_w,
+                    src_h,
+                    master.rendered_width,
+                    master.rendered_height,
+                    fit_mode,
+                );
+                if replayed != (master.rendered_width, master.rendered_height) {
+                    drifting += 1;
+                }
+
+                // Mirror the daemon: a collapsed edit rebuilds as an identity
+                // copy, everything else renders at the stored size.
+                let rebuilt = dir.path().join(format!(
+                    "rebuilt-{src_w}x{src_h}-{target_w}x{target_h}-{}.qoi",
+                    fit_mode.as_str()
+                ));
+                if master.edit.is_some() {
+                    write_master_at_size(
+                        &source,
+                        &rebuilt,
+                        fit_mode,
+                        spec.filter_type,
+                        master.rendered_width,
+                        master.rendered_height,
+                    )
+                    .unwrap();
+                } else {
+                    write_master_qoi(&source, &rebuilt, None).unwrap();
+                }
+
+                assert_eq!(
+                    fs::read(&rebuilt).unwrap(),
+                    compiled,
+                    "{src_w}x{src_h} -> {target_w}x{target_h} {fit_mode:?} rebuild matches"
+                );
+            }
+        }
+    }
+
+    assert!(
+        drifting > 0,
+        "the grid must contain sizes the old replay would have drifted on"
+    );
+}
+
+/// A size the lock should never hold is clamped before it reaches a resampler,
+/// so a hand-edited lock cannot ask for an oversized allocation.
+#[test]
+fn rebuild_clamps_an_impossible_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_sized_source(dir.path(), "source.png", 4, 4);
+
+    for fit_mode in [FitMode::Crop, FitMode::Inside] {
+        let master = dir
+            .path()
+            .join(format!("clamped-{}.qoi", fit_mode.as_str()));
+        write_master_at_size(&source, &master, fit_mode, FilterType::Box, 0, 0)
+            .expect("a zero size is clamped, not fatal");
+        assert_eq!(
+            crate::read_qoi_dimensions(&fs::read(&master).unwrap()),
+            Some((1, 1)),
+            "{fit_mode:?} renders one pixel instead of failing or allocating"
+        );
+    }
 }
 
 /// A master rendered from disk can be probed and encoded into every wire

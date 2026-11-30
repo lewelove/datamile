@@ -141,12 +141,12 @@ fn make_album(lib: &Path, name: &str, tracks: &[&str]) {
 }
 
 fn write_cover(dir: &Path) {
-    write_square_png(&dir.join("cover.png"), 8);
+    write_png(&dir.join("cover.png"), 8, 8);
 }
 
-/// Writes one square RGB PNG with `size` pixels per edge.
-fn write_square_png(path: &Path, size: u32) {
-    let img = image::RgbImage::from_fn(size, size, |_, _| image::Rgb([10, 20, 30]));
+/// Writes one RGB PNG with the given pixel size.
+fn write_png(path: &Path, width: u32, height: u32) {
+    let img = image::RgbImage::from_fn(width, height, |_, _| image::Rgb([10, 20, 30]));
     img.save_with_format(path, image::ImageFormat::Png)
         .expect("png");
 }
@@ -1127,10 +1127,7 @@ fn image_edit_resizes_and_records_the_filter() {
         (image["width"].clone(), image["height"].clone()),
         (json!(4), json!(4))
     );
-    assert_eq!(
-        image["edit"],
-        json!({ "fit": "crop", "filter": "lanczos", "width": 4, "height": 4 })
-    );
+    assert_eq!(image["edit"], json!({ "fit": "crop", "filter": "lanczos" }));
     assert_eq!(
         qoi_header(&cached_master(&explicit.cache, &image)),
         (4, 4, 3)
@@ -1164,6 +1161,60 @@ fn image_edit_matching_the_source_collapses_to_identity() {
 
     assert_eq!(raw["address"], same["address"]);
     assert!(same.get("edit").is_none());
+}
+
+/// The lock keeps only `fit` and `filter`; its rendered size is all a rebuild
+/// needs, and rendering straight to that size matches the compiled bytes.
+#[test]
+fn ingest_keeps_the_rendered_size_for_a_rebuild() {
+    let run = image_run(
+        r#"album.image("main", function()
+            return { edit = { fit = { "inside", 4, 4 } }, sources = "cover.png" }
+        end)"#,
+    );
+    let source = run.lib.join("A/cover.png");
+    write_png(&source, 10, 3);
+
+    let compiled = run.compile().expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let entry = &lock["album"]["images"]["main"][0];
+    assert_eq!(
+        entry["edit"],
+        json!({ "fit": "inside", "filter": "catmullrom" })
+    );
+
+    let compiled_bytes = std::fs::read(cached_master(&run.cache, entry)).expect("master");
+    assert_eq!(qoi_header(&cached_master(&run.cache, entry)), (4, 1, 3));
+
+    let engine = engine_for(&run.config);
+    let media = read_media_manifest(&engine).expect("manifest");
+    let schema = media.roots.get("album").expect("album schema");
+    let parsed = crate::ingest::parse_lock("album", &compiled.lock_json, schema, None)
+        .expect("parse")
+        .expect("entity");
+    let (_, spec, _) = parsed.images.first().expect("image");
+    let edit = spec.edit.as_ref().expect("edit");
+    assert_eq!(
+        (edit.width, edit.height),
+        (4, 1),
+        "the entry size is the rendered size"
+    );
+
+    let rebuilt = run.cache.join("rebuild.qoi");
+    datamile_images::write_master_at_size(
+        &source,
+        &rebuilt,
+        datamile_images::FitMode::Inside,
+        datamile_images::FilterType::CatmullRom,
+        edit.width,
+        edit.height,
+    )
+    .expect("rebuild");
+    assert_eq!(
+        std::fs::read(&rebuilt).expect("rebuilt bytes"),
+        compiled_bytes,
+        "the rebuild matches the compiled master"
+    );
 }
 
 /// Every malformed image spec fails the compile naming the image, so a typo
@@ -1363,7 +1414,7 @@ fn image_hook_can_branch_on_the_source_size() {
         end)
         "#,
     );
-    write_square_png(&run.lib.join("A/large.png"), 32);
+    write_png(&run.lib.join("A/large.png"), 32, 32);
 
     let compiled = run.compile().expect("compile");
     let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
@@ -1423,7 +1474,7 @@ fn read_image_is_memoized_within_one_entity() {
     let first: u32 = engine.runtime.lua.load(&code).eval().expect("first read");
     assert_eq!(first, 8);
 
-    write_square_png(&cover, 32);
+    write_png(&cover, 32, 32);
     let cached: u32 = engine.runtime.lua.load(&code).eval().expect("cached read");
     assert_eq!(cached, 8, "the memo keeps the first header");
 
@@ -1457,7 +1508,7 @@ fn external_image_change_recompiles_its_entity() {
     make_album(&f.lib, "A", &["01.flac"]);
     write_cover(&f.lib.join("A"));
     let probe = f.external.join("size.png");
-    write_square_png(&probe, 8);
+    write_png(&probe, 8, 8);
     write(
         &f.config,
         &format!(
@@ -1489,7 +1540,7 @@ fn external_image_change_recompiles_its_entity() {
         ForceMode::Force,
     );
 
-    write_square_png(&probe, 4);
+    write_png(&probe, 4, 4);
 
     let states =
         datamile_cache::load_state(&state_file(&f, "album", &f.lib)).expect("state");
@@ -1505,12 +1556,6 @@ fn external_image_change_recompiles_its_entity() {
         &UpdateScope::All { media_type: None },
         ForceMode::Preserve,
     );
-    let lock = read_lock(&lock_path(&f.lib, "A"));
-    assert_eq!(
-        lock["album"]["images"]["main"][0]["width"],
-        json!(4),
-        "lock: {lock}"
-    );
     assert_eq!(result.updated, 1, "{result:?}");
     assert_eq!(
         event_count(&events, |event| matches!(
@@ -1518,13 +1563,6 @@ fn external_image_change_recompiles_its_entity() {
             UpdateEvent::Updated { .. }
         )),
         1
-    );
-
-    let lock = read_lock(&lock_path(&f.lib, "A"));
-    assert_eq!(
-        lock["album"]["images"]["main"][0]["width"],
-        json!(4),
-        "lock: {lock}"
     );
 }
 

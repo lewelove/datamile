@@ -191,7 +191,7 @@ track.object("info", function(ctx) ... end)
 3. **Registered `.tag(name, fn)` hooks:** Run against `ctx` and populate `ctx.tags` (`.tag` hooks run before `ctx.objects` and `ctx.id` exist).
 4. **Registered `.object(name, fn)` hooks:** Wrapped in a lazy `ctx.objects` proxy (accessing `ctx.objects.other` evaluates `objects.other(ctx)` once and caches it; cycles raise an immediate error). `.object` hooks can read `ctx.tags` and other `ctx.objects`.
 5. **`id(ctx)` (root entity only):** Runs with `{ path, location, tags, objects, ... }` and sets `ctx.id`.
-6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }`. Returning `nil` omits that namespace. Returning `{ edit = { fit = { mode, width, height }, filter? }, sources }` delegates to `datamile-images`: `edit` is optional, `filter` defaults to `"catmullrom"`, and an edit that renders to the source size collapses to the identity master. Each emitted entry is `{ address, width, height, edit?, source = { file = { path, mtime, byte_size } } }` (no `hash`). `edit` is omitted when the image is an untouched copy of its source.
+6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }`. Returning `nil` omits that namespace. Returning `{ edit = { fit = { mode, width, height }, filter? }, sources }` delegates to `datamile-images`: `edit` is optional, `filter` defaults to `"catmullrom"`, and an edit that renders to the source size collapses to the identity master. Each emitted entry is `{ address, width, height, edit?, source = { file = { path, mtime, byte_size } } }` (no `hash`). `edit` holds only `fit` and `filter`; a missing `edit` means an untouched copy of the source, and the **Daemon** rebuilds a wiped master by rendering the source straight to the entry's `width` and `height`.
 7. **Child `nodes`:** Evaluates each child node recursively with `ctx.parent = current_ctx`, then materializes any remaining lazy objects.
 8. **Serialization:** Empty tables/nulls/empty strings are stripped, object keys sorted deterministically, and the finished entity is converted once from Lua to JSON and wrapped under `{ "<media_type>": { ... } }`.
 
@@ -214,7 +214,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
           "address": "abc123...",
           "width": 1080,
           "height": 1080,
-          "edit": { "fit": "crop", "filter": "lanczos", "width": 1080, "height": 1080 },
+          "edit": { "fit": "crop", "filter": "lanczos" },
           "source": {
             "file": { "path": "cover.jpg", "mtime": 1700000000, "byte_size": 1048576 }
           }
@@ -329,7 +329,7 @@ d.cabinet("default", {
 - **Generic Search:** `search` matches against the entity's `id` plus the entity's indexed tag strings.
 - **Multi-owner Playable & CAS Image Lookups:**
   - `playable_lookup` maps each URI (`path`) to `Vec<PlayableLookupItem>` (`{ media_type, media_id, node_index, node_path, path, meta }`), retaining all owners when multiple media types share one file. As a temporary exception until MPD is retired in favour of `datamile-mpv`, `mpd_bridge` queries `playable_lookup` for `"album"`.
-  - `image_lookup` maps each CAS `address` to `{ spec: { edit }, sources: Vec<(EntityKey, PathBuf)> }`, where `edit` is `{ fit, filter, width, height }` or `null` for an untouched copy. When `<cache_root>/images/<address>/master.qoi` is missing from disk, the server tries `sources` in order until an existing file is found.
+  - `image_lookup` maps each CAS `address` to `{ spec: { edit }, sources: Vec<(EntityKey, PathBuf)> }`, where `edit` is `{ fit, filter, width, height }` (width and height are the rendered size from the entry) or `null` for an untouched copy. When `<cache_root>/images/<address>/master.qoi` is missing from disk, the server tries `sources` in order until an existing file is found.
 
 ## 9. Actions & Interfaces (`d.action`, `d.interface`)
 

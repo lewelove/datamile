@@ -16,12 +16,15 @@ pub struct ImageSpecMeta {
 }
 
 /// Rendering parameters shared by every owner of one content address.
+///
+/// `width` and `height` are the rendered size copied from the lock entry, so a
+/// rebuild renders straight to that size instead of resolving a box again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageEditMeta {
     pub fit: String,
     pub filter: String,
-    pub target_width: u32,
-    pub target_height: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The cold-cache recovery data for one content address: how to render it and

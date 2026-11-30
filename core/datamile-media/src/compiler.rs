@@ -378,8 +378,6 @@ fn render_entries(
             "edit": master.edit.as_ref().map(|edit| json!({
                 "fit": edit.fit,
                 "filter": edit.filter,
-                "width": edit.target_width,
-                "height": edit.target_height,
             })),
             "source": {
                 "file": {

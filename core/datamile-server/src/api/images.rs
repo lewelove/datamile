@@ -8,10 +8,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use datamile_fs::write_atomic;
 use datamile_images::{
-    FilterType, FitMode, ImageError, ImageSpec, ImageWireFormat, MAX_IMAGE_DIMENSION,
+    FilterType, FitMode, ImageError, ImageWireFormat, MAX_IMAGE_DIMENSION,
     derivative_filename, master_dir, master_path, parse_filter, parse_fit_mode,
     parse_wire_format, read_master_dimension, render_derivative_from_master,
-    write_master_qoi,
+    write_master_at_size, write_master_qoi,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -114,13 +114,10 @@ async fn ensure_master_image(
         return Err(not_found);
     };
 
-    // A missing `edit` in the lock means the master is an untouched copy.
-    let spec = lookup.spec.edit.as_ref().map(|edit| ImageSpec {
-        fit_mode: parse_fit_mode(&edit.fit).unwrap_or(FitMode::Inside),
-        target_width: edit.target_width,
-        target_height: edit.target_height,
-        filter_type: parse_filter(&edit.filter).unwrap_or(FilterType::CatmullRom),
-    });
+    // A missing `edit` in the lock means the master is an untouched copy. When
+    // it is present, the lock carries the rendered size, not the box, so render
+    // straight to it.
+    let edit = lookup.spec.edit.clone();
 
     let blob_path_clone = master_qoi.clone();
 
@@ -128,7 +125,18 @@ async fn ensure_master_image(
     // release the claim while the image is still being rendered.
     let gen_result = tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        write_master_qoi(&original_path, &blob_path_clone, spec.as_ref()).ok()?;
+        match edit {
+            Some(edit) => write_master_at_size(
+                &original_path,
+                &blob_path_clone,
+                parse_fit_mode(&edit.fit).unwrap_or(FitMode::Inside),
+                parse_filter(&edit.filter).unwrap_or(FilterType::CatmullRom),
+                edit.width,
+                edit.height,
+            )
+            .ok()?,
+            None => write_master_qoi(&original_path, &blob_path_clone, None).ok()?,
+        }
         Some(())
     })
     .await;

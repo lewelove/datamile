@@ -96,8 +96,8 @@ fn spec() -> ImageSpecMeta {
         edit: Some(ImageEditMeta {
             fit: "inside".to_string(),
             filter: "catmullrom".to_string(),
-            target_width: 1080,
-            target_height: 1080,
+            width: 1080,
+            height: 1080,
         }),
     }
 }

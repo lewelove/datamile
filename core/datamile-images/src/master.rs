@@ -6,8 +6,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{
-    FilterType, FitMode, calculate_rendered_dimensions, filter_type_to_str,
-    resize_image_fit, save_qoi_atomic,
+    FilterType, FitMode, MAX_IMAGE_DIMENSION, calculate_rendered_dimensions,
+    filter_type_to_str, resize_image_exact, resize_image_fit, save_qoi_atomic,
 };
 use crate::error::ImageError;
 
@@ -342,6 +342,45 @@ pub fn write_master_qoi(
         resized.as_raw(),
         resized.width(),
         resized.height(),
+    )?;
+    Ok(())
+}
+
+/// Writes the master at a rendered size the lock already resolved.
+///
+/// The lock stores the rendered size, not the box that produced it, so a
+/// rebuild cannot recompute the geometry. Crop keeps its aspect rule, which the
+/// size already encodes; inside is a plain resize, which is the step the
+/// compile ran after it resolved the box. Both paths resample the same source
+/// to the same size, so the rebuilt bytes match the compiled bytes.
+///
+/// The size is clamped before it reaches a resampler, so a hand-edited lock
+/// cannot ask for an oversized allocation.
+pub fn write_master_at_size(
+    source_path: &Path,
+    master_qoi_path: &Path,
+    fit_mode: FitMode,
+    filter_type: FilterType,
+    width: u32,
+    height: u32,
+) -> Result<(), ImageError> {
+    let img = decode_source(source_path)?.into_rgb8();
+    let width = width.clamp(1, MAX_IMAGE_DIMENSION);
+    let height = height.clamp(1, MAX_IMAGE_DIMENSION);
+
+    let rendered = match fit_mode {
+        FitMode::Crop => {
+            resize_image_fit(&img, width, height, FitMode::Crop, filter_type)
+        }
+        FitMode::Inside => resize_image_exact(&img, width, height, filter_type),
+    }
+    .ok_or(ImageError::Resize { width, height })?;
+
+    save_qoi_atomic(
+        master_qoi_path,
+        rendered.as_raw(),
+        rendered.width(),
+        rendered.height(),
     )?;
     Ok(())
 }

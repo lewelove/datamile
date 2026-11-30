@@ -209,13 +209,40 @@ pub fn resize_image_fit(
                 FitMode::Inside,
             );
 
-            let mut dst_image = Image::new(dst_w, dst_h, PixelType::U8x3);
-            let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
-
-            resizer.resize(&src_image, &mut dst_image, &options).ok()?;
-            image::RgbImage::from_raw(dst_w, dst_h, dst_image.into_vec())
+            resize_image_exact(src, dst_w, dst_h, filter)
         }
     }
+}
+
+/// Resizes `src` to exactly `width` x `height`.
+///
+/// The caller has already resolved the geometry, so this only resamples. A
+/// master rebuild from the lock uses it when the lock carries the rendered
+/// size and not the box that produced it.
+#[must_use]
+pub fn resize_image_exact(
+    src: &image::RgbImage,
+    width: u32,
+    height: u32,
+    filter: FilterType,
+) -> Option<image::RgbImage> {
+    let width = width.clamp(1, MAX_IMAGE_DIMENSION);
+    let height = height.clamp(1, MAX_IMAGE_DIMENSION);
+
+    let src_image = Image::from_vec_u8(
+        src.width(),
+        src.height(),
+        src.clone().into_raw(),
+        PixelType::U8x3,
+    )
+    .ok()?;
+
+    let mut dst_image = Image::new(width, height, PixelType::U8x3);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+
+    let mut resizer = Resizer::new();
+    resizer.resize(&src_image, &mut dst_image, &options).ok()?;
+    image::RgbImage::from_raw(width, height, dst_image.into_vec())
 }
 
 #[must_use]

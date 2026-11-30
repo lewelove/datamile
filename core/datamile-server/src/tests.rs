@@ -83,8 +83,8 @@ fn image_spec() -> ImageSpecMeta {
         edit: Some(ImageEditMeta {
             fit: "inside".to_string(),
             filter: "catmullrom".to_string(),
-            target_width: 16,
-            target_height: 16,
+            width: 16,
+            height: 16,
         }),
     }
 }
@@ -1412,13 +1412,12 @@ async fn image_cold_cache_recovers_from_a_surviving_owner() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        cache_root
-            .join("images")
-            .join(address)
-            .join("master.qoi")
-            .exists(),
-        "the surviving owner renders the master"
+    let master = cache_root.join("images").join(address).join("master.qoi");
+    assert!(master.exists(), "the surviving owner renders the master");
+    assert_eq!(
+        qoi_header(&master),
+        (16, 16, 3),
+        "the rebuild renders to the size the lock carries"
     );
 }
 

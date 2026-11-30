@@ -164,7 +164,9 @@ fn parse_images(entity: &Value, root: &Path) -> (ImageEntries, ImageNamespaces) 
             };
 
             // A missing `edit` means the master is an untouched copy, so the
-            // daemon rebuilds it without a spec.
+            // daemon rebuilds it without a spec. When it is present, the entry's
+            // rendered size is all a rebuild needs: both fit modes resample the
+            // source straight to it.
             let edit = entry.get("edit").map(|edit| ImageEditMeta {
                 fit: edit
                     .get("fit")
@@ -176,8 +178,8 @@ fn parse_images(entity: &Value, root: &Path) -> (ImageEntries, ImageNamespaces) 
                     .and_then(Value::as_str)
                     .unwrap_or(filter_type_to_str(FilterType::CatmullRom))
                     .to_string(),
-                target_width: dimension(edit, "width"),
-                target_height: dimension(edit, "height"),
+                width: dimension(entry, "width"),
+                height: dimension(entry, "height"),
             });
 
             // The cold-cache recovery path reads the source without knowing the

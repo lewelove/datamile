@@ -21,5 +21,6 @@ pub use error::ImageError;
 pub use master::{
     ImageSourceProbe, ImageSpec, RenderedEdit, RenderedMaster, compute_image_address,
     master_dir, master_path, probe_image_cached, probe_image_cached_canonical,
-    render_master_cached, render_master_from_file, write_master_qoi,
+    render_master_cached, render_master_from_file, write_master_at_size,
+    write_master_qoi,
 };

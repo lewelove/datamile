@@ -69,7 +69,7 @@ fn probe_file_reads_tags_and_physics() {
 /// Cached probes live under `<cache_root>/objects` and are reused, so repeated
 /// calls never create the retired `harvest` namespace.
 #[test]
-fn probe_file_cached_uses_the_objects_namespace() {
+fn probe_file_cached_stores_one_flat_object() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.mp3");
     fs::write(&path, FIXTURE_MP3).unwrap();
@@ -87,4 +87,11 @@ fn probe_file_cached_uses_the_objects_namespace() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(cached.len(), 1, "expected a single object blob");
+
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cached[0]).unwrap()).unwrap();
+    assert!(
+        stored["physics"].is_object(),
+        "payload must deserialize directly as AudioMetadata"
+    );
 }

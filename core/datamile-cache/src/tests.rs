@@ -12,18 +12,32 @@ fn read_text(path: &Path) -> std::io::Result<String> {
     fs::read_to_string(path)
 }
 
-/// Reading an object writes exactly one blob under `<cache_root>/objects`.
-fn cached_object_path(cache_root: &Path) -> PathBuf {
-    let mut entries: Vec<PathBuf> = fs::read_dir(cache_root.join("objects"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(entries.len(), 1, "expected a single cached object");
-    entries.remove(0)
+/// Stand-in compute step with a different payload type: the file size.
+fn read_len(path: &Path) -> std::io::Result<u64> {
+    fs::metadata(path).map(|meta| meta.len())
 }
 
-/// A computed value is stored under the namespace and served without calling
-/// the compute step again.
+/// Every file stored under `<cache_root>/objects`.
+fn cache_files(cache_root: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = fs::read_dir(cache_root.join("objects")) else {
+        return Vec::new();
+    };
+    dir.map(|entry| entry.unwrap().path()).collect()
+}
+
+/// The single cached file, asserted unique.
+fn only_cache_file(cache_root: &Path) -> PathBuf {
+    let files = cache_files(cache_root);
+    assert_eq!(files.len(), 1, "expected a single cache file");
+    files.into_iter().next().unwrap()
+}
+
+/// The JSON value stored in one cache file.
+fn cached_value(cache_file: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(cache_file).unwrap()).unwrap()
+}
+
+/// A computed value is stored flat and served without calling compute again.
 #[test]
 fn read_or_compute_cached_reuses_the_stored_value() {
     let dir = tempfile::tempdir().unwrap();
@@ -37,16 +51,17 @@ fn read_or_compute_cached_reuses_the_stored_value() {
         read_text(path)
     };
 
-    let value = read_or_compute_cached(&path, &cache_root, "docs", compute).unwrap();
+    let value = read_or_compute_cached(&path, &cache_root, "read_text", compute).unwrap();
     assert_eq!(value, "first");
 
-    let again = read_or_compute_cached(&path, &cache_root, "docs", compute).unwrap();
+    let again = read_or_compute_cached(&path, &cache_root, "read_text", compute).unwrap();
     assert_eq!(again, "first");
     assert_eq!(calls.get(), 1, "second read must not recompute");
-    assert_eq!(fs::read_dir(cache_root.join("docs")).unwrap().count(), 1);
+    assert_eq!(cached_value(&only_cache_file(&cache_root)), json!("first"));
 }
 
-/// Editing the file changes the key, so the value is recomputed.
+/// Editing the file misses the old key and writes a second file; old entries
+/// are deliberately not collected.
 #[test]
 fn read_or_compute_cached_recomputes_after_modification() {
     let dir = tempfile::tempdir().unwrap();
@@ -54,16 +69,65 @@ fn read_or_compute_cached_recomputes_after_modification() {
     let path = dir.path().join("doc.txt");
     fs::write(&path, "first").unwrap();
 
-    read_or_compute_cached(&path, &cache_root, "docs", read_text).unwrap();
+    read_or_compute_cached(&path, &cache_root, "read_text", read_text).unwrap();
 
     sleep(Duration::from_millis(20));
     fs::write(&path, "second").unwrap();
-    let value = read_or_compute_cached(&path, &cache_root, "docs", read_text).unwrap();
+    let value =
+        read_or_compute_cached(&path, &cache_root, "read_text", read_text).unwrap();
 
     assert_eq!(value, "second");
+    assert_eq!(cache_files(&cache_root).len(), 2);
 }
 
-/// A blob that no longer deserializes is dropped and rebuilt.
+/// Two readers with different payload types use separate files and stay warm.
+#[test]
+fn distinct_reader_keys_use_separate_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_root = dir.path().join("cache");
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, "payload").unwrap();
+
+    let text_calls = std::cell::Cell::new(0);
+    let read_text_once = |path: &Path| {
+        text_calls.set(text_calls.get() + 1);
+        read_text(path)
+    };
+    let size_calls = std::cell::Cell::new(0);
+    let read_size_once = |path: &Path| {
+        size_calls.set(size_calls.get() + 1);
+        read_len(path)
+    };
+
+    let text =
+        read_or_compute_cached(&path, &cache_root, "read_toml", read_text_once).unwrap();
+    let size =
+        read_or_compute_cached(&path, &cache_root, "read_image", read_size_once).unwrap();
+
+    assert_eq!(text, "payload");
+    assert_eq!(size, 7);
+
+    // Each key must return its own typed value, not the sibling's payload.
+    assert_eq!(
+        read_or_compute_cached(&path, &cache_root, "read_toml", read_text_once).unwrap(),
+        "payload"
+    );
+    assert_eq!(
+        read_or_compute_cached(&path, &cache_root, "read_image", read_size_once).unwrap(),
+        7
+    );
+    assert_eq!(text_calls.get(), 1);
+    assert_eq!(size_calls.get(), 1);
+
+    let files = cache_files(&cache_root);
+    assert_eq!(files.len(), 2, "one file per reader key");
+    let values: Vec<serde_json::Value> =
+        files.iter().map(|file| cached_value(file)).collect();
+    assert!(values.contains(&json!("payload")));
+    assert!(values.contains(&json!(7)));
+}
+
+/// A file that no longer parses as `T` is dropped and rebuilt.
 #[test]
 fn read_or_compute_cached_rebuilds_corrupt_blobs() {
     let dir = tempfile::tempdir().unwrap();
@@ -71,23 +135,87 @@ fn read_or_compute_cached_rebuilds_corrupt_blobs() {
     let path = dir.path().join("doc.txt");
     fs::write(&path, "payload").unwrap();
 
-    read_or_compute_cached(&path, &cache_root, "docs", read_text).unwrap();
-
-    let cache_file = fs::read_dir(cache_root.join("docs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    read_or_compute_cached(&path, &cache_root, "read_text", read_text).unwrap();
+    let cache_file = only_cache_file(&cache_root);
     fs::write(&cache_file, "{corrupt").unwrap();
 
-    let value = read_or_compute_cached(&path, &cache_root, "docs", read_text).unwrap();
+    let value =
+        read_or_compute_cached(&path, &cache_root, "read_text", read_text).unwrap();
     assert_eq!(value, "payload");
-    assert_eq!(fs::read_to_string(&cache_file).unwrap(), "\"payload\"");
+    assert_eq!(cached_value(&cache_file), json!("payload"));
+}
+
+/// Corrupting one reader's file leaves the other reader's file intact.
+#[test]
+fn corrupt_reader_file_does_not_affect_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_root = dir.path().join("cache");
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, "payload").unwrap();
+
+    read_or_compute_cached(&path, &cache_root, "read_toml", read_text).unwrap();
+    read_or_compute_cached(&path, &cache_root, "read_image", read_len).unwrap();
+
+    let files = cache_files(&cache_root);
+    assert_eq!(files.len(), 2);
+    let image_file = files
+        .iter()
+        .find(|file| cached_value(file) == json!(7))
+        .expect("image cache file");
+    fs::write(image_file, "{corrupt").unwrap();
+
+    let value =
+        read_or_compute_cached(&path, &cache_root, "read_image", read_len).unwrap();
+    assert_eq!(value, 7);
+    assert_eq!(cached_value(image_file), json!(7));
+
+    let sibling = files
+        .iter()
+        .find(|file| *file != image_file)
+        .expect("sibling cache file");
+    assert_eq!(cached_value(sibling), json!("payload"));
+    assert_eq!(cache_files(&cache_root).len(), 2);
+}
+
+/// A failed compute leaves no cache file behind.
+#[test]
+fn failing_compute_leaves_the_cache_unwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_root = dir.path().join("cache");
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, "payload").unwrap();
+
+    let fail =
+        |_: &Path| -> std::io::Result<String> { Err(std::io::Error::other("boom")) };
+
+    read_or_compute_cached(&path, &cache_root, "read_text", fail).unwrap_err();
+    assert!(!cache_root.join("objects").exists());
+}
+
+/// Concurrent writers of distinct keys each get their own file.
+#[test]
+fn concurrent_writers_preserve_every_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, "payload").unwrap();
+    let cache_root = dir.path().join("cache");
+
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            let path = &path;
+            let cache_root = &cache_root;
+            scope.spawn(move || {
+                let key = format!("read_{index}");
+                read_or_compute_cached(path, cache_root, &key, read_text).unwrap();
+            });
+        }
+    });
+
+    assert_eq!(cache_files(&cache_root).len(), 8);
 }
 
 /// JSON and TOML documents are parsed once and then served from their cache
-/// entry without rewriting it.
+/// file without rewriting it.
 #[test]
 fn valid_documents_are_cached_and_reused() {
     let dir = tempfile::tempdir().unwrap();
@@ -99,7 +227,8 @@ fn valid_documents_are_cached_and_reused() {
         read_object_cached(&json_path, &cache_root).unwrap(),
         json!({ "a": 1 })
     );
-    let cache_file = cached_object_path(&cache_root);
+    let cache_file = only_cache_file(&cache_root);
+    assert_eq!(cached_value(&cache_file), json!({ "a": 1 }));
     let first_mtime = fs::metadata(&cache_file).unwrap().modified().unwrap();
 
     sleep(Duration::from_millis(20));
@@ -110,7 +239,7 @@ fn valid_documents_are_cached_and_reused() {
     assert_eq!(
         fs::metadata(&cache_file).unwrap().modified().unwrap(),
         first_mtime,
-        "cache hit must not rewrite the blob"
+        "cache hit must not rewrite the file"
     );
 
     let toml_path = dir.path().join("doc.toml");
@@ -119,11 +248,11 @@ fn valid_documents_are_cached_and_reused() {
         read_object_cached(&toml_path, &cache_root).unwrap(),
         json!({ "a": 2 })
     );
-    assert_eq!(fs::read_dir(cache_root.join("objects")).unwrap().count(), 2);
+    assert_eq!(cache_files(&cache_root).len(), 2);
 }
 
 /// Size and mtime are part of the cache key, so an edited file is re-parsed
-/// under a fresh key.
+/// into a new file and the old one stays untouched.
 #[test]
 fn changed_size_or_mtime_invalidates_the_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -139,10 +268,10 @@ fn changed_size_or_mtime_invalidates_the_cache() {
         read_object_cached(&path, &cache_root).unwrap(),
         json!({ "a": 1, "b": 2 })
     );
-    assert_eq!(fs::read_dir(cache_root.join("objects")).unwrap().count(), 2);
+    assert_eq!(cache_files(&cache_root).len(), 2);
 }
 
-/// An unreadable cache blob is dropped and rebuilt from the source document.
+/// An unreadable cache file is dropped and rebuilt from the source.
 #[test]
 fn corrupt_cache_entries_are_reparsed() {
     let dir = tempfile::tempdir().unwrap();
@@ -151,16 +280,14 @@ fn corrupt_cache_entries_are_reparsed() {
     fs::write(&path, r#"{"a": 1}"#).unwrap();
 
     read_object_cached(&path, &cache_root).unwrap();
-    let cache_file = cached_object_path(&cache_root);
+    let cache_file = only_cache_file(&cache_root);
     fs::write(&cache_file, "not json").unwrap();
 
     assert_eq!(
         read_object_cached(&path, &cache_root).unwrap(),
         json!({ "a": 1 })
     );
-    let repaired: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&cache_file).unwrap()).unwrap();
-    assert_eq!(repaired, json!({ "a": 1 }));
+    assert_eq!(cached_value(&cache_file), json!({ "a": 1 }));
 }
 
 /// Whitespace-only documents carry no data and read as JSON null.

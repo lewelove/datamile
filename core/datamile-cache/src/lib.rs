@@ -8,6 +8,9 @@ use thiserror::Error;
 
 pub mod stat;
 
+/// Every cached reader result lives here, regardless of media type.
+const OBJECTS_DIR: &str = "objects";
+
 #[cfg(test)]
 mod tests;
 
@@ -46,14 +49,46 @@ enum ObjectFormat {
     Toml,
 }
 
+impl ObjectFormat {
+    /// Reader name from the stdlib `d.fs` API, used as the cache entry key.
+    const fn reader_key(self) -> &'static str {
+        match self {
+            Self::Json => "read_json",
+            Self::Toml => "read_toml",
+        }
+    }
+}
+
 /// Reads a JSON or TOML document, parsing it at most once per
-/// `(canonical path, size, mtime)`.
+/// `(reader, canonical path, size, mtime)`.
 pub fn read_object_cached(path: &Path, cache_root: &Path) -> Result<Value, CacheError> {
     let format = object_format(path)?;
 
-    read_or_compute_cached(path, cache_root, "objects", |path| {
+    read_or_compute_cached(path, cache_root, format.reader_key(), |path| {
         parse_object(path, format)
     })
+}
+
+/// Separates the key bytes from the stat bytes in the cache hash.
+const HASH_SEPARATOR: u8 = 0;
+
+/// [`read_object_cached`] for a caller that already holds the canonical path.
+/// The requested format still comes from `path`, so a symlink is parsed as the
+/// reader asked for, not as the target's extension.
+pub fn read_object_cached_canonical(
+    path: &Path,
+    canon_path: &Path,
+    cache_root: &Path,
+) -> Result<Value, CacheError> {
+    let format = object_format(path)?;
+
+    read_or_compute_cached_at(
+        path,
+        canon_path,
+        cache_root,
+        format.reader_key(),
+        |source| parse_object(source, format),
+    )
 }
 
 fn object_format(path: &Path) -> Result<ObjectFormat, CacheError> {
@@ -73,16 +108,47 @@ fn object_format(path: &Path) -> Result<ObjectFormat, CacheError> {
     })
 }
 
-/// Returns the cached value for `path` under `<cache_root>/<namespace>`, or
-/// computes and persists it.
+/// Returns the cached value for `path` under the reader `key`, or computes
+/// and persists it.
 ///
-/// The key covers the canonical path plus size and nanosecond mtime, so any
-/// edit invalidates the entry. A cache blob that no longer deserializes as `T`
-/// is dropped and rebuilt from `compute`.
+/// The key also covers the file's size, nanosecond mtime and canonical path,
+/// so an edit misses at once and distinct readers never share a file.
 pub fn read_or_compute_cached<T, E, F>(
     path: &Path,
     cache_root: &Path,
-    namespace: &str,
+    key: &str,
+    compute: F,
+) -> Result<T, E>
+where
+    T: Serialize + DeserializeOwned,
+    E: From<std::io::Error>,
+    F: FnOnce(&Path) -> Result<T, E>,
+{
+    let canon_path = canonical_path(path);
+
+    read_or_compute_cached_at(path, &canon_path, cache_root, key, compute)
+}
+
+/// [`read_or_compute_cached`] for a path that is already canonical.
+pub fn read_or_compute_cached_canonical<T, E, F>(
+    canon_path: &Path,
+    cache_root: &Path,
+    key: &str,
+    compute: F,
+) -> Result<T, E>
+where
+    T: Serialize + DeserializeOwned,
+    E: From<std::io::Error>,
+    F: FnOnce(&Path) -> Result<T, E>,
+{
+    read_or_compute_cached_at(canon_path, canon_path, cache_root, key, compute)
+}
+
+fn read_or_compute_cached_at<T, E, F>(
+    path: &Path,
+    canon_path: &Path,
+    cache_root: &Path,
+    key: &str,
     compute: F,
 ) -> Result<T, E>
 where
@@ -91,15 +157,10 @@ where
     F: FnOnce(&Path) -> Result<T, E>,
 {
     let stat = FileStat::from(&fs::metadata(path)?);
-    let cache_file = cache_root
-        .join(namespace)
-        .join(format!("{}.json", disk_cache_key(path, stat)));
+    let cache_file = disk_cache_file(cache_root, canon_path, key, stat);
 
-    if let Ok(content) = fs::read_to_string(&cache_file) {
-        if let Ok(cached) = serde_json::from_str::<T>(&content) {
-            return Ok(cached);
-        }
-        let _ = fs::remove_file(&cache_file);
+    if let Some(cached) = read_cached_value(&cache_file) {
+        return Ok(cached);
     }
 
     let computed = compute(path)?;
@@ -111,11 +172,40 @@ where
     Ok(computed)
 }
 
-fn disk_cache_key(path: &Path, stat: FileStat) -> String {
-    let canon_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let key_str = format!("{}:{}:{}", canon_path.display(), stat.size, stat.mtime);
+fn canonical_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
 
-    blake3::hash(key_str.as_bytes()).to_hex().to_string()
+/// One file per `(reader, stat, canonical path)`: a stale or sibling reader
+/// simply misses instead of reading someone else's payload.
+fn disk_cache_file(
+    cache_root: &Path,
+    canon_path: &Path,
+    key: &str,
+    stat: FileStat,
+) -> PathBuf {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(key.as_bytes());
+    hasher.update(&[HASH_SEPARATOR]);
+    hasher.update(&stat.size.to_le_bytes());
+    hasher.update(&stat.mtime.to_le_bytes());
+    hasher.update(canon_path.as_os_str().as_encoded_bytes());
+
+    cache_root
+        .join(OBJECTS_DIR)
+        .join(format!("{}.json", hasher.finalize().to_hex()))
+}
+
+/// The stored value, or `None` after dropping a file that no longer parses.
+fn read_cached_value<T: DeserializeOwned>(cache_file: &Path) -> Option<T> {
+    let content = fs::read_to_string(cache_file).ok()?;
+    let parsed = serde_json::from_str(&content);
+
+    if parsed.is_err() {
+        let _ = fs::remove_file(cache_file);
+    }
+
+    parsed.ok()
 }
 
 fn parse_object(path: &Path, format: ObjectFormat) -> Result<Value, CacheError> {

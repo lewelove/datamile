@@ -11,21 +11,27 @@ use mlua::serde::SerializeOptions;
 use mlua::{Lua, Table};
 use walkdir::WalkDir;
 
-use crate::{EngineContext, read_with_entity_memo};
+use crate::{EngineContext, compute_and_memoize};
 
 const LUA_FS: &str = include_str!("mod.lua");
+
+/// Expands a Lua path argument, or `None` when it is absent or blank.
+fn expand_path_arg(path_str: Option<String>) -> Option<PathBuf> {
+    let raw_path = path_str?;
+    if raw_path.trim().is_empty() {
+        return None;
+    }
+
+    Some(datamile_fs::expand_path(&raw_path))
+}
 
 fn parse_path_with_ctx(
     ctx: &EngineContext,
     path_str: Option<String>,
 ) -> mlua::Result<Option<PathBuf>> {
-    let Some(raw_path) = path_str else {
+    let Some(path) = expand_path_arg(path_str) else {
         return Ok(None);
     };
-    if raw_path.trim().is_empty() {
-        return Ok(None);
-    }
-    let path = datamile_fs::expand_path(&raw_path);
     ctx.record_dependency(&path)?;
 
     Ok(Some(path))
@@ -176,9 +182,15 @@ fn create_fs_reader(
                 "EngineContext is not initialized"
             )));
         };
-        let Some(path) = parse_path_with_ctx(&ctx, path_str)? else {
+        let Some(path) = expand_path_arg(path_str) else {
             return Ok(mlua::Value::Nil);
         };
+
+        // Canonicalize once: the guard, memo and cache all key on it. The guard
+        // runs before the extension check so a lock is refused by every reader.
+        let canon_path = EngineContext::canonical_path(&path);
+        ctx.record_dependency_canonical(&canon_path)?;
+
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !ext.eq_ignore_ascii_case(expected_ext) {
             return Err(mlua::Error::external(
@@ -191,16 +203,20 @@ fn create_fs_reader(
 
         // A memo hit survives the file vanishing mid-entity; a fresh read of a
         // missing file is `nil`, matching `d.fs.read`.
-        if let Some(value) = ctx.memo_get(expected_ext, &path) {
+        if let Some(value) = ctx.memo_get(expected_ext, &canon_path) {
             return Ok(value);
         }
-        if !path.exists() {
+        if !canon_path.exists() {
             return Ok(mlua::Value::Nil);
         }
 
         let cache_root = ctx.cache_root.clone();
-        read_with_entity_memo(lua, expected_ext, &path, |p| {
-            Ok(datamile_cache::read_object_cached(p, &cache_root)?)
+        compute_and_memoize(lua, expected_ext, &canon_path, |cache_path| {
+            Ok(datamile_cache::read_object_cached_canonical(
+                &path,
+                cache_path,
+                &cache_root,
+            )?)
         })
     })
 }

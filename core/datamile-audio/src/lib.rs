@@ -14,8 +14,8 @@ use thiserror::Error;
 #[cfg(test)]
 mod tests;
 
-/// All cached file objects share this namespace, regardless of media type.
-const OBJECT_CACHE_NAMESPACE: &str = "objects";
+/// Cache entry key: the stdlib `d.fs` reader name for audio files.
+const AUDIO_READER_KEY: &str = "read_audio";
 
 pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
     "flac", "wav", "wave", "aif", "aiff", "aifc", "afc", "alac", "mp3", "mp2", "mp1",
@@ -136,10 +136,18 @@ pub fn probe_file(path: &Path) -> Result<AudioMetadata> {
 }
 
 pub fn probe_file_cached(path: &Path, cache_root: &Path) -> Result<AudioMetadata> {
-    datamile_cache::read_or_compute_cached(
-        path,
+    datamile_cache::read_or_compute_cached(path, cache_root, AUDIO_READER_KEY, probe_file)
+}
+
+/// [`probe_file_cached`] for a path that is already canonical.
+pub fn probe_file_cached_canonical(
+    canon_path: &Path,
+    cache_root: &Path,
+) -> Result<AudioMetadata> {
+    datamile_cache::read_or_compute_cached_canonical(
+        canon_path,
         cache_root,
-        OBJECT_CACHE_NAMESPACE,
+        AUDIO_READER_KEY,
         probe_file,
     )
 }

@@ -3,8 +3,9 @@
 use std::fs;
 
 use mlua::{Table, Value};
+use serde::{Deserialize, Serialize};
 
-use crate::LuaRuntime;
+use crate::{LuaRuntime, read_with_entity_memo};
 
 /// A reader is computed once per entity: editing the file mid-entity keeps
 /// returning the first value until the memo is cleared.
@@ -98,4 +99,42 @@ fn registered_fs_function_is_visible_on_both_aliases() {
         .eval()
         .expect("datamile.fs");
     assert!(via_datamile.get::<bool>("ok").expect("ok"));
+}
+
+#[derive(Serialize, Deserialize)]
+struct Probe {
+    size: u64,
+    name: String,
+}
+
+/// `read_with_entity_memo` takes any `Serialize` payload and memoizes the
+/// converted Lua value, so callers skip a `serde_json::Value` round-trip.
+#[test]
+fn typed_payload_is_converted_and_memoized() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("probe.bin");
+    fs::write(&path, "12345").expect("write");
+
+    let engine = LuaRuntime::new().expect("runtime");
+    let calls = std::cell::Cell::new(0);
+    let read = || {
+        read_with_entity_memo(&engine.lua, "probe", &path, |probe_path| {
+            calls.set(calls.get() + 1);
+            Ok(Probe {
+                size: fs::metadata(probe_path)?.len(),
+                name: probe_path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            })
+        })
+        .expect("read")
+    };
+
+    let first: Probe = engine.from_value(read()).expect("first value");
+    assert_eq!(first.size, 5);
+    assert_eq!(first.name, "probe.bin");
+
+    let second: Probe = engine.from_value(read()).expect("memoized value");
+    assert_eq!(second.size, 5);
+    assert_eq!(calls.get(), 1, "typed value is memoized");
 }

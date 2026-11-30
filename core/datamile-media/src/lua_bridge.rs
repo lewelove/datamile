@@ -39,8 +39,7 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
         let cache_root = ctx.cache_root.clone();
 
         read_with_entity_memo(lua, "audio", &path, |probe_path| {
-            let probe = datamile_audio::probe_file_cached(probe_path, &cache_root)?;
-            Ok(serde_json::to_value(probe)?)
+            datamile_audio::probe_file_cached_canonical(probe_path, &cache_root)
         })
     })?;
 

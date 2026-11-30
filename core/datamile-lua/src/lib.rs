@@ -75,22 +75,29 @@ impl EngineContext {
         self.compile_depth.load(Ordering::Acquire) > 0
     }
 
-    fn memo_key(kind: &str, path: &Path) -> MemoKey {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        (kind.to_string(), canon)
+    fn memo_key(kind: &str, canon_path: &Path) -> MemoKey {
+        (kind.to_string(), canon_path.to_path_buf())
     }
 
-    /// Returns the memoized Lua value for `(kind, path)`, if any.
+    /// Canonical form, or the input path when canonicalization fails.
     #[must_use]
-    pub fn memo_get(&self, kind: &str, path: &Path) -> Option<mlua::Value> {
-        let key = Self::memo_key(kind, path);
-        self.memo.borrow().get(&key).cloned()
+    pub fn canonical_path(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
-    pub fn memo_insert(&self, kind: &str, path: &Path, value: mlua::Value) {
+    /// Returns the memoized Lua value for `(kind, canonical path)`, if any.
+    #[must_use]
+    pub fn memo_get(&self, kind: &str, canon_path: &Path) -> Option<mlua::Value> {
+        self.memo
+            .borrow()
+            .get(&Self::memo_key(kind, canon_path))
+            .cloned()
+    }
+
+    pub fn memo_insert(&self, kind: &str, canon_path: &Path, value: mlua::Value) {
         self.memo
             .borrow_mut()
-            .insert(Self::memo_key(kind, path), value);
+            .insert(Self::memo_key(kind, canon_path), value);
     }
 
     /// Drops every memoized reader result. Called between root entities.
@@ -98,25 +105,30 @@ impl EngineContext {
         self.memo.borrow_mut().clear();
     }
 
-    /// Records `path` as a hot-reload dependency.
+    /// Records an already canonical `path` as a hot-reload dependency.
     ///
     /// During a compile a `*.lock.json` path is an error instead: a lock is
     /// always an output, so reading one must never feed the next lock.
-    pub fn record_dependency(&self, path: &Path) -> mlua::Result<()> {
-        if self.is_compiling() && datamile_cache::stat::is_lock_file(path) {
+    pub fn record_dependency_canonical(&self, canon_path: &Path) -> mlua::Result<()> {
+        if self.is_compiling() && datamile_cache::stat::is_lock_file(canon_path) {
             return Err(mlua::Error::external(anyhow::anyhow!(
                 "compile cannot read lock file '{}'; a lock is never an input",
-                path.display()
+                canon_path.display()
             )));
         }
 
-        if let Ok(canon) = path.canonicalize()
-            && canon.is_file()
-        {
-            self.captured_deps.borrow_mut().insert(canon);
+        if canon_path.is_file() {
+            self.captured_deps
+                .borrow_mut()
+                .insert(canon_path.to_path_buf());
         }
 
         Ok(())
+    }
+
+    /// Records `path` as a hot-reload dependency, canonicalizing it first.
+    pub fn record_dependency(&self, path: &Path) -> mlua::Result<()> {
+        self.record_dependency_canonical(&Self::canonical_path(path))
     }
 
     pub fn take_dependencies(&self) -> HashSet<PathBuf> {
@@ -139,34 +151,57 @@ impl Drop for CompileGuard {
     }
 }
 
-/// Reads `path` through the entity memo.
+/// Reads `path` through the entity memo, canonicalizing it once.
 ///
 /// The Lua value is computed at most once per `(kind, path)` while the memo is
 /// alive, and the path is always recorded as a dependency so hot reload reacts
-/// to external files.
-pub fn read_with_entity_memo<F>(
+/// to external files. `compute` receives the canonical path, so a cache lookup
+/// inside it needs no second `canonicalize()` syscall.
+pub fn read_with_entity_memo<T, F>(
     lua: &Lua,
     kind: &str,
     path: &Path,
     compute: F,
 ) -> mlua::Result<mlua::Value>
 where
-    F: FnOnce(&Path) -> anyhow::Result<serde_json::Value>,
+    T: Serialize,
+    F: FnOnce(&Path) -> anyhow::Result<T>,
 {
     let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
         return Err(mlua::Error::external(anyhow::anyhow!(
             "EngineContext is not initialized"
         )));
     };
-    ctx.record_dependency(path)?;
+    let canon_path = EngineContext::canonical_path(path);
+    ctx.record_dependency_canonical(&canon_path)?;
 
-    if let Some(value) = ctx.memo_get(kind, path) {
+    if let Some(value) = ctx.memo_get(kind, &canon_path) {
         return Ok(value);
     }
 
-    let json_val = compute(path).map_err(mlua::Error::external)?;
-    let value = lua.to_value_with(&json_val, LuaRuntime::serialize_options())?;
-    ctx.memo_insert(kind, path, value.clone());
+    compute_and_memoize(lua, kind, &canon_path, compute)
+}
+
+/// Computes the Lua value and stores it in the memo. The caller has already
+/// checked the compile guard and the memo for this canonical path.
+pub(crate) fn compute_and_memoize<T, F>(
+    lua: &Lua,
+    kind: &str,
+    canon_path: &Path,
+    compute: F,
+) -> mlua::Result<mlua::Value>
+where
+    T: Serialize,
+    F: FnOnce(&Path) -> anyhow::Result<T>,
+{
+    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
+        return Err(mlua::Error::external(anyhow::anyhow!(
+            "EngineContext is not initialized"
+        )));
+    };
+    let computed = compute(canon_path).map_err(mlua::Error::external)?;
+    let value = lua.to_value_with(&computed, LuaRuntime::serialize_options())?;
+    ctx.memo_insert(kind, canon_path, value.clone());
 
     Ok(value)
 }

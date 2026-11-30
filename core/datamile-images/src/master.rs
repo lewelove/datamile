@@ -21,6 +21,9 @@ const ADDRESS_SEPARATOR: u8 = 0;
 const MASTER_DIR: &str = "images";
 const MASTER_FILE: &str = "master.qoi";
 
+/// Cache entry key for probe results read from an image source.
+const IMAGE_READER_KEY: &str = "read_image";
+
 #[derive(Debug, Clone, Copy)]
 pub struct ImageSpec {
     pub fit_mode: FitMode,
@@ -145,7 +148,7 @@ pub fn render_master_cached(
     let probe = datamile_cache::read_or_compute_cached(
         source_path,
         cache_root,
-        "objects",
+        IMAGE_READER_KEY,
         probe_source,
     )?;
 

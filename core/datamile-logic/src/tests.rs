@@ -8,7 +8,8 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::engine::{
-    CachedImageLookup, EntityRecord, ImageSpecMeta, LogicEngine, PlayableLookupItem,
+    CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, LogicEngine,
+    PlayableLookupItem,
 };
 use crate::sort::{SortKey, SortOrder, value_to_sort_key};
 use crate::text::tag_text;
@@ -92,10 +93,12 @@ fn record_with_image(
 
 fn spec() -> ImageSpecMeta {
     ImageSpecMeta {
-        fit: "inside".to_string(),
-        filter: "catmullrom".to_string(),
-        target_width: 1080,
-        target_height: 1080,
+        edit: Some(ImageEditMeta {
+            fit: "inside".to_string(),
+            filter: "catmullrom".to_string(),
+            target_width: 1080,
+            target_height: 1080,
+        }),
     }
 }
 

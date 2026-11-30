@@ -114,10 +114,13 @@ async fn ensure_master_image(
         return Err(not_found);
     };
 
-    let fit_mode = parse_fit_mode(&lookup.spec.fit).unwrap_or(FitMode::Inside);
-    let filter_type = parse_filter(&lookup.spec.filter).unwrap_or(FilterType::CatmullRom);
-    let (target_width, target_height) =
-        (lookup.spec.target_width, lookup.spec.target_height);
+    // A missing `edit` in the lock means the master is an untouched copy.
+    let spec = lookup.spec.edit.as_ref().map(|edit| ImageSpec {
+        fit_mode: parse_fit_mode(&edit.fit).unwrap_or(FitMode::Inside),
+        target_width: edit.target_width,
+        target_height: edit.target_height,
+        filter_type: parse_filter(&edit.filter).unwrap_or(FilterType::CatmullRom),
+    });
 
     let blob_path_clone = master_qoi.clone();
 
@@ -125,14 +128,7 @@ async fn ensure_master_image(
     // release the claim while the image is still being rendered.
     let gen_result = tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        let spec = ImageSpec {
-            fit_mode,
-            target_width,
-            target_height,
-            filter_type,
-        };
-
-        write_master_qoi(&original_path, &blob_path_clone, Some(&spec)).ok()?;
+        write_master_qoi(&original_path, &blob_path_clone, spec.as_ref()).ok()?;
         Some(())
     })
     .await;

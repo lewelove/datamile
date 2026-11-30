@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::backend::MediaEngineBackend;
-use crate::compiler::compile_root;
+use crate::compiler::{CompiledRoot, compile_root};
 use crate::deps::{
     ExternalIndex, MediaShared, UpdateScope, index_entity, unindex_entity,
 };
@@ -117,8 +117,7 @@ end)
 album.object("info", function(_ctx) return {{ owned = true }} end)
 album.image("main", function(ctx)
     return {{
-        fit = {{ "crop", 32, 32 }},
-        filter = "lanczos",
+        edit = {{ fit = {{ "crop", 32, 32 }}, filter = "lanczos" }},
         sources = {{ d.fs.first(ctx.path, {{ "cover.png" }}) }}
     }}
 end)
@@ -145,6 +144,71 @@ fn write_cover(dir: &Path) {
     let img = image::RgbImage::from_fn(8, 8, |_, _| image::Rgb([10, 20, 30]));
     img.save_with_format(dir.join("cover.png"), image::ImageFormat::Png)
         .expect("cover");
+}
+
+/// One entity dir with a real cover and a config that declares images through
+/// `decls`, so each test can drive the schema from the outside.
+struct ImageRun {
+    _root: TempDir,
+    lib: PathBuf,
+    cache: PathBuf,
+    config: PathBuf,
+}
+
+fn image_run(decls: &str) -> ImageRun {
+    let root = TempDir::new().expect("temp");
+    let lib = root.path().join("lib");
+    write(
+        &lib.join("A/album.toml"),
+        "album = \"A\"\nalbumartist = \"Artist\"\n",
+    );
+    write_cover(&lib.join("A"));
+
+    let cache = root.path().join("cache");
+    let config = root.path().join("init.lua");
+    write(
+        &config,
+        &format!(
+            r#"
+            local album = d.media.root("album", {{
+                init = "{lib}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+            }})
+            {decls}
+            "#,
+            lib = lib.display(),
+        ),
+    );
+
+    ImageRun {
+        _root: root,
+        lib,
+        cache,
+        config,
+    }
+}
+
+impl ImageRun {
+    fn compile(&self) -> anyhow::Result<CompiledRoot> {
+        let engine = engine_for(&self.config);
+        compile_root(&engine, "album", &self.lib.join("A"), &self.cache, None)
+    }
+}
+
+/// The address from a compiled lock entry points at the QOI master on disk.
+fn cached_master(cache: &Path, image: &Value) -> PathBuf {
+    let address = image["address"].as_str().expect("address");
+    cache.join("images").join(address).join("master.qoi")
+}
+
+/// QOI header fields: width, height, channel count.
+fn qoi_header(path: &Path) -> (u32, u32, u8) {
+    let bytes = std::fs::read(path).expect("master bytes");
+    assert_eq!(&bytes[..4], b"qoif", "not a QOI file");
+    let width = u32::from_be_bytes(bytes[4..8].try_into().expect("width"));
+    let height = u32::from_be_bytes(bytes[8..12].try_into().expect("height"));
+    (width, height, bytes[12])
 }
 
 struct Fixture {
@@ -986,7 +1050,7 @@ fn invalid_image_fit_fails_the_compile() {
                 id = function() return "a" end,
             }})
             album.image("main", function()
-                return {{ fit = {{ "crop", 0, 0 }}, filter = "lanczos" }}
+                return {{ edit = {{ fit = {{ "crop", 0, 0 }}, filter = "lanczos" }} }}
             end)
             "#,
             lib = lib.display()
@@ -1005,6 +1069,209 @@ fn invalid_image_fit_fails_the_compile() {
     assert!(
         format!("{err:#}").contains("image 'main'"),
         "unexpected: {err:#}"
+    );
+}
+
+fn compiled_image(run: &ImageRun, namespace: &str) -> Value {
+    let compiled = run.compile().expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    lock["album"]["images"][namespace][0].clone()
+}
+
+/// An image with no `edit` copies the source pixels and leaves the lock entry
+/// without an `edit` key.
+#[test]
+fn image_without_edit_copies_the_source() {
+    let run = image_run(
+        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+    );
+    let image = compiled_image(&run, "main");
+
+    assert_eq!(image["width"], json!(8));
+    assert_eq!(image["height"], json!(8));
+    assert!(image.get("edit").is_none(), "identity entry has no edit");
+
+    let (width, height, channels) = qoi_header(&cached_master(&run.cache, &image));
+    assert_eq!((width, height, channels), (8, 8, 3), "RGB source stays RGB");
+}
+
+/// A resizing `edit` writes its fields back into the lock, with an explicit
+/// filter or the defaulted one.
+#[test]
+fn image_edit_resizes_and_records_the_filter() {
+    let explicit = image_run(
+        r#"album.image("main", function()
+            return { edit = { fit = { "crop", 4, 4 }, filter = "lanczos" }, sources = "cover.png" }
+        end)"#,
+    );
+    let image = compiled_image(&explicit, "main");
+    assert_eq!(
+        (image["width"].clone(), image["height"].clone()),
+        (json!(4), json!(4))
+    );
+    assert_eq!(
+        image["edit"],
+        json!({ "fit": "crop", "filter": "lanczos", "width": 4, "height": 4 })
+    );
+    assert_eq!(
+        qoi_header(&cached_master(&explicit.cache, &image)),
+        (4, 4, 3)
+    );
+
+    let defaulted = image_run(
+        r#"album.image("main", function()
+            return { edit = { fit = { "inside", 4, 4 } }, sources = "cover.png" }
+        end)"#,
+    );
+    let image = compiled_image(&defaulted, "main");
+    assert_eq!(image["edit"]["filter"], json!("catmullrom"));
+}
+
+/// A 1:1 edit collapses onto the identity address, so no second blob is stored
+/// and the lock entry carries no `edit`.
+#[test]
+fn image_edit_matching_the_source_collapses_to_identity() {
+    let run = image_run(
+        r#"
+        album.image("raw", function() return { sources = "cover.png" } end)
+        album.image("same", function()
+            return { edit = { fit = { "inside", 8, 8 } }, sources = "cover.png" }
+        end)
+        "#,
+    );
+    let compiled = run.compile().expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let raw = &lock["album"]["images"]["raw"][0];
+    let same = &lock["album"]["images"]["same"][0];
+
+    assert_eq!(raw["address"], same["address"]);
+    assert!(same.get("edit").is_none());
+}
+
+/// Every malformed image spec fails the compile naming the image, so a typo
+/// never becomes an identity copy.
+#[test]
+fn invalid_image_specs_fail_the_compile() {
+    let cases = [
+        (
+            r#"{ edit = {}, sources = "cover.png" }"#,
+            "must not be empty",
+        ),
+        (
+            r#"{ edit = { filter = "lanczos" }, sources = "cover.png" }"#,
+            "'fit' must be a [mode, w, h] tuple",
+        ),
+        (
+            r#"{ edit = "crop", sources = "cover.png" }"#,
+            "'edit' must be a table",
+        ),
+        (
+            r#"{ edit = { fit = { "crop", 4, 4 }, nope = 1 }, sources = "cover.png" }"#,
+            "unknown key 'nope' in 'edit'",
+        ),
+        (
+            r#"{ sources = "cover.png", nope = 1 }"#,
+            "unknown key 'nope'",
+        ),
+        (
+            r#"{ fit = { "crop", 4, 4 }, filter = "lanczos", sources = "cover.png" }"#,
+            "must be moved inside 'edit'",
+        ),
+        (
+            r"{ sources = 42 }",
+            "'sources' must be a string or list of strings",
+        ),
+        (
+            r#"{ sources = { "cover.png", 42 } }"#,
+            "'sources' must be a string or list of strings",
+        ),
+    ];
+
+    for (body, expected) in cases {
+        let run = image_run(&format!(
+            r#"album.image("main", function() return {body} end)"#
+        ));
+        let err = run.compile().expect_err("invalid spec must fail");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("image 'main'") && message.contains(expected),
+            "{body}: unexpected error: {message}"
+        );
+    }
+}
+
+/// A non-table image spec is rejected instead of being read as a namespace.
+#[test]
+fn non_table_image_spec_fails_the_compile() {
+    let run = image_run(r#"album.image("main", function() return "cover.png" end)"#);
+    let err = run.compile().expect_err("non-table spec must fail");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("image 'main'") && message.contains("expected table"),
+        "unexpected error: {message}"
+    );
+}
+
+/// `{ sources = nil }` is an empty Lua table, so it emits no entry; a broken
+/// `edit` beside it still fails.
+#[test]
+fn empty_image_emits_no_entry_but_still_validates_edit() {
+    let run =
+        image_run(r#"album.image("main", function() return { sources = nil } end)"#);
+    let compiled = run.compile().expect("empty spec is valid");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    assert!(
+        lock["album"]["images"]["main"].is_null(),
+        "no entry emitted"
+    );
+
+    let run = image_run(
+        r#"album.image("main", function()
+            return { edit = { fit = { "crop", 0, 0 } }, sources = nil }
+        end)"#,
+    );
+    let err = run
+        .compile()
+        .expect_err("bad edit fails even without sources");
+    assert!(
+        format!("{err:#}").contains("image 'main'"),
+        "unexpected: {err:#}"
+    );
+}
+
+/// A source that does not decode is skipped, so one bad file does not block
+/// the entity.
+#[test]
+fn undecodable_image_source_is_skipped() {
+    let run = image_run(
+        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+    );
+    write(&run.lib.join("A/cover.png"), "not an image");
+
+    let compiled = run.compile().expect("a bad source is not fatal");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    assert!(
+        lock["album"]["images"]["main"].is_null(),
+        "no entry emitted"
+    );
+}
+
+/// A failed master write names the image and the source path.
+#[test]
+fn failed_master_write_names_the_image_and_source() {
+    let run = image_run(
+        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+    );
+    // `images` as a file makes every master write fail while the probe cache
+    // still works under `objects/`.
+    write(&run.cache.join("images"), "occupied");
+
+    let err = run.compile().expect_err("an unwritable master must fail");
+    let message = format!("{err:#}");
+    assert!(message.contains("image 'main'"), "unexpected: {message}");
+    assert!(
+        message.contains("cover.png"),
+        "the source path is named: {message}"
     );
 }
 

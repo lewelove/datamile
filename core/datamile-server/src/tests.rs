@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use datamile_cache::stat::LOCK_SUFFIX;
-use datamile_logic::{EntityRecord, ImageSpecMeta, LogicEngine, PlayableLookupItem};
+use datamile_logic::{
+    EntityRecord, ImageEditMeta, ImageSpecMeta, LogicEngine, PlayableLookupItem,
+};
 use datamile_lua_domain::{
     ActionCtx, ActionEntry, ActionMap, ActionPresentation, LogicManifest,
 };
@@ -78,11 +80,18 @@ fn playable(media_type: &str, media_id: &str, uri: &str) -> PlayableLookupItem {
 
 fn image_spec() -> ImageSpecMeta {
     ImageSpecMeta {
-        fit: "inside".to_string(),
-        filter: "catmullrom".to_string(),
-        target_width: 16,
-        target_height: 16,
+        edit: Some(ImageEditMeta {
+            fit: "inside".to_string(),
+            filter: "catmullrom".to_string(),
+            target_width: 16,
+            target_height: 16,
+        }),
     }
+}
+
+/// `ImageSpecMeta` with no edit, for an identity master.
+fn identity_spec() -> ImageSpecMeta {
+    ImageSpecMeta { edit: None }
 }
 
 /// A tiny PNG so the cold-cache image path has a real source to render.
@@ -96,6 +105,30 @@ fn write_png(path: &std::path::Path) {
     });
     img.save_with_format(path, image::ImageFormat::Png)
         .expect("png fixture");
+}
+
+/// A tiny PNG with an alpha channel, so an identity master must keep 4 QOI
+/// channels.
+fn write_rgba_png(path: &std::path::Path) {
+    let img = image::RgbaImage::from_fn(8, 8, |x, y| {
+        image::Rgba([
+            u8::try_from(x).unwrap_or(0),
+            u8::try_from(y).unwrap_or(0),
+            0x40,
+            0x80,
+        ])
+    });
+    img.save_with_format(path, image::ImageFormat::Png)
+        .expect("rgba png fixture");
+}
+
+/// QOI header fields: width, height, channel count.
+fn qoi_header(path: &std::path::Path) -> (u32, u32, u8) {
+    let bytes = std::fs::read(path).expect("master bytes");
+    assert_eq!(&bytes[..4], b"qoif", "not a QOI file");
+    let width = u32::from_be_bytes(bytes[4..8].try_into().expect("width"));
+    let height = u32::from_be_bytes(bytes[8..12].try_into().expect("height"));
+    (width, height, bytes[12])
 }
 
 fn manifest() -> LogicManifest {
@@ -1387,6 +1420,43 @@ async fn image_cold_cache_recovers_from_a_surviving_owner() {
             .exists(),
         "the surviving owner renders the master"
     );
+}
+
+/// A cold-cache identity master is rebuilt as a copy, keeping the source alpha
+/// channel.
+#[tokio::test]
+async fn image_cold_cache_rebuilds_an_identity_master() {
+    let dir = tempfile::tempdir().expect("temp");
+    let cache_root = dir.path().join("cache");
+    let source = dir.path().join("cover.png");
+    write_rgba_png(&source);
+
+    let address = "identity-address";
+    let mut engine = engine_with(&[]);
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", &lock_json(ALBUM, "a", &[])),
+            Vec::new(),
+            vec![(address.to_string(), identity_spec(), source)],
+            json!({}),
+        )
+        .expect("identity owner ingests");
+
+    let state = test_state(engine).await;
+    state.config.write().await.cache_root = cache_root.clone();
+
+    let response = crate::api::router(state)
+        .oneshot(
+            Request::get(format!("/api/images/{address}.png"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let master = cache_root.join("images").join(address).join("master.qoi");
+    assert_eq!(qoi_header(&master), (8, 8, 4), "alpha survives the rebuild");
 }
 
 /// INIT carries both media types, even when they share an id.

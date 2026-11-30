@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use datamile_images::{FilterType, FitMode, filter_type_to_str};
 use datamile_logic::{
-    EntityRecord, ImageSpecMeta, ImageUpsert, PlayableLookupItem, tag_text,
+    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem, tag_text,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -154,13 +155,30 @@ fn parse_images(entity: &Value, root: &Path) -> (ImageEntries, ImageNamespaces) 
                 continue;
             };
 
-            let dimension = |key: &str| {
-                entry
+            let dimension = |value: &Value, key: &str| {
+                value
                     .get(key)
                     .and_then(Value::as_u64)
                     .and_then(|v| u32::try_from(v).ok())
                     .unwrap_or(DEFAULT_IMAGE_DIM)
             };
+
+            // A missing `edit` means the master is an untouched copy, so the
+            // daemon rebuilds it without a spec.
+            let edit = entry.get("edit").map(|edit| ImageEditMeta {
+                fit: edit
+                    .get("fit")
+                    .and_then(Value::as_str)
+                    .unwrap_or(FitMode::Inside.as_str())
+                    .to_string(),
+                filter: edit
+                    .get("filter")
+                    .and_then(Value::as_str)
+                    .unwrap_or(filter_type_to_str(FilterType::CatmullRom))
+                    .to_string(),
+                target_width: dimension(edit, "width"),
+                target_height: dimension(edit, "height"),
+            });
 
             // The cold-cache recovery path reads the source without knowing the
             // entity, so a relative source is resolved here, once.
@@ -170,24 +188,7 @@ fn parse_images(entity: &Value, root: &Path) -> (ImageEntries, ImageNamespaces) 
                 root.join(path)
             };
 
-            images.push((
-                address.to_string(),
-                ImageSpecMeta {
-                    fit: entry
-                        .get("fit")
-                        .and_then(Value::as_str)
-                        .unwrap_or("inside")
-                        .to_string(),
-                    filter: entry
-                        .get("filter")
-                        .and_then(Value::as_str)
-                        .unwrap_or("catmullrom")
-                        .to_string(),
-                    target_width: dimension("width"),
-                    target_height: dimension("height"),
-                },
-                source,
-            ));
+            images.push((address.to_string(), ImageSpecMeta { edit }, source));
             namespaces.push((namespace.clone(), address.to_string()));
         }
     }

@@ -9,9 +9,15 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-/// Rendering parameters shared by every owner of one content address.
+/// The resize that produced an image, or `None` for an untouched copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageSpecMeta {
+    pub edit: Option<ImageEditMeta>,
+}
+
+/// Rendering parameters shared by every owner of one content address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageEditMeta {
     pub fit: String,
     pub filter: String,
     pub target_width: u32,

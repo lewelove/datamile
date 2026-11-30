@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail};
 use datamile_cache::FileStat;
 use datamile_cache::stat::LOCK_SUFFIX;
 use datamile_images::{
-    FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, filter_type_to_str,
-    parse_filter, parse_fit_mode, render_master_cached,
+    FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
+    parse_fit_mode, render_master_cached,
 };
 use datamile_lua_domain::DomainLuaEngine;
 use serde_json::{Value, json};
@@ -198,10 +198,16 @@ fn write_lock(
     Ok(())
 }
 
-fn parse_fit(spec: &Value, namespace: &str) -> Result<(FitMode, u32, u32)> {
-    let fit = spec.get("fit").and_then(Value::as_array).context(format!(
-        "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
-    ))?;
+fn parse_fit(
+    fields: &serde_json::Map<String, Value>,
+    namespace: &str,
+) -> Result<(FitMode, u32, u32)> {
+    let fit = fields
+        .get("fit")
+        .and_then(Value::as_array)
+        .context(format!(
+            "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
+        ))?;
     if fit.len() != 3 {
         bail!("image '{namespace}': 'fit' must contain exactly 3 elements");
     }
@@ -226,46 +232,115 @@ fn parse_fit(spec: &Value, namespace: &str) -> Result<(FitMode, u32, u32)> {
     ))
 }
 
-fn source_list(spec: &Value) -> Vec<String> {
-    match spec.get("sources") {
-        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect(),
-        _ => Vec::new(),
+fn parse_sources(sources: Option<&Value>, namespace: &str) -> Result<Vec<String>> {
+    let invalid = || {
+        anyhow::anyhow!(
+            "image '{namespace}': 'sources' must be a string or list of strings"
+        )
+    };
+
+    match sources {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(path)) if path.is_empty() => Ok(Vec::new()),
+        Some(Value::String(path)) => Ok(vec![path.clone()]),
+        // Lua `{}` (and `{ nil }`) reaches serde as an empty object.
+        Some(Value::Object(map)) if map.is_empty() => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut sources = Vec::with_capacity(items.len());
+            for item in items {
+                let path = item.as_str().ok_or_else(invalid)?;
+                if !path.is_empty() {
+                    sources.push(path.to_string());
+                }
+            }
+            Ok(sources)
+        }
+        Some(_) => Err(invalid()),
     }
+}
+
+/// `edit` is a presence switch: absent copies the source, present resizes it.
+fn parse_edit(edit: Option<&Value>, namespace: &str) -> Result<Option<ImageSpec>> {
+    let Some(edit) = edit.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+
+    let is_empty = edit.as_array().is_some_and(Vec::is_empty)
+        || edit.as_object().is_some_and(serde_json::Map::is_empty);
+    if is_empty {
+        bail!("image '{namespace}': 'edit' must not be empty");
+    }
+
+    let Some(fields) = edit.as_object() else {
+        bail!("image '{namespace}': 'edit' must be a table");
+    };
+
+    for key in fields.keys() {
+        if key != "fit" && key != "filter" {
+            bail!("image '{namespace}': unknown key '{key}' in 'edit'");
+        }
+    }
+
+    let (fit_mode, target_width, target_height) = parse_fit(fields, namespace)?;
+    let filter_type = match fields.get("filter") {
+        None => FilterType::CatmullRom,
+        Some(value) => value
+            .as_str()
+            .and_then(parse_filter)
+            .context(format!("image '{namespace}': missing or unknown filter"))?,
+    };
+
+    Ok(Some(ImageSpec {
+        fit_mode,
+        target_width,
+        target_height,
+        filter_type,
+    }))
+}
+
+struct ParsedImage {
+    edit: Option<ImageSpec>,
+    sources: Vec<String>,
+}
+
+/// The top-level image table holds only `edit` and `sources`; a moved
+/// `fit`/`filter` gets its own message so the fix is obvious.
+fn parse_image_spec(spec: &Value, namespace: &str) -> Result<ParsedImage> {
+    let Some(fields) = spec.as_object() else {
+        bail!("image '{namespace}': expected table");
+    };
+
+    for key in fields.keys() {
+        match key.as_str() {
+            "edit" | "sources" => {}
+            "fit" | "filter" => bail!(
+                "image '{namespace}': top-level '{key}' must be moved inside 'edit'"
+            ),
+            other => bail!("image '{namespace}': unknown key '{other}'"),
+        }
+    }
+
+    // `edit` is validated before `sources`, so a broken edit fails even when
+    // the source list is `nil`.
+    let edit = parse_edit(fields.get("edit"), namespace)?;
+    let sources = parse_sources(fields.get("sources"), namespace)?;
+
+    Ok(ParsedImage { edit, sources })
 }
 
 fn render_entries(
     root: &Path,
     cache_root: &Path,
     namespace: &str,
-    spec: &Value,
+    parsed: &ParsedImage,
     deps: &mut Vec<PathBuf>,
 ) -> Result<Vec<Value>> {
-    let (fit_mode, width, height) = parse_fit(spec, namespace)?;
-    let filter = spec
-        .get("filter")
-        .and_then(Value::as_str)
-        .and_then(parse_filter)
-        .context(format!("image '{namespace}': missing or unknown filter"))?;
-
-    let render = ImageSpec {
-        fit_mode,
-        target_width: width,
-        target_height: height,
-        filter_type: filter,
-    };
-
     let mut entries = Vec::new();
-    for raw in source_list(spec) {
-        let target = if Path::new(&raw).is_absolute() {
-            PathBuf::from(&raw)
+    for raw in &parsed.sources {
+        let target = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
         } else {
-            root.join(&raw)
+            root.join(raw)
         };
         let Ok(canonical) = target.canonicalize() else {
             continue;
@@ -274,16 +349,19 @@ fn render_entries(
             continue;
         }
 
-        let master = match render_master_cached(&canonical, Some(&render), cache_root) {
-            Ok(master) => master,
-            Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => continue,
-            Err(error) => {
-                log::error!("image '{namespace}' ({}): {error}", canonical.display());
-                return Err(error).with_context(|| {
-                    format!("image '{namespace}' ({})", canonical.display())
-                });
-            }
-        };
+        let master =
+            match render_master_cached(&canonical, parsed.edit.as_ref(), cache_root) {
+                Ok(master) => master,
+                Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => {
+                    continue;
+                }
+                Err(error) => {
+                    log::error!("image '{namespace}' ({}): {error}", canonical.display());
+                    return Err(error).with_context(|| {
+                        format!("image '{namespace}' ({})", canonical.display())
+                    });
+                }
+            };
 
         let path_for_json = canonical.strip_prefix(root).map_or_else(
             |_| canonical.to_string_lossy().to_string(),
@@ -297,8 +375,12 @@ fn render_entries(
             "address": master.address,
             "width": master.rendered_width,
             "height": master.rendered_height,
-            "fit": render.fit_mode.as_str(),
-            "filter": filter_type_to_str(render.filter_type),
+            "edit": master.edit.as_ref().map(|edit| json!({
+                "fit": edit.fit,
+                "filter": edit.filter,
+                "width": edit.target_width,
+                "height": edit.target_height,
+            })),
             "source": {
                 "file": {
                     "path": path_for_json,
@@ -323,15 +405,17 @@ fn process_images(
     };
 
     for (namespace, spec) in namespaces.iter_mut() {
-        let specs: Vec<Value> = if spec.is_array() {
-            spec.as_array().cloned().unwrap_or_default()
-        } else {
-            vec![spec.clone()]
+        // A list of specs is compiled one by one; a single spec is a list of
+        // one. Any other shape is rejected by `parse_image_spec`.
+        let specs: Vec<Value> = match spec {
+            Value::Array(items) => items.clone(),
+            _ => vec![spec.clone()],
         };
 
         let mut entries = Vec::new();
         for one in &specs {
-            entries.extend(render_entries(root, cache_root, namespace, one, deps)?);
+            let parsed = parse_image_spec(one, namespace)?;
+            entries.extend(render_entries(root, cache_root, namespace, &parsed, deps)?);
         }
         *spec = Value::Array(entries);
     }

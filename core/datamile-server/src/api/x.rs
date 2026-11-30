@@ -127,6 +127,25 @@ pub async fn run(
         );
     }
 
+    // A scoped action is a hard guard: an explicit media type outside its
+    // declared scope fails the whole request before any target resolves.
+    if let Some(scope) = &action.media
+        && !request.media.is_empty()
+        && let Some(disallowed) = request
+            .media
+            .iter()
+            .find(|media_type| !scope.contains_key(*media_type))
+    {
+        let allowed = scope.keys().cloned().collect::<Vec<_>>().join(", ");
+
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "Action '{name}' is scoped to {allowed}; media type '{disallowed}' is outside its scope."
+            ),
+        );
+    }
+
     if let Some(raw) = request
         .dirs
         .iter()

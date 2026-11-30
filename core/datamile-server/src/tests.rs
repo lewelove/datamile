@@ -685,6 +685,120 @@ async fn x_resolves_a_multi_media_cross_product() {
     assert_eq!(body["runs"][1]["lock"][BOOK]["id"], json!("a"));
 }
 
+/// A scoped action refuses an explicit media type outside its declared scope
+/// before resolving a target or starting a run.
+#[tokio::test]
+async fn x_rejects_an_out_of_scope_media_type() {
+    let backend = Arc::new(MockBackend::new());
+    let payloads = Arc::clone(&backend.payloads);
+    let state = test_state_with_backend(engine_with(&[]), Arc::clone(&backend)).await;
+    let app = crate::secured_router(state);
+
+    for media in [json!([BOOK]), json!([ALBUM, BOOK])] {
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/api/x",
+                &json!({
+                    "name": "open_album",
+                    "dirs": ["/library"],
+                    "media": media,
+                    "execute": true
+                }),
+            ))
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        let error = body["error"].as_str().expect("error");
+        assert!(error.contains("open_album"), "{error}");
+        assert!(error.contains(BOOK), "{error}");
+        assert!(error.contains(ALBUM), "{error}");
+    }
+
+    assert!(
+        payloads.lock().expect("payloads").is_empty(),
+        "a rejected request starts no run"
+    );
+}
+
+/// A scoped action still runs when every explicit media type is in its scope.
+#[tokio::test]
+async fn x_runs_a_scoped_action_with_an_in_scope_media_type() {
+    let dir = tempfile::tempdir().expect("temp");
+    write_lock(dir.path(), ALBUM, "a");
+    let backend = Arc::new(MockBackend::new());
+    let payloads = Arc::clone(&backend.payloads);
+    let state = test_state_with_backend(
+        engine_at(&[(ALBUM, "a", dir.path())]),
+        Arc::clone(&backend),
+    )
+    .await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_album",
+                "dirs": [dir.path().to_string_lossy()],
+                "media": [ALBUM],
+                "execute": true
+            }),
+        ))
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["runs"][0]["media"], json!(ALBUM));
+
+    let ctx = payloads
+        .lock()
+        .expect("payloads")
+        .first()
+        .expect("one executed run")
+        .clone();
+    assert_eq!(ctx.media.as_deref(), Some(ALBUM));
+}
+
+/// A generic action executes once per explicit media type, each with its lock.
+#[tokio::test]
+async fn x_runs_a_generic_action_across_explicit_media_types() {
+    let dir = tempfile::tempdir().expect("temp");
+    write_lock(dir.path(), ALBUM, "a");
+    write_lock(dir.path(), BOOK, "b");
+    let backend = Arc::new(MockBackend::new());
+    let payloads = Arc::clone(&backend.payloads);
+    let state = test_state_with_backend(
+        engine_at(&[(ALBUM, "a", dir.path()), (BOOK, "b", dir.path())]),
+        Arc::clone(&backend),
+    )
+    .await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_folder",
+                "dirs": [dir.path().to_string_lossy()],
+                "media": [ALBUM, BOOK],
+                "execute": true
+            }),
+        ))
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let payloads = payloads.lock().expect("payloads").clone();
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(payloads[0].media.as_deref(), Some(ALBUM));
+    assert_eq!(payloads[1].media.as_deref(), Some(BOOK));
+    assert!(payloads.iter().all(|ctx| ctx.lock.is_some()));
+}
+
 /// Two directories crossed with one media type produce one run per pair, each
 /// with the lock read from disk.
 #[tokio::test]

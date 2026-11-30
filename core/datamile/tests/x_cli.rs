@@ -389,6 +389,53 @@ async fn scoped_action_without_a_dir_targets_the_working_directory() {
     assert_eq!(stdout(&output).trim(), "scoped:album:Alpha");
 }
 
+/// A scoped action still runs with an explicit `--media` inside its scope.
+#[tokio::test]
+async fn scoped_action_runs_with_an_in_scope_media_type() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.start_daemon().await;
+
+    let output = fixture
+        .x(&[
+            "open_scoped",
+            "--dir",
+            &fixture.album_dir("Alpha"),
+            "--media",
+            "album",
+        ])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "scoped:album:Alpha");
+}
+
+/// An explicit `--media` outside a scoped action's scope fails before any run.
+#[tokio::test]
+async fn scoped_action_rejects_an_out_of_scope_media_type() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.start_daemon().await;
+
+    let output = fixture
+        .x(&[
+            "open_scoped",
+            "--dir",
+            &fixture.album_dir("Alpha"),
+            "--media",
+            "cd",
+        ])
+        .await;
+
+    assert!(!output.status.success());
+    let error = stderr(&output);
+    assert!(error.contains("open_scoped"), "{error}");
+    assert!(error.contains("'cd'"), "{error}");
+    assert!(
+        stdout(&output).is_empty(),
+        "no run started: {}",
+        stdout(&output)
+    );
+}
+
 /// A `run(ctx)` that raises fails only its own target, and the CLI exits `1`
 /// after the remaining targets ran.
 #[tokio::test]

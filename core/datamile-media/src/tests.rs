@@ -34,7 +34,8 @@ use crate::schema::{
 };
 use crate::state::{COMPILE_ROOT_LUA, MEDIA_LUA, MediaState, state_path};
 use crate::update::{
-    ForceMode, LogSink, PassResult, UpdateEvent, UpdateSink, run_pass, scope_for_request,
+    ForceMode, LogSink, PassResult, UpdateEvent, UpdateSink, run_local, run_pass,
+    run_server_update, scope_for_request,
 };
 use crate::watcher::{bind_change, resolve_targets};
 
@@ -2146,6 +2147,94 @@ async fn external_dependency_change_recompiles_only_its_root() {
     assert_eq!(lock["album"]["tags"]["genre"], json!("Jazz"));
 }
 
+/// Runs one daemon pass and returns what it reported, with the events it
+/// streamed to an attached client.
+async fn daemon_pass(server: &Server) -> (PassResult, Vec<UpdateEvent>) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let result = run_server_update(
+        Arc::clone(&server.state),
+        server.backend.shared(),
+        UpdateRequest::preserve(),
+        vec![tx],
+    )
+    .await
+    .expect("pass");
+
+    let mut events = Vec::new();
+    while let Ok(line) = rx.try_recv() {
+        events.push(serde_json::from_str::<UpdateEvent>(&line).expect("event line"));
+    }
+    (result, events)
+}
+
+/// A lock that parses but cannot enter the entity index must not pass
+/// silently: the pass reports it, drops its state entry, and the next pass
+/// tries the same entity again.
+#[tokio::test]
+async fn an_entity_the_index_refuses_is_reported_and_retried() {
+    let server = make_server().await;
+    let f = &server._fixture;
+
+    // The id comes from the tags, so a second dir can collide with the first.
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.lib.join("B/album.toml"),
+        "album = \"A\"\nalbumartist = \"Artist\"\n",
+    );
+    let dir = f.lib.join("B");
+
+    let (first, events) = daemon_pass(&server).await;
+    assert_eq!(first.failed, 1, "the refused entity is a failure");
+    assert_eq!(
+        first.added, 0,
+        "the refused entity is not also counted as an add"
+    );
+    assert_eq!(
+        event_count(&events, |event| matches!(
+            event,
+            UpdateEvent::Finished { .. }
+        )),
+        1,
+        "one Finished line per update"
+    );
+
+    let refused = failure_for(&events, &dir);
+    assert!(
+        refused.contains("Duplicate media id 'Artist - A' for 'album'"),
+        "the failure names the media type and the id: {refused}"
+    );
+
+    let states =
+        datamile_cache::load_state(&state_file(f, "album", &f.lib)).expect("state");
+    assert!(
+        !states.contains_key(&dir.to_string_lossy().to_string()),
+        "the state entry is dropped so the next pass retries"
+    );
+
+    let (second, events) = daemon_pass(&server).await;
+    assert_eq!(second.failed, 1, "the next pass retries the same entity");
+    assert_eq!(
+        failure_for(&events, &dir),
+        refused,
+        "the retry reports the same failure"
+    );
+}
+
+/// The error of the `Failed` event a pass emitted for one entity dir.
+fn failure_for(events: &[UpdateEvent], dir: &Path) -> String {
+    events
+        .iter()
+        .find_map(|event| match event {
+            UpdateEvent::Failed {
+                dir: Some(at),
+                error,
+                ..
+            } if at == dir => Some(error.clone()),
+            _ => None,
+        })
+        .expect("a Failed event for the dir")
+}
+
 // --------------------------------------------------- state and pass events ----
 
 /// Collects every event a pass emits, for membership and count assertions.
@@ -2160,6 +2249,8 @@ impl UpdateSink for Recorder {
     }
 }
 
+/// One pass at the `run_pass` seam. It leaves `Finished` out: only a caller
+/// that knows the whole update emits it, so use `local_pass` for that.
 fn pass(
     shared: &Arc<MediaShared>,
     scope: &UpdateScope,
@@ -2171,6 +2262,16 @@ fn pass(
         outcome.result,
         recorder.events.into_inner().expect("events"),
     )
+}
+
+/// One pass through the CLI's own path, which is what emits `Finished`.
+fn local_pass(
+    shared: &Arc<MediaShared>,
+    force: ForceMode,
+) -> (PassResult, Vec<UpdateEvent>) {
+    let recorder = Recorder::default();
+    let result = run_local(shared, None, None, force, None, &recorder).expect("pass");
+    (result, recorder.events.into_inner().expect("events"))
 }
 
 fn shared_for(f: &Fixture) -> Arc<MediaShared> {
@@ -2196,11 +2297,7 @@ fn pass_emits_a_started_and_a_finished_event() {
     make_album(&f.lib, "A", &["01.flac"]);
     let shared = shared_for(&f);
 
-    let (result, events) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Force,
-    );
+    let (result, events) = local_pass(&shared, ForceMode::Force);
 
     assert!(matches!(events.first(), Some(UpdateEvent::Started { .. })));
     assert!(matches!(events.last(), Some(UpdateEvent::Finished { .. })));
@@ -2310,21 +2407,13 @@ fn external_file_is_clean_on_the_second_pass() {
     make_album(&f.lib, "A", &["01.flac"]);
     let shared = shared_for(&f);
 
-    let (_, first) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Force,
-    );
+    let (_, first) = local_pass(&shared, ForceMode::Force);
     assert_eq!(
         event_count(&first, |event| matches!(event, UpdateEvent::Added { .. })),
         1
     );
 
-    let (result, second) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Preserve,
-    );
+    let (result, second) = local_pass(&shared, ForceMode::Preserve);
     assert_eq!(result.failed, 0);
     assert!(matches!(
         second.as_slice(),
@@ -2386,11 +2475,7 @@ fn removed_root_loses_its_entry_and_keeps_its_lock() {
 
     std::fs::remove_file(f.lib.join("A/album.toml")).expect("remove marker");
 
-    let (result, events) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Preserve,
-    );
+    let (result, events) = local_pass(&shared, ForceMode::Preserve);
     assert_eq!(result.removed, 1);
 
     let removed = events
@@ -2681,11 +2766,7 @@ fn corrupt_state_file_fails_without_a_dir() {
     let file = state_file(&f, "album", &f.lib);
     write(&file, "not json");
 
-    let (result, events) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Preserve,
-    );
+    let (result, events) = local_pass(&shared, ForceMode::Preserve);
 
     assert_eq!(result.failed, 1);
     let failed = events
@@ -2784,17 +2865,9 @@ fn clean_pass_counts_unchanged_roots() {
     make_album(&f.lib, "A", &["01.flac"]);
     make_album(&f.lib, "B", &["01.flac"]);
     let shared = shared_for(&f);
-    pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Force,
-    );
+    local_pass(&shared, ForceMode::Force);
 
-    let (result, events) = pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Preserve,
-    );
+    let (result, events) = local_pass(&shared, ForceMode::Preserve);
 
     assert_eq!(result.discovered, 2);
     assert_eq!(

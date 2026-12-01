@@ -228,6 +228,9 @@ pub struct PassOutcome {
     /// broadcast, so a re-verified root stays quiet for clients.
     pub changed: BTreeSet<EntityKey>,
     pub removed: Vec<(String, PathBuf)>,
+    /// Root entities that had a state entry before this pass, which is what
+    /// tells an added entity from an updated one.
+    pub known: HashSet<(String, PathBuf)>,
 }
 
 /// One media root's state, loaded before anything is compiled.
@@ -265,6 +268,26 @@ fn in_scope(root: &DiscoveredRoot, scope: &UpdateScope) -> bool {
     }
 }
 
+/// What a compiled entity became, against the entries known before the pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Added,
+    Updated,
+    Unchanged,
+}
+
+/// The one decision behind both the event and the counter, so the two cannot
+/// disagree.
+fn outcome_of(compiled: &CompiledRoot, known: &HashSet<(String, PathBuf)>) -> Outcome {
+    if !known.contains(&(compiled.media_type.clone(), compiled.dir.clone())) {
+        Outcome::Added
+    } else if compiled.modified {
+        Outcome::Updated
+    } else {
+        Outcome::Unchanged
+    }
+}
+
 fn outcome_event(
     compiled: &CompiledRoot,
     known: &HashSet<(String, PathBuf)>,
@@ -273,26 +296,22 @@ fn outcome_event(
     let id = compiled.id.clone();
     let dir = compiled.dir.clone();
 
-    if !known.contains(&(media_type.clone(), dir.clone())) {
-        return UpdateEvent::Added {
+    match outcome_of(compiled, known) {
+        Outcome::Added => UpdateEvent::Added {
             media_type,
             id,
             dir,
-        };
-    }
-
-    if compiled.modified {
-        UpdateEvent::Updated {
+        },
+        Outcome::Updated => UpdateEvent::Updated {
             media_type,
             id,
             dir,
-        }
-    } else {
-        UpdateEvent::Unchanged {
+        },
+        Outcome::Unchanged => UpdateEvent::Unchanged {
             media_type,
             id,
             dir,
-        }
+        },
     }
 }
 
@@ -613,11 +632,27 @@ fn record_state(
     }
 }
 
-/// One discovery, compile and state update pass.
+/// Emits the line that closes the stream and gives the CLI its exit status.
+///
+/// The pass itself does not emit it: only the caller knows whether ingest is
+/// part of the update, and the counts must include what ingest refused.
+pub(crate) fn emit_finished(sink: &dyn UpdateSink, result: &PassResult) {
+    sink.event(&UpdateEvent::Finished {
+        discovered: result.discovered,
+        added: result.added,
+        updated: result.updated,
+        unchanged: result.unchanged,
+        removed: result.removed,
+        failed: result.failed,
+    });
+}
+
+/// One discovery, compile and state update pass. It emits `Started` first and
+/// leaves `Finished` to the caller.
 ///
 /// Discovery is always full: `--path` and `--type` narrow compilation only, so
 /// removals are reported whatever the scope.
-pub fn run_pass(
+pub(crate) fn run_pass(
     shared: &Arc<MediaShared>,
     scope: &UpdateScope,
     force: ForceMode,
@@ -680,14 +715,10 @@ pub fn run_pass(
     record_state(shared, &state, &compiled, &removals, sink, &mut result);
 
     for compiled in &compiled {
-        if known.contains(&(compiled.media_type.clone(), compiled.dir.clone())) {
-            if compiled.modified {
-                result.updated += 1;
-            } else {
-                result.unchanged += 1;
-            }
-        } else {
-            result.added += 1;
+        match outcome_of(compiled, &known) {
+            Outcome::Added => result.added += 1,
+            Outcome::Updated => result.updated += 1,
+            Outcome::Unchanged => result.unchanged += 1,
         }
     }
 
@@ -695,29 +726,33 @@ pub fn run_pass(
     // counts add up to `discovered` instead of all reading zero on a clean pass.
     result.unchanged += scoped.saturating_sub(dirty.len());
 
-    sink.event(&UpdateEvent::Finished {
-        discovered: result.discovered,
-        added: result.added,
-        updated: result.updated,
-        unchanged: result.unchanged,
-        removed: result.removed,
-        failed: result.failed,
-    });
-
     Ok(PassOutcome {
         result,
         compiled,
         changed,
         removed: removals,
+        known,
     })
 }
 
+/// One entity that compiled but never entered the entity index.
+struct Refused {
+    key: EntityKey,
+    /// The bucket the pass already counted it in.
+    was: Outcome,
+    error: String,
+}
+
+/// Ingests the compiled locks, and returns every entity the index refused with
+/// the reason. A refused entity never reaches the index, so the caller must
+/// report it and make the next pass compile it again.
 fn ingest_outcome(
     state: &MediaState,
     logic: &mut LogicEngine,
     outcome: &PassOutcome,
-) -> PerTypeUpdates {
+) -> Result<(PerTypeUpdates, Vec<Refused>)> {
     let mut per_type = PerTypeUpdates::new();
+    let mut refused = Vec::new();
 
     for (media_type, dir) in &outcome.removed {
         if let Some(id) = logic.remove_entity_by_type_and_path(media_type, dir) {
@@ -725,28 +760,42 @@ fn ingest_outcome(
         }
     }
 
-    let Ok(engine) = open_engine(state) else {
-        log::error!("Failed to open the media engine for ingestion");
-        return per_type;
-    };
+    let engine = open_engine(state)?;
 
     for compiled in &outcome.compiled {
+        let key = EntityKey {
+            media_type: compiled.media_type.clone(),
+            dir: compiled.dir.clone(),
+        };
+        let was = outcome_of(compiled, &outcome.known);
+
         let Some(schema) = state.root_schema(&compiled.media_type) else {
+            refused.push(Refused {
+                key,
+                was,
+                error: format!("no schema for '{}'", compiled.media_type),
+            });
             continue;
         };
 
         let music_directory = state.mpd_base();
-        let Ok(parsed) = crate::ingest::parse_lock(
+        let parsed = match crate::ingest::parse_lock(
             &compiled.media_type,
             &compiled.lock_json,
             schema,
             music_directory.as_deref(),
-        ) else {
-            log::error!("Failed to parse lock for {}", compiled.dir.display());
-            continue;
-        };
-        let Some(parsed) = parsed else {
-            continue;
+        ) {
+            Ok(Some(parsed)) => parsed,
+            // A lock for another media type is not this entity's problem.
+            Ok(None) => continue,
+            Err(e) => {
+                refused.push(Refused {
+                    key,
+                    was,
+                    error: e.to_string(),
+                });
+                continue;
+            }
         };
 
         let eval = parsed.evaluate(&engine);
@@ -754,16 +803,16 @@ fn ingest_outcome(
         if let Err(e) =
             logic.upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)
         {
-            log::error!("Failed to index {}: {e}", compiled.dir.display());
+            refused.push(Refused {
+                key,
+                was,
+                error: e.to_string(),
+            });
             continue;
         }
 
         // The index always takes the fresh data; only a changed lock is worth
         // telling clients about.
-        let key = EntityKey {
-            media_type: compiled.media_type.clone(),
-            dir: compiled.dir.clone(),
-        };
         if !outcome.changed.contains(&key) {
             continue;
         }
@@ -775,7 +824,7 @@ fn ingest_outcome(
     }
 
     logic.build_cache();
-    per_type
+    Ok((per_type, refused))
 }
 
 fn shelves_for(logic: &LogicEngine, media_type: &str) -> HashMap<String, Vec<String>> {
@@ -810,7 +859,8 @@ async fn run_update_pass(
     event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<PassResult> {
     // The journal always runs; each attached client adds one bounded stream.
-    let sinks = CompositeSink::new(
+    // The pass and the ingest both report through it, so it outlives the pass.
+    let sinks: Arc<CompositeSink> = Arc::new(CompositeSink::new(
         std::iter::once(Arc::new(LogSink) as Arc<dyn UpdateSink>)
             .chain(
                 event_txs
@@ -818,11 +868,12 @@ async fn run_update_pass(
                     .map(|tx| Arc::new(StreamSink::new(tx)) as Arc<dyn UpdateSink>),
             )
             .collect(),
-    );
+    ));
 
     let shared_for_pass = Arc::clone(&shared);
+    let pass_sinks = Arc::clone(&sinks);
     let outcome = tokio::task::spawn_blocking(move || {
-        run_pass(&shared_for_pass, &scope, force, jobs, &sinks)
+        run_pass(&shared_for_pass, &scope, force, jobs, &*pass_sinks)
     })
     .await??;
 
@@ -835,15 +886,24 @@ async fn run_update_pass(
 
     let logic_arc = Arc::clone(&state.logic);
     let ingest_state = media_state.clone();
-    let per_type = tokio::task::spawn_blocking(move || {
+    let (per_type, outcome, refused) = tokio::task::spawn_blocking(move || {
         let mut logic = logic_arc.blocking_write();
-        let per_type = ingest_outcome(&ingest_state, &mut logic, &outcome);
+        let ingested = ingest_outcome(&ingest_state, &mut logic, &outcome);
         drop(logic);
-        (per_type, outcome.result)
+        match ingested {
+            Ok((per_type, refused)) => (per_type, outcome, refused),
+            // A broken ingest is every compiled entity's failure, so the retry
+            // rule drops all of their state entries.
+            Err(e) => {
+                let refused = refuse_all(&outcome, &e.to_string());
+                (PerTypeUpdates::new(), outcome, refused)
+            }
+        }
     })
     .await?;
 
-    let (per_type, result) = per_type;
+    let mut result = outcome.result;
+    report_refused(&shared, &media_state, &refused, &*sinks, &mut result);
 
     for (media_type, (updated, removed)) in per_type {
         if updated.is_empty() && removed.is_empty() {
@@ -865,7 +925,76 @@ async fn run_update_pass(
         );
     }
 
+    emit_finished(&*sinks, &result);
     Ok(result)
+}
+
+/// When the whole ingest fails, every compiled entity is refused for the same
+/// reason.
+fn refuse_all(outcome: &PassOutcome, error: &str) -> Vec<Refused> {
+    outcome
+        .compiled
+        .iter()
+        .map(|compiled| Refused {
+            key: EntityKey {
+                media_type: compiled.media_type.clone(),
+                dir: compiled.dir.clone(),
+            },
+            was: outcome_of(compiled, &outcome.known),
+            error: error.to_string(),
+        })
+        .collect()
+}
+
+/// Reports every entity the index refused, moves its count out of the bucket
+/// the compile put it in, and drops its state entry so the next pass compiles it
+/// again instead of trusting it as clean.
+fn report_refused(
+    shared: &Arc<MediaShared>,
+    state: &MediaState,
+    refused: &[Refused],
+    sink: &dyn UpdateSink,
+    result: &mut PassResult,
+) {
+    // One state write per media type, as `record_state` does.
+    let mut to_drop: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
+    for refused in refused {
+        to_drop
+            .entry(refused.key.media_type.as_str())
+            .or_default()
+            .push(refused.key.dir.as_path());
+    }
+    let mut drop_errors: BTreeMap<&str, String> = BTreeMap::new();
+    for (media_type, dirs) in to_drop {
+        if let Err(e) = shared.remove_roots(state, media_type, &dirs) {
+            drop_errors.insert(media_type, e.to_string());
+        }
+    }
+
+    for refused in refused {
+        // A kept state entry would be trusted as clean, so a failed drop must
+        // stay visible on the same line.
+        let kept = drop_errors.get(refused.key.media_type.as_str());
+        sink.event(&UpdateEvent::Failed {
+            media_type: refused.key.media_type.clone(),
+            dir: Some(refused.key.dir.clone()),
+            error: kept.map_or_else(
+                || refused.error.clone(),
+                |e| format!("{}; its state entry is still there: {e}", refused.error),
+            ),
+        });
+        result.failed += 1;
+
+        // The compile already counted and announced it, so the stream shows an
+        // `Added` line before this `Failed` one.
+        // shortcut: outcome events fire during compile, before ingest. Upgrade
+        // when the pass emits them after the record step instead.
+        match refused.was {
+            Outcome::Added => result.added = result.added.saturating_sub(1),
+            Outcome::Updated => result.updated = result.updated.saturating_sub(1),
+            Outcome::Unchanged => result.unchanged = result.unchanged.saturating_sub(1),
+        }
+    }
 }
 
 /// The scope a request asks for: explicit entity keys win, then a path, then
@@ -1009,7 +1138,9 @@ pub fn run_local(
         None => UpdateScope::All { media_type },
     };
 
-    run_pass(shared, &scope, force, jobs, sink).map(|outcome| outcome.result)
+    let outcome = run_pass(shared, &scope, force, jobs, sink)?;
+    emit_finished(sink, &outcome.result);
+    Ok(outcome.result)
 }
 
 /// A path that no longer exists keeps its raw form, so a vanished target still

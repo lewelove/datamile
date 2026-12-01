@@ -24,10 +24,7 @@ async function handleOpenConfig() {
   </button>
 {/snippet}
 
-<nav
-  class="nav-bar"
-  class:transparent={variant === "transparent"}
->
+<nav class="nav-bar" class:transparent={variant === "transparent"}>
   <div class="nav-top-section">
     <div class="nav-group top">
       {@render NavButton({ icon: "house", tab: "home" })}

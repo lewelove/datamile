@@ -127,89 +127,99 @@ function handleBackdropClick(e: MouseEvent) {
 <svelte:window bind:innerWidth={windowWidth} />
 
 {#if isReady}
-<div
-  class="modal-backdrop"
-  onclick={handleBackdropClick}
-  role="presentation"
-  in:fadeIf={{ duration: 200, easing: cubicOut }}
-  out:fade={{ duration: 50, easing: cubicOut }}
->
-  <div class="modal-chassis v-panel">
-    <div class="modal-content">
-      <div class="column-left">
-        <div class="cover-container" style:height="{leftColumnWidth - 64}px">
-          <ClearCover
-            hash={imageHash}
-            width={leftColumnWidth - 64}
-            height={leftColumnWidth - 64}
-          />
-        </div>
+  <div
+    class="modal-backdrop"
+    onclick={handleBackdropClick}
+    role="presentation"
+    in:fadeIf={{ duration: 200, easing: cubicOut }}
+    out:fade={{ duration: 50, easing: cubicOut }}
+  >
+    <div class="modal-chassis v-panel">
+      <div class="modal-content">
+        <div class="column-left">
+          <div class="cover-container" style:height="{leftColumnWidth - 64}px">
+            <ClearCover
+              hash={imageHash}
+              width={leftColumnWidth - 64}
+              height={leftColumnWidth - 64}
+            />
+          </div>
 
-        <div class="meta-container">
-          <h2 class="album-title">{title}</h2>
-          <h3 class="album-artist">{artist}</h3>
+          <div class="meta-container">
+            <h2 class="album-title">{title}</h2>
+            <h3 class="album-artist">{artist}</h3>
 
-          {#if dateString}
-            <span class="v-mono meta-date">{dateString}</span>
-          {/if}
+            {#if dateString}
+              <span class="v-mono meta-date">{dateString}</span>
+            {/if}
 
-          <div class="meta-stack">
-            <div class="v-mono meta-row">
-              <span class="v-truncate meta-val">{durationStr}</span>
+            <div class="meta-stack">
+              <div class="v-mono meta-row">
+                <span class="v-truncate meta-val">{durationStr}</span>
 
-              {#if discCount > 1}
+                {#if discCount > 1}
+                  <span class="meta-sep">•</span>
+                  <span class="v-truncate meta-val">{discCount} Discs</span>
+                {/if}
+
                 <span class="meta-sep">•</span>
-                <span class="v-truncate meta-val">{discCount} Discs</span>
-              {/if}
-
-              <span class="meta-sep">•</span>
-              <span class="v-truncate meta-val">{trackCount} Tracks</span>
+                <span class="v-truncate meta-val">{trackCount} Tracks</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="column-right">
-        <div class="button-bar">
-          <div class="bar-group">
-            <button type="button" class="v-btn-icon icon-btn" onclick={handleUpdate} title="Update Album">
-              <span class="icon">refresh</span>
-            </button>
-            {#each ACTION_BUTTONS as action (action.name)}
-              {#if albumPath && collection.hasAction(action.name, MEDIA_ALBUM)}
-                <button
-                  type="button"
-                  class="v-btn-icon icon-btn"
-                  onclick={() =>
-                    executeAction(action.name, MEDIA_ALBUM, albumPath).catch(() => {})}
-                  title={collection.actionPresentation(action.name, MEDIA_ALBUM)?.label ||
-                    action.fallback}
-                >
-                  <span class="icon">{action.icon}</span>
-                </button>
-              {/if}
-            {/each}
-          </div>
+        <div class="column-right">
+          <div class="button-bar">
+            <div class="bar-group">
+              <button
+                type="button"
+                class="v-btn-icon icon-btn"
+                onclick={handleUpdate}
+                title="Update Album"
+              >
+                <span class="icon">refresh</span>
+              </button>
+              {#each ACTION_BUTTONS as action (action.name)}
+                {#if albumPath && collection.hasAction(action.name, MEDIA_ALBUM)}
+                  <button
+                    type="button"
+                    class="v-btn-icon icon-btn"
+                    onclick={() =>
+                      executeAction(action.name, MEDIA_ALBUM, albumPath).catch(() => {})}
+                    title={collection.actionPresentation(action.name, MEDIA_ALBUM)?.label ||
+                      action.fallback}
+                  >
+                    <span class="icon">{action.icon}</span>
+                  </button>
+                {/if}
+              {/each}
+            </div>
 
-          <div class="bar-group right">
-            <button type="button" class="v-btn-icon icon-btn" onclick={handlePlay} title="Play Album">
-              <span class="icon filled">play_arrow</span>
-            </button>
+            <div class="bar-group right">
+              <button
+                type="button"
+                class="v-btn-icon icon-btn"
+                onclick={handlePlay}
+                title="Play Album"
+              >
+                <span class="icon filled">play_arrow</span>
+              </button>
+            </div>
           </div>
-        </div>
-        <div class="tracks-scroll-area">
-          <ModalDrawerTracks
-            tracks={albumTracks}
-            totalDiscs={infoData.total_discs}
-            albumArtist={artist}
-            onplay={handlePlayTrack}
-            onplaydisc={handlePlayDisc}
-          />
+          <div class="tracks-scroll-area">
+            <ModalDrawerTracks
+              tracks={albumTracks}
+              totalDiscs={infoData.total_discs}
+              albumArtist={artist}
+              onplay={handlePlayTrack}
+              onplaydisc={handlePlayDisc}
+            />
+          </div>
         </div>
       </div>
     </div>
   </div>
-</div>
 {/if}
 
 <style>

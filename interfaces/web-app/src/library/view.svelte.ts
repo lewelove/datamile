@@ -105,10 +105,7 @@ export class ViewState {
         this.activeFilter = { key: null, val: null };
       }
 
-      if (
-        libDef.allowed_orders &&
-        !libDef.allowed_orders.includes(this.userSortPreference || "")
-      ) {
+      if (libDef.allowed_orders && !libDef.allowed_orders.includes(this.userSortPreference || "")) {
         this.userSortPreference =
           libDef.allowed_orders.length > 0 ? libDef.allowed_orders[0] : null;
         this.activeSort = { key: this.userSortPreference, order: this.userSortOrder };

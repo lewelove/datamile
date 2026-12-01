@@ -70,7 +70,9 @@ function calculateScrub(e: PointerEvent) {
     scrubChar = targetEntry.char;
 
     if (container) {
-      const targetEl = container.querySelector(`#sidebar-item-${targetEntry.itemIndex}`) as HTMLElement;
+      const targetEl = container.querySelector(
+        `#sidebar-item-${targetEntry.itemIndex}`
+      ) as HTMLElement;
       if (targetEl) {
         container.scrollTop = targetEl.offsetTop - 12;
       }
@@ -123,11 +125,7 @@ function onPointerUp(e: PointerEvent) {
   </div>
 
   {#if isScrubbing}
-    <div
-      class="scrub-callout"
-      style:top="{bubbleY}px"
-      transition:fade={{ duration: 100 }}
-    >
+    <div class="scrub-callout" style:top="{bubbleY}px" transition:fade={{ duration: 100 }}>
       {scrubChar}
     </div>
   {/if}

@@ -49,9 +49,7 @@ let isQueueInstant = $derived(instantTab === "queue");
 
 // The drawer only exists on the home tab; on queue the visible album is the playing one.
 let isModalVisible = $derived(!!view.focusedAlbum && isHomeActive);
-let shortcutAlbumId = $derived(
-  isHomeActive ? view.focusedAlbum?.album?.id : player.currentMediaId
-);
+let shortcutAlbumId = $derived(isHomeActive ? view.focusedAlbum?.album?.id : player.currentMediaId);
 let shortcutAlbumPath = $derived(
   shortcutAlbumId ? (collection.dict[shortcutAlbumId]?.path ?? null) : null
 );

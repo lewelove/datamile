@@ -59,10 +59,7 @@ function formatMs(ms: number) {
 function getDiscDuration(discNumber: number) {
   const totalMs = tracks
     .filter((t) => discNo(t) === discNumber)
-    .reduce(
-      (acc, t) => acc + (Number(t.objects?.info?.duration_milliseconds) || 0),
-      0
-    );
+    .reduce((acc, t) => acc + (Number(t.objects?.info?.duration_milliseconds) || 0), 0);
   return formatMs(totalMs);
 }
 

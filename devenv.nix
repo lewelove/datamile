@@ -136,6 +136,7 @@ in
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- --deny warnings
+    (cd "$ROOT/interfaces/web-app" && bun run lint && bun run format:check)
 
     if grep -rnE --include='*.rs' '\bfn get_[a-z]' core actions; then
       printf '\n' >&2

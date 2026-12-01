@@ -56,9 +56,7 @@ function mainImageAddress(
  */
 function triggerImagePrewarm(addresses?: string[]) {
   const { size, filter } = thumbnailParams();
-  const target = addresses
-    ? { addresses }
-    : { names: ["main"] };
+  const target = addresses ? { addresses } : { names: ["main"] };
   fetch("/api/images/cache", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -172,9 +170,7 @@ class CollectionStore {
     return albums;
   }
 
-  getThumbnailUrl(
-    album: AlbumCardItem | AlbumDictEntry | null | undefined
-  ): string {
+  getThumbnailUrl(album: AlbumCardItem | AlbumDictEntry | null | undefined): string {
     const address = mainImageAddress(album);
     if (!address) {
       return "";
@@ -208,10 +204,7 @@ class CollectionStore {
   }
 
   /** The label and description to show for a media type, or `null` if absent. */
-  actionPresentation(
-    name: string,
-    mediaType: string | null = null
-  ): ActionPresentation | null {
+  actionPresentation(name: string, mediaType: string | null = null): ActionPresentation | null {
     return resolveActionPresentation(this.actions, name, mediaType);
   }
 

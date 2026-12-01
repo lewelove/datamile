@@ -7,7 +7,6 @@
   "printWidth": 100,
   "trailingComma": "none",
   "svelteSortOrder": "options-scripts-markup-styles",
-  "svelteStrictMode": false,
   "svelteIndentScriptAndStyle": false,
   "overrides": [
     {

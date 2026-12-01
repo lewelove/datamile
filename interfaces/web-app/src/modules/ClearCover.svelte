@@ -1,9 +1,5 @@
 <script lang="ts">
-let {
-  hash,
-  width,
-  height
-}: { hash?: string; width: number; height: number } = $props();
+let { hash, width, height }: { hash?: string; width: number; height: number } = $props();
 
 let dpr = $derived(window.devicePixelRatio || 1);
 let targetWidth = $derived(Math.round(width * dpr));

@@ -27,10 +27,7 @@ export function updateConfig(newData: Record<string, unknown> | null | undefined
 
       if (grid.album_card.text) {
         if (grid.album_card.text.title) {
-          Object.assign(
-            config.album_grid.album_card.text.title,
-            grid.album_card.text.title
-          );
+          Object.assign(config.album_grid.album_card.text.title, grid.album_card.text.title);
         }
         if (grid.album_card.text.albumartist) {
           Object.assign(
@@ -39,10 +36,7 @@ export function updateConfig(newData: Record<string, unknown> | null | undefined
           );
         }
         if (grid.album_card.text.spacing) {
-          Object.assign(
-            config.album_grid.album_card.text.spacing,
-            grid.album_card.text.spacing
-          );
+          Object.assign(config.album_grid.album_card.text.spacing, grid.album_card.text.spacing);
         }
         if (grid.album_card.text.enable !== undefined) {
           config.album_grid.album_card.text.enable = grid.album_card.text.enable;

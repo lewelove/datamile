@@ -14,11 +14,7 @@ class Prewarmer {
   constructor() {
     sync.addEventListener("message", (e: Event) => {
       const json = (e as CustomEvent<WsMessage>).detail;
-      if (
-        json.type === "MEDIA_UPDATED" ||
-        json.type === "INIT" ||
-        json.type === "LOGIC_UPDATE"
-      ) {
+      if (json.type === "MEDIA_UPDATED" || json.type === "INIT" || json.type === "LOGIC_UPDATE") {
         this.pruneTextures();
         this.orchestrate();
       }
@@ -78,7 +74,12 @@ class Prewarmer {
   }
 
   async loadNow(url: string) {
-    if (!url || this.pinnedTextures.has(url) || this.inFlight.has(url) || this.failedUrls.has(url)) {
+    if (
+      !url ||
+      this.pinnedTextures.has(url) ||
+      this.inFlight.has(url) ||
+      this.failedUrls.has(url)
+    ) {
       return;
     }
 

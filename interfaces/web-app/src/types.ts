@@ -63,8 +63,7 @@ export interface TrackObjects {
 
 /** A dir location carries no stats: only files do. */
 export type NodeLocation =
-  | { kind: "dir"; path: string }
-  | { kind: "file"; path: string; mtime: number; byte_size: number };
+  { kind: "dir"; path: string } | { kind: "file"; path: string; mtime: number; byte_size: number };
 
 export interface AlbumLockData {
   id?: string;

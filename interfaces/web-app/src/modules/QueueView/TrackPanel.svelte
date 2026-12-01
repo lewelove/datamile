@@ -13,13 +13,11 @@ let activeTrackIdx = $derived(player.currentNodeIndex);
 
 let fullAlbum = $derived(activeId ? collection.fullAlbumCache[activeId] : null);
 let currentTrackFull = $derived(
-  activeTrackIdx !== null ? tracksOf(fullAlbum?.album)[activeTrackIdx] ?? null : null
+  activeTrackIdx !== null ? (tracksOf(fullAlbum?.album)[activeTrackIdx] ?? null) : null
 );
 
 let title = $derived(currentTrackFull?.tags?.title || player.title || "Unknown Title");
-let artist = $derived(
-  currentTrackFull?.tags?.artist || player.artist || "Unknown Artist"
-);
+let artist = $derived(currentTrackFull?.tags?.artist || player.artist || "Unknown Artist");
 let duration = $derived(player.duration || 0);
 
 function formatTime(totalSeconds: number) {
@@ -31,8 +29,7 @@ function formatTime(totalSeconds: number) {
 }
 
 let trackDuration = $derived(
-  currentTrackFull?.objects?.info?.duration_formatted ||
-    (duration > 0 ? formatTime(duration) : "")
+  currentTrackFull?.objects?.info?.duration_formatted || (duration > 0 ? formatTime(duration) : "")
 );
 
 let trackFormat = $derived.by(() => {
@@ -56,12 +53,7 @@ let trackFormat = $derived.by(() => {
 
 <PanelShell side="left">
   <div class="track-panel">
-    <QueueHeader
-      top={title}
-      middle={artist}
-      bottomLeft={trackFormat}
-      bottomRight={trackDuration}
-    />
+    <QueueHeader top={title} middle={artist} bottomLeft={trackFormat} bottomRight={trackDuration} />
     <LyricsView track={currentTrackFull} file={currentFile} />
     <PlayerControls />
   </div>

@@ -12,19 +12,19 @@ let mappedTracks = $derived(
     const fullAlbum = item.media_id ? collection.fullAlbumCache[item.media_id] : null;
     const meta =
       item.node_index !== null && item.node_index !== undefined
-        ? tracksOf(fullAlbum?.album)[item.node_index] ?? null
+        ? (tracksOf(fullAlbum?.album)[item.node_index] ?? null)
         : null;
 
     return {
       id: item.id,
       file: item.file,
       isPlaying: player.currentFile === item.file,
-      trackNo: meta ? (meta.tags?.tracknumber ?? "#") : item.track_no ?? "#",
-      discNo: meta ? Number(meta.tags?.discnumber ?? 1) : item.disc_no ?? 1,
-      duration: meta ? meta.objects?.info?.duration_formatted ?? "" : item.duration ?? "",
+      trackNo: meta ? (meta.tags?.tracknumber ?? "#") : (item.track_no ?? "#"),
+      discNo: meta ? Number(meta.tags?.discnumber ?? 1) : (item.disc_no ?? 1),
+      duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : (item.duration ?? ""),
       durationMs: meta
         ? Number(meta.objects?.info?.duration_milliseconds ?? 0)
-        : item.duration_ms ?? 0,
+        : (item.duration_ms ?? 0),
       title: meta ? (meta.tags?.title ?? "") : item.title || item.file,
       artist: meta ? (meta.tags?.artist ?? "") : item.artist || "",
       albumId: item.media_id || null
@@ -36,7 +36,7 @@ let groupedQueue = $derived.by(() => {
   const groups: QueueGroup[] = [];
   mappedTracks.forEach((track) => {
     if (groups.length === 0 || groups[groups.length - 1].albumId !== track.albumId) {
-      const albumMeta = track.albumId ? collection.dict[track.albumId] ?? null : null;
+      const albumMeta = track.albumId ? (collection.dict[track.albumId] ?? null) : null;
       groups.push({
         albumId: track.albumId,
         albumMeta,

@@ -18,8 +18,7 @@ let fullAlbum = $derived(activeId ? collection.fullAlbumCache[activeId] : null);
 
 let palette = $derived.by(() => {
   const background =
-    fullAlbum?.album?.objects?.colors?.background ??
-    activeAlbum?.objects?.colors?.background;
+    fullAlbum?.album?.objects?.colors?.background ?? activeAlbum?.objects?.colors?.background;
 
   // Types do not survive the JSON round trip: a `background = "#112233"` typo
   // would reach the shader, which spreads the string into per-character colors.
@@ -27,9 +26,7 @@ let palette = $derived.by(() => {
 });
 let hasPalette = $derived(palette.length > 0);
 let foregroundColor = $derived(
-  fullAlbum?.album?.objects?.colors?.foreground ||
-    activeAlbum?.objects?.colors?.foreground ||
-    null
+  fullAlbum?.album?.objects?.colors?.foreground || activeAlbum?.objects?.colors?.foreground || null
 );
 
 let isShaderOn = $derived(view.isShaderActive && hasPalette);
@@ -59,11 +56,7 @@ let moduleWidth = $state(0);
 
 $effect(() => {
   const uniqueIds = [
-    ...new Set(
-      player.queue
-        .map((item) => item.media_id)
-        .filter((id): id is string => Boolean(id))
-    )
+    ...new Set(player.queue.map((item) => item.media_id).filter((id): id is string => Boolean(id)))
   ];
   if (activeId && !uniqueIds.includes(activeId)) {
     uniqueIds.push(activeId);
@@ -74,11 +67,7 @@ $effect(() => {
 });
 </script>
 
-<div
-  class="queue-view-container"
-  class:shader-off={!isShaderOn}
-  style={queueContainerStyle}
->
+<div class="queue-view-container" class:shader-off={!isShaderOn} style={queueContainerStyle}>
   <BackgroundShader colors={palette} coverSize={moduleWidth} visible={isViewVisible} {isPlaying} />
 
   <div class="queue-layout">

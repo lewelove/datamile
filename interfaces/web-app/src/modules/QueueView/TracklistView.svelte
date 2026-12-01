@@ -52,23 +52,18 @@ async function handleJump(id: string | number) {
   } catch {}
 }
 
-let isMultiDiscAlbum = $derived(
-  albumMeta && Number(albumMeta.objects?.info?.total_discs || 1) > 1
-);
+let isMultiDiscAlbum = $derived(albumMeta && Number(albumMeta.objects?.info?.total_discs || 1) > 1);
 </script>
 
 <div class="tracklist-container">
   {#each tracks as track, i (track.id)}
-    {@const showDiscHeader =
-      isMultiDiscAlbum && (i === 0 || track.discNo !== tracks[i - 1].discNo)}
+    {@const showDiscHeader = isMultiDiscAlbum && (i === 0 || track.discNo !== tracks[i - 1].discNo)}
 
     {#if showDiscHeader}
       <div class="disc-header-row" class:first-disc={i === 0}>
         <span class="disc-label">Disc {track.discNo}</span>
         <div class="disc-header-right">
-          <span class="v-mono disc-duration-label"
-            >{getDiscDuration(tracks, track.discNo)}</span
-          >
+          <span class="v-mono disc-duration-label">{getDiscDuration(tracks, track.discNo)}</span>
         </div>
       </div>
     {/if}

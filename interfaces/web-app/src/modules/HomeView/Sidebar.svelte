@@ -135,11 +135,7 @@ function toggleExpand(value: string) {
   {@const isActive = currentFilterVal !== null && currentFilterVal === item.value}
 
   <div class="v-tree-node">
-    <div
-      class="v-tree-row"
-      class:active={isActive}
-      style:padding-left="{depth * 8}px"
-    >
+    <div class="v-tree-row" class:active={isActive} style:padding-left="{depth * 8}px">
       <button
         type="button"
         id="sidebar-item-{idPrefix}"
@@ -203,7 +199,9 @@ function toggleExpand(value: string) {
               class:active={isCabinetMenuOpen}
             >
               <span class="v-truncate btn-label iconless">{cabinetLabel}</span>
-              <span class="icon end-icon">{isCabinetMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+              <span class="icon end-icon"
+                >{isCabinetMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
 
             <div
@@ -237,7 +235,9 @@ function toggleExpand(value: string) {
             class:active={isLibraryMenuOpen}
           >
             <span class="v-truncate btn-label iconless">{libraryLabel}</span>
-            <span class="icon end-icon">{isLibraryMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+            <span class="icon end-icon"
+              >{isLibraryMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+            >
           </button>
 
           <div
@@ -276,7 +276,9 @@ function toggleExpand(value: string) {
             >
               <span class="icon start-icon">swap_vert</span>
               <span class="v-truncate btn-label">{cabinetOrderLabel}</span>
-              <span class="icon end-icon">{isCabinetOrderMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+              <span class="icon end-icon"
+                >{isCabinetOrderMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
 
             <div
@@ -314,7 +316,9 @@ function toggleExpand(value: string) {
             onclick={toggleCabinetDirection}
             title={view.activeShelfOrderReverse ? "Reverse Order" : "Default Order"}
           >
-            <span class="icon order-arrow" class:mirrored={view.activeShelfOrderReverse}>arrow_shape_up_stack</span>
+            <span class="icon order-arrow" class:mirrored={view.activeShelfOrderReverse}
+              >arrow_shape_up_stack</span
+            >
           </button>
         </div>
       {/if}
@@ -331,7 +335,9 @@ function toggleExpand(value: string) {
             >
               <span class="icon start-icon">texture</span>
               <span class="v-truncate btn-label">{filterLabel}</span>
-              <span class="icon end-icon">{isLibraryFilterMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+              <span class="icon end-icon"
+                >{isLibraryFilterMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
 
             <div
@@ -369,7 +375,9 @@ function toggleExpand(value: string) {
             >
               <span class="icon start-icon">stack_group</span>
               <span class="v-truncate btn-label">{groupLabel}</span>
-              <span class="icon end-icon">{isGroupMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+              <span class="icon end-icon"
+                >{isGroupMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
 
             <div
@@ -407,7 +415,9 @@ function toggleExpand(value: string) {
             >
               <span class="icon start-icon">swap_vert</span>
               <span class="v-truncate btn-label">{sortLabel}</span>
-              <span class="icon end-icon">{isSortMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span>
+              <span class="icon end-icon"
+                >{isSortMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
 
             <div

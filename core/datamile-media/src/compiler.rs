@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use alphanumeric_sort::compare_str;
 use anyhow::{Context, Result, bail};
 use datamile_cache::FileStat;
-use datamile_cache::stat::LOCK_SUFFIX;
 use datamile_fs::SelfWrites;
 use datamile_images::{
     FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
     parse_fit_mode, render_master_cached,
 };
+use datamile_lock::{EntityLock, LockFile, lock_path};
 use datamile_lua_domain::DomainLuaEngine;
 use datamile_lua_domain::sort::lua_to_sort_key;
 use serde_json::{Value, json};
@@ -132,6 +132,50 @@ fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
     Ok(())
 }
 
+/// serde turns a non-finite float into `null`, which would silently drop the
+/// tag. Reject it on the Lua side before the tree crosses into JSON.
+fn reject_non_finite_tags(entity: &mlua::Table) -> mlua::Result<()> {
+    if let Some(tags) = entity.get::<Option<mlua::Table>>("tags")? {
+        reject_non_finite_tag_table(&tags)?;
+    }
+
+    let Some(nodes) = entity.get::<Option<mlua::Table>>("nodes")? else {
+        return Ok(());
+    };
+    for pair in nodes.pairs::<String, mlua::Table>() {
+        let (_, items) = pair?;
+        for item in items.sequence_values::<mlua::Table>() {
+            reject_non_finite_tags(&item?)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn reject_non_finite_tag_table(tags: &mlua::Table) -> mlua::Result<()> {
+    for pair in tags.pairs::<String, mlua::Value>() {
+        let (name, value) = pair?;
+        reject_non_finite_tag_value(&name, &value)?;
+    }
+
+    Ok(())
+}
+
+fn reject_non_finite_tag_value(name: &str, value: &mlua::Value) -> mlua::Result<()> {
+    match value {
+        mlua::Value::Number(number) if !number.is_finite() => Err(mlua::Error::external(
+            anyhow::anyhow!("tag '{name}': numbers must be finite"),
+        )),
+        mlua::Value::Table(list) => {
+            for item in list.sequence_values::<mlua::Value>() {
+                reject_non_finite_tag_value(name, &item?)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Compiles one root directory in a single Lua pass.
 pub fn compile_root(
     engine: &DomainLuaEngine,
@@ -198,6 +242,7 @@ fn compile_root_impl(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if let mlua::Value::Table(root) = &lua_value {
         apply_node_sorts(root).map_err(|e| anyhow::anyhow!("{e}"))?;
+        reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     let mut value: Value = engine
         .runtime
@@ -222,22 +267,23 @@ fn compile_root_impl(
     if let Some(images) = value.get_mut("images") {
         process_images(&root_canon, cache_root, images, &mut external_deps)?;
     }
+    process_child_images(&root_canon, cache_root, &mut value, &mut external_deps)?;
 
-    strip_empty_values(&mut value);
-    sort_json_keys(&mut value);
+    let entity: EntityLock = serde_json::from_value(value)
+        .context("Compiled root is not a valid lock entity")?;
+    let lock = LockFile {
+        media_type: media_type.to_string(),
+        entity,
+    };
+    let lock_json = lock.to_json_pretty()?;
+    let lock_path = lock_path(&root_canon, media_type);
 
-    let mut lock_value = json!({ media_type: value });
-    strip_empty_values(&mut lock_value);
-    sort_json_keys(&mut lock_value);
-
-    let lock_json = serde_json::to_string_pretty(&lock_value)?;
-    let lock_path = root_canon.join(format!("{media_type}{LOCK_SUFFIX}"));
-    let modified =
-        std::fs::read_to_string(&lock_path).map_or(true, |old| old != lock_json);
-
-    if modified && mode == WriteMode::Write {
-        write_lock(&lock_path, &lock_json, active_writes)?;
-    }
+    let modified = match mode {
+        WriteMode::Write => lock.write_if_changed(&root_canon, active_writes)?.modified,
+        WriteMode::Preview => {
+            std::fs::read_to_string(&lock_path).map_or(true, |old| old != lock_json)
+        }
+    };
 
     // A preview is never recorded, so only a written lock has a stat to report.
     let lock_stat = match mode {
@@ -256,39 +302,6 @@ fn compile_root_impl(
         modified,
         lock_stat,
     })
-}
-
-/// A read-only filesystem is a per-entity failure, not a permission bug worth
-/// reporting as a crash: the caller isolates the entity and keeps its entry.
-fn is_read_only(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-    )
-}
-
-/// Writes the lock. A declared write records both paths it touches, so the
-/// watcher ignores the `inotify` events the write causes.
-fn write_lock(
-    lock_path: &Path,
-    lock_json: &str,
-    active_writes: Option<&SelfWrites>,
-) -> Result<()> {
-    let written = active_writes.map_or_else(
-        || datamile_fs::write_atomic(lock_path, lock_json),
-        |writes| datamile_fs::write_atomic_declared(lock_path, lock_json, writes),
-    );
-
-    match written {
-        Ok(()) => {}
-        Err(error) if is_read_only(&error) => bail!(
-            "{} could not be updated; datamile cannot recompile on a read-only path",
-            lock_path.display()
-        ),
-        Err(error) => return Err(error.into()),
-    }
-
-    Ok(())
 }
 
 fn parse_fit(
@@ -514,68 +527,28 @@ fn process_images(
     Ok(())
 }
 
-/// Drops empty strings, nulls, empty objects and empty arrays.
-pub fn strip_empty_values(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                strip_empty_values(v);
+/// Compiles images at every child node level, not only at the root.
+fn process_child_images(
+    root: &Path,
+    cache_root: &Path,
+    entity: &mut Value,
+    deps: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let Some(nodes) = entity.get_mut("nodes").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+
+    for items in nodes.values_mut() {
+        let Some(items) = items.as_array_mut() else {
+            continue;
+        };
+        for node in items {
+            if let Some(images) = node.get_mut("images") {
+                process_images(root, cache_root, images, deps)?;
             }
-            map.retain(|_, v| match v {
-                Value::String(s) => !s.is_empty(),
-                Value::Null => false,
-                Value::Object(m) => !m.is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                _ => true,
-            });
+            process_child_images(root, cache_root, node, deps)?;
         }
-        Value::Array(items) => {
-            for v in items.iter_mut() {
-                strip_empty_values(v);
-            }
-            items.retain(|v| match v {
-                Value::String(s) => !s.is_empty(),
-                Value::Null => false,
-                Value::Object(m) => !m.is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                _ => true,
-            });
-        }
-        _ => {}
     }
-}
 
-/// Root and node primitives, in the order a reader of a lock file expects.
-const PRIMITIVE_KEYS: [&str; 6] =
-    ["id", "location", "tags", "objects", "images", "nodes"];
-
-/// Primitives rank first, every other key ranks last and sorts alphabetically.
-fn key_rank(key: &str) -> usize {
-    PRIMITIVE_KEYS
-        .iter()
-        .position(|primitive| *primitive == key)
-        .unwrap_or(PRIMITIVE_KEYS.len())
-}
-
-/// Deterministic key order so lock bytes are stable across runs.
-pub fn sort_json_keys(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> =
-                std::mem::take(map).into_iter().collect();
-            entries.sort_by(|(a, _), (b, _)| {
-                key_rank(a).cmp(&key_rank(b)).then_with(|| a.cmp(b))
-            });
-            for (key, mut v) in entries {
-                sort_json_keys(&mut v);
-                map.insert(key, v);
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                sort_json_keys(v);
-            }
-        }
-        _ => {}
-    }
+    Ok(())
 }

@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 datamile-fs = { workspace = true }
+datamile-lock = { workspace = true }
 
 blake3 = { workspace = true }
 serde = { workspace = true }

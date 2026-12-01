@@ -719,6 +719,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "datamile-fs",
+ "datamile-lock",
  "serde",
  "serde_json",
  "tempfile",
@@ -760,6 +761,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "datamile-lock"
+version = "0.1.0"
+dependencies = [
+ "datamile-fs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "datamile-logic"
 version = "0.1.0"
 dependencies = [
@@ -781,6 +793,7 @@ dependencies = [
  "chrono",
  "datamile-cache",
  "datamile-fs",
+ "datamile-lock",
  "dirs",
  "dotenv-ng-core",
  "mlua",
@@ -818,6 +831,7 @@ dependencies = [
  "datamile-cache",
  "datamile-fs",
  "datamile-images",
+ "datamile-lock",
  "datamile-logic",
  "datamile-lua",
  "datamile-lua-domain",

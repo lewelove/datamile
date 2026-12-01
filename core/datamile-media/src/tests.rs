@@ -656,7 +656,7 @@ fn lock_without_a_dir_location_is_refused() {
 }
 
 /// Lock keys are pinned, not alphabetical: primitives lead in a fixed order and
-/// every other key sorts after them.
+/// every other key sorts after them. Location and image entries pin their own.
 #[test]
 fn lock_orders_root_and_node_primitives_first() {
     let f = fixture();
@@ -676,9 +676,123 @@ fn lock_orders_root_and_node_primitives_first() {
         keys(&lock["album"]),
         ["id", "location", "tags", "objects", "images", "nodes"]
     );
+    assert_eq!(keys(&lock["album"]["location"]), ["kind", "path"]);
     assert_eq!(
         keys(&lock["album"]["nodes"]["track"][0]),
         ["location", "tags", "objects"]
+    );
+    assert_eq!(
+        keys(&lock["album"]["nodes"]["track"][0]["location"]),
+        ["kind", "path", "byte_size", "mtime"]
+    );
+
+    let image = &lock["album"]["images"]["main"][0];
+    assert_eq!(
+        keys(image),
+        ["address", "width", "height", "edit", "source"]
+    );
+    assert_eq!(keys(&image["edit"]), ["fit", "filter"]);
+    assert_eq!(
+        keys(&image["source"]["file"]),
+        ["path", "byte_size", "mtime"]
+    );
+}
+
+/// A tag is a scalar or a scalar list. A nested table must fail the compile
+/// instead of leaking into the lock.
+#[test]
+fn compile_rejects_a_nested_tag() {
+    let run = image_run(r#"album.tag("bad", function() return { a = 1 } end)"#);
+    let err = run.compile().expect_err("a nested tag must fail");
+
+    assert!(
+        format!("{err:#}").contains("tag 'bad'"),
+        "unexpected: {err:#}"
+    );
+}
+
+/// A list mixing scalars is not a tag list: the compile fails loudly.
+#[test]
+fn compile_rejects_a_mixed_tag_list() {
+    let run = image_run(r#"album.tag("bad", function() return { 1, "two" } end)"#);
+    let err = run.compile().expect_err("a mixed list must fail");
+    let message = format!("{err:#}");
+
+    assert!(
+        message.contains("tag 'bad'") && message.contains("homogeneous"),
+        "unexpected: {message}"
+    );
+}
+
+/// serde turns a non-finite float into `null`, so compile refuses it before the
+/// tag silently disappears.
+#[test]
+fn compile_rejects_a_non_finite_tag() {
+    let run = image_run(r#"album.tag("bad", function() return 0 / 0 end)"#);
+    let err = run.compile().expect_err("a non-finite tag must fail");
+    let message = format!("{err:#}");
+
+    assert!(
+        message.contains("tag 'bad'") && message.contains("finite"),
+        "unexpected: {message}"
+    );
+}
+
+/// An image hook on a child node compiles into that node's images, proving the
+/// image pass walks below the root.
+#[test]
+fn child_node_images_compile_into_the_node() {
+    let root = TempDir::new().expect("temp");
+    let lib = root.path().join("lib");
+    write(&lib.join("A/album.toml"), "album = \"A\"\n");
+    write_cover(&lib.join("A"));
+    let config = root.path().join("init.lua");
+    write(
+        &config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{cache}" }} }})
+            local art = d.media.node("art", {{
+                select = function(ctx)
+                    return d.fs.files(ctx.path, {{ ext = "png", paths_only = true }})
+                end,
+            }})
+            art.image("main", function() return {{ sources = "cover.png" }} end)
+
+            local album = d.media.root("album", {{
+                init = "{lib}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+                nodes = {{ "art" }},
+            }})
+            "#,
+            cache = root.path().join("cache").display(),
+            lib = lib.display(),
+        ),
+    );
+
+    let engine = engine_for(&config);
+    let compiled = compile_root(
+        &engine,
+        "album",
+        &lib.join("A"),
+        &root.path().join("cache"),
+        None,
+    )
+    .expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let image = &lock["album"]["nodes"]["art"][0]["images"]["main"][0];
+
+    assert!(
+        image["address"]
+            .as_str()
+            .is_some_and(|address| address.len() == 16),
+        "the node image compiled: {image}"
+    );
+    assert_eq!(image["source"]["file"]["path"], json!("cover.png"));
+    assert!(
+        lock["album"].get("images").is_none(),
+        "the root has no image of its own"
     );
 }
 

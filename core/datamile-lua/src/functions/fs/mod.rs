@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use datamile_cache::stat::is_lock_file;
+use datamile_lock::is_lock_file;
 use mlua::serde::SerializeOptions;
 use mlua::{Lua, Table};
 use walkdir::WalkDir;

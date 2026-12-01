@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 datamile-cache = { workspace = true }
 datamile-fs = { workspace = true }
+datamile-lock = { workspace = true }
 
 alphanumeric-sort = { workspace = true }
 anyhow = { workspace = true }

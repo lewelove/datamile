@@ -110,7 +110,7 @@ impl EngineContext {
     /// During a compile a `*.lock.json` path is an error instead: a lock is
     /// always an output, so reading one must never feed the next lock.
     pub fn record_dependency_canonical(&self, canon_path: &Path) -> mlua::Result<()> {
-        if self.is_compiling() && datamile_cache::stat::is_lock_file(canon_path) {
+        if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
             return Err(mlua::Error::external(anyhow::anyhow!(
                 "compile cannot read lock file '{}'; a lock is never an input",
                 canon_path.display()

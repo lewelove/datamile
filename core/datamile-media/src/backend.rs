@@ -65,7 +65,7 @@ impl MediaBackend for MediaEngineBackend {
         logic.clear();
 
         for root in &state.roots {
-            let lock_path = root.dir.join(format!("{}.lock.json", root.media_type));
+            let lock_path = datamile_lock::lock_path(&root.dir, &root.media_type);
             let Ok(lock_json) = std::fs::read_to_string(&lock_path) else {
                 continue;
             };

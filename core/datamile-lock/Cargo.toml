@@ -1,0 +1,19 @@
+[package]
+name = "datamile-lock"
+version = "0.1.0"
+edition = "2024"
+description = "Canonical compiled lock envelope: typed entities, strict tags and atomic writes."
+license = "AGPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+datamile-fs = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

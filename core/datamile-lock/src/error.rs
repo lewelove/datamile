@@ -1,0 +1,36 @@
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Everything that can go wrong while reading, validating or writing a lock.
+#[derive(Debug, Error)]
+pub enum LockError {
+    #[error("Failed to read lock {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("Entity location path must be absolute: {}", .0.display())]
+    RelativeLocation(PathBuf),
+
+    #[error("Lock JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("Lock names media type '{found}' but '{expected}' was requested")]
+    MediaTypeMismatch { expected: String, found: String },
+
+    /// A read-only entity is a per-entity failure, not a permission bug: the
+    /// caller isolates it and keeps the previous state entry.
+    #[error(
+        "{} could not be updated; datamile cannot recompile on a read-only path",
+        path.display()
+    )]
+    ReadOnly { path: PathBuf },
+
+    #[error("Failed to write lock {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}

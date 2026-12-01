@@ -2,25 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use datamile_lock::{LOCK_SUFFIX, is_lock_file};
 use serde::{Deserialize, Serialize};
 
 use crate::CacheError;
 
 #[cfg(test)]
 mod tests;
-
-/// Suffix of a compiled lock file: one lock per media type per entity dir.
-pub const LOCK_SUFFIX: &str = ".lock.json";
-
-/// Whether `path` names a compiled lock file.
-///
-/// A lock is always an output: [`walk_files`] skips these and a compile may not
-/// read one, so a lock can never feed the next lock.
-#[must_use]
-pub fn is_lock_file(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(LOCK_SUFFIX))
-}
 
 /// The unique identity of one compiled entity: its media type and entity dir.
 ///
@@ -191,7 +179,7 @@ fn external_changed(dir: &Path, entry: &RootState) -> bool {
 /// A deleted or hand-edited lock means the artifact is not the one this entry
 /// recorded, whatever the source files say.
 fn lock_changed(dir: &Path, media_type: &str, recorded: FileStat) -> bool {
-    let path = dir.join(format!("{media_type}{LOCK_SUFFIX}"));
+    let path = datamile_lock::lock_path(dir, media_type);
 
     fs::metadata(path).map_or(true, |meta| FileStat::from(&meta) != recorded)
 }

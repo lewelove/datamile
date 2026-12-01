@@ -749,11 +749,7 @@ fn ingest_outcome(
             continue;
         };
 
-        let eval = serde_json::from_str::<serde_json::Value>(&compiled.lock_json)
-            .ok()
-            .and_then(|lock| lock.get(&compiled.media_type).cloned())
-            .and_then(|entity| engine.evaluate_logic(&compiled.media_type, &entity).ok())
-            .unwrap_or_else(|| json!({}));
+        let eval = parsed.evaluate(&engine);
 
         if let Err(e) =
             logic.upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)

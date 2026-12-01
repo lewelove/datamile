@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use datamile_cache::stat::LOCK_SUFFIX;
+use datamile_lock::lock_path;
 use datamile_logic::{
     EntityRecord, ImageEditMeta, ImageSpecMeta, LogicEngine, PlayableLookupItem,
 };
@@ -382,11 +382,7 @@ fn engine_at(entries: &[(&str, &str, &Path)]) -> LogicEngine {
 /// Writes the lock the resolver reads next to the entity.
 fn write_lock(dir: &Path, media_type: &str, id: &str) {
     let lock = lock_json(media_type, id, &[("01.flac", json!({}))]);
-    std::fs::write(
-        dir.join(format!("{media_type}{LOCK_SUFFIX}")),
-        lock.to_string(),
-    )
-    .expect("lock file");
+    std::fs::write(lock_path(dir, media_type), lock.to_string()).expect("lock file");
 }
 
 fn json_request(path: &str, body: &Value) -> Request<Body> {
@@ -422,82 +418,116 @@ fn object_keys(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// `None` keeps the file verbatim.
-#[test]
-fn depth_none_keeps_the_full_tree() {
-    let mut lock = lock_json(ALBUM, "a", &[("01.flac", json!({}))]);
-    let before = lock.clone();
-
-    crate::api::tree::apply_depth(&mut lock, ALBUM, None);
-
-    assert_eq!(lock, before);
-}
-
-/// `depth=0` drops the root's nodes.
-#[test]
-fn depth_zero_drops_root_nodes() {
-    let mut lock = lock_json(ALBUM, "a", &[("01.flac", json!({}))]);
-
-    crate::api::tree::apply_depth(&mut lock, ALBUM, Some(0));
-
-    assert!(lock[ALBUM].get("nodes").is_none());
-    assert_eq!(lock[ALBUM]["id"], json!("a"));
-}
-
-/// `depth=1` keeps `nodes.track` and drops their children.
-#[test]
-fn depth_one_keeps_track_nodes() {
-    let mut lock = lock_json(ALBUM, "a", &[("01.flac", json!({}))]);
-
-    crate::api::tree::apply_depth(&mut lock, ALBUM, Some(1));
-
-    assert_eq!(
-        lock[ALBUM]["nodes"]["track"][0]["location"]["path"],
-        json!("01.flac")
-    );
-    assert!(lock[ALBUM]["nodes"]["track"][0].get("nodes").is_none());
-}
-
-/// `depth=2` keeps one more level of children.
-#[test]
-fn depth_two_keeps_grandchildren() {
-    let mut lock = lock_json(
+/// A lock with one level of child nodes below each track.
+fn nested_lock() -> Value {
+    lock_json(
         ALBUM,
         "a",
         &[(
             "01.flac",
-            json!({ "nodes": { "chapter": [{ "tags": {} }] } }),
+            json!({ "nodes": { "chapter": [{ "tags": { "title": "Ch" } }] } }),
         )],
+    )
+}
+
+/// A router holding one entity with a two-level node tree.
+async fn nested_router() -> axum::Router {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", &nested_lock()),
+            Vec::new(),
+            Vec::new(),
+            album_eval(),
+        )
+        .expect("entity ingests");
+    engine.build_cache();
+
+    crate::api::router(test_state(engine).await)
+}
+
+/// `depth=0` drops the root's nodes.
+#[tokio::test]
+async fn router_depth_zero_drops_root_nodes() {
+    let response = nested_router()
+        .await
+        .oneshot(
+            Request::get("/api/media/album/a?depth=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert!(body[ALBUM].get("nodes").is_none());
+    assert_eq!(body[ALBUM]["location"]["kind"], json!("dir"));
+}
+
+/// `depth=1` keeps `nodes.track` and drops their children.
+#[tokio::test]
+async fn router_depth_one_keeps_track_nodes() {
+    let response = nested_router()
+        .await
+        .oneshot(
+            Request::get("/api/media/album/a?depth=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(
+        body[ALBUM]["nodes"]["track"][0]["location"]["path"],
+        json!("01.flac")
     );
+    assert!(body[ALBUM]["nodes"]["track"][0].get("nodes").is_none());
+}
 
-    crate::api::tree::apply_depth(&mut lock, ALBUM, Some(2));
+/// `depth=2` keeps one more level of children.
+#[tokio::test]
+async fn router_depth_two_keeps_grandchildren() {
+    let response = nested_router()
+        .await
+        .oneshot(
+            Request::get("/api/media/album/a?depth=2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
 
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(
+        body[ALBUM]["nodes"]["track"][0]["nodes"]["chapter"][0]["tags"]["title"],
+        json!("Ch")
+    );
     assert!(
-        lock[ALBUM]["nodes"]["track"][0]["nodes"]["chapter"][0]
+        body[ALBUM]["nodes"]["track"][0]["nodes"]["chapter"][0]
             .get("nodes")
             .is_none()
     );
 }
 
-/// A lock without `nodes` is left untouched at every depth.
-#[test]
-fn missing_nodes_is_a_no_op() {
-    let mut lock = json!({ "album": { "id": "a" } });
+/// Without `depth` the response is the stored lock, parsed by nobody.
+#[tokio::test]
+async fn router_without_depth_returns_the_full_lock() {
+    let response = nested_router()
+        .await
+        .oneshot(
+            Request::get("/api/media/album/a")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
 
-    crate::api::tree::apply_depth(&mut lock, ALBUM, Some(3));
-
-    assert_eq!(lock, json!({ "album": { "id": "a" } }));
-}
-
-/// A lock without the requested media key is left untouched.
-#[test]
-fn missing_media_key_is_a_no_op() {
-    let mut lock = json!({ "other": { "nodes": {} } });
-    let before = lock.clone();
-
-    crate::api::tree::apply_depth(&mut lock, ALBUM, Some(0));
-
-    assert_eq!(lock, before);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await, nested_lock());
 }
 
 /// One owner renders a path; the next waiter is told when the owner finishes.
@@ -543,26 +573,6 @@ async fn router_lists_media_types_and_items() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_json(response).await[0]["id"], json!("a"));
-}
-
-#[tokio::test]
-async fn router_returns_the_literal_lock_with_depth() {
-    let state = test_state(engine_with(&[(ALBUM, "a", album_eval())])).await;
-    let app = crate::api::router(state);
-
-    let response = app
-        .oneshot(
-            Request::get("/api/media/album/a?depth=0")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_json(response).await;
-    assert!(body[ALBUM].get("nodes").is_none());
-    assert_eq!(body[ALBUM]["location"]["kind"], json!("dir"));
 }
 
 /// The whole-library snapshot and the type listing sort their keys, so the same
@@ -870,6 +880,49 @@ async fn x_resolves_several_dirs_with_one_media_type() {
     assert_eq!(body["runs"][1]["media"], json!(ALBUM));
     assert_eq!(body["runs"][0]["lock"][ALBUM]["id"], json!("a"));
     assert_eq!(body["runs"][1]["lock"][ALBUM]["id"], json!("b"));
+}
+
+/// A lock on disk that is missing or names another media type is one failing
+/// run, not a failed request.
+#[tokio::test]
+async fn x_reports_a_missing_or_invalid_lock() {
+    let dir = tempfile::tempdir().expect("temp");
+    let state = test_state(engine_at(&[(ALBUM, "a", dir.path())])).await;
+    let app = crate::secured_router(state);
+
+    let request = || {
+        json_request(
+            "/api/x",
+            &json!({
+                "name": "open_folder",
+                "dirs": [dir.path().to_string_lossy()],
+                "media": ALBUM,
+                "execute": false
+            }),
+        )
+    };
+    let error_of = |body: &Value| body["runs"][0]["error"].as_str().map(str::to_owned);
+
+    let missing = body_json(app.clone().oneshot(request()).await.unwrap()).await;
+    assert!(
+        error_of(&missing).is_some_and(|e| e.contains("missing or invalid")),
+        "missing lock must fail the run: {missing}"
+    );
+    assert!(missing["runs"][0].get("lock").is_none());
+
+    // A lock that parses but names another media type is invalid as well.
+    std::fs::write(
+        lock_path(dir.path(), ALBUM),
+        lock_json(BOOK, "b", &[]).to_string(),
+    )
+    .expect("mismatched lock");
+
+    let invalid = body_json(app.oneshot(request()).await.unwrap()).await;
+    assert!(
+        error_of(&invalid).is_some_and(|e| e.contains("missing or invalid")),
+        "mismatched lock must fail the run: {invalid}"
+    );
+    assert!(invalid["runs"][0].get("lock").is_none());
 }
 
 /// A failing `run(ctx)` is reported per run and does not fail the request.

@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use datamile_cache::stat::LOCK_SUFFIX;
+use datamile_lock::{LockFile, lock_path};
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionCtx, ActionEntry, ActionPresentation};
 use serde::{Deserialize, Serialize};
@@ -325,16 +325,16 @@ fn attach_lock(run: &mut XRun) {
     let (Some(dir), Some(media_type)) = (&run.dir, &run.media) else {
         return;
     };
-    let path = dir.join(format!("{media_type}{LOCK_SUFFIX}"));
+    let path = lock_path(dir, media_type);
 
-    match std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-    {
-        Some(lock) => run.lock = Some(lock),
-        None => {
+    let resolved =
+        LockFile::read(dir, media_type).and_then(|lock| Ok(serde_json::to_value(&lock)?));
+
+    match resolved {
+        Ok(lock) => run.lock = Some(lock),
+        Err(_) => {
             run.error = Some(format!(
-                "lock file '{}' is missing or unreadable; {UPDATE_HINT}",
+                "lock file '{}' is missing or invalid; {UPDATE_HINT}",
                 path.display()
             ));
         }

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 datamile-cache = { workspace = true }
+datamile-lock = { workspace = true }
 datamile-lua-domain = { workspace = true }
 
 alphanumeric-sort = { workspace = true }

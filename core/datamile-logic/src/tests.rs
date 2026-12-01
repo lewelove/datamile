@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use datamile_cache::EntityKey;
+use datamile_lock::EntityLock;
 use datamile_lua_domain::LogicManifest;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -32,7 +33,12 @@ fn manifest() -> LogicManifest {
 }
 
 fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
-    let lock = json!({ media_type: { "id": id } });
+    let lock = json!({
+        media_type: {
+            "id": id,
+            "location": { "kind": "dir", "path": path },
+        }
+    });
     let dict = json!({ "id": id, "tags": {}, "objects": {}, "images": {} });
 
     EntityRecord {
@@ -143,21 +149,19 @@ fn reload_manifest_evaluates_the_inner_entity() {
     engine.reload_manifest(
         &PathBuf::from("/config/init.lua"),
         manifest(),
-        &|_media_type, entity| {
-            seen.borrow_mut().push(entity.clone());
+        &|_media_type, entity: &EntityLock| {
+            seen.borrow_mut().push(entity.id.clone());
 
-            // Mimic a config library match: it reads the entity payload.
-            if entity.get("id").is_none() {
-                return Ok(json!({}));
-            }
             Ok(eval("all", "owned", "recent", "Rock", "Beta"))
         },
     );
 
     assert_eq!(seen.borrow().len(), 2, "every entity is re-evaluated");
-    for entity in seen.borrow().iter() {
-        assert!(entity.get("id").is_some(), "lock wrapper leaked: {entity}");
-        assert!(entity.get(ALBUM).is_none(), "lock wrapper leaked: {entity}");
+    for id in seen.borrow().iter() {
+        assert!(
+            ["a", "b"].contains(&id.as_str()),
+            "unexpected entity id: {id}"
+        );
     }
 
     assert_eq!(

@@ -2,7 +2,6 @@ pub mod images;
 pub mod media;
 pub mod playback;
 pub mod system;
-pub mod tree;
 pub mod websocket;
 pub mod x;
 

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datamile_cache::EntityKey;
+use datamile_lock::{EntityLock, LockFile};
 use datamile_lua_domain::LogicManifest;
 use roaring::RoaringBitmap;
 use serde::Serialize;
@@ -107,26 +108,26 @@ impl LogicEngine {
 
     /// Swaps the config manifest and re-runs per-entity logic.
     ///
-    /// `evaluate` is the caller's Lua hook; a failing entity is simply skipped
-    /// so one broken lock cannot take the whole index down.
+    /// Every record is re-read from its `raw_json` once and handed to
+    /// `evaluate` as a typed entity, so no caller has to parse the lock again.
+    /// A failing entity is simply skipped so one broken lock cannot take the
+    /// whole index down.
     pub fn reload_manifest(
         &mut self,
         config_path: &Path,
         manifest: LogicManifest,
-        evaluate: &dyn Fn(&str, &Value) -> anyhow::Result<Value>,
+        evaluate: &dyn Fn(&str, &EntityLock) -> anyhow::Result<Value>,
     ) {
         for (media_type, index) in &mut self.types {
             let mut new_evaluated = HashMap::new();
             for (&uid, record) in &index.entities {
                 // The compile pass evaluates the inner `<media_type>` entity;
                 // `raw_json` is the whole lock file, wrapper included.
-                let Ok(parsed) = serde_json::from_str::<Value>(&record.raw_json) else {
+                let Ok(lock) = LockFile::from_json_str(media_type, &record.raw_json)
+                else {
                     continue;
                 };
-                let Some(entity) = parsed.get(media_type) else {
-                    continue;
-                };
-                if let Ok(res) = evaluate(media_type, entity) {
+                if let Ok(res) = evaluate(media_type, &lock.entity) {
                     new_evaluated.insert(uid, res);
                 }
             }

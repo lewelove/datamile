@@ -601,10 +601,11 @@ fn playable_uri_is_the_entity_location_relative_to_the_music_directory() {
     );
 }
 
-/// The entity dict carries the entity dir so a client can act on an entity
-/// without parsing its lock, matching `GET /api/media/{type}`.
+/// The entity dict is the surface projection: the id, the entity dir, tags,
+/// objects and images, and nothing from the node tree. A client can act on an
+/// entity without parsing its lock, matching `GET /api/media/{type}`.
 #[test]
-fn entity_dict_includes_the_entity_dir() {
+fn entity_dict_is_the_surface_projection() {
     let (f, lock, media) = compiled_album();
     let schema = media.roots.get("album").expect("album schema");
 
@@ -620,6 +621,15 @@ fn entity_dict_includes_the_entity_dir() {
     let dict: Value =
         serde_json::from_str(parsed.entity.dict_raw.get()).expect("dict json");
     assert_eq!(dict["path"], json!(parsed.entity.path.to_string_lossy()));
+    assert_eq!(dict["id"], json!(lock["album"]["id"]));
+    for key in ["tags", "objects", "images"] {
+        let expected = lock["album"].get(key).cloned().unwrap_or_else(|| json!({}));
+        assert_eq!(dict[key], expected, "surface '{key}' differs from the lock");
+    }
+    assert!(
+        dict.get("nodes").is_none(),
+        "the surface drops the node tree"
+    );
 }
 
 /// A file outside `music_directory` keeps its absolute path. Nothing here tries
@@ -643,16 +653,22 @@ fn playable_outside_the_music_directory_stays_absolute() {
     assert_eq!(parsed.playables[0].path, outside);
 }
 
-/// A lock without a dir location cannot be indexed: its paths would be guesses.
+/// A root location that is not an absolute dir cannot be indexed: its paths
+/// would be guesses.
 #[test]
-fn lock_without_a_dir_location_is_refused() {
+fn lock_without_an_absolute_dir_location_is_refused() {
     let (_f, _lock, media) = compiled_album();
     let schema = media.roots.get("album").expect("album schema");
 
-    let result =
-        crate::ingest::parse_lock("album", r#"{"album":{"id":"x"}}"#, schema, None);
+    for raw in [
+        r#"{"album":{"id":"x"}}"#,
+        r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/a"}}}"#,
+        r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#,
+    ] {
+        let result = crate::ingest::parse_lock("album", raw, schema, None);
 
-    assert!(result.is_err(), "a lock with no location must not index");
+        assert!(result.is_err(), "a lock with {raw} must not index");
+    }
 }
 
 /// Lock keys are pinned, not alphabetical: primitives lead in a fixed order and

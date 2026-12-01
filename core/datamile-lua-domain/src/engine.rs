@@ -193,10 +193,14 @@ impl DomainLuaEngine {
         self.runtime.from_value(resolved)
     }
 
-    pub fn evaluate_logic(
+    /// Runs `logic.lua` against one entity payload.
+    ///
+    /// The payload is serialized straight into Lua, so a caller holding typed
+    /// data never builds an intermediate JSON tree.
+    pub fn evaluate_logic<E: serde::Serialize>(
         &self,
         media_type: &str,
-        entity: &serde_json::Value,
+        entity: &E,
     ) -> Result<serde_json::Value> {
         let eval_fn: mlua::Function = self
             .runtime

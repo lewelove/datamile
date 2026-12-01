@@ -5,12 +5,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use datamile_lock::EntityLock;
 use datamile_logic::LogicEngine;
 use datamile_server::{
     ActionCtx, DEFAULT_PORT, EntityKey, MediaBackend, PlaybackSlice, ServerConfig,
     ServerState, UpdateRequest,
 };
-use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::deps::{MediaShared, rebuild_external_index};
@@ -85,11 +85,7 @@ impl MediaBackend for MediaEngineBackend {
                 continue;
             };
 
-            let eval = serde_json::from_str::<Value>(&lock_json)
-                .ok()
-                .and_then(|lock| lock.get(&root.media_type).cloned())
-                .and_then(|entity| engine.evaluate_logic(&root.media_type, &entity).ok())
-                .unwrap_or_else(|| serde_json::json!({}));
+            let eval = parsed.evaluate(&engine);
 
             if let Err(e) =
                 logic.upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)
@@ -191,8 +187,9 @@ impl MediaBackend for MediaEngineBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             rebuild_external_index(&state);
 
-        let evaluate =
-            |media_type: &str, value: &Value| engine.evaluate_logic(media_type, value);
+        let evaluate = |media_type: &str, entity: &EntityLock| {
+            engine.evaluate_logic(media_type, entity)
+        };
         logic.reload_manifest(&config_path, evaluated.manifest.clone(), &evaluate);
 
         let watch_roots = state.init_dirs();

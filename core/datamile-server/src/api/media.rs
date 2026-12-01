@@ -5,10 +5,10 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use datamile_lock::LockFile;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::tree::apply_depth;
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
@@ -69,17 +69,25 @@ pub async fn media_by_id(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    // The stored lock is already the exact response body, so the common fetch
+    // parses nothing.
+    let Some(depth) = query.depth else {
+        return json_body(raw.to_string());
+    };
+
+    let Ok(lock) = LockFile::from_json_str(&media_type, &raw) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(body) = lock.truncated(depth).to_json_pretty() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
-    apply_depth(&mut value, &media_type, query.depth);
+    json_body(body)
+}
 
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        value.to_string(),
-    )
-        .into_response()
+/// A raw JSON body, already serialized by the lock that owns the shape.
+fn json_body(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 pub async fn update_media(

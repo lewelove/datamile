@@ -13,6 +13,7 @@ workspace = true
 datamile-cache = { workspace = true }
 datamile-fs = { workspace = true }
 datamile-images = { workspace = true }
+datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
 datamile-lua-domain = { workspace = true }
 datamile-mpd = { workspace = true }

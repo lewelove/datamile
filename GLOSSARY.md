@@ -159,7 +159,8 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - An **Entity** contains nested **Nodes**, **Tags**, **Objects**, and **Images**
 - An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
 - A **Logic manifest** defines **Libraries**, **Filters**, **Groupers**, **Orders**, **Shelves**, and **Cabinets** scoped by **Media type**
-- An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, and updates the **Entity index** and **External index**
+- An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
+- The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
 - An **Action** receives an **Action context** resolved from the **Entity index**
 - An **Action map** lists **Generic actions** and **Scoped actions** for clients
 

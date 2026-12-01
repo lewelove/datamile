@@ -25,9 +25,7 @@ use tempfile::TempDir;
 
 use crate::backend::MediaEngineBackend;
 use crate::compiler::{CompiledRoot, compile_root};
-use crate::deps::{
-    ExternalIndex, MediaShared, UpdateScope, index_entity, unindex_entity,
-};
+use crate::deps::{MediaShared, UpdateScope};
 use crate::lua_bridge::register_native_helpers;
 use crate::schema::{
     MediaManifest, discover_roots, read_media_manifest, validate_media_schema,
@@ -35,7 +33,7 @@ use crate::schema::{
 use crate::state::{COMPILE_ROOT_LUA, MEDIA_LUA, MediaState, state_path};
 use crate::update::{
     ForceMode, LogSink, PassResult, UpdateEvent, UpdateSink, run_local, run_pass,
-    run_server_update, scope_for_request,
+    run_server_update,
 };
 use crate::watcher::{bind_change, resolve_targets};
 
@@ -2979,134 +2977,6 @@ fn scoped_pass_with_no_matching_root_is_an_error() {
     );
 }
 
-// ---------------------------------------------------------- update scope ----
-
-fn key(media_type: &str, dir: &str) -> EntityKey {
-    EntityKey {
-        media_type: media_type.to_string(),
-        dir: PathBuf::from(dir),
-    }
-}
-
-fn keys(entries: &[(&str, &str)]) -> BTreeSet<EntityKey> {
-    entries.iter().map(|(media, dir)| key(media, dir)).collect()
-}
-
-fn all(media_type: Option<&str>) -> UpdateScope {
-    UpdateScope::All {
-        media_type: media_type.map(str::to_string),
-    }
-}
-
-fn paths(media_type: Option<&str>, entries: &[&str]) -> UpdateScope {
-    UpdateScope::Paths {
-        paths: entries.iter().map(PathBuf::from).collect(),
-        media_type: media_type.map(str::to_string),
-    }
-}
-
-fn scoped(entries: &[(&str, &str)]) -> UpdateScope {
-    UpdateScope::Entities(keys(entries))
-}
-
-/// Coalesced requests keep the narrowest scope covering both, and widen to a
-/// full pass as soon as the two disagree on a media type or a path.
-#[test]
-fn update_scope_merge_follows_the_matrix() {
-    let album = "album";
-    let movie = "movie";
-    let cases = [
-        // An existing full pass absorbs everything.
-        (all(None), all(None), all(None)),
-        (all(None), all(Some(album)), all(None)),
-        (all(None), paths(Some(album), &["/x"]), all(None)),
-        (all(None), scoped(&[(album, "/x")]), all(None)),
-        // An incoming full pass absorbs every existing scope.
-        (all(Some(album)), all(None), all(None)),
-        (paths(Some(album), &["/x"]), all(None), all(None)),
-        (scoped(&[(album, "/x")]), all(None), all(None)),
-        // Same media type stays narrow, a different one widens.
-        (all(Some(album)), all(Some(album)), all(Some(album))),
-        (all(Some(album)), all(Some(movie)), all(None)),
-        (
-            all(Some(album)),
-            paths(Some(album), &["/x"]),
-            all(Some(album)),
-        ),
-        (all(Some(album)), paths(Some(movie), &["/x"]), all(None)),
-        (all(Some(album)), paths(None, &["/x"]), all(None)),
-        (all(Some(album)), scoped(&[(album, "/x")]), all(Some(album))),
-        (all(Some(album)), scoped(&[(movie, "/x")]), all(None)),
-        (
-            paths(Some(album), &["/x"]),
-            all(Some(album)),
-            all(Some(album)),
-        ),
-        (paths(Some(album), &["/x"]), all(Some(movie)), all(None)),
-        (
-            paths(Some(album), &["/x"]),
-            paths(Some(album), &["/y"]),
-            paths(Some(album), &["/x", "/y"]),
-        ),
-        (
-            paths(Some(album), &["/x"]),
-            paths(Some(movie), &["/y"]),
-            all(None),
-        ),
-        (
-            paths(Some(album), &["/x"]),
-            scoped(&[(album, "/y")]),
-            all(Some(album)),
-        ),
-        (
-            paths(Some(album), &["/x"]),
-            scoped(&[(movie, "/y")]),
-            all(None),
-        ),
-        (scoped(&[(album, "/x")]), all(Some(album)), all(Some(album))),
-        (scoped(&[(album, "/x")]), all(Some(movie)), all(None)),
-        (
-            scoped(&[(album, "/x")]),
-            paths(Some(album), &["/y"]),
-            all(Some(album)),
-        ),
-        (
-            scoped(&[(album, "/x")]),
-            paths(Some(movie), &["/y"]),
-            all(None),
-        ),
-        (
-            scoped(&[(album, "/x")]),
-            scoped(&[(album, "/y")]),
-            scoped(&[(album, "/x"), (album, "/y")]),
-        ),
-    ];
-
-    for (existing, incoming, expected) in cases {
-        let mut merged = existing.clone();
-        merged.merge(incoming.clone());
-        assert_eq!(merged, expected, "{existing:?} + {incoming:?}");
-    }
-}
-
-/// Explicit entity keys win over the path, so forcing one entity never
-/// recompiles its sibling media types in the same directory.
-#[test]
-fn request_entities_take_precedence_over_path_and_media_type() {
-    let request = UpdateRequest {
-        path: Some("/media/A".to_string()),
-        media_type: Some("movie".to_string()),
-        entities: vec![key("album", "/media/A")],
-        force: true,
-        jobs: None,
-    };
-
-    assert_eq!(
-        scope_for_request(&request),
-        scoped(&[("album", "/media/A")])
-    );
-}
-
 /// A vanished watcher target reconciles as a removal instead of failing the
 /// pass on "no root entity matches the given path".
 #[test]
@@ -3114,36 +2984,23 @@ fn entities_scope_reports_a_removed_target_as_a_removal() {
     let f = fixture();
     make_album(&f.lib, "A", &["01.flac"]);
     let shared = shared_for(&f);
-    pass(&shared, &all(None), ForceMode::Force);
+    pass(
+        &shared,
+        &UpdateScope::All { media_type: None },
+        ForceMode::Force,
+    );
 
     let dir = f.lib.join("A").canonicalize().expect("canonical dir");
     std::fs::remove_dir_all(&dir).expect("remove root");
 
-    let scope = UpdateScope::Entities(keys(&[("album", &dir.to_string_lossy())]));
+    let scope = UpdateScope::Entities(BTreeSet::from([EntityKey {
+        media_type: "album".to_string(),
+        dir,
+    }]));
     let (result, _) = pass(&shared, &scope, ForceMode::Preserve);
 
     assert_eq!(result.removed, 1);
     assert_eq!(result.failed, 0);
-}
-
-/// One external file read by two entities keeps both owners; dropping one owner
-/// leaves the other in place.
-#[test]
-fn external_index_keeps_every_owner_of_a_shared_file() {
-    let shared_file = PathBuf::from("/media/genre.toml");
-    let album_a = key("album", "/media/A");
-    let album_b = key("album", "/media/B");
-    let mut index = ExternalIndex::new();
-
-    index_entity(&mut index, &album_a, std::slice::from_ref(&shared_file));
-    index_entity(&mut index, &album_b, std::slice::from_ref(&shared_file));
-    assert_eq!(
-        index[&shared_file],
-        keys(&[("album", "/media/A"), ("album", "/media/B")])
-    );
-
-    unindex_entity(&mut index, &album_a);
-    assert_eq!(index[&shared_file], keys(&[("album", "/media/B")]));
 }
 
 /// An `init` with no discovered entity is still watched, otherwise an album

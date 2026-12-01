@@ -1,4 +1,5 @@
 mod interface;
+mod update_client;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ use datamile_server::instance::InstanceError;
 use datamile_server::{Identity, InstanceLock, MediaBackend};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::update_client::{delegate, local_client};
 
 const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -197,15 +200,7 @@ impl UpdateArgs {
         } else {
             let base_url = daemon_base_url(&state.host, state.port);
             check_daemon(&base_url, &state.config_path).await?;
-            datamile_media::update::delegate(
-                &base_url,
-                path,
-                self.media_type,
-                force,
-                self.jobs,
-                &LogSink,
-            )
-            .await?
+            delegate(&base_url, path, self.media_type, force, self.jobs, &LogSink).await?
         };
 
         drop(lock);
@@ -453,15 +448,6 @@ fn finish(result: datamile_media::PassResult) -> Result<()> {
     }
 
     std::process::exit(1)
-}
-
-/// Every call here is loopback, so an `HTTP_PROXY` in the environment must not
-/// route it.
-fn local_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap_or_default()
 }
 
 fn init_logger(level: log::LevelFilter) {

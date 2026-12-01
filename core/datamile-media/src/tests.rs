@@ -3504,6 +3504,122 @@ fn node_without_sort_keeps_select_order() {
     assert_eq!(item_titles(&run.compile_lock()), ["b", "a"]);
 }
 
+/// Physical nodes tying on the sort key break ties naturally by location path,
+/// even when `select` returned them in reverse order.
+#[test]
+fn node_sort_ties_physical_nodes_by_natural_path() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx) return { "10.flac", "2.flac" } end,
+            sort = function(_ctx) return nil end,
+        })
+        item.tag("title", function(ctx) return ctx.location.path end)
+        "#,
+    );
+    write(&run.lib.join("A/10.flac"), "audio");
+    write(&run.lib.join("A/2.flac"), "audio");
+
+    assert_eq!(item_titles(&run.compile_lock()), ["2.flac", "10.flac"]);
+}
+
+/// Virtual nodes tying on the sort key keep the order `select` returned.
+#[test]
+fn node_sort_ties_keep_virtual_select_order() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx) return { { t = "c" }, { t = "a" }, { t = "b" } } end,
+            sort = function(_ctx) return 0 end,
+        })
+        item.tag("title", function(ctx) return ctx.item.t end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["c", "a", "b"]);
+}
+
+/// A mixed list puts physical nodes first by path, then virtual nodes in
+/// `select` order, whatever order `select` used.
+#[test]
+fn node_sort_breaks_mixed_node_ties_deterministically() {
+    for (order, expected) in [
+        (
+            r#""10.flac", { t = "v1" }, "2.flac", { t = "v2" }"#,
+            ["2.flac", "10.flac", "v1", "v2"],
+        ),
+        (
+            r#"{ t = "v2" }, "2.flac", { t = "v1" }, "10.flac""#,
+            ["2.flac", "10.flac", "v2", "v1"],
+        ),
+    ] {
+        let run = node_sort_run(&format!(
+            r#"
+            local item = d.media.node("item", {{
+                select = function(_ctx) return {{ {order} }} end,
+                sort = function(_ctx) return 0 end,
+            }})
+            item.tag("title", function(ctx)
+                if ctx.location then return ctx.location.path end
+                return ctx.item.t
+            end)
+            "#
+        ));
+        write(&run.lib.join("A/10.flac"), "audio");
+        write(&run.lib.join("A/2.flac"), "audio");
+
+        assert_eq!(item_titles(&run.compile_lock()), expected, "order: {order}");
+    }
+}
+
+/// Every nested node level applies its own `sort` independently.
+#[test]
+fn nested_node_sorts_apply_at_every_level() {
+    let run = node_sort_run(
+        r#"
+        local episode = d.media.node("episode", {
+            select = function(ctx) return ctx.item.eps end,
+            sort = function(ctx) return ctx.item.t end,
+        })
+        episode.tag("title", function(ctx) return tostring(ctx.item.t) end)
+
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return {
+                    { name = "S2", eps = { { t = 2 }, { t = 1 } } },
+                    { name = "S1", eps = { { t = 10 }, { t = 1 } } },
+                }
+            end,
+            sort = function(ctx) return ctx.item.name end,
+            nodes = { "episode" },
+        })
+        item.tag("title", function(ctx) return ctx.item.name end)
+        "#,
+    );
+
+    let lock = run.compile_lock();
+    let seasons = lock["album"]["nodes"]["item"].as_array().expect("seasons");
+
+    assert_eq!(item_titles(&lock), ["S1", "S2"]);
+
+    let episodes: Vec<Vec<Value>> = seasons
+        .iter()
+        .map(|season| {
+            season["nodes"]["episode"]
+                .as_array()
+                .expect("episodes")
+                .iter()
+                .map(|episode| episode["tags"]["title"].clone())
+                .collect()
+        })
+        .collect();
+
+    assert_eq!(
+        episodes,
+        [vec![json!("1"), json!("10")], vec![json!("1"), json!("2")]]
+    );
+}
+
 /// A sort key never survives into the lock: only node primitives are written.
 #[test]
 fn node_sort_leaves_no_key_in_the_lock() {

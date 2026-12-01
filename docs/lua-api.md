@@ -167,6 +167,10 @@ local track = d.media.node("track", {
   ctx = function(ctx)
     ctx.audio = d.fs.read_audio(ctx.path)
   end,
+
+  -- Optional: order this node list in the compiled lock. Runs after tags and
+  -- objects are ready. See the `sort` rules below.
+  sort = function(ctx) return { ctx.tags.disc, ctx.tags.track } end,
 })
 
 track.tag("title", function(ctx) ... end)
@@ -182,6 +186,27 @@ track.object("info", function(ctx) ... end)
 - **Table (`{ title = "Intro", ... }`):**
   - Virtual / logical node: **`location` is omitted**.
   - `ctx.item` (the returned table) is passed alongside `ctx.parent` into `ctx(ctx)`, `tag(ctx)`, `object(ctx)`, `image(ctx)`, and nested `nodes`.
+
+#### Node `sort`
+`sort` is optional. When you omit it, `nodes.<name>` keeps the order `select` returned. When you declare it, the compiler runs `sort(ctx)` after `tags` and `objects` are ready, so the hook can read `ctx.tags`, `ctx.objects`, `ctx.location`, `ctx.item`, and `ctx.parent`.
+
+A sort key is one scalar (`nil`, `boolean`, `number`, `string`) or a flat 1-based list of scalars of any length, such as `{ disc, track }`. The list may hold `nil` holes, and those slots stay in place. These values fail the compile with an error that names the node:
+
+- A nested table, such as `{ { 1 }, 2 }`.
+- A dictionary table, such as `{ disc = 1 }`.
+- A key below 1, such as `{ [0] = 1 }`.
+- `NaN` or an infinite number.
+- A function or any other Lua type that is not a scalar.
+
+Keys compare as follows:
+
+- Numbers compare as numbers, and strings compare naturally (`"track 2"` before `"track 10"`).
+- Booleans order `false` before `true`.
+- Lists compare element by element. A shorter prefix comes first: `{ 1 }` before `{ 1, 1 }`.
+- `nil`, a missing key, and `{}` come after every present value (`NULLS LAST`).
+- Equal keys break ties in this order: physical nodes by `location.path` compared naturally, then virtual nodes in their original `select` order. Physical nodes come before virtual nodes. If two nodes are still equal (such as duplicate paths), the index from `select` breaks the tie. This is a strict total order, so a given `select` result always compiles to the same lock.
+
+`sort` runs at every nested node level, so each level keeps its own order. There is no `reverse`: negate a number key if you need descending order. A sort key never appears in `<media_type>.lock.json`.
 
 ### 4.3 Evaluation Context (`ctx`) & Dependency Order
 `ctx` is built hybridly—auto-seeded by the compiler, optionally enriched by your `ctx(ctx)` hook, and progressively filled as phases run (one Rust↔Lua boundary crossing per entity):
@@ -325,6 +350,9 @@ d.cabinet("default", {
 
 ### Logic Engine Behavior (`datamile-logic`)
 - **Partitioned per `media_type`:** Each registered `media` root has its own isolated namespace (`(media_type, id)`), bitmaps, orders, shelves, and groupers.
+- **Sort keys:** `d.order` and `d.shelf` accept the same sort keys as `d.media.node`: one scalar or a flat 1-based list of scalars, with `nil` holes kept in place. Nested tables, dictionary tables, keys below 1, non-finite numbers, and unsupported Lua types fail evaluation with an error that names the order or shelf. `nil` and `{}` sort last (`NULLS LAST`).
+- **Tie-breaking:** When orders or shelves have equal keys, ties break naturally by the entity `id`, not by insertion order. The result stays the same after hot reload recompiles an entity.
+- **`reverse = true`:** Applies to `d.order` and `d.shelf` only. It reverses the finished ascending list, so `NULLS LAST` becomes `NULLS FIRST`.
 - **Flat Groupers:** `grouper` builds `HashMap<String, RoaringBitmap>` buckets directly from `select(entity)`, sorted via `SortKey` on the key string (`reverse = true | false`). Output nodes are `{ value, label, count, children = {} }` (`sublabel` is omitted). Zero Lua calls happen during `build_cache` or `GROUP_REQUEST`.
 - **Generic Search:** `search` matches against the entity's `id` plus the entity's indexed tag strings.
 - **Multi-owner Playable & CAS Image Lookups:**

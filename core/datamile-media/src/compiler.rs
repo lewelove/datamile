@@ -1,5 +1,7 @@
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use alphanumeric_sort::compare_str;
 use anyhow::{Context, Result, bail};
 use datamile_cache::FileStat;
 use datamile_cache::stat::LOCK_SUFFIX;
@@ -36,8 +38,44 @@ enum WriteMode {
 /// before the tree turns into JSON, so it never reaches the lock.
 const SORT_SIDECAR: &str = "__datamile_sort";
 
+/// Tie-break for nodes that share a sort key. A physical node carries a
+/// location, so its path orders it naturally; a virtual node has none and
+/// falls back to the order `select` returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocationTie {
+    Physical(String),
+    Virtual,
+}
+
+impl Ord for LocationTie {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Physical(a), Self::Physical(b)) => compare_str(a, b),
+            (Self::Physical(_), Self::Virtual) => Ordering::Less,
+            (Self::Virtual, Self::Physical(_)) => Ordering::Greater,
+            (Self::Virtual, Self::Virtual) => Ordering::Equal,
+        }
+    }
+}
+
+impl PartialOrd for LocationTie {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn location_tie(item: &mlua::Table) -> mlua::Result<LocationTie> {
+    let Some(location) = item.get::<Option<mlua::Table>>("location")? else {
+        return Ok(LocationTie::Virtual);
+    };
+    let path = location.get::<Option<String>>("path")?;
+
+    Ok(path.map_or(LocationTie::Virtual, LocationTie::Physical))
+}
+
 /// Sorts every `nodes.<name>` list that declared `sort`, at every level of the
-/// tree, and strips the sidecar so it never reaches the lock.
+/// tree, and strips the sidecar so it never reaches the lock. Children are
+/// sorted first, so a parent list never moves a child before it is ready.
 fn apply_node_sorts(entity: &mlua::Table) -> mlua::Result<()> {
     let Some(nodes) = entity.get::<Option<mlua::Table>>("nodes")? else {
         return Ok(());
@@ -45,22 +83,23 @@ fn apply_node_sorts(entity: &mlua::Table) -> mlua::Result<()> {
 
     for pair in nodes.pairs::<String, mlua::Table>() {
         let (name, items) = pair?;
-        sort_node_list(&name, &items)?;
 
         for item in items.sequence_values::<mlua::Table>() {
             apply_node_sorts(&item?)?;
         }
+
+        sort_node_list(&name, &items)?;
     }
 
     Ok(())
 }
 
-/// Stable sort by `SortKey`; equal keys keep the order `select` returned.
+/// Sorts by `(SortKey, LocationTie, select_index)`, a strict total order.
 fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
     let owner = format!("media.node '{name}'");
     let mut entries = Vec::new();
 
-    for item in items.sequence_values::<mlua::Table>() {
+    for (index, item) in items.sequence_values::<mlua::Table>().enumerate() {
         let item = item?;
         // No sidecar means the node declared no `sort`; keep `select` order.
         let Some(sidecar) = item.get::<Option<mlua::Table>>(SORT_SIDECAR)? else {
@@ -70,13 +109,22 @@ fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
         let raw: mlua::Value = sidecar.get("key")?;
         entries.push((
             lua_to_sort_key(&raw, &owner).map_err(mlua::Error::external)?,
+            location_tie(&item)?,
+            index,
             item,
         ));
     }
 
-    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    // Unstable sort: the index is the final term, so the comparator is a strict
+    // total order and no entry can swap places on equal keys.
+    entries.sort_unstable_by(|(a_key, a_tie, a_index, _), (b_key, b_tie, b_index, _)| {
+        a_key
+            .cmp(b_key)
+            .then_with(|| a_tie.cmp(b_tie))
+            .then_with(|| a_index.cmp(b_index))
+    });
 
-    for (offset, (_, item)) in entries.iter().enumerate() {
+    for (offset, (_, _, _, item)) in entries.iter().enumerate() {
         item.raw_set(SORT_SIDECAR, mlua::Value::Nil)?;
         items.raw_set(offset + 1, item)?;
     }

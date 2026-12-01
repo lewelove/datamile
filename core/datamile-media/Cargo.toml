@@ -21,6 +21,7 @@ datamile-mpd = { workspace = true }
 datamile-server = { workspace = true }
 
 anyhow = { workspace = true }
+alphanumeric-sort = { workspace = true }
 log = { workspace = true }
 mlua = { workspace = true }
 rayon = { workspace = true }

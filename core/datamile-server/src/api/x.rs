@@ -46,7 +46,8 @@ pub struct XRun {
 }
 
 impl XRun {
-    /// A generic action with no target: `lock` and `media` stay absent.
+    /// A run with no target: `lock` and `media` stay absent. It serves a request
+    /// with no dirs and a generic action whose dir holds no indexed entity.
     const fn targetless() -> Self {
         Self {
             media: None,
@@ -227,12 +228,15 @@ fn dir_error(raw: &str, media: Option<&str>) -> XRun {
     )
 }
 
+/// Resolves the media type a request leaves to the resolver. One indexed type
+/// wins, several are ambiguous, and a generic action falls back to a targetless
+/// run when the dir holds none.
 fn resolve_default_media(logic: &LogicEngine, action: &ActionEntry, dir: &Path) -> XRun {
     let indexed = indexed_types(logic, dir);
 
     let Some(declared) = &action.media else {
         return match indexed.as_slice() {
-            [] => no_indexed(dir),
+            [] => XRun::targetless(),
             [only] => entity_run(logic, dir, only),
             _ => ambiguous(dir, &indexed),
         };

@@ -139,11 +139,11 @@ The runtime table passed to an **Action**: `{ lock, media, options, isatty }`, h
 The resolved set of **Actions** broadcast to clients, keyed by canonical name. A **Scoped action** carries one label and optional description per declared **Media type**; a **Generic action** carries one flat pair.
 
 **Generic action**:
-An **Action** with no **Media type** scope. It applies to every media type and accepts a targetless run.
+An **Action** with no **Media type** scope. It applies to every media type. A dir with exactly one indexed **Media type** resolves to that target; a dir with none runs targetless.
 _Avoid_: global action, untyped action
 
 **Scoped action**:
-An **Action** declaring one or more **Media types**. It is offered only for those types and needs resolved **Entity** targets.
+An **Action** declaring one or more **Media types**. It is offered only for those types and needs a dir whose indexed **Media type** is in scope.
 _Avoid_: typed action, bound action
 
 **Interface**:

@@ -251,7 +251,7 @@ impl XArgs {
 
         // A Lua VM is not `Send`, so it cannot live across the awaits below:
         // one VM builds the request, a fresh one runs the action.
-        let (base_url, dirs) = action_plan(&name, &config_path, &self.dirs)?;
+        let (base_url, dirs) = action_plan(&config_path, &self.dirs)?;
         require_daemon(&base_url, &config_path).await?;
         let runs = fetch_runs(
             &base_url,
@@ -272,18 +272,13 @@ impl XArgs {
 
 /// Evaluates `init.lua` only as far as the request needs it: where the daemon
 /// answers, and the directories to resolve.
-fn action_plan(
-    name: &str,
-    config_path: &Path,
-    raw_dirs: &[String],
-) -> Result<(String, Vec<String>)> {
+fn action_plan(config_path: &Path, raw_dirs: &[String]) -> Result<(String, Vec<String>)> {
     let engine = action_engine()?;
     let evaluated = engine.evaluate_config(config_path)?;
     let server = &evaluated.config.server;
     let base_url = daemon_base_url(&server.host, server.port);
-    let declared = evaluated.actions.get(name).map(Vec::as_slice);
 
-    Ok((base_url, resolve_action_dirs(raw_dirs, declared)))
+    Ok((base_url, resolve_action_dirs(raw_dirs)))
 }
 
 /// The daemon binds `server.host`, so the CLI must call it there.
@@ -317,22 +312,14 @@ async fn require_daemon(base_url: &str, config_path: &Path) -> Result<()> {
 }
 
 /// The daemon only accepts expanded absolute paths, so the CLI expands `~` and
-/// resolves `.` here. A scoped action with no `--dir` targets the working
-/// directory; a generic action runs targetless.
-fn resolve_action_dirs(
-    raw_dirs: &[String],
-    declared_media: Option<&[String]>,
-) -> Vec<String> {
-    if !raw_dirs.is_empty() {
-        return raw_dirs.iter().map(|dir| canonical_dir(dir)).collect();
+/// resolves `.` here. With no `--dir` the working directory is the target for
+/// every action; the daemon decides whether that dir holds an entity.
+fn resolve_action_dirs(raw_dirs: &[String]) -> Vec<String> {
+    if raw_dirs.is_empty() {
+        return vec![canonical_dir(".")];
     }
 
-    let scoped = declared_media.is_some_and(|media| !media.is_empty());
-    if !scoped {
-        return Vec::new();
-    }
-
-    vec![canonical_dir(".")]
+    raw_dirs.iter().map(|dir| canonical_dir(dir)).collect()
 }
 
 async fn fetch_runs(

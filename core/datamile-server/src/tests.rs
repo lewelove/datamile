@@ -731,6 +731,121 @@ async fn x_resolves_each_explicit_media_type_in_a_shared_dir() {
     }
 }
 
+/// A generic action with no explicit media type infers the one indexed type at
+/// the dir and runs against that lock.
+#[tokio::test]
+async fn x_infers_the_media_type_for_a_generic_action() {
+    let dir = tempfile::tempdir().expect("temp");
+    write_lock(dir.path(), ALBUM, "a");
+    let backend = Arc::new(MockBackend::new());
+    let payloads = Arc::clone(&backend.payloads);
+    let state = test_state_with_backend(
+        engine_at(&[(ALBUM, "a", dir.path())]),
+        Arc::clone(&backend),
+    )
+    .await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_folder",
+                "dirs": [dir.path().to_string_lossy()],
+                "execute": true
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["runs"][0]["media"], json!(ALBUM));
+    assert!(body["runs"][0].get("lock").is_none());
+
+    let ctx = payloads
+        .lock()
+        .expect("payloads")
+        .first()
+        .expect("one executed run")
+        .clone();
+    assert_eq!(ctx.media.as_deref(), Some(ALBUM));
+    assert!(ctx.lock.is_some());
+}
+
+/// Two indexed types at one dir are ambiguous for a generic action: the run
+/// fails and names `--media` instead of running targetless.
+#[tokio::test]
+async fn x_reports_ambiguity_for_a_generic_action() {
+    let dir = tempfile::tempdir().expect("temp");
+    write_lock(dir.path(), ALBUM, "a");
+    write_lock(dir.path(), BOOK, "b");
+    let state = test_state(engine_at(&[
+        (ALBUM, "a", dir.path()),
+        (BOOK, "b", dir.path()),
+    ]))
+    .await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_folder",
+                "dirs": [dir.path().to_string_lossy()],
+                "execute": false
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["runs"][0]["media"], json!(null));
+    assert!(body["runs"][0].get("lock").is_none());
+    let error = body["runs"][0]["error"].as_str().expect("error");
+    assert!(error.contains("ambiguous"), "{error}");
+    assert!(error.contains("--media"), "{error}");
+}
+
+/// A generic action over a dir that holds no indexed entity runs targetless, so
+/// a dir outside the library does not fail the request.
+#[tokio::test]
+async fn x_runs_a_generic_action_targetless_on_an_unindexed_dir() {
+    let dir = tempfile::tempdir().expect("temp");
+    let backend = Arc::new(MockBackend::new());
+    let payloads = Arc::clone(&backend.payloads);
+    let state = test_state_with_backend(engine_with(&[]), Arc::clone(&backend)).await;
+    let app = crate::secured_router(state);
+
+    let response = app
+        .oneshot(json_request(
+            "/api/x",
+            &json!({
+                "name": "open_folder",
+                "dirs": [dir.path().to_string_lossy()],
+                "execute": true
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["runs"][0]["media"], json!(null));
+    assert_eq!(body["runs"][0]["dir"], json!(null));
+    assert!(body["runs"][0].get("lock").is_none());
+
+    let ctx = payloads
+        .lock()
+        .expect("payloads")
+        .first()
+        .expect("one executed run")
+        .clone();
+    assert_eq!(ctx.media, None);
+    assert_eq!(ctx.lock, None);
+}
+
 /// A scoped action refuses an explicit media type outside its declared scope
 /// before resolving a target or starting a run.
 #[tokio::test]

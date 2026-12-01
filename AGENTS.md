@@ -17,6 +17,10 @@ No Rust toolchain in the ambient PATH; always go through devenv. Everything belo
 
 Never call `cargo fmt` or `cargo clippy` directly. If `lint` fails, fix the code. Do not relax the lint.
 
+After all work is finalized (code committed, `lint` and `tests` pass), run
+`devenv shell -- build`. This step is mandatory: you use the built binaries and
+the built web app, so a finished change must leave a fresh build behind.
+
 One shell collision to keep in mind: the script is `tests`, not `test`, because coreutils' `test` shadows it in the shell. The formatter script is `format` for the same reason — coreutils ships a `fmt`.
 
 ## Agent skills

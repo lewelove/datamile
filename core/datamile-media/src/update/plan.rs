@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use datamile_cache::{root_is_dirty, walk_files};
+use datamile_cache::{EntityKey, root_is_dirty, walk_files};
 
 use super::{ForceMode, MediaRootPlan};
 use crate::deps::UpdateScope;
@@ -34,9 +34,9 @@ fn in_scope(root: &DiscoveredRoot, scope: &UpdateScope) -> bool {
 /// What the pass will compile and what it must drop.
 pub(super) struct Planned {
     pub(super) dirty: Vec<DiscoveredRoot>,
-    pub(super) removals: Vec<(String, PathBuf)>,
+    pub(super) removals: Vec<EntityKey>,
     /// Root entities that had a state entry before this pass.
-    pub(super) known: HashSet<(String, PathBuf)>,
+    pub(super) known: HashSet<EntityKey>,
     /// Root entities in scope, which is what `Started` reports.
     pub(super) scoped: usize,
 }
@@ -63,14 +63,16 @@ pub(super) fn plan_work(
         for dir in plan.states.keys() {
             // The key set is the list of root entities that existed at the end
             // of the last pass.
-            planned
-                .known
-                .insert((plan.media_type.clone(), PathBuf::from(dir)));
+            planned.known.insert(EntityKey {
+                media_type: plan.media_type.clone(),
+                dir: PathBuf::from(dir),
+            });
 
             if !found.iter().any(|root| root.dir == Path::new(dir)) {
-                planned
-                    .removals
-                    .push((plan.media_type.clone(), PathBuf::from(dir)));
+                planned.removals.push(EntityKey {
+                    media_type: plan.media_type.clone(),
+                    dir: PathBuf::from(dir),
+                });
             }
         }
 
@@ -80,11 +82,15 @@ pub(super) fn plan_work(
             }
             planned.scoped += 1;
 
+            // A forced pass compiles every root, so the walk would be wasted.
+            if force == ForceMode::Force {
+                planned.dirty.push(root.clone());
+                continue;
+            }
+
             let entry = plan.states.get(&root.dir.to_string_lossy().to_string());
             let walked = walk_files(&root.dir);
-            if force == ForceMode::Force
-                || root_is_dirty(&root.dir, &root.media_type, &walked, entry)
-            {
+            if root_is_dirty(&root.dir, &root.media_type, &walked, entry) {
                 planned.dirty.push(root.clone());
             }
         }

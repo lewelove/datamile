@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_cache::calculate_path_hash;
-use datamile_lua_domain::{DomainLuaEngine, InterfaceDef, LogicManifest};
+use datamile_lua_domain::{DomainLuaEngine, InterfaceDef};
 use datamile_mpd::MpdConfig;
 
 use crate::schema::{DiscoveredRoot, MediaManifest, MediaRootSchema};
@@ -19,9 +19,7 @@ pub struct MediaState {
     pub config_path: PathBuf,
     pub config_dir: PathBuf,
     pub cache_root: PathBuf,
-    pub state_root: PathBuf,
     pub media: MediaManifest,
-    pub logic_manifest: LogicManifest,
     pub roots: Vec<DiscoveredRoot>,
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
@@ -37,16 +35,6 @@ impl MediaState {
     #[must_use]
     pub fn root_schema(&self, media_type: &str) -> Option<&MediaRootSchema> {
         self.media.roots.get(media_type)
-    }
-
-    /// Root directories of one media type, used by the hot-reload guards.
-    #[must_use]
-    pub fn roots_of(&self, media_type: &str) -> Vec<PathBuf> {
-        self.roots
-            .iter()
-            .filter(|root| root.media_type == media_type)
-            .map(|root| root.dir.clone())
-            .collect()
     }
 
     /// `(media type, canonical init)` for every declared media root, whether or

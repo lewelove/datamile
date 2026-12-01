@@ -2,10 +2,10 @@
 //! decision.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use datamile_cache::EntityKey;
 use datamile_fs::SelfWrites;
 use datamile_lua_domain::DomainLuaEngine;
 
@@ -31,11 +31,8 @@ pub(super) enum Outcome {
 
 /// The one decision behind both the event and the counter, so the two cannot
 /// disagree.
-pub(super) fn outcome_of(
-    compiled: &CompiledRoot,
-    known: &HashSet<(String, PathBuf)>,
-) -> Outcome {
-    if !known.contains(&(compiled.media_type.clone(), compiled.dir.clone())) {
+pub(super) fn outcome_of(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> Outcome {
+    if !known.contains(&compiled.key()) {
         Outcome::Added
     } else if compiled.modified {
         Outcome::Updated
@@ -44,10 +41,7 @@ pub(super) fn outcome_of(
     }
 }
 
-fn outcome_event(
-    compiled: &CompiledRoot,
-    known: &HashSet<(String, PathBuf)>,
-) -> UpdateEvent {
+fn outcome_event(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> UpdateEvent {
     let media_type = compiled.media_type.clone();
     let id = compiled.id.clone();
     let dir = compiled.dir.clone();
@@ -76,7 +70,7 @@ pub(super) fn compile_roots(
     dirty: &[DiscoveredRoot],
     jobs: Option<usize>,
     active_writes: &SelfWrites,
-    known: &HashSet<(String, PathBuf)>,
+    known: &HashSet<EntityKey>,
     sink: &dyn UpdateSink,
 ) -> Compiled {
     // A pass with nothing to compile is the common case: a watcher event that
@@ -141,7 +135,7 @@ fn compile_worker(
     entities: &[DiscoveredRoot],
     next: &AtomicUsize,
     active_writes: &SelfWrites,
-    known: &HashSet<(String, PathBuf)>,
+    known: &HashSet<EntityKey>,
     sink: &dyn UpdateSink,
     failures: &Mutex<usize>,
 ) -> Vec<CompiledRoot> {

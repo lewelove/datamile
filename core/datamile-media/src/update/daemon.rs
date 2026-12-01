@@ -16,7 +16,7 @@ use super::{
     CompositeSink, ForceMode, LogSink, PassOutcome, PassResult, StreamSink, UpdateEvent,
     UpdateSink, canonical_or_self, emit_finished, run_pass,
 };
-use crate::deps::{MediaShared, UpdateScope};
+use crate::deps::{MediaShared, PendingUpdate, UpdateScope};
 use crate::state::{MediaState, open_engine};
 
 type PerTypeUpdates = HashMap<
@@ -46,49 +46,36 @@ fn ingest_outcome(
     let mut per_type = PerTypeUpdates::new();
     let mut refused = Vec::new();
 
-    for (media_type, dir) in &outcome.removed {
-        if let Some(id) = logic.remove_entity_by_type_and_path(media_type, dir) {
-            per_type.entry(media_type.clone()).or_default().1.push(id);
+    for key in &outcome.removed {
+        if let Some(id) = logic.remove_entity_by_type_and_path(&key.media_type, &key.dir)
+        {
+            per_type
+                .entry(key.media_type.clone())
+                .or_default()
+                .1
+                .push(id);
         }
     }
 
     let engine = open_engine(state)?;
 
     for compiled in &outcome.compiled {
-        let key = EntityKey {
-            media_type: compiled.media_type.clone(),
-            dir: compiled.dir.clone(),
-        };
+        let key = compiled.key();
         let was = outcome_of(compiled, &outcome.known);
 
-        let Some(schema) = state.root_schema(&compiled.media_type) else {
-            refused.push(Refused {
-                key,
-                was,
-                error: format!("no schema for '{}'", compiled.media_type),
-            });
-            continue;
-        };
-
+        // The compile ran against this same state snapshot, so both of these
+        // can only fail if the compiler wrote a lock it cannot read back.
+        let schema = state
+            .root_schema(&compiled.media_type)
+            .with_context(|| format!("no schema for '{}'", compiled.media_type))?;
         let music_directory = state.mpd_base();
-        let parsed = match crate::ingest::parse_lock(
+        let parsed = crate::ingest::parse_lock(
             &compiled.media_type,
             &compiled.lock_json,
             schema,
             music_directory.as_deref(),
-        ) {
-            Ok(Some(parsed)) => parsed,
-            // A lock for another media type is not this entity's problem.
-            Ok(None) => continue,
-            Err(e) => {
-                refused.push(Refused {
-                    key,
-                    was,
-                    error: e.to_string(),
-                });
-                continue;
-            }
-        };
+        )?
+        .context("the compiler wrote a lock it cannot read")?;
 
         let eval = parsed.evaluate(&engine);
 
@@ -138,18 +125,18 @@ fn shelves_for(logic: &LogicEngine, media_type: &str) -> HashMap<String, Vec<Str
     shelves
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the pass mirrors the pending-update fields one to one"
-)]
 async fn run_update_pass(
     state: Arc<ServerState>,
     shared: Arc<MediaShared>,
-    scope: UpdateScope,
-    force: ForceMode,
-    jobs: Option<usize>,
-    event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
+    pending: PendingUpdate,
 ) -> Result<PassResult> {
+    let PendingUpdate {
+        scope,
+        force,
+        jobs,
+        event_txs,
+    } = pending;
+
     // The journal always runs; each attached client adds one bounded stream.
     // The pass and the ingest both report through it, so it outlives the pass.
     let sinks: Arc<CompositeSink> = Arc::new(CompositeSink::new(
@@ -165,7 +152,13 @@ async fn run_update_pass(
     let shared_for_pass = Arc::clone(&shared);
     let pass_sinks = Arc::clone(&sinks);
     let outcome = tokio::task::spawn_blocking(move || {
-        run_pass(&shared_for_pass, &scope, force, jobs, &*pass_sinks)
+        run_pass(
+            &shared_for_pass,
+            &scope,
+            ForceMode::from(force),
+            jobs,
+            &*pass_sinks,
+        )
     })
     .await??;
 
@@ -228,10 +221,7 @@ fn refuse_all(outcome: &PassOutcome, error: &str) -> Vec<Refused> {
         .compiled
         .iter()
         .map(|compiled| Refused {
-            key: EntityKey {
-                media_type: compiled.media_type.clone(),
-                dir: compiled.dir.clone(),
-            },
+            key: compiled.key(),
             was: outcome_of(compiled, &outcome.known),
             error: error.to_string(),
         })
@@ -321,51 +311,36 @@ pub fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
         )
 }
 
-pub async fn run_server_update(
-    state: Arc<ServerState>,
-    shared: Arc<MediaShared>,
-    request: UpdateRequest,
-    event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
-) -> Result<PassResult> {
-    run_scope_update(
-        state,
-        shared,
-        scope_for_request(&request),
-        ForceMode::from(request.force),
-        request.jobs,
-        event_txs,
-    )
-    .await
-}
-
 /// Runs one scope through the single serialized pipeline. The watcher submits
 /// here too, so it never compiles, writes state or broadcasts on its own.
 pub async fn run_scope_update(
     state: Arc<ServerState>,
     shared: Arc<MediaShared>,
-    mut scope: UpdateScope,
-    mut force: ForceMode,
-    mut jobs: Option<usize>,
-    mut event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
+    scope: UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
 ) -> Result<PassResult> {
+    let mut pending = PendingUpdate {
+        scope,
+        force: force == ForceMode::Force,
+        jobs,
+        event_txs,
+    };
+
     {
         let mut lock = shared
             .update_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if lock.is_running {
-            if let Some(pending) = lock.pending.as_mut() {
-                pending.scope.merge(scope);
-                pending.force |= force == ForceMode::Force;
-                pending.jobs = jobs.or(pending.jobs);
-                pending.event_txs.extend(event_txs);
+            if let Some(queued) = lock.pending.as_mut() {
+                queued.scope.merge(pending.scope);
+                queued.force |= pending.force;
+                queued.jobs = pending.jobs.or(queued.jobs);
+                queued.event_txs.extend(pending.event_txs);
             } else {
-                lock.pending = Some(crate::deps::PendingUpdate {
-                    scope,
-                    force: force == ForceMode::Force,
-                    jobs,
-                    event_txs,
-                });
+                lock.pending = Some(pending);
             }
             return Ok(PassResult::default());
         }
@@ -374,16 +349,8 @@ pub async fn run_scope_update(
 
     let mut last;
     loop {
-        let result = run_update_pass(
-            Arc::clone(&state),
-            Arc::clone(&shared),
-            scope.clone(),
-            force,
-            jobs,
-            event_txs.clone(),
-        )
-        .await;
-
+        let result =
+            run_update_pass(Arc::clone(&state), Arc::clone(&shared), pending).await;
         last = result;
 
         let next = {
@@ -403,10 +370,7 @@ pub async fn run_scope_update(
         let Some(next) = next else {
             break;
         };
-        scope = next.scope;
-        force = ForceMode::from(next.force);
-        jobs = next.jobs;
-        event_txs = next.event_txs;
+        pending = next;
     }
 
     last

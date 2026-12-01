@@ -204,7 +204,12 @@ impl UpdateArgs {
         };
 
         drop(lock);
-        finish(result)
+
+        // Any failure in a pass exits non-zero, including under `--silent`.
+        if result.ok() {
+            return Ok(());
+        }
+        std::process::exit(1)
     }
 }
 
@@ -439,15 +444,6 @@ async fn probe(base_url: &str) -> Option<Identity> {
     }
 
     response.json::<Identity>().await.ok()
-}
-
-/// Any failure in a pass exits non-zero, including under `--silent`.
-fn finish(result: datamile_media::PassResult) -> Result<()> {
-    if result.ok() {
-        return Ok(());
-    }
-
-    std::process::exit(1)
 }
 
 fn init_logger(level: log::LevelFilter) {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use datamile_media::{ForceMode, PassResult, UpdateEvent, UpdateSink};
-use serde_json::json;
+use datamile_server::UpdateRequest;
 
 #[cfg(test)]
 mod tests;
@@ -22,12 +22,13 @@ pub async fn delegate(
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
 ) -> Result<PassResult> {
-    let body = json!({
-        "path": path.map(|p| p.to_string_lossy().to_string()),
-        "media_type": media_type,
-        "force": force == ForceMode::Force,
-        "jobs": jobs,
-    });
+    let body = UpdateRequest {
+        path: path.map(|p| p.to_string_lossy().to_string()),
+        media_type,
+        entities: Vec::new(),
+        force: force == ForceMode::Force,
+        jobs,
+    };
 
     let mut response = local_client()
         .post(format!("{base_url}/api/update"))

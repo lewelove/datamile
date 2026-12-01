@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use alphanumeric_sort::compare_str;
 use anyhow::{Context, Result, bail};
-use datamile_cache::FileStat;
+use datamile_cache::{EntityKey, FileStat};
 use datamile_fs::SelfWrites;
 use datamile_images::{
     FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
@@ -26,6 +26,17 @@ pub struct CompiledRoot {
     /// Stat of the lock on disk after writing or verifying it. This is what the
     /// next pass compares against to notice a deleted or hand-edited lock.
     pub lock_stat: FileStat,
+}
+
+impl CompiledRoot {
+    /// The index key of this entity: its media type and dir.
+    #[must_use]
+    pub fn key(&self) -> EntityKey {
+        EntityKey {
+            media_type: self.media_type.clone(),
+            dir: self.dir.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

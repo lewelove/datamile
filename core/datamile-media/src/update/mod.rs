@@ -23,7 +23,7 @@ mod record;
 mod tests;
 
 use compile::{Compiled, Outcome, compile_roots, outcome_of};
-pub use daemon::{run_scope_update, run_server_update, scope_for_request};
+pub use daemon::{run_scope_update, scope_for_request};
 use plan::{Planned, plan_work};
 use record::{Recorded, record_state};
 
@@ -232,10 +232,10 @@ pub struct PassOutcome {
     /// Entities whose lock bytes changed or that are new. Only these are
     /// broadcast, so a re-verified root stays quiet for clients.
     pub changed: BTreeSet<EntityKey>,
-    pub removed: Vec<(String, PathBuf)>,
+    pub removed: Vec<EntityKey>,
     /// Root entities that had a state entry before this pass, which is what
     /// tells an added entity from an updated one.
-    pub known: HashSet<(String, PathBuf)>,
+    pub known: HashSet<EntityKey>,
 }
 
 /// One media root's state, loaded before anything is compiled.
@@ -285,12 +285,11 @@ fn load_plans(
             Ok(states) => plans.push(MediaRootPlan { media_type, states }),
             Err(error) => {
                 sink.event(&UpdateEvent::Failed {
-                    media_type: media_type.clone(),
+                    media_type,
                     dir: None,
                     error: error.to_string(),
                 });
                 failed += 1;
-                broken.insert(media_type);
             }
         }
     }
@@ -370,24 +369,21 @@ pub(crate) fn run_pass(
     } = compile_roots(&state, &dirty, jobs, &shared.active_writes, &known, sink);
     result.failed += failures;
 
-    let changed: BTreeSet<EntityKey> = compiled
-        .iter()
-        .filter(|root| {
-            root.modified || !known.contains(&(root.media_type.clone(), root.dir.clone()))
-        })
-        .map(|root| EntityKey {
-            media_type: root.media_type.clone(),
-            dir: root.dir.clone(),
-        })
-        .collect();
-
     let Recorded { removed, failed } =
         record_state(shared, &state, &compiled, &removals, sink);
     result.removed += removed;
     result.failed += failed;
 
+    // One decision per root: the count and the broadcast set come from the
+    // same `Outcome`, so they cannot disagree.
+    let mut changed = BTreeSet::new();
     for compiled in &compiled {
-        match outcome_of(compiled, &known) {
+        let outcome = outcome_of(compiled, &known);
+        if outcome != Outcome::Unchanged {
+            changed.insert(compiled.key());
+        }
+
+        match outcome {
             Outcome::Added => result.added += 1,
             Outcome::Updated => result.updated += 1,
             Outcome::Unchanged => result.unchanged += 1,

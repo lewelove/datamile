@@ -166,9 +166,7 @@ impl MediaBackend for MediaEngineBackend {
             config_path: config_path.clone(),
             config_dir: config_dir.clone(),
             cache_root: cache_root.clone(),
-            state_root: state_root.clone(),
             media,
-            logic_manifest: evaluated.manifest.clone(),
             roots,
             dependencies: dependencies.clone(),
             interfaces: evaluated.interfaces.clone(),
@@ -280,8 +278,15 @@ impl MediaBackend for MediaEngineBackend {
     ) -> Result<()> {
         let shared = Arc::clone(&self.shared);
         tokio::spawn(async move {
-            if let Err(e) =
-                crate::update::run_server_update(state, shared, request, event_txs).await
+            if let Err(e) = crate::update::run_scope_update(
+                state,
+                shared,
+                crate::update::scope_for_request(&request),
+                request.force.into(),
+                request.jobs,
+                event_txs,
+            )
+            .await
             {
                 log::error!("Server update failed: {e}");
             }

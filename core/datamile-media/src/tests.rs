@@ -33,7 +33,7 @@ use crate::schema::{
 use crate::state::{COMPILE_ROOT_LUA, MEDIA_LUA, MediaState, state_path};
 use crate::update::{
     ForceMode, LogSink, PassResult, UpdateEvent, UpdateSink, run_local, run_pass,
-    run_server_update,
+    run_scope_update, scope_for_request,
 };
 use crate::watcher::{bind_change, resolve_targets};
 
@@ -275,9 +275,7 @@ fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
         config_path: f.config.clone(),
         config_dir: f.config.parent().expect("dir").to_path_buf(),
         cache_root: f.cache.clone(),
-        state_root: f.state_dir.clone(),
         media,
-        logic_manifest: evaluated.manifest.clone(),
         roots,
         dependencies: vec![f.config.clone()],
         interfaces: evaluated.interfaces,
@@ -2149,10 +2147,13 @@ async fn external_dependency_change_recompiles_only_its_root() {
 /// streamed to an attached client.
 async fn daemon_pass(server: &Server) -> (PassResult, Vec<UpdateEvent>) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-    let result = run_server_update(
+    let request = UpdateRequest::preserve();
+    let result = run_scope_update(
         Arc::clone(&server.state),
         server.backend.shared(),
-        UpdateRequest::preserve(),
+        scope_for_request(&request),
+        ForceMode::from(request.force),
+        request.jobs,
         vec![tx],
     )
     .await
@@ -3025,7 +3026,6 @@ struct TwoTypes {
     albums: PathBuf,
     shows: PathBuf,
     cache: PathBuf,
-    state_dir: PathBuf,
 }
 
 fn two_type_dsl(albums: &Path, shows: &Path, cache: &Path, state_dir: &Path) -> String {
@@ -3096,7 +3096,6 @@ fn two_type_fixture() -> TwoTypes {
         albums,
         shows,
         cache,
-        state_dir,
     }
 }
 
@@ -3113,9 +3112,7 @@ fn two_type_shared(f: &TwoTypes) -> Arc<MediaShared> {
         config_path: f.config.clone(),
         config_dir: f.config.parent().expect("dir").to_path_buf(),
         cache_root: f.cache.clone(),
-        state_root: f.state_dir.clone(),
         media,
-        logic_manifest: evaluated.manifest.clone(),
         roots,
         dependencies: vec![f.config.clone()],
         interfaces: evaluated.interfaces,

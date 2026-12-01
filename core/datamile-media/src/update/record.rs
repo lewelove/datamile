@@ -26,7 +26,7 @@ pub(super) fn record_state(
     shared: &Arc<MediaShared>,
     state: &MediaState,
     compiled: &[CompiledRoot],
-    removals: &[(String, PathBuf)],
+    removals: &[EntityKey],
     sink: &dyn UpdateSink,
 ) -> Recorded {
     let mut recorded = Recorded::default();
@@ -37,14 +37,7 @@ pub(super) fn record_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     for root in compiled {
-        index_entity(
-            &mut index,
-            &EntityKey {
-                media_type: root.media_type.clone(),
-                dir: root.dir.clone(),
-            },
-            &root.dependencies,
-        );
+        index_entity(&mut index, &root.key(), &root.dependencies);
     }
 
     for (media_type, entries) in state_entries(compiled) {
@@ -63,18 +56,12 @@ pub(super) fn record_state(
     }
 
     let mut by_type: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
-    for (media_type, dir) in removals {
-        unindex_entity(
-            &mut index,
-            &EntityKey {
-                media_type: media_type.clone(),
-                dir: dir.clone(),
-            },
-        );
+    for key in removals {
+        unindex_entity(&mut index, key);
         by_type
-            .entry(media_type.as_str())
+            .entry(key.media_type.as_str())
             .or_default()
-            .push(dir.as_path());
+            .push(key.dir.as_path());
     }
 
     for (media_type, dirs) in by_type {

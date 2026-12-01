@@ -1,8 +1,8 @@
+use datamile_lua_domain::sort::{SortKey, SortOrder, SortSection, value_to_sort_key};
 use roaring::RoaringBitmap;
 use serde_json::Value;
 
 use crate::engine::{LogicEngine, TypeIndex};
-use crate::sort::{SortKey, SortOrder};
 
 fn value_to_display_string(val: &Value) -> String {
     val.as_str()
@@ -200,10 +200,15 @@ fn populate_shelves_cache(
 
         let mut pairs: Vec<(u32, SortKey)> = native
             .iter()
-            .map(|&uid| (uid, sort_key_for(index, uid, "shelf_sorts", &shelf_key)))
+            .map(|&uid| {
+                (
+                    uid,
+                    sort_key_for(index, uid, SortSection::ShelfSorts, &shelf_key),
+                )
+            })
             .collect();
 
-        pairs.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+        sort_by_key_then_id(&mut pairs, index);
         if reverse {
             pairs.reverse();
         }
@@ -229,10 +234,15 @@ fn populate_orders_cache(
         let mut order_pairs: Vec<(u32, SortKey)> = index
             .evaluated_logic
             .keys()
-            .map(|&uid| (uid, sort_key_for(index, uid, "orders", &order_id)))
+            .map(|&uid| {
+                (
+                    uid,
+                    sort_key_for(index, uid, SortSection::Orders, &order_id),
+                )
+            })
             .collect();
 
-        order_pairs.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+        sort_by_key_then_id(&mut order_pairs, index);
         if reverse {
             order_pairs.reverse();
         }
@@ -242,13 +252,31 @@ fn populate_orders_cache(
     }
 }
 
-fn sort_key_for(index: &TypeIndex, uid: u32, section: &str, key: &str) -> SortKey {
-    let default_key = serde_json::json!("");
+fn sort_key_for(index: &TypeIndex, uid: u32, section: SortSection, key: &str) -> SortKey {
     let raw_key = index
         .evaluated_logic
         .get(&uid)
-        .and_then(|eval| eval.get(section))
-        .and_then(|sorts| sorts.get(key))
-        .unwrap_or(&default_key);
-    crate::sort::value_to_sort_key(raw_key)
+        .and_then(|eval| eval.get(section.field()))
+        .and_then(|sorts| sorts.get(key));
+
+    raw_key.map_or(SortKey::Null, value_to_sort_key)
+}
+
+/// Ascending sort key first; equal keys break by natural entity id.
+fn sort_by_key_then_id(entries: &mut [(u32, SortKey)], index: &TypeIndex) {
+    entries.sort_by(|a, b| {
+        a.1.cmp(&b.1).then_with(|| {
+            alphanumeric_sort::compare_str(entity_id(index, a.0), entity_id(index, b.0))
+        })
+    });
+}
+
+/// Ties on a sort key break by entity id, so a recompiled entity keeps its slot
+/// even though its uid changes. A stale uid has no record; an empty id keeps
+/// the comparison total instead of panicking.
+fn entity_id(index: &TypeIndex, uid: u32) -> &str {
+    index
+        .entities
+        .get(&uid)
+        .map_or("", |record| record.id.as_str())
 }

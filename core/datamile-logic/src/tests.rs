@@ -7,11 +7,11 @@ use datamile_lua_domain::LogicManifest;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::SortOrder;
 use crate::engine::{
     CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, LogicEngine,
     PlayableLookupItem,
 };
-use crate::sort::{SortKey, SortOrder, value_to_sort_key};
 use crate::text::tag_text;
 
 const ALBUM: &str = "album";
@@ -203,17 +203,108 @@ fn tags_without_a_text_form_are_none() {
     }
 }
 
-/// Numbers sort numerically, strings alphanumerically, and mixed types order by
-/// kind instead of panicking.
+/// Tied order keys fall back to the entity id, so the view is stable even when
+/// an entity is removed and re-upserted with a fresh uid. Covers both an
+/// all-`nil` order and identical present keys.
 #[test]
-fn sort_keys_order_by_kind_and_value() {
-    assert!(value_to_sort_key(&json!(2)) < value_to_sort_key(&json!(10)));
-    assert!(value_to_sort_key(&json!("track 2")) < value_to_sort_key(&json!("track 10")));
-    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!("a")));
+fn order_ties_break_by_entity_id_across_uid_churn() {
+    let expected = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+
+    for key in [json!(null), json!(1)] {
+        let (before, after) = tied_order_views(&key);
+
+        assert_eq!(before, expected, "key {key} before churn");
+        assert_eq!(after, expected, "key {key} after churn");
+    }
+}
+
+fn tied_order_views(key: &Value) -> (Vec<String>, Vec<String>) {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    let payload = json!({ "libraries": { "all": true }, "orders": { "alpha": key } });
+
+    for id in ["b", "c", "a"] {
+        engine
+            .upsert_entity(
+                record(ALBUM, id, &format!("/library/{id}")),
+                vec![],
+                vec![],
+                payload.clone(),
+            )
+            .expect("entity ingests");
+    }
+    engine.build_cache();
+
+    let before =
+        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward);
+
+    engine.remove_entity_by_id(ALBUM, "a");
+    engine
+        .upsert_entity(record(ALBUM, "a", "/library/a"), vec![], vec![], payload)
+        .expect("entity re-ingests");
+    engine.build_cache();
+
+    let after =
+        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward);
+
+    (before, after)
+}
+
+/// Missing and nil sort keys sink below present values (`NULLS LAST`).
+#[test]
+fn order_places_null_keys_last() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+
+    for (id, key) in [("a", json!(null)), ("b", json!("x"))] {
+        engine
+            .upsert_entity(
+                record(ALBUM, id, &format!("/library/{id}")),
+                vec![],
+                vec![],
+                json!({ "libraries": { "all": true }, "orders": { "alpha": key } }),
+            )
+            .expect("entity ingests");
+    }
+    engine.build_cache();
+
     assert_eq!(
-        value_to_sort_key(&json!(["a", 2])),
-        SortKey::Tuple(vec![SortKey::String("a".to_string()), SortKey::Number(2)])
+        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward),
+        vec!["b".to_string(), "a".to_string()]
     );
+}
+
+/// Shelf ties break by entity id for both `nil` and identical keys, and
+/// `reverse` simply flips the sorted list.
+#[test]
+fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
+    for key in [json!(null), json!(1)] {
+        let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+
+        for id in ["b", "c", "a"] {
+            engine
+                .upsert_entity(
+                    record(ALBUM, id, &format!("/library/{id}")),
+                    vec![],
+                    vec![],
+                    json!({
+                        "shelves": { "recent": true },
+                        "shelf_sorts": { "recent": key.clone() }
+                    }),
+                )
+                .expect("entity ingests");
+        }
+        engine.build_cache();
+
+        assert_eq!(
+            engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            "key {key} forward"
+        );
+        assert_eq!(
+            engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Reverse),
+            vec!["c".to_string(), "b".to_string(), "a".to_string()],
+            "key {key} reverse"
+        );
+    }
 }
 
 /// Ingestion registers playable URIs and image addresses so lookups resolve.

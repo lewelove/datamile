@@ -1,6 +1,7 @@
 pub mod config;
 pub mod engine;
 pub mod logic;
+pub mod sort;
 
 #[cfg(test)]
 mod tests;

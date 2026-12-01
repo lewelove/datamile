@@ -1,8 +1,8 @@
 use roaring::RoaringBitmap;
 use serde_json::Value;
 
+use crate::SortOrder;
 use crate::engine::{LogicEngine, TypeIndex};
-use crate::sort::SortOrder;
 
 impl LogicEngine {
     #[must_use]

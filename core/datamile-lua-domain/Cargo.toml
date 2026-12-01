@@ -13,6 +13,7 @@ datamile-fs = { workspace = true }
 datamile-lua = { workspace = true }
 datamile-mpd = { workspace = true }
 
+alphanumeric-sort = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 indexmap = { workspace = true }

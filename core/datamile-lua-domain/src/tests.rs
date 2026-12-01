@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use crate::config::{ActionCtx, ActionMap};
 use crate::engine::DomainLuaEngine;
+use crate::sort::{SortKey, value_to_sort_key};
 
 /// Writes `init.lua` into a fresh temp dir and returns a ready engine.
 fn setup(init: &str) -> (TempDir, DomainLuaEngine, PathBuf) {
@@ -620,4 +621,160 @@ fn config_reads_the_mpd_block() {
     assert_eq!(eval.config.mpd.host, "mpd.local");
     assert_eq!(eval.config.mpd.port, 7000);
     assert_eq!(eval.config.mpd.music_directory.as_deref(), Some("/music"));
+}
+
+/// Sort keys order by kind, numbers compare across integer and float, strings
+/// compare naturally, tuples lexicographically with shorter prefixes first, and
+/// `Null` always lands last.
+#[test]
+fn sort_keys_order_by_kind_and_value() {
+    assert!(value_to_sort_key(&json!(2)) < value_to_sort_key(&json!(10)));
+    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!(1.5)));
+    assert!(value_to_sort_key(&json!(false)) < value_to_sort_key(&json!(true)));
+    assert!(value_to_sort_key(&json!("track 2")) < value_to_sort_key(&json!("track 10")));
+    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!("a")));
+    assert!(value_to_sort_key(&json!("a")) < value_to_sort_key(&json!(["a"])));
+    assert!(value_to_sort_key(&json!([1])) < value_to_sort_key(&json!([1, 1])));
+    assert!(value_to_sort_key(&json!([1, 2])) < value_to_sort_key(&json!([2])));
+
+    for present in [
+        json!(false),
+        json!(0),
+        json!(""),
+        json!([]),
+        json!([null, 1]),
+    ] {
+        assert!(
+            value_to_sort_key(&present) < value_to_sort_key(&json!(null)),
+            "{present} must sort before null"
+        );
+    }
+
+    assert_eq!(
+        value_to_sort_key(&json!(["a", 2])),
+        SortKey::Tuple(vec![SortKey::String("a".to_string()), SortKey::Number(2)])
+    );
+}
+
+/// A sparse Lua tuple keeps its `nil` holes as `Null` slots instead of letting
+/// JSON conversion shift later fields forward.
+#[test]
+fn evaluate_logic_preserves_sparse_sort_tuples() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.order("sparse", { sort = function(e) return { nil, e.id } end })
+        datamile.order("middle", { sort = function() return { 1, nil, 3 } end })
+        datamile.shelf("sparse", { sort = function(e) return { nil, e.id } end })
+        "#,
+    );
+
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic("album", &json!({ "id": "a" }))
+        .expect("evaluate logic");
+
+    assert_eq!(res["orders"]["sparse"], json!([null, "a"]));
+    assert_eq!(res["orders"]["middle"], json!([1, null, 3]));
+    assert_eq!(res["shelf_sorts"]["sparse"], json!([null, "a"]));
+}
+
+/// Keys produced by Lua keep their kind, and the serialized form keeps the
+/// ordering rules: bool < number < float < natural string < tuple prefix <
+/// longer tuple < null.
+#[test]
+fn evaluate_logic_serializes_ordered_lua_keys() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.order("number", { sort = function() return 1 end })
+        datamile.order("float", { sort = function() return 1.5 end })
+        datamile.order("flag", { sort = function() return true end })
+        datamile.order("natural", { sort = function() return "track 10" end })
+        datamile.order("prefix", { sort = function() return { 1 } end })
+        datamile.order("longer", { sort = function() return { 1, 1 } end })
+        datamile.order("empty", { sort = function() return {} end })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic("album", &json!({}))
+        .expect("evaluate logic");
+    let orders = &res["orders"];
+
+    assert_eq!(orders["float"], json!(1.5));
+    assert_eq!(orders["flag"], json!(true));
+    assert_eq!(orders["natural"], json!("track 10"));
+
+    let ordered = [
+        "flag", "number", "float", "natural", "prefix", "longer", "empty",
+    ];
+    for pair in ordered.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        assert!(
+            value_to_sort_key(&orders[left]) < value_to_sort_key(&orders[right]),
+            "{left} must sort before {right}"
+        );
+    }
+}
+
+/// Shapes JSON cannot represent unambiguously -- nested tables, dict keys,
+/// out-of-range keys, non-finite numbers, functions -- fail loudly and name the
+/// unit that returned them.
+const INVALID_SORT_KEYS: [(&str, &str); 7] = [
+    ("{ { 1 }, 2 }", "nested table"),
+    ("{ a = 1 }", "dict table"),
+    ("{ [0] = 1 }", "zero key"),
+    ("0/0", "NaN"),
+    ("1/0", "infinity"),
+    ("function() end", "function"),
+    ("coroutine.create(function() end)", "thread"),
+];
+
+fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
+    for (expression, reason) in INVALID_SORT_KEYS {
+        let init = format!(
+            r#"{declaration}("bad", {{ sort = function() return {expression} end }})"#
+        );
+        let (_dir, engine, path) = setup(&init);
+        engine.evaluate_config(&path).expect("evaluate config");
+
+        let err = engine
+            .evaluate_logic("album", &json!({}))
+            .expect_err(reason);
+
+        assert!(
+            err.to_string().contains(&format!("{unit} 'bad'")),
+            "{reason} error must name the {unit}, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn evaluate_logic_rejects_invalid_order_keys() {
+    assert_invalid_keys_rejected("datamile.order", "order");
+}
+
+#[test]
+fn evaluate_logic_rejects_invalid_shelf_keys() {
+    assert_invalid_keys_rejected("datamile.shelf", "shelf");
+}
+
+/// An empty table and an omitted key both mean `Null`, not an empty string.
+#[test]
+fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.order("empty", { sort = function() return {} end })
+        datamile.order("missing", { sort = function() return nil end })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic("album", &json!({}))
+        .expect("evaluate logic");
+
+    assert_eq!(res["orders"]["empty"], json!(null));
+    assert!(res["orders"].get("missing").is_none());
 }

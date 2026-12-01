@@ -10,6 +10,7 @@ use crate::config::{
     ActionCtx, ActionDeclarations, ActionMap, DomainConfig, InterfaceDef,
 };
 use crate::logic::LogicManifest;
+use crate::sort::SortSection;
 
 const LUA_CORE: &str = include_str!("core.lua");
 const LUA_CONFIG: &str = include_str!("config.lua");
@@ -209,7 +210,27 @@ impl DomainLuaEngine {
             .call((media_type, lua_entity))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        self.runtime.from_value(mlua::Value::Table(res))
+        // Pull sort keys out before the JSON conversion: a sparse Lua tuple
+        // (`{ nil, id }`) has no JSON array shape on its own, so converting it
+        // here keeps the `null` slots in place and fails on bad shapes early.
+        let orders = take_sort_section(&res, SortSection::Orders)?;
+        let shelf_sorts = take_sort_section(&res, SortSection::ShelfSorts)?;
+
+        let mut result: serde_json::Value =
+            self.runtime.from_value(mlua::Value::Table(res))?;
+        let object = result
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("Logic result is not a table"))?;
+        object.insert(
+            SortSection::Orders.field().to_string(),
+            serde_json::Value::Object(orders),
+        );
+        object.insert(
+            SortSection::ShelfSorts.field().to_string(),
+            serde_json::Value::Object(shelf_sorts),
+        );
+
+        Ok(result)
     }
 
     fn registry(&self) -> Result<Table> {
@@ -270,6 +291,30 @@ impl ResolvedDomainConfig {
             path,
         })
     }
+}
+
+/// Converts one sort section to JSON through the shared sort module and removes
+/// it from the Lua result.
+fn take_sort_section(
+    res: &Table,
+    section: SortSection,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let field = section.field();
+    let table: Table = res.get(field).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut extracted = serde_json::Map::new();
+
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let owner = format!("{} '{key}'", section.unit());
+        let sort_key = crate::sort::lua_to_sort_key(&value, &owner)?;
+        let json = serde_json::to_value(sort_key)?;
+        extracted.insert(key, json);
+    }
+
+    res.set(field, mlua::Value::Nil)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    Ok(extracted)
 }
 
 fn resolve_against(path: &str, base: &Path) -> String {

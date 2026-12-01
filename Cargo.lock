@@ -795,6 +795,7 @@ dependencies = [
 name = "datamile-lua-domain"
 version = "0.1.0"
 dependencies = [
+ "alphanumeric-sort",
  "anyhow",
  "datamile-fs",
  "datamile-lua",

@@ -12,7 +12,6 @@ import type {
   ActionPresentation,
   AlbumCardItem,
   AlbumDictEntry,
-  AlbumImageEntry,
   CabinetDef,
   CabinetListItem,
   DropdownItem,
@@ -20,6 +19,7 @@ import type {
   FullAlbum,
   GrouperDef,
   GrouperTreeNode,
+  Images,
   LibraryDef,
   LibraryListItem,
   LogicManifest,
@@ -44,9 +44,7 @@ function thumbnailParams(): { size: number; filter: string } {
   };
 }
 
-function mainImageAddress(
-  album: { images?: Record<string, AlbumImageEntry[]> } | null | undefined
-): string {
+function mainImageAddress(album: { images?: Images } | null | undefined): string {
   return album?.images?.main?.[0]?.address || "";
 }
 

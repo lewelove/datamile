@@ -1832,6 +1832,7 @@ name = "libactions"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "datamile-lock",
  "dirs",
  "discogs-rs",
  "image",

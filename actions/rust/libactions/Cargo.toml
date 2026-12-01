@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+datamile-lock = { workspace = true }
 dirs = { workspace = true }
 discogs-rs = { workspace = true }
 image = { workspace = true }

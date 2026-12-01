@@ -1,15 +1,34 @@
 use std::fs;
 use std::path::Path;
 
+use datamile_lock::lock_path;
+use serde_json::json;
 use tempfile::TempDir;
 
-use super::resolve_album_image;
+use super::{resolve_album_image, resolve_image};
 
-fn write_lock(album_dir: &Path, image_path: &Path) {
-    let lock = serde_json::json!({
-        "album": { "images": { "main": [{ "source": { "file": { "path": image_path } } }] } }
+fn write_lock(dir: &Path, media_type: &str, image_path: &Path) {
+    let lock = json!({
+        (media_type): {
+            "id": "entity",
+            "location": { "kind": "dir", "path": dir.to_string_lossy() },
+            "images": {
+                "main": [{
+                    "address": "abc",
+                    "width": 1,
+                    "height": 1,
+                    "source": {
+                        "file": {
+                            "path": image_path.to_string_lossy(),
+                            "byte_size": 1,
+                            "mtime": 1
+                        }
+                    }
+                }]
+            }
+        }
     });
-    fs::write(album_dir.join("album.lock.json"), lock.to_string()).expect("write lock");
+    fs::write(lock_path(dir, media_type), lock.to_string()).expect("write lock");
 }
 
 fn touch(path: &Path) {
@@ -23,7 +42,7 @@ fn touch(path: &Path) {
 #[test]
 fn lock_image_wins_over_candidates() {
     let album = TempDir::new().expect("album dir");
-    write_lock(album.path(), Path::new("art/main.png"));
+    write_lock(album.path(), "album", Path::new("art/main.png"));
     touch(&album.path().join("art/main.png"));
     touch(&album.path().join("cover.jpg"));
 
@@ -40,7 +59,7 @@ fn absolute_lock_path_is_returned_unchanged() {
     let outside = TempDir::new().expect("outside dir");
     let image = outside.path().join("art.png");
     touch(&image);
-    write_lock(album.path(), &image);
+    write_lock(album.path(), "album", &image);
 
     assert_eq!(resolve_album_image(album.path()), Some(image));
 }
@@ -49,7 +68,7 @@ fn absolute_lock_path_is_returned_unchanged() {
 #[test]
 fn missing_lock_target_falls_back_to_candidates() {
     let album = TempDir::new().expect("album dir");
-    write_lock(album.path(), Path::new("art/gone.png"));
+    write_lock(album.path(), "album", Path::new("art/gone.png"));
     touch(&album.path().join("front.jpg"));
 
     assert_eq!(
@@ -78,4 +97,31 @@ fn missing_lock_and_candidates_returns_none() {
     let album = TempDir::new().expect("album dir");
 
     assert_eq!(resolve_album_image(album.path()), None);
+}
+
+/// The generic resolver reads `<media_type>.lock.json`, not the album one.
+#[test]
+fn generic_resolver_reads_its_own_media_type() {
+    let movie = TempDir::new().expect("movie dir");
+    write_lock(movie.path(), "movie", Path::new("poster.png"));
+    touch(&movie.path().join("poster.png"));
+
+    assert_eq!(
+        resolve_image(movie.path(), "movie"),
+        Some(movie.path().join("poster.png"))
+    );
+    assert_eq!(resolve_image(movie.path(), "album"), None);
+}
+
+/// A broken lock is a miss, so the album falls back to candidate files.
+#[test]
+fn invalid_lock_falls_back_to_candidates() {
+    let album = TempDir::new().expect("album dir");
+    fs::write(album.path().join("album.lock.json"), b"not json").expect("write lock");
+    touch(&album.path().join("cover.jpg"));
+
+    assert_eq!(
+        resolve_album_image(album.path()),
+        Some(album.path().join("cover.jpg"))
+    );
 }

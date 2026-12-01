@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { TrackItem } from "../../../types.ts";
+import type { TrackNode } from "../../../types.ts";
 
 let {
   tracks = [],
@@ -8,7 +8,7 @@ let {
   onplay,
   onplaydisc
 }: {
-  tracks?: TrackItem[];
+  tracks?: TrackNode[];
   totalDiscs?: string | number;
   albumArtist?: string;
   onplay?: (index: number) => void;
@@ -17,7 +17,7 @@ let {
 
 let multiDisc = $derived(Number(totalDiscs) > 1);
 
-function discNo(track: TrackItem) {
+function discNo(track: TrackNode) {
   return Number(track.tags?.discnumber ?? 1);
 }
 

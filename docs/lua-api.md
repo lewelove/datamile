@@ -213,10 +213,10 @@ Keys compare as follows:
 1. **Auto-seeded fields:** Root entities start with `{ path, location }`; child nodes start with `{ parent = parent_ctx, item?, path, location? }`.
 2. **Manual `ctx(ctx)` hook (optional):** Mutates `ctx` in place before any `.tag`, `.object`, `id`, `.image`, or child `nodes` run.
    - **Recommended pattern:** Run directory scans (`d.fs.files`, `d.fs.first`), shared manifest reads, and shared derivations once inside `ctx(ctx)` and pull from `ctx` in `.tag` / `.object` / `.image`. While `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` are memoized per entity, `d.fs.files`, `d.fs.first`, `d.fs.dirs`, `d.fs.read`, and Lua derivations are not; only call `d.fs.read` directly inside a hook when that single hook consumes the file.
-3. **Registered `.tag(name, fn)` hooks:** Run against `ctx` and populate `ctx.tags` (`.tag` hooks run before `ctx.objects` and `ctx.id` exist).
+3. **Registered `.tag(name, fn)` hooks:** Run against `ctx` and populate `ctx.tags` (`.tag` hooks run before `ctx.objects` and `ctx.id` exist). A tag value is one scalar (`string`, `integer`, finite `float`, `boolean`) or a flat list of scalars of one kind. `nil`, `""`, `[]`, and empty `{}` are omitted. A nested table, a dictionary table, a non-finite number, or a mixed list fails **Compile** with an error that names the tag.
 4. **Registered `.object(name, fn)` hooks:** Wrapped in a lazy `ctx.objects` proxy (accessing `ctx.objects.other` evaluates `objects.other(ctx)` once and caches it; cycles raise an immediate error). `.object` hooks can read `ctx.tags` and other `ctx.objects`.
 5. **`id(ctx)` (root entity only):** Runs with `{ path, location, tags, objects, ... }` and sets `ctx.id`.
-6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }`. Returning `nil` omits that namespace. Returning `{ edit = { fit = { mode, width, height }, filter? }, sources }` delegates to `datamile-images`: `edit` is optional, `filter` defaults to `"catmullrom"`, and an edit that renders to the source size collapses to the identity master. Each emitted entry is `{ address, width, height, edit?, source = { file = { path, mtime, byte_size } } }` (no `hash`). `edit` holds only `fit` and `filter`; a missing `edit` means an untouched copy of the source, and the **Daemon** rebuilds a wiped master by rendering the source straight to the entry's `width` and `height`.
+6. **Registered `.image(name, fn)` hooks:** Run with `{ path, location, tags, objects, id?, ... }` on the root entity and on every child node, at any depth. Returning `nil` omits that namespace. Returning `{ edit = { fit = { mode, width, height }, filter? }, sources }` delegates to `datamile-images`: `edit` is optional, `filter` defaults to `"catmullrom"`, and an edit that renders to the source size collapses to the identity master. Each emitted entry is `{ address, width, height, edit?, source = { file = { path, byte_size, mtime } } }` (no `hash`). `edit` holds only `fit` and `filter`; a missing `edit` means an untouched copy of the source, and the **Daemon** rebuilds a wiped master by rendering the source straight to the entry's `width` and `height`.
 7. **Child `nodes`:** Evaluates each child node recursively with `ctx.parent = current_ctx`, then materializes any remaining lazy objects.
 8. **Serialization:** Empty tables/nulls/empty strings are stripped, object keys sorted deterministically, and the finished entity is converted once from Lua to JSON and wrapped under `{ "<media_type>": { ... } }`.
 
@@ -241,7 +241,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
           "height": 1080,
           "edit": { "fit": "crop", "filter": "lanczos" },
           "source": {
-            "file": { "path": "cover.jpg", "mtime": 1700000000, "byte_size": 1048576 }
+            "file": { "path": "cover.jpg", "byte_size": 1048576, "mtime": 1700000000 }
           }
         }
       ]
@@ -249,7 +249,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
     "nodes": {
       "track": [
         {
-          "location": { "kind": "file", "path": "01.flac", "mtime": 1700000000, "byte_size": 31000000 },
+          "location": { "kind": "file", "path": "01.flac", "byte_size": 31000000, "mtime": 1700000000 },
           "tags": { "title": "Opening", "tracknumber": 1, "discnumber": 1 },
           "objects": { "info": { "duration_milliseconds": 180000, "duration_formatted": "3:00" } }
         },
@@ -266,6 +266,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
 - Empty `nodes`, `images`, `objects`, `tags` are omitted via empty-value stripping.
 - An image entry carries `edit` only when the source was resized; a copy of the source pixels (including an edit that matches the source size) omits it.
 - Virtual nodes omit `location` completely.
+- Keys keep a fixed, opinionated order, so a lock diffs cleanly. `EntityLock` and `NodeLock` emit `id`, `location`, `tags`, `objects`, `images`, `nodes` (a node has no `id`). `Location` emits `kind`, `path`, `byte_size`, `mtime`. `ImageEntry` emits `address`, `width`, `height`, `edit { fit, filter }`, `source.file { path, byte_size, mtime }`.
 
 ## 6. Execution Pipeline (Phases 0, 1, 2)
 

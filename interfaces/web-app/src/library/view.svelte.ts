@@ -38,6 +38,8 @@ export class ViewState {
   shelfVersion: number = $state(0);
   shelfResetVersion: number = $state(0);
   isShaderEnabled: boolean = $state(true);
+  // Bumped on every focus change so a slow fetch cannot override a newer one.
+  private focusSeq: number = 0;
   sidebarWidth: number = $state(280);
   isFocusInstant: boolean = $state(false);
   _pendingViewReset: boolean = false;
@@ -390,30 +392,35 @@ export class ViewState {
     }
 
     this.isFocusInstant = instant;
+    const seq = ++this.focusSeq;
 
     const cached = collection.fullAlbumCache[album.id];
     if (cached) {
       this.focusedAlbum = cached;
     } else {
       const dictEntry = collection.dict[album.id];
-      this.focusedAlbum = {
-        album: {
-          id: album.id,
-          tags: dictEntry?.tags,
-          objects: dictEntry?.objects,
-          images: dictEntry?.images || {},
-          nodes: { track: [] }
-        }
-      };
+      if (dictEntry?.path) {
+        this.focusedAlbum = {
+          album: {
+            id: album.id,
+            location: { kind: "dir", path: dictEntry.path },
+            tags: dictEntry.tags,
+            objects: dictEntry.objects,
+            images: dictEntry.images || {},
+            nodes: { track: [] }
+          }
+        };
+      }
 
       const full = await collection.ensureFullAlbum(album.id);
-      if (this.focusedAlbum?.album?.id === album.id) {
+      if (full && seq === this.focusSeq) {
         this.focusedAlbum = full;
       }
     }
   }
 
   closeFocus() {
+    this.focusSeq += 1;
     this.focusedAlbum = null;
     this.isFocusInstant = false;
   }

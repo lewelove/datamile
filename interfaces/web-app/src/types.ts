@@ -1,22 +1,79 @@
-export interface AlbumImageEntry {
+/** One tag value: a single scalar or a homogeneous list of scalars. */
+export type TagScalar = string | number | boolean;
+export type TagValue = TagScalar | TagScalar[];
+export type Tags = Record<string, TagValue>;
+
+/** Free-form hook output, already normalized by compile for byte stability. */
+export type Objects = Record<string, unknown>;
+
+/** The resize an image master went through. */
+export interface ImageEdit {
+  fit: string;
+  filter: string;
+}
+
+/** The file an image master was rendered from. */
+export interface ImageSourceFile {
+  path: string;
+  byte_size: number;
+  mtime: number;
+}
+
+export interface ImageSource {
+  file: ImageSourceFile;
+}
+
+/** One rendered image master, addressed by content. */
+export interface ImageEntry {
   address: string;
-  width?: number;
-  height?: number;
-  fit?: string;
-  filter?: string;
-  source?: {
-    file?: {
-      path?: string;
-      hash?: string;
-      mtime?: number;
-      byte_size?: number;
-    };
-    info?: {
-      width?: number;
-      height?: number;
-      format?: string;
-    };
-  };
+  width: number;
+  height: number;
+  edit?: ImageEdit;
+  source: ImageSource;
+}
+
+/** Image namespaces of one entity or node. */
+export type Images = Record<string, ImageEntry[]>;
+
+/** Where a node lives. A dir carries no stats: only files do. */
+export type Location =
+  { kind: "dir"; path: string } | { kind: "file"; path: string; byte_size: number; mtime: number };
+
+/** Child node lists keyed by node name; each list keeps its compiled order. */
+export type Nodes = Record<string, NodeLock[]>;
+
+export interface NodeLock {
+  location?: Location;
+  tags?: Tags;
+  objects?: Objects;
+  images?: Images;
+  nodes?: Nodes;
+}
+
+/** The directory a lock was compiled from: always an absolute dir. */
+export type EntityLocation = Extract<Location, { kind: "dir" }>;
+
+/** Root entity of one compiled lock. */
+export interface EntityLock {
+  id: string;
+  location: EntityLocation;
+  tags?: Tags;
+  objects?: Objects;
+  images?: Images;
+  nodes?: Nodes;
+}
+
+/** The single-key envelope `{ "<media_type>": EntityLock }` written to disk. */
+export type LockFile<Entity = EntityLock> = Record<string, Entity>;
+
+/** One media-typed entry of the server's surface dict. */
+export interface EntityDictEntry {
+  id: string;
+  /** Canonical entity dir, so actions can target an entity without a fetch. */
+  path?: string;
+  tags?: Tags;
+  objects?: Objects;
+  images?: Images;
 }
 
 export interface AlbumColors {
@@ -32,20 +89,18 @@ export interface AlbumInfoData {
   duration_formatted?: string;
 }
 
-export interface AlbumTags {
+export interface AlbumTags extends Record<string, TagValue | undefined> {
   album?: string;
   albumartist?: string;
-  date?: string;
-  [key: string]: unknown;
+  date?: string | number;
 }
 
-export interface AlbumObjects {
+export interface AlbumObjects extends Objects {
   info?: AlbumInfoData;
   colors?: AlbumColors | null;
-  [key: string]: unknown;
 }
 
-export interface TrackTags {
+export interface TrackTags extends Record<string, TagValue | undefined> {
   tracknumber?: number | string;
   discnumber?: number | string;
   title?: string;
@@ -53,28 +108,22 @@ export interface TrackTags {
   lyrics?: string;
   unsynced_lyrics?: string;
   instrumental?: boolean;
-  [key: string]: unknown;
 }
 
-export interface TrackObjects {
+export interface TrackObjects extends Objects {
   info?: TrackPhysicsInfo;
-  [key: string]: unknown;
 }
 
-/** A dir location carries no stats: only files do. */
-export type NodeLocation =
-  { kind: "dir"; path: string } | { kind: "file"; path: string; mtime: number; byte_size: number };
-
-export interface AlbumLockData {
-  id?: string;
-  location?: NodeLocation;
+export interface AlbumLock {
+  id: string;
+  location: EntityLocation;
   tags?: AlbumTags;
   objects?: AlbumObjects;
-  images?: Record<string, AlbumImageEntry[]>;
+  images?: Images;
   nodes?: {
-    track?: TrackItem[];
-    tracks?: TrackItem[];
-    [key: string]: TrackItem[] | undefined;
+    track?: TrackNode[];
+    tracks?: TrackNode[];
+    [key: string]: TrackNode[] | undefined;
   };
 }
 
@@ -88,24 +137,23 @@ export interface TrackPhysicsInfo {
   channels?: number;
 }
 
-export interface TrackItem {
+export interface TrackNode {
   id?: string | number;
+  location?: Location;
   tags?: TrackTags;
   objects?: TrackObjects;
-  location?: NodeLocation;
-  nodes?: { [key: string]: TrackItem[] | undefined };
+  images?: Images;
+  nodes?: { [key: string]: TrackNode[] | undefined };
 }
 
 /** The literal lock JSON returned by `/api/media/album/{id}`. */
-export interface FullAlbum {
-  album: AlbumLockData;
-}
+export type FullAlbum = LockFile<AlbumLock>;
 
 export interface AlbumCardItem {
   id: string;
   title?: string;
   artist?: string;
-  images?: Record<string, AlbumImageEntry[]>;
+  images?: Images;
   total_discs?: number;
   total_tracks?: number;
   duration_formatted?: string;
@@ -114,13 +162,9 @@ export interface AlbumCardItem {
   colors?: AlbumColors | null;
 }
 
-export interface AlbumDictEntry {
-  id: string;
-  /** Canonical entity dir, so actions can target an album without a fetch. */
-  path?: string;
+export interface AlbumDictEntry extends Omit<EntityDictEntry, "tags" | "objects"> {
   tags?: AlbumTags;
   objects?: AlbumObjects;
-  images?: Record<string, AlbumImageEntry[]>;
 }
 
 export interface GrouperTreeNode {

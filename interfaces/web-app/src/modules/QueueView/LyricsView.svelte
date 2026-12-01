@@ -1,11 +1,11 @@
 <script lang="ts">
-import type { TrackItem, TrackTags } from "../../types.ts";
+import type { TrackNode, TrackTags } from "../../types.ts";
 
 let {
   track = null,
   file = null
 }: {
-  track?: TrackItem | null;
+  track?: TrackNode | null;
   file?: string | null;
 } = $props();
 

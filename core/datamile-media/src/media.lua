@@ -110,8 +110,16 @@ local function node_schema(def, owner, visiting)
             error(string.format("media.node cycle at '%s'", name))
         end
         visiting[name] = true
+
+        -- The Lua type name lets Rust reject a non-function sort in Phase 0.
+        local sort_kind = nil
+        if child.sort ~= nil then
+            sort_kind = type(child.sort)
+        end
         nodes[name] = {
             has_select = type(child.select) == "function",
+            has_sort = sort_kind == "function",
+            sort_kind = sort_kind,
             nodes = node_schema(child, string.format("media.node '%s'", name), visiting),
         }
         visiting[name] = nil

@@ -9,6 +9,7 @@ use datamile_images::{
     parse_fit_mode, render_master_cached,
 };
 use datamile_lua_domain::DomainLuaEngine;
+use datamile_lua_domain::sort::lua_to_sort_key;
 use serde_json::{Value, json};
 
 /// One compiled root, ready to write and ingest.
@@ -29,6 +30,58 @@ pub struct CompiledRoot {
 enum WriteMode {
     Write,
     Preview,
+}
+
+/// Reserved Lua field carrying one node's opt-in sort key. Rust strips it
+/// before the tree turns into JSON, so it never reaches the lock.
+const SORT_SIDECAR: &str = "__datamile_sort";
+
+/// Sorts every `nodes.<name>` list that declared `sort`, at every level of the
+/// tree, and strips the sidecar so it never reaches the lock.
+fn apply_node_sorts(entity: &mlua::Table) -> mlua::Result<()> {
+    let Some(nodes) = entity.get::<Option<mlua::Table>>("nodes")? else {
+        return Ok(());
+    };
+
+    for pair in nodes.pairs::<String, mlua::Table>() {
+        let (name, items) = pair?;
+        sort_node_list(&name, &items)?;
+
+        for item in items.sequence_values::<mlua::Table>() {
+            apply_node_sorts(&item?)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Stable sort by `SortKey`; equal keys keep the order `select` returned.
+fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
+    let owner = format!("media.node '{name}'");
+    let mut entries = Vec::new();
+
+    for item in items.sequence_values::<mlua::Table>() {
+        let item = item?;
+        // No sidecar means the node declared no `sort`; keep `select` order.
+        let Some(sidecar) = item.get::<Option<mlua::Table>>(SORT_SIDECAR)? else {
+            return Ok(());
+        };
+
+        let raw: mlua::Value = sidecar.get("key")?;
+        entries.push((
+            lua_to_sort_key(&raw, &owner).map_err(mlua::Error::external)?,
+            item,
+        ));
+    }
+
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+    for (offset, (_, item)) in entries.iter().enumerate() {
+        item.raw_set(SORT_SIDECAR, mlua::Value::Nil)?;
+        items.raw_set(offset + 1, item)?;
+    }
+
+    Ok(())
 }
 
 /// Compiles one root directory in a single Lua pass.
@@ -95,6 +148,9 @@ fn compile_root_impl(
     let lua_value: mlua::Value = compile_fn
         .call((media_type, root_canon.to_string_lossy()))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let mlua::Value::Table(root) = &lua_value {
+        apply_node_sorts(root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
     let mut value: Value = engine
         .runtime
         .from_value(lua_value)

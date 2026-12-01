@@ -11,6 +11,11 @@ pub struct MediaNodeSchema {
     #[serde(default)]
     pub has_select: bool,
     #[serde(default)]
+    pub has_sort: bool,
+    /// Lua type name of a declared `sort`; absent when the node has none.
+    #[serde(default)]
+    pub sort_kind: Option<String>,
+    #[serde(default)]
     pub nodes: BTreeMap<String, Self>,
 }
 
@@ -51,6 +56,13 @@ fn validate_nodes(
         if !node.has_select {
             bail!(
                 "media.root '{media_type}' node '{prefix}{name}' is missing a select function"
+            );
+        }
+        if let Some(kind) = node.sort_kind.as_deref()
+            && kind != "function"
+        {
+            bail!(
+                "media.root '{media_type}' node '{prefix}{name}' sort must be a function, got {kind}"
             );
         }
         validate_nodes(media_type, &format!("{prefix}{name}."), &node.nodes)?;

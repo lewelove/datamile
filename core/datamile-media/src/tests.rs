@@ -3271,3 +3271,345 @@ fn schema_rejects_unsafe_media_type_names() {
     let err = validate_schema_alone(&media).expect_err("unsafe names must fail");
     assert!(err.to_string().contains("[a-z0-9_-]+"), "unexpected: {err}");
 }
+
+// ------------------------------------------------------------ node sorting ----
+
+/// One root with a single `item` node list. `decl` is the full node
+/// declaration under test, so each test writes only the hooks it needs.
+struct NodeSortRun {
+    _root: TempDir,
+    config: PathBuf,
+    lib: PathBuf,
+    cache: PathBuf,
+}
+
+fn node_sort_run(decl: &str) -> NodeSortRun {
+    let root = TempDir::new().expect("temp");
+    let lib = root.path().join("lib");
+    write(&lib.join("A/album.toml"), "album = \"A\"\n");
+    let cache = root.path().join("cache");
+    let config = root.path().join("init.lua");
+    write(
+        &config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{cache}" }} }})
+            {decl}
+            local album = d.media.root("album", {{
+                init = "{lib}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                ctx = function(ctx) ctx.prefix = "track:" end,
+                id = function() return "a" end,
+                nodes = {{ "item" }},
+            }})
+            "#,
+            cache = cache.display(),
+            lib = lib.display(),
+        ),
+    );
+
+    NodeSortRun {
+        _root: root,
+        config,
+        lib,
+        cache,
+    }
+}
+
+impl NodeSortRun {
+    fn compile(&self) -> anyhow::Result<CompiledRoot> {
+        let engine = engine_for(&self.config);
+        compile_root(&engine, "album", &self.lib.join("A"), &self.cache, None)
+    }
+
+    fn compile_lock(&self) -> Value {
+        let compiled = self.compile().expect("compile");
+        serde_json::from_str(&compiled.lock_json).expect("json")
+    }
+}
+
+/// `title` tags of the compiled `item` nodes, in lock order.
+fn item_titles(lock: &Value) -> Vec<Value> {
+    lock["album"]["nodes"]["item"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["tags"].get("title").cloned().unwrap_or(Value::Null))
+        .collect()
+}
+
+/// A numeric scalar key orders nodes by value, and `sort` sees both the tags
+/// and the lazy objects computed before it runs.
+#[test]
+fn node_sort_orders_numeric_scalars() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { n = 2 }, { n = 10 }, { n = 1 } }
+            end,
+            sort = function(ctx) return ctx.objects.info.rank end,
+        })
+        item.tag("title", function(ctx) return tostring(ctx.item.n) end)
+        item.tag("n", function(ctx) return ctx.item.n end)
+        item.object("info", function(ctx) return { rank = ctx.tags.n } end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["1", "2", "10"]);
+}
+
+/// Strings use natural comparison, so `track 2` comes before `track 10`.
+#[test]
+fn node_sort_orders_strings_naturally() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { t = "track 10" }, { t = "track 2" }, { t = "track 1" } }
+            end,
+            sort = function(ctx) return ctx.item.t end,
+        })
+        item.tag("title", function(ctx) return ctx.item.t end)
+        "#,
+    );
+
+    assert_eq!(
+        item_titles(&run.compile_lock()),
+        ["track 1", "track 2", "track 10"]
+    );
+}
+
+/// A missing key is `Null` and sorts after every present value.
+#[test]
+fn node_sort_places_null_last() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { t = "b" }, { t = {} }, {}, { t = "a" } }
+            end,
+            sort = function(ctx) return ctx.item.t end,
+        })
+        item.tag("title", function(ctx) return ctx.item.t end)
+        item.object("info", function(_ctx) return { seen = true } end)
+        "#,
+    );
+
+    assert_eq!(
+        item_titles(&run.compile_lock()),
+        vec![json!("a"), json!("b"), Value::Null, Value::Null]
+    );
+}
+
+/// A middle `nil` slot keeps its place in a three-field tuple: `{ 1, nil, 0 }`
+/// sorts after `{ 1, 5, 9 }`, while a compacted key would sort before it.
+#[test]
+fn node_sort_preserves_middle_nil_tuple_slots() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { name = "A", a = 1, c = 0 }, { name = "B", a = 1, b = 5, c = 9 } }
+            end,
+            sort = function(ctx) return { ctx.item.a, ctx.item.b, ctx.item.c } end,
+        })
+        item.tag("title", function(ctx) return ctx.item.name end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["B", "A"]);
+}
+
+/// A flat tuple sorts lexicographically, field by field.
+#[test]
+fn node_sort_orders_flat_tuples_lexicographically() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { disc = 2, track = 1 }, { disc = 1, track = 2 }, { disc = 1, track = 1 } }
+            end,
+            sort = function(ctx) return { ctx.item.disc, ctx.item.track } end,
+        })
+        item.tag("title", function(ctx)
+            return ctx.item.disc .. "." .. ctx.item.track
+        end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["1.1", "1.2", "2.1"]);
+}
+
+/// A leading `nil` slot keeps its place, so `{ nil, 2 }` sorts after `{ 1, 9 }`
+/// instead of shifting the track into the first slot.
+#[test]
+fn node_sort_preserves_leading_nil_tuple_slots() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx)
+                return { { track = 2 }, { disc = 1, track = 9 } }
+            end,
+            sort = function(ctx) return { ctx.item.disc, ctx.item.track } end,
+        })
+        item.tag("title", function(ctx)
+            return tostring(ctx.item.disc) .. ":" .. ctx.item.track
+        end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["1:9", "nil:2"]);
+}
+
+/// A physical node sees its location and its parent's context inside `sort`.
+#[test]
+fn node_sort_receives_location_and_parent() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(ctx)
+                return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
+            end,
+            sort = function(ctx) return ctx.parent.prefix .. ctx.location.path end,
+        })
+        "#,
+    );
+    write(&run.lib.join("A/10.flac"), "audio");
+    write(&run.lib.join("A/2.flac"), "audio");
+
+    let lock = run.compile_lock();
+    let paths: Vec<&str> = lock["album"]["nodes"]["item"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["location"]["path"].as_str().expect("path"))
+        .collect();
+
+    assert_eq!(paths, ["2.flac", "10.flac"]);
+}
+
+/// Without `sort`, `select` order is the lock order.
+#[test]
+fn node_without_sort_keeps_select_order() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx) return { { t = "b" }, { t = "a" } } end,
+        })
+        item.tag("title", function(ctx) return ctx.item.t end)
+        "#,
+    );
+
+    assert_eq!(item_titles(&run.compile_lock()), ["b", "a"]);
+}
+
+/// A sort key never survives into the lock: only node primitives are written.
+#[test]
+fn node_sort_leaves_no_key_in_the_lock() {
+    let run = node_sort_run(
+        r#"
+        local item = d.media.node("item", {
+            select = function(_ctx) return { { n = 2 }, { n = 1 } } end,
+            sort = function(ctx) return ctx.item.n end,
+        })
+        item.tag("title", function(ctx) return tostring(ctx.item.n) end)
+        "#,
+    );
+
+    let compiled = run.compile().expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let keys: Vec<&String> = lock["album"]["nodes"]["item"][0]
+        .as_object()
+        .expect("object")
+        .keys()
+        .collect();
+
+    assert_eq!(keys, ["tags"]);
+    assert!(!compiled.lock_json.contains("sort"), "sort key leaked");
+}
+
+/// Every malformed key fails the compile and names the node to fix.
+#[test]
+fn node_sort_rejects_invalid_keys_loudly() {
+    for (case, expression) in [
+        ("nested table", "{ { 1 }, 2 }"),
+        ("dictionary", "{ disc = 1 }"),
+        ("zero index", "{ [0] = 1 }"),
+        ("non-finite number", "0 / 0"),
+        ("function", "function() end"),
+    ] {
+        let run = node_sort_run(&format!(
+            r#"
+            local item = d.media.node("item", {{
+                select = function(_ctx) return {{ {{ title = "x" }} }} end,
+                sort = function(_ctx) return {expression} end,
+            }})
+            "#
+        ));
+
+        let err = run.compile().expect_err(case);
+        let message = err.to_string();
+        assert!(message.contains("media.node 'item'"), "{case}: {message}");
+    }
+}
+
+/// Phase 0 rejects a `sort` that is not a function, before any dir is scanned.
+#[test]
+fn schema_rejects_non_function_node_sort() {
+    for (case, value) in [("boolean", "true"), ("string", "\"title\"")] {
+        let dir = TempDir::new().expect("temp");
+        let config = dir.path().join("init.lua");
+        write(
+            &config,
+            &format!(
+                r#"
+                local item = d.media.node("item", {{
+                    select = function(_ctx) return {{}} end,
+                    sort = {value},
+                }})
+                d.media.root("album", {{
+                    init = "/tmp",
+                    select = function() return {{}} end,
+                    id = function() return "x" end,
+                    nodes = {{ "item" }},
+                }})
+                "#
+            ),
+        );
+        let engine = engine_for(&config);
+        let media = read_media_manifest(&engine).expect("manifest");
+
+        let err = validate_schema_alone(&media).expect_err(case);
+        let message = err.to_string();
+        assert!(message.contains("item"), "{case}: {message}");
+        assert!(message.contains("sort"), "{case}: {message}");
+    }
+}
+
+/// A function `sort` passes Phase 0, and an omitted one stays absent.
+#[test]
+fn schema_accepts_function_and_omitted_node_sort() {
+    let dir = TempDir::new().expect("temp");
+    let config = dir.path().join("init.lua");
+    write(
+        &config,
+        r#"
+        local sorted = d.media.node("sorted", {
+            select = function(_ctx) return {} end,
+            sort = function() return nil end,
+        })
+        d.media.node("plain", { select = function(_ctx) return {} end })
+        d.media.root("album", {
+            init = "/tmp",
+            select = function() return {} end,
+            id = function() return "x" end,
+            nodes = { "sorted", "plain" },
+        })
+        "#,
+    );
+    let engine = engine_for(&config);
+    let media = read_media_manifest(&engine).expect("manifest");
+
+    validate_schema_alone(&media).expect("function sort is valid");
+}

@@ -140,20 +140,14 @@ async fn submit(
 }
 
 fn drain_active_writes(shared: &MediaShared, paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut active = shared
-        .active_writes
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
     let mut relevant = Vec::new();
     for path in paths {
         let canon = canonical_or_self(path);
-        if active.remove(&canon) || active.remove(path) {
+        if shared.active_writes.forget(&canon) || shared.active_writes.forget(path) {
             continue;
         }
         relevant.push(path.clone());
     }
-    drop(active);
     relevant
 }
 

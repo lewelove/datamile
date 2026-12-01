@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use datamile_cache::{EntityKey, load_state, root_is_dirty, walk_files};
+use datamile_fs::SelfWrites;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::DomainLuaEngine;
 use datamile_server::{ServerState, UpdateRequest};
@@ -299,7 +300,7 @@ fn compile_roots(
     state: &MediaState,
     dirty: &[DiscoveredRoot],
     jobs: Option<usize>,
-    active_writes: &Arc<Mutex<HashSet<PathBuf>>>,
+    active_writes: &SelfWrites,
     known: &HashSet<(String, PathBuf)>,
     sink: &dyn UpdateSink,
 ) -> (Vec<CompiledRoot>, usize) {
@@ -355,7 +356,7 @@ fn compile_worker(
     state: &MediaState,
     entities: &[DiscoveredRoot],
     next: &AtomicUsize,
-    active_writes: &Arc<Mutex<HashSet<PathBuf>>>,
+    active_writes: &SelfWrites,
     known: &HashSet<(String, PathBuf)>,
     sink: &dyn UpdateSink,
     failures: &Mutex<usize>,
@@ -656,10 +657,13 @@ pub fn run_pass(
         dirty: dirty.len(),
     });
 
-    let active_writes = Arc::new(Mutex::new(HashSet::new()));
+    // The watcher drains this set while the update pass runs, so a lock write
+    // must land here as it happens. A pass-local set reaches the watcher only
+    // after the last compile, and every event fired meanwhile queues a second
+    // update pass.
     let jobs = jobs.or(state.compiler_jobs);
     let (compiled, failures) =
-        compile_roots(&state, &dirty, jobs, &active_writes, &known, sink);
+        compile_roots(&state, &dirty, jobs, &shared.active_writes, &known, sink);
     result.failed += failures;
 
     let changed: BTreeSet<EntityKey> = compiled
@@ -672,20 +676,6 @@ pub fn run_pass(
             dir: root.dir.clone(),
         })
         .collect();
-
-    {
-        let mut writes = shared
-            .active_writes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        writes.extend(
-            active_writes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .cloned(),
-        );
-    }
 
     record_state(shared, &state, &compiled, &removals, sink, &mut result);
 

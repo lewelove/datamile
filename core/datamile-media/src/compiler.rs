@@ -1,10 +1,9 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use datamile_cache::FileStat;
 use datamile_cache::stat::LOCK_SUFFIX;
+use datamile_fs::SelfWrites;
 use datamile_images::{
     FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
     parse_fit_mode, render_master_cached,
@@ -33,16 +32,12 @@ enum WriteMode {
 }
 
 /// Compiles one root directory in a single Lua pass.
-#[allow(
-    clippy::implicit_hasher,
-    reason = "active writes always use the default hasher"
-)]
 pub fn compile_root(
     engine: &DomainLuaEngine,
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
-    active_writes: Option<&Arc<Mutex<HashSet<PathBuf>>>>,
+    active_writes: Option<&SelfWrites>,
 ) -> Result<CompiledRoot> {
     compile_root_impl(
         engine,
@@ -77,7 +72,7 @@ fn compile_root_impl(
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
-    active_writes: Option<&Arc<Mutex<HashSet<PathBuf>>>>,
+    active_writes: Option<&SelfWrites>,
     mode: WriteMode,
 ) -> Result<CompiledRoot> {
     let root_canon = root_dir
@@ -168,31 +163,25 @@ fn is_read_only(error: &std::io::Error) -> bool {
     )
 }
 
-/// Writes the lock, then marks it as self-written so the watcher ignores the
-/// `inotify` event the write causes.
+/// Writes the lock. A declared write records both paths it touches, so the
+/// watcher ignores the `inotify` events the write causes.
 fn write_lock(
     lock_path: &Path,
     lock_json: &str,
-    active_writes: Option<&Arc<Mutex<HashSet<PathBuf>>>>,
+    active_writes: Option<&SelfWrites>,
 ) -> Result<()> {
-    match datamile_fs::write_atomic(lock_path, lock_json) {
+    let written = active_writes.map_or_else(
+        || datamile_fs::write_atomic(lock_path, lock_json),
+        |writes| datamile_fs::write_atomic_declared(lock_path, lock_json, writes),
+    );
+
+    match written {
         Ok(()) => {}
         Err(error) if is_read_only(&error) => bail!(
             "{} could not be updated; datamile cannot recompile on a read-only path",
             lock_path.display()
         ),
         Err(error) => return Err(error.into()),
-    }
-
-    if let Some(active) = active_writes
-        && let Ok(mut active) = active.lock()
-    {
-        active.insert(lock_path.to_path_buf());
-        active.insert(
-            lock_path
-                .canonicalize()
-                .unwrap_or_else(|_| lock_path.to_path_buf()),
-        );
     }
 
     Ok(())

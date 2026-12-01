@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::{
-    HashMode, ResolvedFileLocation, blake3_string, expand_path, file_meta,
+    HashMode, ResolvedFileLocation, SelfWrites, blake3_string, expand_path, file_meta,
     format_blake3_string, has_extension, is_matching_extension, json_to_toml,
     read_file_info, rel_path, resolve_file_location, resolve_path,
     scan_files_by_extension, toml_to_json, write_atomic,
@@ -79,6 +79,71 @@ fn write_atomic_creates_parents_and_overwrites() {
 
     write_atomic(&path, b"shorter").unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"shorter");
+}
+
+/// A watcher must ignore both the create of the temp file and the rename onto
+/// the target, so both names are recorded before either exists.
+#[test]
+fn write_atomic_records_the_temp_and_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.lock.json");
+    let temp = dir.path().join("picked.tmp");
+    let writes = SelfWrites::default();
+
+    crate::io::write_atomic_with_temp(&path, b"{}", Some(&writes), &temp).unwrap();
+
+    assert!(writes.forget(&path), "the target is recorded");
+    assert!(writes.forget(&temp), "the temp path is recorded too");
+}
+
+/// A temp file left by a crash does not block the next write to the target.
+#[test]
+fn write_atomic_clears_a_stale_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.lock.json");
+    let temp = dir.path().join("picked.tmp");
+    fs::write(&temp, b"junk").unwrap();
+
+    crate::io::write_atomic_with_temp(&path, b"new", None, &temp).unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(!temp.exists());
+}
+
+/// A failed write leaves no output and no record, so a later edit of the target
+/// is not ignored as a self-write.
+#[test]
+fn failed_write_removes_the_temp_and_the_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("target");
+    fs::create_dir(&path).unwrap();
+    let temp = dir.path().join("picked.tmp");
+    let writes = SelfWrites::default();
+
+    // Renaming a file onto an existing directory fails after both names are
+    // recorded.
+    let result = crate::io::write_atomic_with_temp(&path, b"{}", Some(&writes), &temp);
+
+    assert!(result.is_err());
+    assert!(!temp.exists());
+    assert!(!writes.forget(&path), "the target is no longer recorded");
+    assert!(!writes.forget(&temp), "the temp is no longer recorded");
+}
+
+/// The rename keeps the temp file's owner-only mode, as the old temp writer
+/// did.
+#[cfg(unix)]
+#[test]
+fn write_atomic_target_stays_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.lock.json");
+
+    write_atomic(&path, b"{}").unwrap();
+
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
 
 /// `HashMode::Skip` reports metadata only; `HashMode::Compute` adds the full

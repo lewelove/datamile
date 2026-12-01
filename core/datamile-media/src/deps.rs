@@ -6,6 +6,7 @@ use anyhow::Result;
 use datamile_cache::{
     EntityKey, FileStat, RootState, RootStates, load_state, root_files, save_state,
 };
+use datamile_fs::SelfWrites;
 
 use crate::compiler::CompiledRoot;
 use crate::state::MediaState;
@@ -206,7 +207,7 @@ pub struct PendingUpdate {
 pub struct MediaShared {
     pub state: RwLock<Option<MediaState>>,
     pub external_index: RwLock<ExternalIndex>,
-    pub active_writes: Mutex<HashSet<PathBuf>>,
+    pub active_writes: SelfWrites,
     /// One writer per state file: the pass and the watcher both submit through
     /// here instead of loading, mutating and saving on their own.
     state_writer: Mutex<()>,
@@ -218,7 +219,7 @@ impl Default for MediaShared {
         Self {
             state: RwLock::new(None),
             external_index: RwLock::new(ExternalIndex::new()),
-            active_writes: Mutex::new(HashSet::new()),
+            active_writes: SelfWrites::default(),
             state_writer: Mutex::new(()),
             update_lock: Mutex::new(UpdateState::default()),
         }

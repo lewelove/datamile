@@ -1852,13 +1852,7 @@ async fn pasted_album_is_discovered_and_added() {
 async fn self_written_lock_event_is_ignored() {
     let server = make_server().await;
     let lock = lock_path(&server._fixture.lib, "A");
-    server
-        .backend
-        .shared()
-        .active_writes
-        .lock()
-        .expect("writes")
-        .insert(lock.clone());
+    server.backend.shared().active_writes.record(&lock);
 
     let messages = handle(&server, &[lock]).await;
     assert!(messages.is_empty(), "a self-write must not recompile");

@@ -85,6 +85,19 @@ function handleKeydown(e: KeyboardEvent) {
   }
 
   if (
+    collection.hasAction("open_lock", MEDIA_ALBUM) &&
+    (e.ctrlKey || e.metaKey) &&
+    (key === "l" || key === "L" || code === "KeyL")
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (shortcutAlbumPath) {
+      executeAction("open_lock", MEDIA_ALBUM, shortcutAlbumPath).catch(() => {});
+    }
+    return;
+  }
+
+  if (
     collection.hasAction("open_folder", MEDIA_ALBUM) &&
     (e.ctrlKey || e.metaKey) &&
     (key === "d" || key === "D" || code === "KeyD")

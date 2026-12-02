@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Coding standards: see `CODING_STANDARDS.md`.
+Coding standards: see `CODING_STANDARDS.md`. All rules in `CODING_STANDARDS.md` are mandatory.
 
 ## Tooling
 
@@ -9,7 +9,7 @@ No Rust toolchain in the ambient PATH; always go through devenv. Everything belo
 - `devenv shell -- format` — `cargo fmt --all` over the workspace. Run it after every Rust edit. Arguments pass through, so `devenv shell -- format --check` reports without rewriting.
 - `devenv shell -- lint` — the full gate before reporting work done. Four steps:
   1. `cargo fmt --all --check` — code must already be formatted.
-  2. `cargo clippy --workspace --all-targets -- --deny warnings` — pedantic and nursery lints, plus `unwrap_used` and `allow_attributes_without_reason` (every `#[allow]` needs `reason = "..."`).
+  2. `cargo clippy --workspace --all-targets -- --deny warnings` — `all` and `pedantic` lints (with targeted cast and `implicit_hasher` allows), plus `cognitive_complexity`, `fn_params_excessive_bools`, `unwrap_used`, and `allow_attributes_without_reason` (every `#[allow]` needs `reason = "..."`).
   3. The web app's `bun run lint` (svelte-check, eslint, stylelint) and `bun run format:check` (prettier).
   4. A grep that rejects any `fn get_*` in `core/` or `actions/` — name getters after the value (`album_json`, not `get_album_json`).
 - `devenv shell -- check` — fast type check: `cargo check --workspace`, then the web app's `bun run check` (svelte-check) and `bun run lint:logic` (eslint).
@@ -25,6 +25,10 @@ the built web app, so a finished change must leave a fresh build behind.
 One shell collision to keep in mind: the script is `tests`, not `test`, because coreutils' `test` shadows it in the shell. The formatter script is `format` for the same reason — coreutils ships a `fmt`.
 
 ## Agent skills
+
+### Inline documentation & comments
+
+`/simple-english` is mandatory before writing or editing any inline documentation (`///`, `//!`) or inline code comments.
 
 ### Issue tracker
 

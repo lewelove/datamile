@@ -80,6 +80,21 @@ async fn stream_sink_unregisters_a_full_queue() {
     assert!(rx.recv().await.is_none(), "the stream ends after the drop");
 }
 
+/// Each event reaches the client as one JSON object on its own line.
+#[tokio::test]
+async fn stream_sink_sends_one_json_object_per_event() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+    let sink = StreamSink::new(tx);
+
+    sink.event(&added());
+
+    let line = rx.recv().await.expect("one line");
+    assert!(!line.contains('\n'), "a line must not wrap: {line}");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json object");
+    assert_eq!(value["event"], serde_json::json!("added"));
+    assert_eq!(value["id"], serde_json::json!("Artist - A"));
+}
+
 // ---------------------------------------------------------- update scope ----
 
 fn key(media_type: &str, dir: &str) -> EntityKey {

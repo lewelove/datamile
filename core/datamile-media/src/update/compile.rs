@@ -17,7 +17,7 @@ use crate::state::{MediaState, open_engine};
 /// What the compile step produced: the roots it compiled and how many it
 /// failed to compile.
 pub(super) struct Compiled {
-    pub roots: Vec<CompiledRoot>,
+    pub(super) roots: Vec<CompiledRoot>,
     pub(crate) failures: usize,
 }
 

@@ -167,8 +167,6 @@ impl MediaBackend for MediaEngineBackend {
             cache_root: cache_root.clone(),
             media,
             roots,
-            dependencies: dependencies.clone(),
-            interfaces: evaluated.interfaces.clone(),
             mpd: mpd.clone(),
             compiler_jobs,
             host: evaluated.config.server.host.clone(),

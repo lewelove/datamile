@@ -227,15 +227,15 @@ impl PassResult {
 }
 
 pub(crate) struct PassOutcome {
-    pub result: PassResult,
-    pub compiled: Vec<CompiledRoot>,
+    pub(crate) result: PassResult,
+    pub(crate) compiled: Vec<CompiledRoot>,
     /// Entities whose lock bytes changed or that are new. Only these are
     /// broadcast, so a re-verified root stays quiet for clients.
-    pub changed: BTreeSet<EntityKey>,
-    pub removed: Vec<EntityKey>,
+    pub(crate) changed: BTreeSet<EntityKey>,
+    pub(crate) removed: Vec<EntityKey>,
     /// Root entities that had a state entry before this pass, which is what
     /// tells an added entity from an updated one.
-    pub known: HashSet<EntityKey>,
+    pub(crate) known: HashSet<EntityKey>,
 }
 
 /// One media root's state, loaded before anything is compiled.

@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_cache::calculate_path_hash;
-use datamile_lua_domain::{DomainLuaEngine, InterfaceDef};
+use datamile_lua_domain::DomainLuaEngine;
 use datamile_mpd::MpdConfig;
 
 use crate::schema::{DiscoveredRoot, MediaManifest, MediaRootSchema};
@@ -17,14 +16,12 @@ const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
 #[derive(Clone)]
 pub struct MediaState {
     pub config_path: PathBuf,
-    pub config_dir: PathBuf,
+    pub(crate) config_dir: PathBuf,
     pub cache_root: PathBuf,
-    pub media: MediaManifest,
+    pub(crate) media: MediaManifest,
     pub roots: Vec<DiscoveredRoot>,
-    pub dependencies: Vec<PathBuf>,
-    pub interfaces: HashMap<String, InterfaceDef>,
-    pub mpd: MpdConfig,
-    pub compiler_jobs: Option<usize>,
+    pub(crate) mpd: MpdConfig,
+    pub(crate) compiler_jobs: Option<usize>,
     /// `server.host`, so a client dials the same address the daemon binds.
     pub host: String,
     /// `server.port`, normalised to the default when the config leaves it at 0.

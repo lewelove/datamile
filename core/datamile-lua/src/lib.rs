@@ -214,11 +214,15 @@ pub struct LuaRuntime {
     pub lua: Lua,
 }
 
+/// Cache root a test VM uses. Only `LuaRuntime::new` reads it.
+#[cfg(test)]
+const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
+
 #[cfg(test)]
 impl LuaRuntime {
     /// Test constructor: a VM whose cache root is the default user cache.
     pub(crate) fn new() -> Result<Self> {
-        Self::with_cache_root(datamile_fs::expand_path("~/.cache/datamile"))
+        Self::with_cache_root(datamile_fs::expand_path(DEFAULT_CACHE_ROOT))
     }
 }
 

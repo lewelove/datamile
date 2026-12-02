@@ -277,8 +277,6 @@ fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
         cache_root: f.cache.clone(),
         media,
         roots,
-        dependencies: vec![f.config.clone()],
-        interfaces: evaluated.interfaces,
         mpd: datamile_mpd::MpdConfig {
             music_directory: Some(f.lib.to_string_lossy().to_string()),
             ..datamile_mpd::MpdConfig::default()
@@ -1808,7 +1806,7 @@ async fn make_server() -> Server {
             mpd: state.mpd.clone(),
             cache_root: f.cache.clone(),
             state_root: f.state_dir.clone(),
-            resolved_dependencies: state.dependencies.clone(),
+            resolved_dependencies: vec![f.config.clone()],
             interfaces: HashMap::new(),
             actions: datamile_lua_domain::ActionMap::new(),
             media_types: state.media.roots_order.clone(),
@@ -3114,8 +3112,6 @@ fn two_type_shared(f: &TwoTypes) -> Arc<MediaShared> {
         cache_root: f.cache.clone(),
         media,
         roots,
-        dependencies: vec![f.config.clone()],
-        interfaces: evaluated.interfaces,
         mpd: datamile_mpd::MpdConfig::default(),
         compiler_jobs: None,
         host: "127.0.0.1".to_string(),

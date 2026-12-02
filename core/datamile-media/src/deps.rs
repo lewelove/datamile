@@ -200,18 +200,18 @@ pub(crate) struct UpdateState {
 }
 
 pub(crate) struct PendingUpdate {
-    pub scope: UpdateScope,
-    pub force: bool,
-    pub jobs: Option<usize>,
+    pub(crate) scope: UpdateScope,
+    pub(crate) force: bool,
+    pub(crate) jobs: Option<usize>,
     /// One serialized event stream per attached client.
-    pub event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
+    pub(crate) event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
 }
 
 /// Shared engine state handed to the update and watcher pipelines.
 pub struct MediaShared {
     pub state: RwLock<Option<MediaState>>,
     pub(crate) external_index: RwLock<ExternalIndex>,
-    pub active_writes: SelfWrites,
+    pub(crate) active_writes: SelfWrites,
     /// One writer per state file: the pass and the watcher both submit through
     /// here instead of loading, mutating and saving on their own.
     state_writer: Mutex<()>,

@@ -1,5 +1,3 @@
-_G.dl = _G.dl or {}
-
 -- A logic unit without `media` predates the single-root rule; during the
 -- transition it is treated as an album definition.
 local function unit_media(def)

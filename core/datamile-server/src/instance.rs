@@ -10,7 +10,7 @@ use thiserror::Error;
 mod tests;
 
 /// The daemon's version, compared by a CLI before it delegates anything.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const LOCK_DIR_MODE: u32 = 0o700;
 

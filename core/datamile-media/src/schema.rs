@@ -14,20 +14,20 @@ pub struct MediaNodeSchema {
     #[serde(default)]
     pub(crate) sort_kind: Option<String>,
     #[serde(default)]
-    pub nodes: BTreeMap<String, Self>,
+    pub(crate) nodes: BTreeMap<String, Self>,
 }
 
 /// Static schema for one `d.media.root`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MediaRootSchema {
     #[serde(default)]
-    pub init: Option<String>,
+    pub(crate) init: Option<String>,
     #[serde(default)]
     pub(crate) has_select: bool,
     #[serde(default)]
     pub(crate) has_id: bool,
     #[serde(default)]
-    pub nodes: BTreeMap<String, MediaNodeSchema>,
+    pub(crate) nodes: BTreeMap<String, MediaNodeSchema>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -35,7 +35,7 @@ pub struct MediaManifest {
     #[serde(default)]
     pub(crate) roots_order: Vec<String>,
     #[serde(default)]
-    pub roots: BTreeMap<String, MediaRootSchema>,
+    pub(crate) roots: BTreeMap<String, MediaRootSchema>,
 }
 
 #[derive(Debug, Clone)]

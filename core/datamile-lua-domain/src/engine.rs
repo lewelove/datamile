@@ -246,57 +246,6 @@ impl DomainLuaEngine {
     }
 }
 
-pub struct ResolvedDomainConfig {
-    pub config: DomainConfig,
-    pub interfaces: HashMap<String, InterfaceDef>,
-    pub actions: ActionMap,
-    pub dependencies: Vec<PathBuf>,
-    pub manifest: LogicManifest,
-    pub path: PathBuf,
-}
-
-impl ResolvedDomainConfig {
-    pub fn load() -> Result<Self> {
-        Self::load_with_extensions(&[])
-    }
-
-    pub fn load_with_extensions(extensions: &[(&str, &str)]) -> Result<Self> {
-        let path = resolve_config_path()?;
-        let config_dir = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        let engine = DomainLuaEngine::new()?;
-        for (name, script) in extensions {
-            engine.load_extension(name, script)?;
-        }
-
-        let mut evaluated = engine.evaluate_config(&path)?;
-        let actions = engine.resolve_actions(&evaluated.actions)?;
-
-        if !evaluated.config.storage.cache.is_empty() {
-            evaluated.config.storage.cache =
-                resolve_against(&evaluated.config.storage.cache, &config_dir);
-        }
-        if !evaluated.config.storage.state.is_empty() {
-            evaluated.config.storage.state =
-                resolve_against(&evaluated.config.storage.state, &config_dir);
-        }
-
-        let mut dependencies = evaluated.dependencies;
-        dependencies.push(path.canonicalize().unwrap_or_else(|_| path.clone()));
-
-        Ok(Self {
-            config: evaluated.config,
-            interfaces: evaluated.interfaces,
-            actions,
-            dependencies,
-            manifest: evaluated.manifest,
-            path,
-        })
-    }
-}
-
 /// Converts one sort section to JSON through the shared sort module and removes
 /// it from the Lua result.
 fn take_sort_section(
@@ -321,24 +270,4 @@ fn take_sort_section(
     Ok(extracted)
 }
 
-fn resolve_against(path: &str, base: &Path) -> String {
-    datamile_fs::resolve_path(path, base)
-        .to_string_lossy()
-        .to_string()
-}
 
-pub fn with_evaluated_domain_vm<F, R>(
-    config_path: &Path,
-    extensions: &[(&str, &str)],
-    f: F,
-) -> Result<R>
-where
-    F: FnOnce(&DomainLuaEngine, EvaluatedDomainData) -> Result<R>,
-{
-    let engine = DomainLuaEngine::new()?;
-    for (name, script) in extensions {
-        engine.load_extension(name, script)?;
-    }
-    let eval = engine.evaluate_config(config_path)?;
-    f(&engine, eval)
-}

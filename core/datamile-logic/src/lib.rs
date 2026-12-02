@@ -8,7 +8,7 @@ mod tests;
 
 pub use datamile_lua_domain::sort::{SortKey, SortOrder, value_to_sort_key};
 pub use engine::{
-    CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert,
-    LogicEngine, PlayableLookupItem, TypeIndex,
+    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert,
+    LogicEngine, PlayableLookupItem,
 };
 pub use text::tag_text;

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use datamile_lock::{LOCK_SUFFIX, is_lock_file};
+use datamile_lock::is_lock_file;
 use serde::{Deserialize, Serialize};
 
 use crate::CacheError;
@@ -49,23 +49,6 @@ pub fn calculate_path_hash(path: &Path) -> String {
     blake3::hash(path.as_os_str().as_encoded_bytes())
         .to_hex()
         .to_string()
-}
-
-/// Digest over the contents of `paths`, insensitive to the order they arrive
-/// in but sensitive to any file changing.
-#[must_use]
-pub fn hash_files(paths: &[PathBuf]) -> String {
-    let mut sorted = paths.to_vec();
-    sorted.sort();
-
-    let mut hasher = blake3::Hasher::new();
-    for path in &sorted {
-        if let Ok(content) = fs::read(path) {
-            hasher.update(&content);
-        }
-    }
-
-    hasher.finalize().to_hex().to_string()
 }
 
 /// Fingerprints for one root entity: the walked files plus the external files.

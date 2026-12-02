@@ -5,7 +5,7 @@ const BMP_BITS_PER_PIXEL: u16 = 24;
 const RGB_CHANNELS: usize = 3;
 
 #[must_use]
-pub fn convert(img: &image::RgbImage) -> Option<Vec<u8>> {
+pub(crate) fn convert(img: &image::RgbImage) -> Option<Vec<u8>> {
     let width = img.width();
     let height = img.height();
 

@@ -69,23 +69,23 @@ pub struct PlayableLookupItem {
 /// Everything the engine knows about one media type. Ids, paths, bitmaps and
 /// Lua results never leak across types.
 #[derive(Default)]
-pub struct TypeIndex {
+pub(crate) struct TypeIndex {
     pub media_type: String,
     pub entities: HashMap<u32, EntityRecord>,
-    pub id_to_uid: HashMap<String, u32>,
-    pub path_to_uid: HashMap<PathBuf, u32>,
-    pub libraries_cache: HashMap<String, RoaringBitmap>,
-    pub filters_cache: HashMap<String, RoaringBitmap>,
-    pub groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
-    pub orders_cache: HashMap<String, Vec<u32>>,
-    pub shelves_cache: HashMap<String, Vec<u32>>,
-    pub evaluated_logic: HashMap<u32, Value>,
+    pub(crate) id_to_uid: HashMap<String, u32>,
+    pub(crate) path_to_uid: HashMap<PathBuf, u32>,
+    pub(crate) libraries_cache: HashMap<String, RoaringBitmap>,
+    pub(crate) filters_cache: HashMap<String, RoaringBitmap>,
+    pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
+    pub(crate) orders_cache: HashMap<String, Vec<u32>>,
+    pub(crate) shelves_cache: HashMap<String, Vec<u32>>,
+    pub(crate) evaluated_logic: HashMap<u32, Value>,
 }
 
 pub struct LogicEngine {
-    pub config_path: PathBuf,
+    pub(crate) config_path: PathBuf,
     pub manifest: LogicManifest,
-    pub types: HashMap<String, TypeIndex>,
+    pub(crate) types: HashMap<String, TypeIndex>,
     pub image_lookup: HashMap<String, CachedImageLookup>,
     /// Every owner of one playable URI: the same file may compile under several
     /// media types.
@@ -183,7 +183,7 @@ impl LogicEngine {
         Some(id)
     }
 
-    pub fn remove_entity_by_id(&mut self, media_type: &str, id: &str) {
+    pub(crate) fn remove_entity_by_id(&mut self, media_type: &str, id: &str) {
         let Some(index) = self.types.get_mut(media_type) else {
             return;
         };
@@ -355,11 +355,6 @@ impl LogicEngine {
     }
 
     #[must_use]
-    pub fn entity_path(&self, media_type: &str, id: &str) -> Option<&Path> {
-        self.entity_record(media_type, id).map(|r| r.path.as_path())
-    }
-
-    #[must_use]
     pub fn entity_id_by_path(&self, media_type: &str, path: &Path) -> Option<&str> {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let index = self.types.get(media_type)?;
@@ -370,22 +365,6 @@ impl LogicEngine {
     #[must_use]
     pub fn entity_dict(&self, media_type: &str, id: &str) -> Option<&RawValue> {
         self.entity_record(media_type, id).map(|r| &*r.dict_raw)
-    }
-
-    #[must_use]
-    pub fn dict_snapshot_by_type(
-        &self,
-        media_type: &str,
-    ) -> HashMap<String, Box<RawValue>> {
-        self.types
-            .get(media_type)
-            .map_or_else(HashMap::new, |index| {
-                index
-                    .entities
-                    .values()
-                    .map(|record| (record.id.clone(), record.dict_raw.clone()))
-                    .collect()
-            })
     }
 
     #[must_use]

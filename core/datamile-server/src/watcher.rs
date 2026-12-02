@@ -24,7 +24,7 @@ fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     .expect("Failed to create inotify watcher")
 }
 
-pub fn start(state: Arc<ServerState>) {
+pub(crate) fn start(state: Arc<ServerState>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut fs_watcher = setup_watcher(tx);
 

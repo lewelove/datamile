@@ -12,16 +12,16 @@ use serde_json::json;
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
-pub struct DepthQuery {
+pub(crate) struct DepthQuery {
     pub depth: Option<usize>,
 }
 
 #[derive(Deserialize)]
-pub struct ListQuery {
+pub(crate) struct ListQuery {
     pub q: Option<String>,
 }
 
-pub async fn list_types(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn list_types(State(state): State<Arc<ServerState>>) -> Response {
     let types: BTreeMap<String, usize> = {
         let logic = state.logic.read().await;
         logic.media_types().into_iter().collect()
@@ -30,7 +30,7 @@ pub async fn list_types(State(state): State<Arc<ServerState>>) -> Response {
     Json(json!({ "types": types })).into_response()
 }
 
-pub async fn list_media(
+pub(crate) async fn list_media(
     Path(media_type): Path<String>,
     Query(query): Query<ListQuery>,
     State(state): State<Arc<ServerState>>,
@@ -55,7 +55,7 @@ pub async fn list_media(
     Json(items).into_response()
 }
 
-pub async fn media_by_id(
+pub(crate) async fn media_by_id(
     Path((media_type, id)): Path<(String, String)>,
     Query(query): Query<DepthQuery>,
     State(state): State<Arc<ServerState>>,
@@ -90,7 +90,7 @@ fn json_body(body: String) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-pub async fn update_media(
+pub(crate) async fn update_media(
     Path((media_type, id)): Path<(String, String)>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {

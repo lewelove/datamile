@@ -42,11 +42,11 @@ pub struct LibraryDef {
     #[serde(default)]
     pub orders: Vec<String>,
     #[serde(skip_deserializing, default)]
-    pub allowed_filters: Vec<String>,
+    pub(crate) allowed_filters: Vec<String>,
     #[serde(skip_deserializing, default)]
-    pub allowed_groupers: Vec<String>,
+    pub(crate) allowed_groupers: Vec<String>,
     #[serde(skip_deserializing, default)]
-    pub allowed_orders: Vec<String>,
+    pub(crate) allowed_orders: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -68,9 +68,9 @@ pub struct CabinetDef {
     #[serde(default)]
     pub orders: Vec<String>,
     #[serde(skip_deserializing, default)]
-    pub allowed_shelves: Vec<String>,
+    pub(crate) allowed_shelves: Vec<String>,
     #[serde(skip_deserializing, default)]
-    pub allowed_orders: Vec<String>,
+    pub(crate) allowed_orders: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -82,17 +82,17 @@ pub struct LogicManifest {
     pub shelves: IndexMap<String, ShelfDef>,
     pub cabinets: IndexMap<String, CabinetDef>,
     #[serde(default)]
-    pub filters_order: Vec<String>,
+    pub(crate) filters_order: Vec<String>,
     #[serde(default)]
-    pub groupers_order: Vec<String>,
+    pub(crate) groupers_order: Vec<String>,
     #[serde(default)]
-    pub orders_order: Vec<String>,
+    pub(crate) orders_order: Vec<String>,
     #[serde(default)]
-    pub libraries_order: Vec<String>,
+    pub(crate) libraries_order: Vec<String>,
     #[serde(default)]
-    pub shelves_order: Vec<String>,
+    pub(crate) shelves_order: Vec<String>,
     #[serde(default)]
-    pub cabinets_order: Vec<String>,
+    pub(crate) cabinets_order: Vec<String>,
 }
 
 fn sort_ordered_map<V>(map: &mut IndexMap<String, V>, order: &mut Vec<String>) {

@@ -23,7 +23,7 @@ async fn send_play(state: &Arc<ServerState>, command: MpdCommand) -> Response {
     clippy::implicit_hasher,
     reason = "axum's Query extractor hands back the default hasher"
 )]
-pub async fn play_media(
+pub(crate) async fn play_media(
     Path((media_type, id)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
     State(state): State<Arc<ServerState>>,
@@ -48,7 +48,7 @@ pub async fn play_media(
     clippy::implicit_hasher,
     reason = "axum's Query extractor hands back the default hasher"
 )]
-pub async fn queue_media(
+pub(crate) async fn queue_media(
     Path((media_type, id)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
     State(state): State<Arc<ServerState>>,
@@ -69,34 +69,34 @@ pub async fn queue_media(
 }
 
 /// The file MPD is playing right now, so CLI callers need no MPD client.
-pub async fn current_playback(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn current_playback(State(state): State<Arc<ServerState>>) -> Response {
     let file = state.now_playing.read().await.clone();
     Json(json!({ "file": file })).into_response()
 }
 
-pub async fn jump_to_index(
+pub(crate) async fn jump_to_index(
     Path(index): Path<usize>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
     send_play(&state, MpdCommand::Jump { index }).await
 }
 
-pub async fn next_track(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn next_track(State(state): State<Arc<ServerState>>) -> Response {
     send_play(&state, MpdCommand::Next).await
 }
 
-pub async fn prev_track(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn prev_track(State(state): State<Arc<ServerState>>) -> Response {
     send_play(&state, MpdCommand::Prev).await
 }
 
-pub async fn stop_playback(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn stop_playback(State(state): State<Arc<ServerState>>) -> Response {
     send_play(&state, MpdCommand::Stop).await
 }
 
-pub async fn clear_queue(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn clear_queue(State(state): State<Arc<ServerState>>) -> Response {
     send_play(&state, MpdCommand::Clear).await
 }
 
-pub async fn toggle_pause(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn toggle_pause(State(state): State<Arc<ServerState>>) -> Response {
     send_play(&state, MpdCommand::TogglePause).await
 }

@@ -18,7 +18,7 @@ use crate::state::{MediaState, open_engine};
 /// failed to compile.
 pub(super) struct Compiled {
     pub roots: Vec<CompiledRoot>,
-    pub failures: usize,
+    pub(crate) failures: usize,
 }
 
 /// What a compiled entity became, against the entries known before the pass.

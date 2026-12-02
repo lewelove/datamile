@@ -15,7 +15,7 @@ use datamile_media::state::{COMPILE_ROOT_LUA, MEDIA_LUA};
 use datamile_media::{
     ForceMode, LogSink, MediaEngineBackend, MediaState, open_engine, preview_root,
 };
-use datamile_server::instance::InstanceError;
+use datamile_server::InstanceError;
 use datamile_server::{Identity, InstanceLock, MediaBackend};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -479,7 +479,7 @@ fn fs_first(
     Ok(mlua::Value::Nil)
 }
 
-pub fn register(
+pub(crate) fn register(
     lua: &Lua,
     datamile_tbl: &Table,
     opts: SerializeOptions,

@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::{
-    HashMode, ResolvedFileLocation, SelfWrites, blake3_string, expand_path, file_meta,
-    format_blake3_string, has_extension, is_matching_extension, json_to_toml,
-    read_file_info, rel_path, resolve_file_location, resolve_path,
-    scan_files_by_extension, toml_to_json, write_atomic,
+    SelfWrites, expand_path, file_meta, has_extension, json_to_toml, resolve_path,
+    toml_to_json, write_atomic,
 };
 
 /// `~` expands to the home directory, `~/x` appends to it, and everything else
@@ -52,18 +50,6 @@ fn resolve_path_prefers_existing_candidates() {
     assert_eq!(
         resolve_path("missing.toml", config_dir),
         config_dir.join("missing.toml")
-    );
-}
-
-/// A matching base is stripped; a foreign target is returned as its own string.
-#[test]
-fn rel_path_strips_matching_base_and_falls_back() {
-    let base = Path::new("/music/library");
-
-    assert_eq!(rel_path(Path::new("/music/library/album"), base), "album");
-    assert_eq!(
-        rel_path(Path::new("/elsewhere/album"), base),
-        "/elsewhere/album"
     );
 }
 
@@ -146,41 +132,6 @@ fn write_atomic_target_stays_owner_only() {
     assert_eq!(mode, 0o600);
 }
 
-/// `HashMode::Skip` reports metadata only; `HashMode::Compute` adds the full
-/// base64 digest and its 16 character URL-safe address.
-#[test]
-fn read_file_info_hashes_only_when_asked() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.txt");
-    fs::write(&path, b"hello").unwrap();
-
-    let skipped = read_file_info(&path, "a.txt", HashMode::Skip).unwrap();
-    assert_eq!(skipped["path"], json!("a.txt"));
-    assert_eq!(skipped["hash"], json!(null));
-    assert_eq!(skipped["byte_size"], json!(5));
-
-    let computed = read_file_info(&path, "a.txt", HashMode::Compute).unwrap();
-    let hash = &computed["hash"];
-    assert!(hash["string"].as_str().unwrap().starts_with("blake3-"));
-    assert_eq!(hash["address"].as_str().unwrap().chars().count(), 16);
-}
-
-/// Digests are tagged and standard-base64 encoded, so the same bytes always
-/// produce the same string.
-#[test]
-fn blake3_string_is_tagged_base64() {
-    let digest = blake3_string(b"hello");
-
-    assert!(digest.starts_with("blake3-"));
-    // 32 raw bytes encode to 44 standard-base64 characters.
-    assert_eq!(digest.len(), "blake3-".len() + 44);
-    assert_eq!(
-        digest,
-        format_blake3_string(blake3::hash(b"hello").as_bytes())
-    );
-    assert_ne!(digest, blake3_string(b"other"));
-}
-
 /// Lock metadata is the byte size plus whole seconds since the epoch.
 #[test]
 fn file_meta_reports_size_and_seconds() {
@@ -198,86 +149,9 @@ fn file_meta_reports_size_and_seconds() {
 /// Extensions compare case-insensitively and a missing extension never matches.
 #[test]
 fn extension_matching_is_case_insensitive() {
-    assert!(is_matching_extension("FLAC", &["flac", "mp3"]));
-    assert!(!is_matching_extension("ogg", &["flac", "mp3"]));
-
     assert!(has_extension(Path::new("song.FLAC"), &["flac"]));
     assert!(!has_extension(Path::new("song.ogg"), &["flac"]));
     assert!(!has_extension(Path::new("no_extension"), &["flac"]));
-}
-
-/// Scanning walks subdirectories, filters by extension and orders files
-/// naturally (`2.flac` before `10.flac`).
-#[test]
-fn scan_files_by_extension_is_recursive_and_natural() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("2.flac"), b"").unwrap();
-    fs::write(dir.path().join("10.flac"), b"").unwrap();
-    fs::write(dir.path().join("notes.txt"), b"").unwrap();
-    fs::create_dir(dir.path().join("sub")).unwrap();
-    fs::write(dir.path().join("sub/3.FLAC"), b"").unwrap();
-
-    let files = scan_files_by_extension(dir.path(), &["flac"]);
-    let names: Vec<String> = files
-        .iter()
-        .map(|p| {
-            p.strip_prefix(dir.path())
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-
-    assert_eq!(names.len(), 3);
-    assert!(!names.contains(&"notes.txt".to_string()));
-    assert!(names.contains(&"sub/3.FLAC".to_string()));
-
-    let two = names.iter().position(|n| n == "2.flac").unwrap();
-    let ten = names.iter().position(|n| n == "10.flac").unwrap();
-    assert!(two < ten, "{names:?} is not naturally ordered");
-}
-
-/// Files under the base report a relative path, anything else an absolute one,
-/// and unusable references resolve to nothing.
-#[test]
-fn resolve_file_location_reports_containment() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().join("album");
-    fs::create_dir_all(base.join("sub")).unwrap();
-    fs::write(base.join("cover.jpg"), b"img").unwrap();
-    let base_canon = base.canonicalize().unwrap();
-
-    let inside = resolve_file_location("cover.jpg", &base, &base_canon).unwrap();
-    assert_eq!(
-        inside,
-        ResolvedFileLocation::InsideBase {
-            canonical: base_canon.join("cover.jpg"),
-            rel_path: "cover.jpg".to_string(),
-        }
-    );
-
-    let absolute = base.join("cover.jpg");
-    assert!(matches!(
-        resolve_file_location(absolute.to_str().unwrap(), &base, &base_canon),
-        Some(ResolvedFileLocation::InsideBase { .. })
-    ));
-
-    let outside_dir = tempfile::tempdir().unwrap();
-    let outside_path = outside_dir.path().join("cover.jpg");
-    fs::write(&outside_path, b"img").unwrap();
-    match resolve_file_location(outside_path.to_str().unwrap(), &base, &base_canon) {
-        Some(ResolvedFileLocation::OutsideBase {
-            canonical,
-            abs_path,
-        }) => {
-            assert_eq!(canonical, outside_path.canonicalize().unwrap());
-            assert_eq!(abs_path, canonical.to_string_lossy());
-        }
-        other => panic!("outside file resolved as {other:?}"),
-    }
-
-    assert!(resolve_file_location("missing.jpg", &base, &base_canon).is_none());
-    assert!(resolve_file_location("sub", &base, &base_canon).is_none());
 }
 
 /// Converting TOML to JSON and back preserves scalars, nesting and arrays.

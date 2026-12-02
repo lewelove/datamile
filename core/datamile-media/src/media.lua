@@ -118,7 +118,6 @@ local function node_schema(def, owner, visiting)
         end
         nodes[name] = {
             has_select = type(child.select) == "function",
-            has_sort = sort_kind == "function",
             sort_kind = sort_kind,
             nodes = node_schema(child, string.format("media.node '%s'", name), visiting),
         }

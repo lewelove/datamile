@@ -717,15 +717,11 @@ dependencies = [
 name = "datamile-fs"
 version = "0.1.0"
 dependencies = [
- "alphanumeric-sort",
- "anyhow",
  "base64",
- "blake3",
  "dirs",
  "serde_json",
  "tempfile",
  "toml",
- "walkdir",
 ]
 
 [[package]]

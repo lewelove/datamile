@@ -9,12 +9,10 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MediaNodeSchema {
     #[serde(default)]
-    pub has_select: bool,
-    #[serde(default)]
-    pub has_sort: bool,
+    pub(crate) has_select: bool,
     /// Lua type name of a declared `sort`; absent when the node has none.
     #[serde(default)]
-    pub sort_kind: Option<String>,
+    pub(crate) sort_kind: Option<String>,
     #[serde(default)]
     pub nodes: BTreeMap<String, Self>,
 }
@@ -25,9 +23,9 @@ pub struct MediaRootSchema {
     #[serde(default)]
     pub init: Option<String>,
     #[serde(default)]
-    pub has_select: bool,
+    pub(crate) has_select: bool,
     #[serde(default)]
-    pub has_id: bool,
+    pub(crate) has_id: bool,
     #[serde(default)]
     pub nodes: BTreeMap<String, MediaNodeSchema>,
 }
@@ -35,7 +33,7 @@ pub struct MediaRootSchema {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MediaManifest {
     #[serde(default)]
-    pub roots_order: Vec<String>,
+    pub(crate) roots_order: Vec<String>,
     #[serde(default)]
     pub roots: BTreeMap<String, MediaRootSchema>,
 }
@@ -157,7 +155,7 @@ fn require_media(
 #[derive(Debug, Default)]
 pub struct Discovery {
     pub roots: Vec<DiscoveredRoot>,
-    pub failures: Vec<(String, anyhow::Error)>,
+    pub(crate) failures: Vec<(String, anyhow::Error)>,
 }
 
 /// Phase 1: discovers every root directory and enforces the per-media-type

@@ -55,14 +55,14 @@ fn external_files(dir: &Path, entry: &RootState) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn index_entity(index: &mut ExternalIndex, key: &EntityKey, external: &[PathBuf]) {
+pub(crate) fn index_entity(index: &mut ExternalIndex, key: &EntityKey, external: &[PathBuf]) {
     unindex_entity(index, key);
     for file in external {
         index.entry(file.clone()).or_default().insert(key.clone());
     }
 }
 
-pub fn unindex_entity(index: &mut ExternalIndex, key: &EntityKey) {
+pub(crate) fn unindex_entity(index: &mut ExternalIndex, key: &EntityKey) {
     index.retain(|_, keys| {
         keys.remove(key);
         !keys.is_empty()
@@ -72,7 +72,7 @@ pub fn unindex_entity(index: &mut ExternalIndex, key: &EntityKey) {
 /// What one update pass must cover. `media_type` narrows a pass that already
 /// covers whole media roots; explicit entity keys widen nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdateScope {
+pub(crate) enum UpdateScope {
     All {
         media_type: Option<String>,
     },
@@ -190,12 +190,12 @@ fn collapsed_to_type(media_type: &str, keys: &BTreeSet<EntityKey>) -> UpdateScop
 }
 
 #[derive(Default)]
-pub struct UpdateState {
-    pub is_running: bool,
-    pub pending: Option<PendingUpdate>,
+pub(crate) struct UpdateState {
+    pub(crate) is_running: bool,
+    pub(crate) pending: Option<PendingUpdate>,
 }
 
-pub struct PendingUpdate {
+pub(crate) struct PendingUpdate {
     pub scope: UpdateScope,
     pub force: bool,
     pub jobs: Option<usize>,
@@ -206,12 +206,12 @@ pub struct PendingUpdate {
 /// Shared engine state handed to the update and watcher pipelines.
 pub struct MediaShared {
     pub state: RwLock<Option<MediaState>>,
-    pub external_index: RwLock<ExternalIndex>,
+    pub(crate) external_index: RwLock<ExternalIndex>,
     pub active_writes: SelfWrites,
     /// One writer per state file: the pass and the watcher both submit through
     /// here instead of loading, mutating and saving on their own.
     state_writer: Mutex<()>,
-    pub update_lock: Mutex<UpdateState>,
+    pub(crate) update_lock: Mutex<UpdateState>,
 }
 
 impl Default for MediaShared {
@@ -227,14 +227,14 @@ impl Default for MediaShared {
 }
 
 /// The fingerprints of one root entity: its walked files plus the external ones.
-pub type RootFiles = BTreeMap<String, FileStat>;
+pub(crate) type RootFiles = BTreeMap<String, FileStat>;
 
 /// One pending state entry: the root entity's directory, its file map, and the
 /// stat of the lock the pass wrote or verified.
-pub type StateEntry = (PathBuf, RootFiles, FileStat);
+pub(crate) type StateEntry = (PathBuf, RootFiles, FileStat);
 
 /// Pending state entries, grouped by media type.
-pub type StateEntries = BTreeMap<String, Vec<StateEntry>>;
+pub(crate) type StateEntries = BTreeMap<String, Vec<StateEntry>>;
 
 /// The state entries for a batch of compiled roots, grouped by media type, so
 /// one write covers every root of a media type instead of one write per root.
@@ -242,7 +242,7 @@ pub type StateEntries = BTreeMap<String, Vec<StateEntry>>;
 /// The file maps are built here, outside the writer lock, so the walks do not
 /// hold it.
 #[must_use]
-pub fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
+pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
     let mut grouped = StateEntries::new();
 
     for root in compiled {
@@ -262,7 +262,7 @@ impl MediaShared {
     ///
     /// Each entry replaces the root entity's whole `files` map, so nothing is
     /// carried over from the previous pass.
-    pub fn record_roots(
+    pub(crate) fn record_roots(
         &self,
         state: &MediaState,
         media_type: &str,
@@ -281,7 +281,7 @@ impl MediaShared {
 
     /// Drops a batch of root entity state entries. Their lock files are left
     /// alone.
-    pub fn remove_roots(
+    pub(crate) fn remove_roots(
         &self,
         state: &MediaState,
         media_type: &str,

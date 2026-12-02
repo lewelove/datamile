@@ -10,7 +10,7 @@ use crate::backend::UpdateRequest;
 use crate::state::ServerState;
 
 /// `POST /api/update`: one serialized event per line, consumed only by the CLI.
-pub async fn trigger_update(
+pub(crate) async fn trigger_update(
     State(state): State<Arc<ServerState>>,
     Json(payload): Json<UpdateRequest>,
 ) -> Response {
@@ -68,7 +68,7 @@ fn start_failure(error: &str) -> [String; 2] {
 }
 
 /// `GET /api/identity`: what a CLI compares before it delegates anything.
-pub async fn identity(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response {
     let config_path = state.config.read().await.config_path.clone();
     // Canonical on both sides, so the CLI's match rule cannot fail on a symlink.
     let config_path = config_path.canonicalize().unwrap_or(config_path);
@@ -82,7 +82,7 @@ pub async fn identity(State(state): State<Arc<ServerState>>) -> Response {
     .into_response()
 }
 
-pub async fn update_state(
+pub(crate) async fn update_state(
     State(state): State<Arc<ServerState>>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
@@ -109,7 +109,7 @@ pub async fn update_state(
     Json(json!({"status": "saved"})).into_response()
 }
 
-pub async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Response {
+pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Response {
     log::info!("Rebuilding library database...");
     let start_time = std::time::Instant::now();
 

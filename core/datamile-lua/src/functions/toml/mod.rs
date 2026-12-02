@@ -4,7 +4,7 @@ mod tests;
 use mlua::serde::SerializeOptions;
 use mlua::{Lua, LuaSerdeExt, Table};
 
-pub fn register(
+pub(crate) fn register(
     lua: &Lua,
     datamile_tbl: &Table,
     opts: SerializeOptions,

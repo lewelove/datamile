@@ -41,7 +41,7 @@ where
 impl EntityLock {
     /// Drops `nodes` below `depth` levels of children, keeping every other
     /// field untouched.
-    pub fn truncate(&mut self, depth: usize) {
+    pub(crate) fn truncate(&mut self, depth: usize) {
         self.nodes.trim(depth);
     }
 }
@@ -67,7 +67,7 @@ impl NodeLock {
     /// A node with no location and no data carries nothing a reader can use, so
     /// normalization prunes it.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.location.is_none()
             && self.tags.is_empty()
             && self.objects.is_empty()
@@ -92,7 +92,7 @@ const DIR_KIND: &str = "dir";
 impl EntityLocation {
     /// Rejects a relative path, so every constructed location is usable as a
     /// base for the lock's own relative paths.
-    pub fn new(path: PathBuf) -> Result<Self, LockError> {
+    pub(crate) fn new(path: PathBuf) -> Result<Self, LockError> {
         if !path.is_absolute() {
             return Err(LockError::RelativeLocation(path));
         }
@@ -160,7 +160,7 @@ pub enum Location {
 /// One tag value: a single scalar or a homogeneous list of scalars.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum TagValue {
+pub(crate) enum TagValue {
     Scalar(TagScalar),
     List(Vec<TagScalar>),
 }
@@ -206,7 +206,7 @@ impl<'de> Deserialize<'de> for TagValue {
 /// One scalar a tag may hold.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum TagScalar {
+pub(crate) enum TagScalar {
     String(String),
     Int(i64),
     Float(f64),
@@ -292,23 +292,10 @@ pub struct Tags(BTreeMap<String, TagValue>);
 
 impl Tags {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[must_use]
-    pub fn get(&self, name: &str) -> Option<&TagValue> {
-        self.0.get(name)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &TagValue)> {
-        self.0.iter()
-    }
 }
 
 impl Serialize for Tags {
@@ -344,7 +331,7 @@ pub struct Objects(BTreeMap<String, Value>);
 
 impl Objects {
     #[must_use]
-    pub fn new(objects: BTreeMap<String, Value>) -> Self {
+    pub(crate) fn new(objects: BTreeMap<String, Value>) -> Self {
         let mut objects = Self(objects);
         objects.normalize();
 
@@ -352,17 +339,13 @@ impl Objects {
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.0.get(name)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
-        self.0.iter()
     }
 
     fn normalize(&mut self) {
@@ -424,7 +407,7 @@ pub struct Images(BTreeMap<String, Vec<ImageEntry>>);
 
 impl Images {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -496,13 +479,8 @@ pub struct Nodes(BTreeMap<String, Vec<NodeLock>>);
 
 impl Nodes {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-
-    #[must_use]
-    pub fn get(&self, name: &str) -> Option<&Vec<NodeLock>> {
-        self.0.get(name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<NodeLock>)> {

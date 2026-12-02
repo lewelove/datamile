@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -327,12 +326,3 @@ impl MediaBackend for MediaEngineBackend {
     }
 }
 
-/// Collects the set of known root directories for one media type.
-#[must_use]
-pub fn known_roots(logic: &LogicEngine, media_type: &str) -> HashSet<PathBuf> {
-    logic
-        .all_entities()
-        .filter(|record| record.media_type == media_type)
-        .map(|record| record.path.clone())
-        .collect()
-}

@@ -4,7 +4,7 @@ use std::thread::sleep;
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::{
-    FileStat, RootState, RootStates, calculate_path_hash, hash_files, load_state,
+    FileStat, RootState, RootStates, calculate_path_hash, load_state,
     root_files, root_is_dirty, save_state, walk_files,
 };
 
@@ -42,23 +42,6 @@ fn path_hash_depends_only_on_the_path() {
 
     assert_eq!(hash, calculate_path_hash(Path::new("/music/library")));
     assert_ne!(hash, calculate_path_hash(Path::new("/music/other")));
-}
-
-/// `hash_files` ignores the order it is given but notices edited contents.
-#[test]
-fn hash_files_is_order_independent_and_content_sensitive() {
-    let dir = tempfile::tempdir().unwrap();
-    let first = dir.path().join("first.lua");
-    let second = dir.path().join("second.lua");
-    fs::write(&first, "a = 1").unwrap();
-    fs::write(&second, "b = 2").unwrap();
-
-    let original = hash_files(&[first.clone(), second.clone()]);
-    assert_eq!(hash_files(&[second.clone(), first.clone()]), original);
-
-    sleep(Duration::from_millis(5));
-    fs::write(&second, "b = 3").unwrap();
-    assert_ne!(hash_files(&[first, second]), original);
 }
 
 /// A state file round-trips through disk, and a second save of unchanged

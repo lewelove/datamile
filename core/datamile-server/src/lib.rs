@@ -1,9 +1,9 @@
-pub mod api;
-pub mod backend;
-pub mod instance;
-pub mod mpd_bridge;
-pub mod state;
-pub mod watcher;
+mod api;
+mod backend;
+mod instance;
+pub(crate) mod mpd_bridge;
+mod state;
+mod watcher;
 
 #[cfg(test)]
 mod tests;
@@ -24,10 +24,11 @@ pub use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::LogicManifest;
 pub use datamile_lua_domain::{ActionCtx, ActionEntry, ActionMap};
-pub use instance::{Identity, IdentityMismatch, InstanceLock, VERSION};
+pub use instance::{Identity, InstanceError, InstanceLock};
+pub(crate) use instance::VERSION;
 use serde_json::json;
 pub use state::{
-    ImageClaim, ImageTaskGuard, ImageTaskRegistry, ServerConfig, ServerState,
+    ImageTaskRegistry, ServerConfig, ServerState,
 };
 
 /// Port used when the config leaves `server.port` at 0.
@@ -173,7 +174,7 @@ pub async fn run(backend: Arc<dyn MediaBackend>) -> Result<()> {
 
 /// The API router with the `Host`/`Origin` guard and the matching CORS policy.
 /// Both read the same allowlist, which a config reload refreshes in place.
-pub fn secured_router(state: Arc<ServerState>) -> Router {
+pub(crate) fn secured_router(state: Arc<ServerState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate({
             let state = Arc::clone(&state);
@@ -413,7 +414,7 @@ fn check_request(allow: &AllowList, headers: &HeaderMap) -> Result<(), String> {
 
 /// Directory holding the watcher's extra non-recursive watch targets.
 #[must_use]
-pub fn dependency_dirs(dependencies: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn dependency_dirs(dependencies: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = HashSet::new();
     for dep in dependencies {
         if let Some(parent) = dep.parent() {

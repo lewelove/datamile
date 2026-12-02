@@ -420,7 +420,7 @@ fn execute_sync(
     result
 }
 
-pub fn lua_system(
+pub(crate) fn lua_system(
     lua: &Lua,
     (cmd_val, opts_val): (Value, Option<Table>),
 ) -> mlua::Result<Value> {
@@ -435,7 +435,7 @@ pub fn lua_system(
     }
 }
 
-pub fn register(lua: &Lua, datamile_tbl: &Table) -> mlua::Result<()> {
+pub(crate) fn register(lua: &Lua, datamile_tbl: &Table) -> mlua::Result<()> {
     let isatty_fn = lua.create_function(|_, fd: Option<i32>| {
         let fd_num = fd.unwrap_or(0);
         Ok(is_terminal_fd(fd_num))

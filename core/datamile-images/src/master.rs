@@ -93,7 +93,7 @@ pub fn master_path(cache_root: &Path, address: &str) -> PathBuf {
 /// addresses for the same bytes. An absent spec hashes its own tag, so an
 /// identity master never collides with a resized one.
 #[must_use]
-pub fn compute_image_address(
+pub(crate) fn compute_image_address(
     spec: Option<&ImageSpec>,
     source_hash_bytes: &[u8],
 ) -> String {
@@ -140,16 +140,6 @@ fn normalize_spec(spec: Option<&ImageSpec>, src_w: u32, src_h: u32) -> Option<Im
     }
 
     Some(*spec)
-}
-
-/// Renders the QOI master for `source_path` unless it already exists, and
-/// describes the result for the caller's lock entry.
-pub fn render_master_from_file(
-    source_path: &Path,
-    spec: Option<&ImageSpec>,
-    cache_root: &Path,
-) -> Result<RenderedMaster, ImageError> {
-    render_master_cached(source_path, spec, cache_root)
 }
 
 /// Every failed read reports the path it came from.
@@ -220,7 +210,7 @@ fn hash_source_bytes(source_path: &Path) -> Result<Vec<u8>, ImageError> {
 }
 
 /// Cached header probe for one source path.
-pub fn probe_image_cached(
+pub(crate) fn probe_image_cached(
     source_path: &Path,
     cache_root: &Path,
 ) -> Result<ImageSourceProbe, ImageError> {

@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;
 
-pub mod stat;
+mod stat;
 
 /// Every cached reader result lives here, regardless of media type.
 const OBJECTS_DIR: &str = "objects";
@@ -15,8 +15,8 @@ const OBJECTS_DIR: &str = "objects";
 mod tests;
 
 pub use stat::{
-    EntityKey, FileStat, RootState, RootStates, calculate_path_hash, hash_files,
-    load_state, root_files, root_is_dirty, save_state, walk_files,
+    EntityKey, FileStat, RootState, RootStates, calculate_path_hash, load_state,
+    root_files, root_is_dirty, save_state, walk_files,
 };
 
 #[derive(Error, Debug)]
@@ -59,22 +59,14 @@ impl ObjectFormat {
     }
 }
 
-/// Reads a JSON or TOML document, parsing it at most once per
-/// `(reader, canonical path, size, mtime)`.
-pub fn read_object_cached(path: &Path, cache_root: &Path) -> Result<Value, CacheError> {
-    let format = object_format(path)?;
-
-    read_or_compute_cached(path, cache_root, format.reader_key(), |path| {
-        parse_object(path, format)
-    })
-}
-
 /// Separates the key bytes from the stat bytes in the cache hash.
 const HASH_SEPARATOR: u8 = 0;
 
-/// [`read_object_cached`] for a caller that already holds the canonical path.
-/// The requested format still comes from `path`, so a symlink is parsed as the
-/// reader asked for, not as the target's extension.
+/// Reads a JSON or TOML document, parsing it at most once per
+/// `(reader, canonical path, size, mtime)`.
+///
+/// The requested format comes from `path`, so a symlink is parsed as the reader
+/// asked for, not as the target's extension.
 pub fn read_object_cached_canonical(
     path: &Path,
     canon_path: &Path,

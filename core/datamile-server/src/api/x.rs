@@ -19,7 +19,7 @@ use crate::state::ServerState;
 const UPDATE_HINT: &str = "run 'datamile update'";
 
 #[derive(Debug, Deserialize)]
-pub struct XRequest {
+pub(crate) struct XRequest {
     pub name: String,
     #[serde(default)]
     pub dirs: Vec<String>,
@@ -36,7 +36,7 @@ const fn default_true() -> bool {
 }
 
 #[derive(Debug, Serialize)]
-pub struct XRun {
+pub(crate) struct XRun {
     pub media: Option<String>,
     pub dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,14 +76,14 @@ impl XRun {
 }
 
 #[derive(Debug, Serialize)]
-pub struct XResponse {
+pub(crate) struct XResponse {
     pub runs: Vec<XRun>,
 }
 
 /// `POST /api/x`: resolve the requested targets against the daemon's index and
 /// either run the action here (`execute: true`) or hand the resolved locks back
 /// to the CLI (`execute: false`).
-pub async fn run(
+pub(crate) async fn run(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
     payload: Result<Json<XRequest>, JsonRejection>,

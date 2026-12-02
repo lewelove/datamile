@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::{CacheError, read_object_cached, read_or_compute_cached};
+use crate::{CacheError, read_object_cached_canonical, read_or_compute_cached};
 
 /// Stand-in compute step: the file contents, or the IO error.
 fn read_text(path: &Path) -> std::io::Result<String> {
@@ -224,7 +224,7 @@ fn valid_documents_are_cached_and_reused() {
     fs::write(&json_path, r#"{"a": 1}"#).unwrap();
 
     assert_eq!(
-        read_object_cached(&json_path, &cache_root).unwrap(),
+        read_object_cached_canonical(&json_path, &json_path, &cache_root).unwrap(),
         json!({ "a": 1 })
     );
     let cache_file = only_cache_file(&cache_root);
@@ -233,7 +233,7 @@ fn valid_documents_are_cached_and_reused() {
 
     sleep(Duration::from_millis(20));
     assert_eq!(
-        read_object_cached(&json_path, &cache_root).unwrap(),
+        read_object_cached_canonical(&json_path, &json_path, &cache_root).unwrap(),
         json!({ "a": 1 })
     );
     assert_eq!(
@@ -245,7 +245,7 @@ fn valid_documents_are_cached_and_reused() {
     let toml_path = dir.path().join("doc.toml");
     fs::write(&toml_path, "a = 2\n").unwrap();
     assert_eq!(
-        read_object_cached(&toml_path, &cache_root).unwrap(),
+        read_object_cached_canonical(&toml_path, &toml_path, &cache_root).unwrap(),
         json!({ "a": 2 })
     );
     assert_eq!(cache_files(&cache_root).len(), 2);
@@ -260,12 +260,12 @@ fn changed_size_or_mtime_invalidates_the_cache() {
     let path = dir.path().join("doc.json");
 
     fs::write(&path, r#"{"a": 1}"#).unwrap();
-    read_object_cached(&path, &cache_root).unwrap();
+    read_object_cached_canonical(&path, &path, &cache_root).unwrap();
 
     sleep(Duration::from_millis(20));
     fs::write(&path, r#"{"a": 1, "b": 2}"#).unwrap();
     assert_eq!(
-        read_object_cached(&path, &cache_root).unwrap(),
+        read_object_cached_canonical(&path, &path, &cache_root).unwrap(),
         json!({ "a": 1, "b": 2 })
     );
     assert_eq!(cache_files(&cache_root).len(), 2);
@@ -279,12 +279,12 @@ fn corrupt_cache_entries_are_reparsed() {
     let path = dir.path().join("doc.json");
     fs::write(&path, r#"{"a": 1}"#).unwrap();
 
-    read_object_cached(&path, &cache_root).unwrap();
+    read_object_cached_canonical(&path, &path, &cache_root).unwrap();
     let cache_file = only_cache_file(&cache_root);
     fs::write(&cache_file, "not json").unwrap();
 
     assert_eq!(
-        read_object_cached(&path, &cache_root).unwrap(),
+        read_object_cached_canonical(&path, &path, &cache_root).unwrap(),
         json!({ "a": 1 })
     );
     assert_eq!(cached_value(&cache_file), json!({ "a": 1 }));
@@ -298,8 +298,8 @@ fn empty_documents_read_as_null() {
     let path = dir.path().join("empty.json");
     fs::write(&path, "  \n").unwrap();
 
-    assert_eq!(read_object_cached(&path, &cache_root).unwrap(), json!(null));
-    assert_eq!(read_object_cached(&path, &cache_root).unwrap(), json!(null));
+    assert_eq!(read_object_cached_canonical(&path, &path, &cache_root).unwrap(), json!(null));
+    assert_eq!(read_object_cached_canonical(&path, &path, &cache_root).unwrap(), json!(null));
 }
 
 /// Only JSON and TOML are cacheable documents.
@@ -310,7 +310,7 @@ fn unsupported_extensions_are_rejected() {
     let path = dir.path().join("doc.yaml");
     fs::write(&path, "a: 1").unwrap();
 
-    let err = read_object_cached(&path, &cache_root).unwrap_err();
+    let err = read_object_cached_canonical(&path, &path, &cache_root).unwrap_err();
     assert!(matches!(
         err,
         CacheError::InvalidFileExtension { expected, .. } if expected == "json or toml"
@@ -324,7 +324,7 @@ fn missing_files_surface_not_found() {
     let cache_root = dir.path().join("cache");
 
     let err =
-        read_object_cached(&dir.path().join("missing.json"), &cache_root).unwrap_err();
+        read_object_cached_canonical(&dir.path().join("missing.json"), &dir.path().join("missing.json"), &cache_root).unwrap_err();
     assert!(
         matches!(err, CacheError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound)
     );
@@ -339,14 +339,14 @@ fn malformed_documents_report_the_parse_error() {
     let json_path = dir.path().join("bad.json");
     fs::write(&json_path, "{oops").unwrap();
     assert!(matches!(
-        read_object_cached(&json_path, &cache_root).unwrap_err(),
+        read_object_cached_canonical(&json_path, &json_path, &cache_root).unwrap_err(),
         CacheError::JsonParse { .. }
     ));
 
     let toml_path = dir.path().join("bad.toml");
     fs::write(&toml_path, "= nope").unwrap();
     assert!(matches!(
-        read_object_cached(&toml_path, &cache_root).unwrap_err(),
+        read_object_cached_canonical(&toml_path, &toml_path, &cache_root).unwrap_err(),
         CacheError::TomlParse { .. }
     ));
 }

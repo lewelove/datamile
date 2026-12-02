@@ -7,10 +7,8 @@ use datamile_fs::SelfWrites;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{
-    EntityLocation, EntityLock, LOCK_SUFFIX, LockFile, TagScalar, TagValue, is_lock_file,
-    lock_path,
-};
+use crate::entity::EntityLocation;
+use crate::{EntityLock, LOCK_SUFFIX, LockFile, is_lock_file, lock_path};
 
 fn minimal() -> LockFile {
     LockFile {
@@ -158,33 +156,22 @@ fn tags_accept_scalars_and_lists_and_omit_empty_values() {
     }}"#;
 
     let lock = parse(raw).expect("valid tags");
-    let tags = &lock.entity.tags;
+    let tags = serde_json::to_value(&lock.entity.tags).expect("json");
+
+    // The four empty tags are dropped, and an integer beside a float stays one
+    // numeric list.
     assert_eq!(
-        tags.get("s"),
-        Some(&TagValue::Scalar(TagScalar::String("a".to_string())))
+        tags,
+        json!({
+            "s": "a",
+            "i": 3,
+            "f": 1.5,
+            "b": true,
+            "text": ["a", "b"],
+            "nums": [1, 2],
+            "mixed_numbers": [1, 2.5]
+        })
     );
-    assert_eq!(tags.get("i"), Some(&TagValue::Scalar(TagScalar::Int(3))));
-    assert_eq!(
-        tags.get("f"),
-        Some(&TagValue::Scalar(TagScalar::Float(1.5)))
-    );
-    assert_eq!(
-        tags.get("b"),
-        Some(&TagValue::Scalar(TagScalar::Bool(true)))
-    );
-    assert_eq!(
-        tags.get("nums"),
-        Some(&TagValue::List(vec![TagScalar::Int(1), TagScalar::Int(2)]))
-    );
-    assert_eq!(
-        tags.get("mixed_numbers"),
-        Some(&TagValue::List(vec![
-            TagScalar::Int(1),
-            TagScalar::Float(2.5)
-        ])),
-        "integers and floats are one numeric list"
-    );
-    assert_eq!(tags.len(), 7, "the four empty tags are omitted");
 }
 
 /// A tag is a scalar or a homogeneous scalar list; anything else is refused.
@@ -270,24 +257,30 @@ fn nested() -> LockFile {
 /// `truncate` drops only `nodes` below the requested depth.
 #[test]
 fn truncate_keeps_depth_levels_of_nodes() {
-    let none = nested().truncated(0);
-    assert!(none.entity.nodes.is_empty(), "depth 0 drops the root nodes");
-    assert_eq!(none.entity.tags.len(), 1, "unrelated fields survive");
+    let none = serde_json::to_value(&nested().truncated(0).entity).expect("json");
+    assert!(none.get("nodes").is_none(), "depth 0 drops the root nodes");
+    assert_eq!(none["tags"], json!({"album": "A"}), "unrelated fields survive");
 
-    let one = nested().truncated(1);
-    let tracks = one.entity.nodes.get("track").expect("track level kept");
-    assert_eq!(tracks.len(), 1);
+    let one = serde_json::to_value(&nested().truncated(1).entity).expect("json");
+    let track = &one["nodes"]["track"][0];
+    assert_eq!(track["tags"], json!({"title": "t"}), "the track level stays");
     assert!(
-        tracks[0].nodes.is_empty(),
+        track.get("nodes").is_none(),
         "depth 1 drops the track's children"
     );
 
-    let two = nested().truncated(2);
-    let tracks = two.entity.nodes.get("track").expect("track level kept");
-    let bonus = tracks[0].nodes.get("bonus").expect("bonus level kept");
-    assert_eq!(bonus.len(), 1);
+    let two = serde_json::to_value(&nested().truncated(2).entity).expect("json");
+    assert_eq!(
+        two["nodes"]["track"][0]["nodes"]["bonus"][0]["tags"],
+        json!({"title": "b"}),
+        "the bonus level stays at depth 2"
+    );
 
-    assert_eq!(two, nested(), "a deep enough depth changes nothing");
+    assert_eq!(
+        nested().truncated(2),
+        nested(),
+        "a deep enough depth changes nothing"
+    );
 }
 
 /// The write path skips identical bytes and records its own writes.

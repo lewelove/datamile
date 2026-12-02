@@ -13,7 +13,7 @@ use crate::state::ServerState;
 
 const DEFAULT_MEDIA_TYPE: &str = "album";
 
-pub async fn ws_handler(
+pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
 ) -> Response {

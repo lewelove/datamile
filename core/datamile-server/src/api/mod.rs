@@ -1,9 +1,9 @@
-pub mod images;
-pub mod media;
-pub mod playback;
-pub mod system;
-pub mod websocket;
-pub mod x;
+pub(crate) mod images;
+pub(crate) mod media;
+pub(crate) mod playback;
+pub(crate) mod system;
+pub(crate) mod websocket;
+pub(crate) mod x;
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 
 use crate::state::ServerState;
 
-pub fn router(state: Arc<ServerState>) -> Router {
+pub(crate) fn router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/ws", get(websocket::ws_handler))
         .route("/api/media", get(media::list_types))

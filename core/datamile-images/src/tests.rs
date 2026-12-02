@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use image::{GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
 
+use crate::codec::{calculate_rendered_dimensions, parse_filter, read_qoi_dimensions};
+use crate::master::{compute_image_address, probe_image_cached};
 use crate::{
-    FilterType, FitMode, ImageError, ImageSpec, ImageWireFormat,
-    calculate_rendered_dimensions, compute_image_address, derivative_filename,
-    master_path, parse_filter, probe_image_cached, probe_image_cached_canonical,
-    read_master_dimension, render_derivative_from_master, render_master_cached,
-    render_master_from_file, write_master_at_size, write_master_qoi,
+    FilterType, FitMode, ImageError, ImageSpec, ImageWireFormat, derivative_filename,
+    master_path, probe_image_cached_canonical, read_master_dimension,
+    render_derivative_from_master, render_master_cached, write_master_at_size,
+    write_master_qoi,
 };
 
 /// Every cached reader result lives under `<cache_root>/objects`.
@@ -466,7 +467,7 @@ fn rebuild_clamps_an_impossible_size() {
         write_master_at_size(&source, &master, fit_mode, FilterType::Box, 0, 0)
             .expect("a zero size is clamped, not fatal");
         assert_eq!(
-            crate::read_qoi_dimensions(&fs::read(&master).unwrap()),
+            read_qoi_dimensions(&fs::read(&master).unwrap()),
             Some((1, 1)),
             "{fit_mode:?} renders one pixel instead of failing or allocating"
         );
@@ -482,7 +483,7 @@ fn master_and_derivative_round_trip() {
     let cache_root = dir.path().join("cache");
 
     let master =
-        render_master_from_file(&source, Some(&inside_spec()), &cache_root).unwrap();
+        render_master_cached(&source, Some(&inside_spec()), &cache_root).unwrap();
 
     assert_eq!(master.rendered_width, 32);
     assert_eq!(master.rendered_height, 16);
@@ -534,20 +535,6 @@ fn master_and_derivative_round_trip() {
             "{wire_format:?} derivative has the wrong signature"
         );
     }
-}
-
-/// Re-rendering the same source and spec reuses the existing master.
-#[test]
-fn render_master_from_file_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = write_source(dir.path(), "source.png");
-    let cache_root = dir.path().join("cache");
-    let spec = inside_spec();
-
-    let first = render_master_from_file(&source, Some(&spec), &cache_root).unwrap();
-    let second = render_master_from_file(&source, Some(&spec), &cache_root).unwrap();
-
-    assert_eq!(first.address, second.address);
 }
 
 /// A warm probe plus an existing master means the address is stable, and a

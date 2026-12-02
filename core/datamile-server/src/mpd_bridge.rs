@@ -131,7 +131,7 @@ async fn publish(raw: &RawMpdStatus, state: &ServerState) {
     let _ = state.tx.send(payload);
 }
 
-pub fn start_status_bridge(
+pub(crate) fn start_status_bridge(
     status_tx: &broadcast::Sender<RawMpdStatus>,
     state: Arc<ServerState>,
 ) {

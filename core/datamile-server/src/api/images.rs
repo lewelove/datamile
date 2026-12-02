@@ -20,14 +20,14 @@ use tokio::sync::Semaphore;
 use crate::state::{ImageClaim, ServerState};
 
 #[derive(Deserialize)]
-pub struct ImageQuery {
+pub(crate) struct ImageQuery {
     pub size: Option<u32>,
     pub filter: Option<String>,
     pub quality: Option<u8>,
 }
 
 #[derive(Deserialize)]
-pub struct CacheImagesPayload {
+pub(crate) struct CacheImagesPayload {
     #[serde(default, deserialize_with = "deserialize_names_or_addresses")]
     pub names: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_names_or_addresses")]
@@ -257,7 +257,7 @@ async fn render_in_memory(
     .and_then(|result| result.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-pub async fn image(
+pub(crate) async fn image(
     Path(target): Path<String>,
     Query(query): Query<ImageQuery>,
     State(state): State<Arc<ServerState>>,
@@ -487,7 +487,7 @@ async fn run_cache_images_batch(
     }
 }
 
-pub async fn trigger_cache_images(
+pub(crate) async fn trigger_cache_images(
     State(state): State<Arc<ServerState>>,
     Json(payload): Json<CacheImagesPayload>,
 ) -> Response {

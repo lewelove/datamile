@@ -283,7 +283,7 @@ fn report_refused(
 /// everything. Entity dirs are canonicalized so they compare equal to the
 /// entity index keys.
 #[must_use]
-pub fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
+pub(crate) fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
     if !request.entities.is_empty() {
         let entities = request
             .entities
@@ -313,7 +313,7 @@ pub fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
 
 /// Runs one scope through the single serialized pipeline. The watcher submits
 /// here too, so it never compiles, writes state or broadcasts on its own.
-pub async fn run_scope_update(
+pub(crate) async fn run_scope_update(
     state: Arc<ServerState>,
     shared: Arc<MediaShared>,
     scope: UpdateScope,

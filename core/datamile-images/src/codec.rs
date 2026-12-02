@@ -17,7 +17,7 @@ pub enum FitMode {
 
 impl FitMode {
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Crop => "crop",
             Self::Inside => "inside",
@@ -35,7 +35,7 @@ pub fn parse_fit_mode(mode: &str) -> Option<FitMode> {
 }
 
 /// Encodes raw pixels as QOI and stores them atomically at `path`.
-pub fn save_qoi_atomic(
+pub(crate) fn save_qoi_atomic(
     path: &Path,
     raw: &[u8],
     width: u32,
@@ -61,7 +61,7 @@ pub fn parse_filter(algo: &str) -> Option<FilterType> {
 }
 
 #[must_use]
-pub const fn filter_type_to_str(filter: FilterType) -> &'static str {
+pub(crate) const fn filter_type_to_str(filter: FilterType) -> &'static str {
     match filter {
         FilterType::Box => "box",
         FilterType::Bilinear => "bilinear",
@@ -83,7 +83,7 @@ pub enum ImageWireFormat {
 
 impl ImageWireFormat {
     #[must_use]
-    pub const fn extension(self) -> &'static str {
+    pub(crate) const fn extension(self) -> &'static str {
         match self {
             Self::Qoi => "qoi",
             Self::Bmp => "bmp",
@@ -115,7 +115,7 @@ pub fn parse_wire_format(s: &str) -> Option<ImageWireFormat> {
 }
 
 #[must_use]
-pub fn read_qoi_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn read_qoi_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 14 || &bytes[0..4] != b"qoif" {
         return None;
     }
@@ -130,7 +130,7 @@ pub fn read_qoi_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     clippy::cast_sign_loss,
     reason = "scaled dimensions are finite and clamped to 1..=4096 right after the cast"
 )]
-pub fn calculate_rendered_dimensions(
+pub(crate) fn calculate_rendered_dimensions(
     src_w: u32,
     src_h: u32,
     target_w: u32,
@@ -155,7 +155,7 @@ pub fn calculate_rendered_dimensions(
 }
 
 #[must_use]
-pub fn resize_image_fit(
+pub(crate) fn resize_image_fit(
     src: &image::RgbImage,
     target_width: u32,
     target_height: u32,
@@ -220,7 +220,7 @@ pub fn resize_image_fit(
 /// master rebuild from the lock uses it when the lock carries the rendered
 /// size and not the box that produced it.
 #[must_use]
-pub fn resize_image_exact(
+pub(crate) fn resize_image_exact(
     src: &image::RgbImage,
     width: u32,
     height: u32,
@@ -251,7 +251,7 @@ pub fn resize_image_exact(
     clippy::cast_sign_loss,
     reason = "scaled dimensions never exceed the source dimension and are clamped to 1..=4096"
 )]
-pub fn resize_image_max_edge(
+pub(crate) fn resize_image_max_edge(
     src: &image::RgbImage,
     max_edge: u32,
     filter: FilterType,
@@ -288,7 +288,7 @@ pub fn resize_image_max_edge(
 }
 
 #[must_use]
-pub fn decode_qoi_to_rgb(bytes: &[u8]) -> Option<image::RgbImage> {
+pub(crate) fn decode_qoi_to_rgb(bytes: &[u8]) -> Option<image::RgbImage> {
     let (header, decoded) = qoi::decode_to_vec(bytes).ok()?;
     let width = header.width;
     let height = header.height;
@@ -303,7 +303,7 @@ pub fn decode_qoi_to_rgb(bytes: &[u8]) -> Option<image::RgbImage> {
 }
 
 #[must_use]
-pub fn encode_rgb_image(
+pub(crate) fn encode_rgb_image(
     img: &image::RgbImage,
     format: ImageWireFormat,
     quality: u8,

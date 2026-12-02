@@ -23,7 +23,7 @@ mod record;
 mod tests;
 
 use compile::{Compiled, Outcome, compile_roots, outcome_of};
-pub use daemon::{run_scope_update, scope_for_request};
+pub(crate) use daemon::{run_scope_update, scope_for_request};
 use plan::{Planned, plan_work};
 use record::{Recorded, record_state};
 
@@ -226,7 +226,7 @@ impl PassResult {
     }
 }
 
-pub struct PassOutcome {
+pub(crate) struct PassOutcome {
     pub result: PassResult,
     pub compiled: Vec<CompiledRoot>,
     /// Entities whose lock bytes changed or that are new. Only these are

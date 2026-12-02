@@ -31,7 +31,7 @@ pub struct ImageTaskGuard {
 impl ImageTaskRegistry {
     /// Returns `None` only if the task map is poisoned.
     #[must_use]
-    pub fn claim(self: &Arc<Self>, path: PathBuf) -> Option<ImageClaim> {
+    pub(crate) fn claim(self: &Arc<Self>, path: PathBuf) -> Option<ImageClaim> {
         let Ok(mut tasks) = self.tasks.lock() else {
             return None;
         };

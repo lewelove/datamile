@@ -99,7 +99,7 @@ fn lua_value_to_json(val: Value) -> mlua::Result<serde_json::Value> {
     }
 }
 
-pub fn register(
+pub(crate) fn register(
     lua: &Lua,
     datamile_tbl: &Table,
     opts: SerializeOptions,

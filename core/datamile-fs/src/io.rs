@@ -5,15 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 
 use crate::SelfWrites;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HashMode {
-    Compute,
-    Skip,
-}
 
 /// File metadata embedded in locks: whole seconds since the Unix epoch and the
 /// byte size.
@@ -40,50 +34,6 @@ pub fn file_meta(meta: &std::fs::Metadata) -> std::io::Result<FileMeta> {
 #[must_use]
 pub fn format_blake3_string(raw_hash: &[u8; 32]) -> String {
     format!("blake3-{}", STANDARD.encode(raw_hash))
-}
-
-/// Tagged digest of `bytes`; hashes the content when the caller does not
-/// already hold it.
-#[must_use]
-pub fn blake3_string(bytes: &[u8]) -> String {
-    format_blake3_string(blake3::hash(bytes).as_bytes())
-}
-
-pub fn read_file_info(
-    path: &std::path::Path,
-    rel_path: &str,
-    hash_mode: HashMode,
-) -> Result<serde_json::Value, anyhow::Error> {
-    let m = std::fs::metadata(path)?;
-    let meta = file_meta(&m)?;
-
-    let hash_val = match hash_mode {
-        HashMode::Compute => {
-            let content = std::fs::read(path)?;
-            let hash = blake3::hash(&content);
-            let raw = hash.as_bytes();
-            let address: String = URL_SAFE_NO_PAD.encode(raw).chars().take(16).collect();
-            serde_json::json!({
-                "string": format_blake3_string(raw),
-                "address": address
-            })
-        }
-        HashMode::Skip => serde_json::Value::Null,
-    };
-
-    Ok(serde_json::json!({
-        "path": rel_path,
-        "hash": hash_val,
-        "mtime": meta.mtime,
-        "byte_size": meta.byte_size
-    }))
-}
-
-#[must_use]
-pub fn calculate_blake3_address(content: &[u8]) -> String {
-    let hash = blake3::hash(content);
-    let raw = hash.as_bytes();
-    URL_SAFE_NO_PAD.encode(raw).chars().take(16).collect()
 }
 
 /// Counter behind [`write_atomic`]'s temp names: the process id and this value

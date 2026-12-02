@@ -52,7 +52,7 @@ impl InstanceLock {
     }
 
     /// Same lock, at an explicit path, so tests never touch `$HOME`.
-    pub fn acquire_at(path: &Path) -> Result<Self, InstanceError> {
+    pub(crate) fn acquire_at(path: &Path) -> Result<Self, InstanceError> {
         create_dir(path)?;
 
         let file = OpenOptions::new()
@@ -99,7 +99,7 @@ impl InstanceLock {
         Self::holder_at(&path)
     }
 
-    pub fn holder_at(path: &Path) -> Result<Option<u32>, InstanceError> {
+    pub(crate) fn holder_at(path: &Path) -> Result<Option<u32>, InstanceError> {
         match Self::acquire_at(path) {
             Ok(_lock) => Ok(None),
             Err(InstanceError::Busy { .. }) => Ok(read_pid(path)),

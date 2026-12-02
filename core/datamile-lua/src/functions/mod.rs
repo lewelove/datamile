@@ -1,14 +1,14 @@
-pub mod fmt;
-pub mod r#fn;
-pub mod fs;
-pub mod get;
-pub mod iter;
-pub mod json;
-pub mod list;
-pub mod str;
-pub mod system;
-pub mod tbl;
-pub mod toml;
+pub(crate) mod fmt;
+pub(crate) mod r#fn;
+pub(crate) mod fs;
+pub(crate) mod get;
+pub(crate) mod iter;
+pub(crate) mod json;
+pub(crate) mod list;
+pub(crate) mod str;
+pub(crate) mod system;
+pub(crate) mod tbl;
+pub(crate) mod toml;
 
 use mlua::serde::SerializeOptions;
 use mlua::{Lua, Table};
@@ -33,7 +33,7 @@ pub(crate) fn sort_json_keys(value: &mut Value) {
     }
 }
 
-pub fn register_all(
+pub(crate) fn register_all(
     lua: &Lua,
     datamile_tbl: &Table,
     opts: SerializeOptions,

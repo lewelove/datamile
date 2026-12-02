@@ -1,4 +1,4 @@
-pub mod functions;
+pub(crate) mod functions;
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +16,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const LUA_RUNTIME: &str = include_str!("runtime.lua");
-const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
 
 /// Memo key for one reader result: reader kind plus canonical file path.
 type MemoKey = (String, PathBuf);
@@ -28,7 +27,7 @@ type MemoKey = (String, PathBuf);
 /// hooks of the same entity is converted to Lua exactly once.
 pub struct EngineContext {
     pub cache_root: PathBuf,
-    pub captured_deps: RefCell<HashSet<PathBuf>>,
+    pub(crate) captured_deps: RefCell<HashSet<PathBuf>>,
     memo: RefCell<HashMap<MemoKey, mlua::Value>>,
     compile_depth: Arc<AtomicU32>,
     globals_baseline: RefCell<Option<mlua::Table>>,
@@ -36,7 +35,7 @@ pub struct EngineContext {
 
 impl EngineContext {
     #[must_use]
-    pub fn new(cache_root: PathBuf) -> Self {
+    pub(crate) fn new(cache_root: PathBuf) -> Self {
         Self {
             cache_root,
             captured_deps: RefCell::new(HashSet::new()),
@@ -63,7 +62,7 @@ impl EngineContext {
     /// Starts a compile scope. Every guard counts, so nested compiles stay
     /// guarded until the outermost one ends.
     #[must_use]
-    pub fn compile_guard(&self) -> CompileGuard {
+    pub(crate) fn compile_guard(&self) -> CompileGuard {
         self.compile_depth.fetch_add(1, Ordering::Acquire);
         CompileGuard {
             depth: Arc::clone(&self.compile_depth),
@@ -71,7 +70,7 @@ impl EngineContext {
     }
 
     #[must_use]
-    pub fn is_compiling(&self) -> bool {
+    pub(crate) fn is_compiling(&self) -> bool {
         self.compile_depth.load(Ordering::Acquire) > 0
     }
 
@@ -81,27 +80,27 @@ impl EngineContext {
 
     /// Canonical form, or the input path when canonicalization fails.
     #[must_use]
-    pub fn canonical_path(path: &Path) -> PathBuf {
+    pub(crate) fn canonical_path(path: &Path) -> PathBuf {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// Returns the memoized Lua value for `(kind, canonical path)`, if any.
     #[must_use]
-    pub fn memo_get(&self, kind: &str, canon_path: &Path) -> Option<mlua::Value> {
+    pub(crate) fn memo_get(&self, kind: &str, canon_path: &Path) -> Option<mlua::Value> {
         self.memo
             .borrow()
             .get(&Self::memo_key(kind, canon_path))
             .cloned()
     }
 
-    pub fn memo_insert(&self, kind: &str, canon_path: &Path, value: mlua::Value) {
+    pub(crate) fn memo_insert(&self, kind: &str, canon_path: &Path, value: mlua::Value) {
         self.memo
             .borrow_mut()
             .insert(Self::memo_key(kind, canon_path), value);
     }
 
     /// Drops every memoized reader result. Called between root entities.
-    pub fn clear_entity_memo(&self) {
+    pub(crate) fn clear_entity_memo(&self) {
         self.memo.borrow_mut().clear();
     }
 
@@ -109,7 +108,7 @@ impl EngineContext {
     ///
     /// During a compile a `*.lock.json` path is an error instead: a lock is
     /// always an output, so reading one must never feed the next lock.
-    pub fn record_dependency_canonical(&self, canon_path: &Path) -> mlua::Result<()> {
+    pub(crate) fn record_dependency_canonical(&self, canon_path: &Path) -> mlua::Result<()> {
         if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
             return Err(mlua::Error::external(anyhow::anyhow!(
                 "compile cannot read lock file '{}'; a lock is never an input",
@@ -131,7 +130,7 @@ impl EngineContext {
         self.record_dependency_canonical(&Self::canonical_path(path))
     }
 
-    pub fn take_dependencies(&self) -> HashSet<PathBuf> {
+    pub(crate) fn take_dependencies(&self) -> HashSet<PathBuf> {
         std::mem::take(&mut *self.captured_deps.borrow_mut())
     }
 }
@@ -212,11 +211,15 @@ pub struct LuaRuntime {
     pub lua: Lua,
 }
 
+#[cfg(test)]
 impl LuaRuntime {
-    pub fn new() -> Result<Self> {
-        Self::with_cache_root(datamile_fs::expand_path(DEFAULT_CACHE_ROOT))
+    /// Test constructor: a VM whose cache root is the default user cache.
+    pub(crate) fn new() -> Result<Self> {
+        Self::with_cache_root(datamile_fs::expand_path("~/.cache/datamile"))
     }
+}
 
+impl LuaRuntime {
     pub fn with_cache_root(cache_root: PathBuf) -> Result<Self> {
         let lua = Lua::new();
         lua.set_app_data(EngineContext::new(cache_root));
@@ -233,7 +236,7 @@ impl LuaRuntime {
     }
 
     #[must_use]
-    pub const fn serialize_options() -> SerializeOptions {
+    pub(crate) const fn serialize_options() -> SerializeOptions {
         SerializeOptions::new()
             .serialize_none_to_null(false)
             .serialize_unit_to_null(false)

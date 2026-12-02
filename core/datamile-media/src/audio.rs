@@ -1,3 +1,5 @@
+//! Audio tag and stream physics probing for `d.fs.read_audio`.
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +11,6 @@ use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::{ItemValue, TagType};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 #[cfg(test)]
 mod tests;
@@ -17,79 +18,27 @@ mod tests;
 /// Cache entry key: the stdlib `d.fs` reader name for audio files.
 const AUDIO_READER_KEY: &str = "read_audio";
 
-pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
-    "flac", "wav", "wave", "aif", "aiff", "aifc", "afc", "alac", "mp3", "mp2", "mp1",
-    "m4a", "m4b", "m4p", "m4r", "m4v", "mp4", "aac", "3gp", "ogg", "oga", "opus", "spx",
-    "ape", "wv", "mpc", "mp+", "mpp",
-];
-
-#[derive(Debug, Error)]
-pub enum AudioError {
-    #[error("Unsupported audio extension '{extension}'")]
-    UnsupportedExtension { extension: String },
-}
-
-/// Case-insensitive membership test for a bare extension (`"FLAC"` matches).
-#[must_use]
-pub fn is_supported_extension(ext: &str) -> bool {
-    datamile_fs::is_matching_extension(ext, SUPPORTED_AUDIO_EXTENSIONS)
-}
-
-/// Whether the path carries one of the built-in audio extensions.
-#[must_use]
-pub fn is_supported_audio_file(path: &Path) -> bool {
-    datamile_fs::has_extension(path, SUPPORTED_AUDIO_EXTENSIONS)
-}
-
-#[must_use]
-pub fn is_audio_file<S: AsRef<str>>(path: &Path, candidates: &[S]) -> bool {
-    datamile_fs::has_extension(path, candidates)
-}
-
-#[must_use]
-pub fn scan_audio_files<S: AsRef<str>>(root: &Path, extensions: &[S]) -> Vec<PathBuf> {
-    datamile_fs::scan_files_by_extension(root, extensions)
-}
-
-/// Rejects configured extensions that are not known audio formats.
-///
-/// Validation stays case-sensitive, matching the historical config behavior:
-/// `"FLAC"` in a config is an error even though file matching is
-/// case-insensitive.
-pub fn validate_extensions(exts: &[String]) -> Result<Vec<String>, AudioError> {
-    for ext in exts {
-        if !SUPPORTED_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(AudioError::UnsupportedExtension {
-                extension: ext.clone(),
-            });
-        }
-    }
-
-    Ok(exts.to_vec())
+#[derive(Serialize, Deserialize)]
+pub(crate) struct AudioMetadata {
+    path: PathBuf,
+    tags: HashMap<String, serde_json::Value>,
+    physics: AudioPhysics,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct AudioMetadata {
-    pub path: PathBuf,
-    pub tags: HashMap<String, serde_json::Value>,
-    pub physics: AudioPhysics,
+struct AudioPhysics {
+    file_size: u64,
+    mtime: u64,
+    duration_ms: u64,
+    sample_rate: u32,
+    bit_depth: Option<u8>,
+    channels: u8,
+    audio_bitrate: u32,
+    overall_bitrate: u32,
+    format: String,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct AudioPhysics {
-    pub file_size: u64,
-    pub mtime: u64,
-    pub duration_ms: u64,
-    pub sample_rate: u32,
-    pub bit_depth: Option<u8>,
-    pub channels: u8,
-    pub audio_bitrate: u32,
-    pub overall_bitrate: u32,
-    pub format: String,
-}
-
-#[must_use]
-pub fn sanitize_key(key: &str) -> String {
+fn sanitize_key(key: &str) -> String {
     let mut out = String::new();
     let mut last_was_under = false;
     for c in key.chars() {
@@ -104,7 +53,7 @@ pub fn sanitize_key(key: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-pub fn probe_file(path: &Path) -> Result<AudioMetadata> {
+fn probe_file(path: &Path) -> Result<AudioMetadata> {
     let metadata = fs::metadata(path)?;
     let tagged_file = Probe::open(path)
         .context("Failed to open audio file")?
@@ -135,12 +84,9 @@ pub fn probe_file(path: &Path) -> Result<AudioMetadata> {
     })
 }
 
-pub fn probe_file_cached(path: &Path, cache_root: &Path) -> Result<AudioMetadata> {
-    datamile_cache::read_or_compute_cached(path, cache_root, AUDIO_READER_KEY, probe_file)
-}
-
-/// [`probe_file_cached`] for a path that is already canonical.
-pub fn probe_file_cached_canonical(
+/// Reads audio metadata through the disk cache for a path that is already
+/// canonical.
+pub(crate) fn probe_file_cached_canonical(
     canon_path: &Path,
     cache_root: &Path,
 ) -> Result<AudioMetadata> {

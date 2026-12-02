@@ -11,7 +11,7 @@ In Lua, `_G.d` and `_G.datamile` are interchangeable aliases of the exact same t
 | --- | --- | --- |
 | Runtime + Stdlib | `datamile-lua` | `mlua::Lua` VM, unified dependency tracking (`require`, `dofile`, `loadfile`, `d.fs.*`), pure `d.*` stdlib (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `system`, `tbl`, `toml`, `fmt`), generic `init.lua` locator, per-entity reader memoization, compile-time `CompileGuard` blocking `*.lock.json` reads at `record_dependency`. |
 | Domain API | `datamile-lua-domain` | `d.config`, `d.interface`, `d.action`, `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, `d.cabinet`, generic `logic.lua`, `ActionMap`, Datamile config path discovery. |
-| Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-audio`, `datamile-images` | Pure atomic FS/path/hash utilities, disk object & `FileStat` caching, `EntityKey`, read-only audio probing, master QOI + derivative image rendering. |
+| Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path/hash utilities, disk object & `FileStat` caching, `EntityKey`, master QOI + derivative image rendering. |
 | Media Engine | `datamile-media` | `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, generic `inotify` watcher feeding `run_server_update`, generic lock ingestion, `MediaBackend` implementation. |
 | Query Index | `datamile-logic` | Per-`media_type` `RoaringBitmap` index, `SortKey` sorting, flat grouper buckets, search, multi-owner playable & CAS image lookups. |
 | Transport & Playback | `datamile-mpd`, `datamile-server` | Reconnecting MPD actor, raw status broadcast, Axum HTTP/WS server, `Host`/`Origin`/CORS enforcement, `ImageTaskRegistry`, generic debounced `notify` watcher loop. |
@@ -77,7 +77,7 @@ All existing `d.*` modules (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `s
   - `d.fs.dirs(dir, opts?)` — naturally-sorted subdirectory entries under `dir`.
   - `d.fs.first(dir, candidates, opts?)` — returns the first matching existing file path from `candidates` (supporting exact filenames or extensions), or `nil`.
 - **Audio reader (injected by `datamile-media`):**
-  - `d.fs.read_audio(path)` — probes audio tags and stream physics via `datamile-audio`, backed by `<cache_root>/objects/` (`datamile-cache`). `datamile-lua` itself remains blind to `datamile-audio`.
+  - `d.fs.read_audio(path)` — probes audio tags and stream physics through the audio module inside `datamile-media`, backed by `<cache_root>/objects/` (`datamile-cache`). `datamile-lua` itself remains blind to this probing code.
 - **Image reader (injected by `datamile-media`):**
   - `d.fs.read_image(path)` — probes the image header via `datamile-images`, backed by `<cache_root>/objects/` (the same probe a **Compile** render reuses). It returns `{ width, height, format }`, where `format` is the lowercase format name (`"png"`, `"jpeg"`), or `nil` when `path` is `nil`, empty, not a file, or not a decodable image. `datamile-lua` itself remains blind to `datamile-images` and its codecs.
 - **Per-entity in-memory memoization:**

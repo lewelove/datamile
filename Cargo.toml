@@ -4,7 +4,6 @@ members = [
   "core/datamile-fs",
   "core/datamile-lock",
   "core/datamile-cache",
-  "core/datamile-audio",
   "core/datamile-images",
   "core/datamile-lua",
   "core/datamile-lua-domain",
@@ -49,7 +48,6 @@ allow_attributes_without_reason = "deny"
 datamile-fs = { path = "core/datamile-fs" }
 datamile-lock = { path = "core/datamile-lock" }
 datamile-cache = { path = "core/datamile-cache" }
-datamile-audio = { path = "core/datamile-audio" }
 datamile-images = { path = "core/datamile-images" }
 datamile-lua = { path = "core/datamile-lua" }
 datamile-lua-domain = { path = "core/datamile-lua-domain" }

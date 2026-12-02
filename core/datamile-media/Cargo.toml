@@ -10,7 +10,6 @@ repository = "https://github.com/lewelove/datamile"
 workspace = true
 
 [dependencies]
-datamile-audio = { workspace = true }
 datamile-cache = { workspace = true }
 datamile-fs = { workspace = true }
 datamile-images = { workspace = true }
@@ -24,13 +23,12 @@ datamile-server = { workspace = true }
 anyhow = { workspace = true }
 alphanumeric-sort = { workspace = true }
 log = { workspace = true }
+lofty = { workspace = true }
 mlua = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
-walkdir = { workspace = true }
 
 [dev-dependencies]
 image = { workspace = true }

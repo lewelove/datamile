@@ -1,42 +1,12 @@
 use std::fs;
-use std::path::Path;
 
 use serde_json::json;
 
-use crate::{
-    AudioError, is_supported_audio_file, is_supported_extension, probe_file,
-    probe_file_cached, sanitize_key, validate_extensions,
-};
+use super::{probe_file, probe_file_cached_canonical, sanitize_key};
 
 /// Small tagged MPEG file shared with the embed action's tests.
 const FIXTURE_MP3: &[u8] =
-    include_bytes!("../../../actions/rust/embed/tests/fixtures/full_test.mp3");
-
-/// Extension helpers are case-insensitive and reject unknown formats.
-#[test]
-fn extension_matching_ignores_case() {
-    assert!(is_supported_extension("flac"));
-    assert!(is_supported_extension("FLAC"));
-    assert!(!is_supported_extension("txt"));
-
-    assert!(is_supported_audio_file(Path::new("track.MP3")));
-    assert!(!is_supported_audio_file(Path::new("cover.png")));
-    assert!(!is_supported_audio_file(Path::new("no_extension")));
-}
-
-/// Configured extensions must match the registry exactly; validation keeps the
-/// historical case-sensitive behavior.
-#[test]
-fn validate_extensions_accepts_known_and_rejects_unknown() {
-    let valid = validate_extensions(&["flac".to_string(), "mp3".to_string()]).unwrap();
-    assert_eq!(valid, ["flac", "mp3"]);
-
-    let error = validate_extensions(&["FLAC".to_string()]).unwrap_err();
-    assert!(matches!(
-        error,
-        AudioError::UnsupportedExtension { ref extension } if extension == "FLAC"
-    ));
-}
+    include_bytes!("../../../../actions/rust/embed/tests/fixtures/full_test.mp3");
 
 /// Tag keys collapse punctuation, whitespace and uppercase into `snake_case`.
 #[test]
@@ -66,17 +36,18 @@ fn probe_file_reads_tags_and_physics() {
     assert_eq!(metadata.tags.get("artist"), Some(&json!("Foo artist")));
 }
 
-/// Cached probes live under `<cache_root>/objects` and are reused, so repeated
-/// calls never create the retired `harvest` namespace.
+/// A second probe of the same path reuses one flat object under
+/// `<cache_root>/objects`.
 #[test]
-fn probe_file_cached_stores_one_flat_object() {
+fn cached_probe_stores_one_flat_object() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.mp3");
     fs::write(&path, FIXTURE_MP3).unwrap();
+    let canon_path = fs::canonicalize(&path).unwrap();
     let cache_root = dir.path().join("cache");
 
-    let first = probe_file_cached(&path, &cache_root).unwrap();
-    let second = probe_file_cached(&path, &cache_root).unwrap();
+    let first = probe_file_cached_canonical(&canon_path, &cache_root).unwrap();
+    let second = probe_file_cached_canonical(&canon_path, &cache_root).unwrap();
 
     assert_eq!(first.physics.sample_rate, second.physics.sample_rate);
     assert_eq!(first.tags, second.tags);

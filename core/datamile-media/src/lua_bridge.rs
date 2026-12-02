@@ -50,7 +50,7 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
         let cache_root = ctx.cache_root.clone();
 
         read_with_entity_memo(lua, "audio", &path, |probe_path| {
-            datamile_audio::probe_file_cached_canonical(probe_path, &cache_root)
+            crate::audio::probe_file_cached_canonical(probe_path, &cache_root)
         })
     })?;
 

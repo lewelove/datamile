@@ -12,6 +12,7 @@ members = [
   "core/datamile-server",
   "core/datamile-media",
   "core/datamile",
+  "core/tests",
   "actions/rust/libactions",
   "actions/rust/calculate_cover_metrics",
   "actions/rust/collect",

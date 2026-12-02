@@ -140,13 +140,13 @@ impl UpdateSink for LogSink {
 
 /// Forwards serialized events to one HTTP client. The queue is bounded: a
 /// client that cannot keep up is unregistered and its stream ends.
-pub struct StreamSink {
+pub(crate) struct StreamSink {
     tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
 }
 
 impl StreamSink {
     #[must_use]
-    pub const fn new(tx: tokio::sync::mpsc::Sender<String>) -> Self {
+    pub(crate) const fn new(tx: tokio::sync::mpsc::Sender<String>) -> Self {
         Self {
             tx: Mutex::new(Some(tx)),
         }
@@ -175,13 +175,13 @@ impl UpdateSink for StreamSink {
 
 /// A sink made of sinks: one event reaches the journal and every attached
 /// client without the pass knowing how many consumers there are.
-pub struct CompositeSink {
+pub(crate) struct CompositeSink {
     sinks: Vec<Arc<dyn UpdateSink>>,
 }
 
 impl CompositeSink {
     #[must_use]
-    pub const fn new(sinks: Vec<Arc<dyn UpdateSink>>) -> Self {
+    pub(crate) const fn new(sinks: Vec<Arc<dyn UpdateSink>>) -> Self {
         Self { sinks }
     }
 }

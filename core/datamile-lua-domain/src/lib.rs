@@ -13,6 +13,4 @@ pub use config::{
 pub use engine::{
     DomainLuaEngine, EvaluatedDomainData, resolve_config_path, set_config_dir,
 };
-pub use logic::{
-    LogicManifest,
-};
+pub use logic::LogicManifest;

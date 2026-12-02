@@ -1,9 +1,23 @@
 //! The update stream the daemon sends: one JSON event per line, and the
 //! `Finished` line that gives the command its exit status.
 
-use datamile_media::{PassResult, StreamSink, UpdateEvent, UpdateSink};
+use std::sync::Mutex;
+
+use datamile_media::{PassResult, UpdateEvent, UpdateSink};
 
 use super::parse_event;
+
+/// A sink that records every event, so the test can read what the stream sent.
+#[derive(Default)]
+struct Recorder {
+    events: Mutex<Vec<UpdateEvent>>,
+}
+
+impl UpdateSink for Recorder {
+    fn event(&self, event: &UpdateEvent) {
+        self.events.lock().expect("lock").push(event.clone());
+    }
+}
 
 fn finished(failed: usize) -> UpdateEvent {
     UpdateEvent::Finished {
@@ -19,13 +33,8 @@ fn finished(failed: usize) -> UpdateEvent {
 /// A serialized `Finished` is what gives the CLI its exit status.
 #[test]
 fn finished_event_round_trips_through_the_stream() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
-    let sink = StreamSink::new(tx);
-
-    sink.event(&finished(2));
-
-    let line = rx.try_recv().expect("line");
-    let recorder = datamile_media::update::CompositeSink::new(Vec::new());
+    let line = serde_json::to_string(&finished(2)).expect("line");
+    let recorder = Recorder::default();
     let result = parse_event(&line, &recorder).expect("Finished");
 
     assert_eq!(

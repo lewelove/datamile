@@ -4,8 +4,8 @@ use std::thread::sleep;
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::{
-    FileStat, RootState, RootStates, calculate_path_hash, load_state,
-    root_files, root_is_dirty, save_state, walk_files,
+    FileStat, RootState, RootStates, calculate_path_hash, load_state, root_files,
+    root_is_dirty, save_state, walk_files,
 };
 
 /// Writes an empty `<media_type>.lock.json` and returns its fresh stat.

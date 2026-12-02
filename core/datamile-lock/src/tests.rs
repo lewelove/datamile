@@ -259,11 +259,19 @@ fn nested() -> LockFile {
 fn truncate_keeps_depth_levels_of_nodes() {
     let none = serde_json::to_value(&nested().truncated(0).entity).expect("json");
     assert!(none.get("nodes").is_none(), "depth 0 drops the root nodes");
-    assert_eq!(none["tags"], json!({"album": "A"}), "unrelated fields survive");
+    assert_eq!(
+        none["tags"],
+        json!({"album": "A"}),
+        "unrelated fields survive"
+    );
 
     let one = serde_json::to_value(&nested().truncated(1).entity).expect("json");
     let track = &one["nodes"]["track"][0];
-    assert_eq!(track["tags"], json!({"title": "t"}), "the track level stays");
+    assert_eq!(
+        track["tags"],
+        json!({"title": "t"}),
+        "the track level stays"
+    );
     assert!(
         track.get("nodes").is_none(),
         "depth 1 drops the track's children"

@@ -24,12 +24,10 @@ pub use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::LogicManifest;
 pub use datamile_lua_domain::{ActionCtx, ActionEntry, ActionMap};
-pub use instance::{Identity, InstanceError, InstanceLock};
 pub(crate) use instance::VERSION;
+pub use instance::{Identity, InstanceError, InstanceLock};
 use serde_json::json;
-pub use state::{
-    ImageTaskRegistry, ServerConfig, ServerState,
-};
+pub use state::{ImageTaskRegistry, ServerConfig, ServerState};
 
 /// Port used when the config leaves `server.port` at 0.
 pub const DEFAULT_PORT: u16 = 8000;

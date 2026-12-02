@@ -55,7 +55,11 @@ fn external_files(dir: &Path, entry: &RootState) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn index_entity(index: &mut ExternalIndex, key: &EntityKey, external: &[PathBuf]) {
+pub(crate) fn index_entity(
+    index: &mut ExternalIndex,
+    key: &EntityKey,
+    external: &[PathBuf],
+) {
     unindex_entity(index, key);
     for file in external {
         index.entry(file.clone()).or_default().insert(key.clone());

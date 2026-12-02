@@ -269,5 +269,3 @@ fn take_sort_section(
 
     Ok(extracted)
 }
-
-

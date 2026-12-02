@@ -298,8 +298,14 @@ fn empty_documents_read_as_null() {
     let path = dir.path().join("empty.json");
     fs::write(&path, "  \n").unwrap();
 
-    assert_eq!(read_object_cached_canonical(&path, &path, &cache_root).unwrap(), json!(null));
-    assert_eq!(read_object_cached_canonical(&path, &path, &cache_root).unwrap(), json!(null));
+    assert_eq!(
+        read_object_cached_canonical(&path, &path, &cache_root).unwrap(),
+        json!(null)
+    );
+    assert_eq!(
+        read_object_cached_canonical(&path, &path, &cache_root).unwrap(),
+        json!(null)
+    );
 }
 
 /// Only JSON and TOML are cacheable documents.
@@ -323,8 +329,12 @@ fn missing_files_surface_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let cache_root = dir.path().join("cache");
 
-    let err =
-        read_object_cached_canonical(&dir.path().join("missing.json"), &dir.path().join("missing.json"), &cache_root).unwrap_err();
+    let err = read_object_cached_canonical(
+        &dir.path().join("missing.json"),
+        &dir.path().join("missing.json"),
+        &cache_root,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, CacheError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound)
     );

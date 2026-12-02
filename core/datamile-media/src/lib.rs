@@ -1,25 +1,19 @@
 mod audio;
-
-pub mod backend;
-pub mod compiler;
-pub mod deps;
-pub mod ingest;
+mod backend;
+mod compiler;
+mod deps;
+mod ingest;
 pub mod lua_bridge;
-pub mod schema;
+mod schema;
 pub mod state;
 pub mod update;
-pub mod watcher;
+mod watcher;
 
 #[cfg(test)]
 mod tests;
 
 pub use backend::MediaEngineBackend;
-pub use compiler::{compile_root, preview_root};
-pub use datamile_cache::EntityKey;
-pub use deps::{rebuild_external_index};
-pub use ingest::{parse_lock};
-pub use schema::{
-    DiscoveredRoot,
-    };
+pub use compiler::preview_root;
+pub use schema::DiscoveredRoot;
 pub use state::{MediaState, open_engine};
-pub use update::{ForceMode, LogSink, PassResult, StreamSink, UpdateEvent, UpdateSink};
+pub use update::{ForceMode, LogSink, PassResult, UpdateEvent, UpdateSink};

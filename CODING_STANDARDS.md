@@ -35,11 +35,12 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
 - **Justified `#[allow]` attributes only:** Document every `#[allow]` with `reason = "..."`. Never suppress complexity, argument-count, or line-count bounds to avoid decomposition.
 - **No `unwrap` or silent error evasion in production:** Propagate errors with `?`, or use `.expect("invariant")` only when failure is logically impossible. Never use `.unwrap()` outside tests, and never silence fallible results.
 
-## Documentation & Inline Comment
+## Documentation & Inline Comments
 
 - **Mandatory `/simple-english` skill:** Load and apply the `/simple-english` skill before writing or editing any inline documentation (`///`, `//!`) or inline code comments. No exceptions.
 - **Optimize for cold-reader understanding, not brevity:** Do not sacrifice clarity or omit important context just to keep a comment short—`/simple-english` already keeps the wording clean and direct. Write enough for a developer opening the file cold to understand the mental model on first read.
 - **Explain intent, invariants, and examples:** Explain *why* a block exists, any ordering or locking invariants (including what breaks if the order changes), and non-obvious edge cases. Include concrete input/output or failure examples whenever behavior is not obvious at a glance.
+- **Skip redundant narration:** Do not add `///` comments to self-evident private helpers, constants, or enum variants whose name and value already tell the whole story, and state shared invariants once at their owning type rather than repeating them on every helper.
 - **Full test documentation:** Document every test with a `///` doc comment explaining the scenario, the invariant under test, and the failure mode it catches, rather than restating the test name.
 
 ## Testing & Verification

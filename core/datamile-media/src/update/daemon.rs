@@ -22,13 +22,16 @@ use super::{
 use crate::deps::{MediaShared, PendingUpdate, UpdateScope};
 use crate::state::{MediaState, open_engine};
 
-type PerTypeUpdates = HashMap<
-    String,
-    (
-        HashMap<String, Box<serde_json::value::RawValue>>,
-        Vec<String>,
-    ),
->;
+/// One media type's changed entities: the refreshed dictionaries and the ids
+/// that left the index.
+#[derive(Default)]
+struct TypeChanges {
+    updated: HashMap<String, Box<serde_json::value::RawValue>>,
+    removed: Vec<String>,
+}
+
+/// Every media type's changes for one pass.
+type PerTypeUpdates = HashMap<String, TypeChanges>;
 
 /// One entity that compiled but never entered the entity index.
 struct Refused {
@@ -55,7 +58,7 @@ fn ingest_outcome(
             per_type
                 .entry(key.media_type.clone())
                 .or_default()
-                .1
+                .removed
                 .push(id);
         }
     }
@@ -66,19 +69,19 @@ fn ingest_outcome(
         let key = compiled.key();
         let was = outcome_of(compiled, &outcome.known);
 
-        // The compile ran against this same state snapshot, so both of these
-        // can only fail if the compiler wrote a lock it cannot read back.
+        // The compile ran against this same state snapshot, so a missing schema
+        // is the only way this can fail.
+        let media_type = compiled.media_type();
         let schema = state
-            .root_schema(&compiled.media_type)
-            .with_context(|| format!("no schema for '{}'", compiled.media_type))?;
+            .root_schema(media_type)
+            .with_context(|| format!("no schema for '{media_type}'"))?;
         let music_directory = state.mpd_base();
-        let parsed = crate::ingest::parse_lock(
-            &compiled.media_type,
-            &compiled.lock_json,
+        let parsed = crate::ingest::from_lock(
+            compiled.lock.clone(),
+            Arc::clone(&compiled.lock_json),
             schema,
             music_directory.as_deref(),
-        )?
-        .context("the compiler wrote a lock it cannot read")?;
+        )?;
 
         let eval = parsed.evaluate(&engine);
 
@@ -99,9 +102,11 @@ fn ingest_outcome(
             continue;
         }
 
-        let entry = per_type.entry(compiled.media_type.clone()).or_default();
-        if let Some(dict) = logic.entity_dict(&compiled.media_type, &compiled.id) {
-            entry.0.insert(compiled.id.clone(), dict.to_owned());
+        let entry = per_type.entry(media_type.to_string()).or_default();
+        if let Some(dict) = logic.entity_dict(media_type, compiled.id()) {
+            entry
+                .updated
+                .insert(compiled.id().to_string(), dict.to_owned());
         }
     }
 
@@ -194,8 +199,8 @@ async fn run_update_pass(
     report_refused(&shared, &media_state, &refused, &*sinks, &mut result);
 
     let mut updates = Vec::new();
-    for (media_type, (updated, removed)) in per_type {
-        if updated.is_empty() && removed.is_empty() {
+    for (media_type, changes) in per_type {
+        if changes.updated.is_empty() && changes.removed.is_empty() {
             continue;
         }
         let shelves = {
@@ -204,8 +209,8 @@ async fn run_update_pass(
         };
         updates.push(MediaUpdate {
             media_type,
-            updated,
-            removed,
+            updated: changes.updated,
+            removed: changes.removed,
             shelves,
         });
     }

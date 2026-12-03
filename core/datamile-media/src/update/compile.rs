@@ -42,8 +42,8 @@ pub(super) fn outcome_of(compiled: &CompiledRoot, known: &HashSet<EntityKey>) ->
 }
 
 fn outcome_event(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> UpdateEvent {
-    let media_type = compiled.media_type.clone();
-    let id = compiled.id.clone();
+    let media_type = compiled.media_type().to_string();
+    let id = compiled.id().to_string();
     let dir = compiled.dir.clone();
 
     match outcome_of(compiled, known) {

@@ -250,11 +250,14 @@ pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
     let mut grouped = StateEntries::new();
 
     for root in compiled {
-        grouped.entry(root.media_type.clone()).or_default().push((
-            root.dir.clone(),
-            root_files(&root.dir, &root.dependencies),
-            root.lock_stat,
-        ));
+        grouped
+            .entry(root.media_type().to_string())
+            .or_default()
+            .push((
+                root.dir.clone(),
+                root_files(&root.dir, &root.dependencies),
+                root.lock_stat,
+            ));
     }
 
     grouped

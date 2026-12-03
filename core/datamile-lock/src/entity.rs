@@ -405,6 +405,18 @@ fn is_empty_value(value: &Value) -> bool {
 pub struct Images(BTreeMap<String, Vec<ImageEntry>>);
 
 impl Images {
+    /// Builds the map from already rendered entries.
+    ///
+    /// A namespace whose list is empty is dropped: it would serialize as `[]`,
+    /// and every reader would then have to skip it on its own.
+    #[must_use]
+    pub fn from_map(images: BTreeMap<String, Vec<ImageEntry>>) -> Self {
+        let mut images = images;
+        images.retain(|_, entries| !entries.is_empty());
+
+        Self(images)
+    }
+
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -428,10 +440,7 @@ impl Serialize for Images {
 
 impl<'de> Deserialize<'de> for Images {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut images = BTreeMap::<String, Vec<ImageEntry>>::deserialize(deserializer)?;
-        images.retain(|_, entries| !entries.is_empty());
-
-        Ok(Self(images))
+        Ok(Self::from_map(BTreeMap::deserialize(deserializer)?))
     }
 }
 
@@ -477,6 +486,21 @@ pub struct ImageSourceFile {
 pub struct Nodes(BTreeMap<String, Vec<NodeLock>>);
 
 impl Nodes {
+    /// Builds the map from already converted nodes.
+    ///
+    /// A node with no location and no data carries nothing a reader can use,
+    /// so it is pruned here and the namespace it emptied is dropped with it.
+    #[must_use]
+    pub fn from_map(nodes: BTreeMap<String, Vec<NodeLock>>) -> Self {
+        let mut nodes = nodes;
+        for entries in nodes.values_mut() {
+            entries.retain(|node| !node.is_empty());
+        }
+        nodes.retain(|_, entries| !entries.is_empty());
+
+        Self(nodes)
+    }
+
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -509,12 +533,6 @@ impl Serialize for Nodes {
 
 impl<'de> Deserialize<'de> for Nodes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut nodes = BTreeMap::<String, Vec<NodeLock>>::deserialize(deserializer)?;
-        for entries in nodes.values_mut() {
-            entries.retain(|node| !node.is_empty());
-        }
-        nodes.retain(|_, entries| !entries.is_empty());
-
-        Ok(Self(nodes))
+        Ok(Self::from_map(BTreeMap::deserialize(deserializer)?))
     }
 }

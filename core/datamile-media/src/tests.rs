@@ -573,10 +573,14 @@ fn playable_uri_is_the_entity_location_relative_to_the_music_directory() {
         .as_str()
         .expect("track path");
 
-    let parsed =
-        crate::ingest::parse_lock("album", &lock.to_string(), schema, Some(&base))
-            .expect("parse")
-            .expect("entity");
+    let parsed = crate::ingest::parse_lock(
+        "album",
+        Arc::from(lock.to_string()),
+        schema,
+        Some(&base),
+    )
+    .expect("parse")
+    .expect("entity");
 
     assert_eq!(parsed.entity.path, PathBuf::from(dir));
     assert_eq!(
@@ -599,7 +603,7 @@ fn entity_dict_is_the_surface_projection() {
 
     let parsed = crate::ingest::parse_lock(
         "album",
-        &lock.to_string(),
+        Arc::from(lock.to_string()),
         schema,
         Some(&f.lib.canonicalize().expect("canon")),
     )
@@ -631,7 +635,7 @@ fn playable_outside_the_music_directory_stays_absolute() {
 
     let parsed = crate::ingest::parse_lock(
         "album",
-        &lock.to_string(),
+        Arc::from(lock.to_string()),
         schema,
         Some(&f.lib.canonicalize().expect("canon")),
     )
@@ -653,7 +657,7 @@ fn lock_without_an_absolute_dir_location_is_refused() {
         r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/a"}}}"#,
         r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#,
     ] {
-        let result = crate::ingest::parse_lock("album", raw, schema, None);
+        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema, None);
 
         assert!(result.is_err(), "a lock with {raw} must not index");
     }
@@ -1307,11 +1311,12 @@ fn ingest_keeps_the_rendered_size_for_a_rebuild() {
     let engine = engine_for(&run.config);
     let media = read_media_manifest(&engine).expect("manifest");
     let schema = media.roots.get("album").expect("album schema");
-    let parsed = crate::ingest::parse_lock("album", &compiled.lock_json, schema, None)
-        .expect("parse")
-        .expect("entity");
-    let (_, spec, _) = parsed.images.first().expect("image");
-    let edit = spec.edit.as_ref().expect("edit");
+    let parsed =
+        crate::ingest::parse_lock("album", Arc::clone(&compiled.lock_json), schema, None)
+            .expect("parse")
+            .expect("entity");
+    let image = parsed.images.first().expect("image");
+    let edit = image.spec.edit.as_ref().expect("edit");
     assert_eq!(
         (edit.width, edit.height),
         (4, 1),

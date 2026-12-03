@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use alphanumeric_sort::compare_str;
 use anyhow::{Context, Result, bail};
@@ -9,18 +11,25 @@ use datamile_images::{
     FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
     parse_fit_mode, render_master_cached,
 };
-use datamile_lock::{EntityLock, LockFile, lock_path};
+use datamile_lock::{
+    EntityLocation, ImageEdit, ImageEntry, ImageSource, ImageSourceFile, Images,
+    Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
+};
 use datamile_lua_domain::DomainLuaEngine;
 use datamile_lua_domain::sort::lua_to_sort_key;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde::de::{self, Deserializer};
+use serde_json::Value;
 
 /// One compiled root, ready to write and ingest.
 #[derive(Debug, Clone)]
 pub struct CompiledRoot {
-    pub media_type: String,
     pub dir: PathBuf,
-    pub id: String,
-    pub lock_json: String,
+    /// The typed lock, so ingest never re-parses what the compiler just built.
+    pub lock: LockFile,
+    /// The same lock serialized once, for [`LockFile::write_if_changed`] and
+    /// for the entity record's `raw_json`.
+    pub lock_json: Arc<str>,
     pub dependencies: Vec<PathBuf>,
     pub modified: bool,
     /// Stat of the lock on disk after writing or verifying it. This is what the
@@ -29,11 +38,24 @@ pub struct CompiledRoot {
 }
 
 impl CompiledRoot {
+    /// The media type this lock belongs to. The lock itself is the only owner
+    /// of that value, so the two can never drift apart.
+    #[must_use]
+    pub fn media_type(&self) -> &str {
+        &self.lock.media_type
+    }
+
+    /// The entity id, read from the lock for the same reason.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.lock.entity.id
+    }
+
     /// The index key of this entity: its media type and dir.
     #[must_use]
     pub fn key(&self) -> EntityKey {
         EntityKey {
-            media_type: self.media_type.clone(),
+            media_type: self.lock.media_type.clone(),
             dir: self.dir.clone(),
         }
     }
@@ -211,7 +233,7 @@ pub fn preview_root(
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
-) -> Result<String> {
+) -> Result<Arc<str>> {
     Ok(compile_root_impl(
         engine,
         media_type,
@@ -255,17 +277,20 @@ fn compile_root_impl(
         apply_node_sorts(root).map_err(|e| anyhow::anyhow!("{e}"))?;
         reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
-    let mut value: Value = engine
+    let value: Value = engine
         .runtime
         .from_value(lua_value)
         .context("Compiled root is not representable as JSON")?;
 
-    let id = value
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .context("Compiled root has no id")?
-        .to_string();
+    // One typed deserialization, no tree mutation: the raw image specs come out
+    // typed and are rendered below into the entries the lock carries.
+    let raw: RawEntity = serde_json::from_value(value)
+        .map_err(|error| clean_deserialize_error(&error))
+        .context("Compiled root is not a valid lock entity")?;
+
+    if raw.id.is_empty() {
+        bail!("Compiled root has no id");
+    }
 
     let mut external_deps: Vec<PathBuf> = engine
         .runtime
@@ -275,13 +300,7 @@ fn compile_root_impl(
         .collect();
     external_deps.sort();
 
-    if let Some(images) = value.get_mut("images") {
-        process_images(&root_canon, cache_root, images, &mut external_deps)?;
-    }
-    process_child_images(&root_canon, cache_root, &mut value, &mut external_deps)?;
-
-    let entity: EntityLock = serde_json::from_value(value)
-        .context("Compiled root is not a valid lock entity")?;
+    let entity = raw.into_lock(&root_canon, cache_root, &mut external_deps)?;
     let lock = LockFile {
         media_type: media_type.to_string(),
         entity,
@@ -305,14 +324,26 @@ fn compile_root_impl(
     engine.runtime.clear_entity_memo();
 
     Ok(CompiledRoot {
-        media_type: media_type.to_string(),
         dir: root_canon,
-        id,
-        lock_json,
+        lock,
+        lock_json: Arc::from(lock_json),
         dependencies: external_deps,
         modified,
         lock_stat,
     })
+}
+
+/// Drops the `at line L column C` suffix `serde_json::from_value` adds.
+///
+/// The positions describe a JSON tree the caller never wrote, so they point at
+/// nothing a config author can fix. The message itself stays intact.
+fn clean_deserialize_error(error: &serde_json::Error) -> anyhow::Error {
+    let message = error.to_string();
+    let without_position = message
+        .rsplit_once(" at line ")
+        .map_or(message.as_str(), |(head, _)| head);
+
+    anyhow::anyhow!("{without_position}")
 }
 
 fn parse_fit(
@@ -451,7 +482,7 @@ fn render_entries(
     namespace: &str,
     parsed: &ParsedImage,
     deps: &mut Vec<PathBuf>,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<ImageEntry>> {
     let mut entries = Vec::new();
     for raw in &parsed.sources {
         let target = if Path::new(raw).is_absolute() {
@@ -488,78 +519,161 @@ fn render_entries(
             deps.push(canonical);
         }
 
-        entries.push(json!({
-            "address": master.address,
-            "width": master.rendered_width,
-            "height": master.rendered_height,
-            "edit": master.edit.as_ref().map(|edit| json!({
-                "fit": edit.fit,
-                "filter": edit.filter,
-            })),
-            "source": {
-                "file": {
-                    "path": path_for_json,
-                    "mtime": master.source_mtime,
-                    "byte_size": master.source_byte_size
-                }
-            }
-        }));
+        entries.push(ImageEntry {
+            address: master.address,
+            width: master.rendered_width,
+            height: master.rendered_height,
+            edit: master.edit.as_ref().map(|edit| ImageEdit {
+                fit: edit.fit.clone(),
+                filter: edit.filter.clone(),
+            }),
+            source: ImageSource {
+                file: ImageSourceFile {
+                    path: path_for_json,
+                    byte_size: master.source_byte_size,
+                    mtime: master.source_mtime,
+                },
+            },
+        });
     }
 
     Ok(entries)
 }
 
-fn process_images(
-    root: &Path,
-    cache_root: &Path,
-    images: &mut Value,
-    deps: &mut Vec<PathBuf>,
-) -> Result<()> {
-    let Some(namespaces) = images.as_object_mut() else {
-        return Ok(());
-    };
-
-    for (namespace, spec) in namespaces.iter_mut() {
-        // A list of specs is compiled one by one; a single spec is a list of
-        // one. Any other shape is rejected by `parse_image_spec`.
-        let specs: Vec<Value> = match spec {
-            Value::Array(items) => items.clone(),
-            _ => vec![spec.clone()],
-        };
-
-        let mut entries = Vec::new();
-        for one in &specs {
-            let parsed = parse_image_spec(one, namespace)?;
-            entries.extend(render_entries(root, cache_root, namespace, &parsed, deps)?);
-        }
-        *spec = Value::Array(entries);
-    }
-
-    Ok(())
+/// The root entity as the hooks returned it, before images are rendered.
+///
+/// Every field is already the typed lock shape except `images` and `nodes`,
+/// which still hold the spec tables a hook wrote. Deserializing once here means
+/// the compile never mutates an untyped tree.
+#[derive(Deserialize)]
+struct RawEntity {
+    id: String,
+    location: EntityLocation,
+    #[serde(default)]
+    tags: Tags,
+    #[serde(default)]
+    objects: Objects,
+    #[serde(default)]
+    images: RawImages,
+    #[serde(default)]
+    nodes: BTreeMap<String, Vec<RawNode>>,
 }
 
-/// Compiles images at every child node level, not only at the root.
-fn process_child_images(
+impl RawEntity {
+    /// Renders every image and turns the raw tree into the typed lock entity.
+    fn into_lock(
+        self,
+        root: &Path,
+        cache_root: &Path,
+        deps: &mut Vec<PathBuf>,
+    ) -> Result<datamile_lock::EntityLock> {
+        let mut nodes = BTreeMap::new();
+        for (name, children) in self.nodes {
+            let mut rendered = Vec::with_capacity(children.len());
+            for child in children {
+                rendered.push(child.into_lock(root, cache_root, deps)?);
+            }
+            nodes.insert(name, rendered);
+        }
+
+        Ok(datamile_lock::EntityLock {
+            id: self.id,
+            location: self.location,
+            tags: self.tags,
+            objects: self.objects,
+            images: render_images(root, cache_root, self.images, deps)?,
+            nodes: Nodes::from_map(nodes),
+        })
+    }
+}
+
+/// One child node as a hook returned it.
+#[derive(Deserialize)]
+struct RawNode {
+    #[serde(default)]
+    location: Option<Location>,
+    #[serde(default)]
+    tags: Tags,
+    #[serde(default)]
+    objects: Objects,
+    #[serde(default)]
+    images: RawImages,
+    #[serde(default)]
+    nodes: BTreeMap<String, Vec<RawNode>>,
+}
+
+impl RawNode {
+    fn into_lock(
+        self,
+        root: &Path,
+        cache_root: &Path,
+        deps: &mut Vec<PathBuf>,
+    ) -> Result<NodeLock> {
+        let mut nodes = BTreeMap::new();
+        for (name, children) in self.nodes {
+            let mut rendered = Vec::with_capacity(children.len());
+            for child in children {
+                rendered.push(child.into_lock(root, cache_root, deps)?);
+            }
+            nodes.insert(name, rendered);
+        }
+
+        Ok(NodeLock {
+            location: self.location,
+            tags: self.tags,
+            objects: self.objects,
+            images: render_images(root, cache_root, self.images, deps)?,
+            nodes: Nodes::from_map(nodes),
+        })
+    }
+}
+
+/// The `images` table a hook returned, keyed by namespace.
+///
+/// One namespace holds either a single spec table or a list of them. Both shapes
+/// arrive as the same typed list here, so the render step never sees a tree.
+#[derive(Default)]
+struct RawImages(BTreeMap<String, Vec<ParsedImage>>);
+
+impl<'de> Deserialize<'de> for RawImages {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        let mut parsed = BTreeMap::new();
+
+        for (namespace, spec) in raw {
+            let specs = match spec {
+                Value::Array(items) => items,
+                single => vec![single],
+            };
+
+            let mut entries = Vec::with_capacity(specs.len());
+            for one in &specs {
+                entries
+                    .push(parse_image_spec(one, &namespace).map_err(de::Error::custom)?);
+            }
+            parsed.insert(namespace, entries);
+        }
+
+        Ok(Self(parsed))
+    }
+}
+
+/// Renders every namespace and drops the ones that produced no entry.
+fn render_images(
     root: &Path,
     cache_root: &Path,
-    entity: &mut Value,
+    images: RawImages,
     deps: &mut Vec<PathBuf>,
-) -> Result<()> {
-    let Some(nodes) = entity.get_mut("nodes").and_then(Value::as_object_mut) else {
-        return Ok(());
-    };
+) -> Result<Images> {
+    let mut rendered = BTreeMap::new();
 
-    for items in nodes.values_mut() {
-        let Some(items) = items.as_array_mut() else {
-            continue;
-        };
-        for node in items {
-            if let Some(images) = node.get_mut("images") {
-                process_images(root, cache_root, images, deps)?;
-            }
-            process_child_images(root, cache_root, node, deps)?;
+    for (namespace, specs) in images.0 {
+        let mut entries = Vec::new();
+        for spec in &specs {
+            entries.extend(render_entries(root, cache_root, &namespace, spec, deps)?);
         }
+        rendered.insert(namespace, entries);
     }
 
-    Ok(())
+    Ok(Images::from_map(rendered))
 }

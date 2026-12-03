@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Result;
 use datamile_lock::{
@@ -173,7 +174,11 @@ fn parse_images(entity: &EntityLock, root: &Path) -> (ImageEntries, ImageNamespa
                 root.join(path)
             };
 
-            images.push((entry.address.clone(), ImageSpecMeta { edit }, source));
+            images.push(ImageUpsert {
+                address: entry.address.clone(),
+                spec: ImageSpecMeta { edit },
+                source,
+            });
             namespaces.push((namespace.clone(), entry.address.clone()));
         }
     }
@@ -181,22 +186,36 @@ fn parse_images(entity: &EntityLock, root: &Path) -> (ImageEntries, ImageNamespa
     (images, namespaces)
 }
 
-/// Turns any `<type>.lock.json` into the media-agnostic index records.
+/// Parses one `<type>.lock.json` read from disk and hands it to [`from_lock`].
 ///
-/// The lock is self-contained: the entity dir is its own `location`, so playable
-/// URIs and image sources never need a path handed in from outside.
+/// Only a scan of existing lock files needs this: the compiler already holds the
+/// typed lock and never re-parses its own output.
 pub fn parse_lock(
     media_type: &str,
-    lock_json: &str,
+    lock_json: Arc<str>,
     schema: &MediaRootSchema,
     music_directory: Option<&Path>,
 ) -> Result<Option<ParsedEntity>> {
-    let lock = match LockFile::from_json_str(media_type, lock_json) {
+    let lock = match LockFile::from_json_str(media_type, &lock_json) {
         Ok(lock) => lock,
         Err(datamile_lock::LockError::MediaTypeMismatch { .. }) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
 
+    Ok(Some(from_lock(lock, lock_json, schema, music_directory)?))
+}
+
+/// Turns a typed lock into the media-agnostic index records.
+///
+/// The lock is self-contained: the entity dir is its own `location`, so playable
+/// URIs and image sources never need a path handed in from outside.
+pub fn from_lock(
+    lock: LockFile,
+    lock_json: Arc<str>,
+    schema: &MediaRootSchema,
+    music_directory: Option<&Path>,
+) -> Result<ParsedEntity> {
+    let media_type = lock.media_type.clone();
     let entity = &lock.entity;
     let id = entity.id.clone();
     // A parsed entity location is always an absolute dir.
@@ -207,7 +226,7 @@ pub fn parse_lock(
         &entity.nodes,
         &schema.nodes,
         &root,
-        media_type,
+        &media_type,
         &id,
         music_directory,
         &mut Vec::new(),
@@ -228,20 +247,20 @@ pub fn parse_lock(
     let dict_raw = RawValue::from_string(serde_json::to_string(&surface)?)?;
 
     let record = EntityRecord {
-        media_type: media_type.to_string(),
+        media_type,
         id: id.clone(),
         path: root,
-        raw_json: std::sync::Arc::from(lock_json),
+        raw_json: lock_json,
         dict_raw,
         search_texts: search_texts(&entity.tags),
         playable_uris: playables.iter().map(|p| p.path.clone()).collect(),
         image_namespaces,
     };
 
-    Ok(Some(ParsedEntity {
+    Ok(ParsedEntity {
         entity: record,
         lock,
         playables,
         images,
-    }))
+    })
 }

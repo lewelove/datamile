@@ -90,7 +90,7 @@ impl MediaEngine {
             let music_directory = state.mpd_base();
             let Some(parsed) = crate::ingest::parse_lock(
                 &root.media_type,
-                &lock_json,
+                Arc::from(lock_json),
                 schema,
                 music_directory.as_deref(),
             )

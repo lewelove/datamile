@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::SortOrder;
 use crate::engine::{
-    CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, LogicEngine,
-    PlayableLookupItem,
+    CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert,
+    LogicEngine, PlayableLookupItem,
 };
 use crate::text::tag_text;
 
@@ -108,8 +108,12 @@ fn spec() -> ImageSpecMeta {
 }
 
 /// One image upsert: address, rendering spec, and the absolute source path.
-fn image(address: &str, source: &str) -> (String, ImageSpecMeta, PathBuf) {
-    (address.to_string(), spec(), PathBuf::from(source))
+fn image(address: &str, source: &str) -> ImageUpsert {
+    ImageUpsert {
+        address: address.to_string(),
+        spec: spec(),
+        source: PathBuf::from(source),
+    }
 }
 
 fn engine_with_two_entities() -> LogicEngine {

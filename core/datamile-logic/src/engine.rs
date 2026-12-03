@@ -37,7 +37,12 @@ pub struct CachedImageLookup {
 }
 
 /// One image upsert: content address, rendering spec, absolute source path.
-pub type ImageUpsert = (String, ImageSpecMeta, PathBuf);
+#[derive(Clone, Debug)]
+pub struct ImageUpsert {
+    pub address: String,
+    pub spec: ImageSpecMeta,
+    pub source: PathBuf,
+}
 
 /// One indexed media item, whatever its media type is.
 #[derive(Clone, Debug)]
@@ -317,18 +322,17 @@ impl LogicEngine {
         };
         // The address digests the rendering spec, so an address that already
         // exists was rendered with the same parameters; only its owners grow.
-        for (address, spec, source) in images {
-            let entry =
-                self.image_lookup
-                    .entry(address)
-                    .or_insert_with(|| CachedImageLookup {
-                        spec,
-                        sources: Vec::new(),
-                    });
+        for image in images {
+            let entry = self.image_lookup.entry(image.address).or_insert_with(|| {
+                CachedImageLookup {
+                    spec: image.spec,
+                    sources: Vec::new(),
+                }
+            });
 
             match entry.sources.iter_mut().find(|(owner, _)| *owner == key) {
-                Some(slot) => slot.1 = source,
-                None => entry.sources.push((key.clone(), source)),
+                Some(slot) => slot.1 = image.source,
+                None => entry.sources.push((key.clone(), image.source)),
             }
         }
 

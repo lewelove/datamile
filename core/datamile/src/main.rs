@@ -11,9 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use datamile_fs::expand_path;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionCtx, DomainLuaEngine, LogicManifest};
-use datamile_media::state::{COMPILE_ROOT_LUA, MEDIA_LUA};
 use datamile_media::{
-    ForceMode, LogSink, MediaEngine, MediaState, open_engine, preview_root,
+    ForceMode, LogSink, MediaEngine, MediaState, media_vm, preview_root,
 };
 use datamile_server::{Identity, InstanceError, InstanceLock};
 use serde::Deserialize;
@@ -105,10 +104,15 @@ impl InterfaceArgs {
 
 /// Loads the config through the media engine so CLI commands see the same
 /// roots and manifest as the daemon.
-fn load_state(config_path: PathBuf) -> Result<(MediaEngine, MediaState)> {
+///
+/// The VM that ran `init.lua` comes back with the state, so a command that
+/// compiles right away never evaluates the config a second time.
+fn load_state(
+    config_path: PathBuf,
+) -> Result<(MediaEngine, MediaState, DomainLuaEngine)> {
     let engine = MediaEngine::new(config_path);
     let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-    engine.reload(&mut logic)?;
+    let (_, vm) = engine.reload_with_engine(&mut logic)?;
 
     let state = engine
         .shared()
@@ -118,7 +122,7 @@ fn load_state(config_path: PathBuf) -> Result<(MediaEngine, MediaState)> {
         .clone()
         .context("Media state is not loaded")?;
 
-    Ok((engine, state))
+    Ok((engine, state, vm))
 }
 
 fn roots_under<'a>(
@@ -149,11 +153,10 @@ struct CompileArgs {
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
     fn run(self, config_path: PathBuf) -> Result<()> {
-        let (_engine, state) = load_state(config_path)?;
+        let (_engine, state, engine) = load_state(config_path)?;
         let path = expand_path(&self.path)
             .canonicalize()
             .unwrap_or_else(|_| expand_path(&self.path));
-        let engine = open_engine(&state)?;
         let roots = roots_under(&state, &path, self.media_type.as_deref());
 
         if roots.is_empty() {
@@ -189,15 +192,16 @@ struct UpdateArgs {
 
 impl UpdateArgs {
     async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
-        let (engine, state) = load_state(config_path)?;
+        let force = ForceMode::from(self.force);
         let path = self.path.map(|p| {
             let expanded = expand_path(&p);
             expanded.canonicalize().unwrap_or(expanded)
         });
-        let force = ForceMode::from(self.force);
 
         // A free lock means no daemon: take it for this pass so a daemon cannot
-        // start mid-pass. A busy one means we ask the configured port.
+        // start mid-pass. A busy one means we ask the configured port, and then
+        // the config alone is enough: discovery would walk a library the daemon
+        // already knows.
         let lock = match InstanceLock::acquire() {
             Ok(lock) => Some(lock),
             Err(InstanceError::Busy { .. }) => None,
@@ -205,6 +209,7 @@ impl UpdateArgs {
         };
 
         let result = if lock.is_some() {
+            let (engine, _state, _vm) = load_state(config_path)?;
             datamile_media::update::run_local(
                 &engine.shared(),
                 path,
@@ -214,8 +219,9 @@ impl UpdateArgs {
                 &LogSink,
             )?
         } else {
-            let base_url = daemon_base_url(&state.host, state.port);
-            check_daemon(&base_url, &state.config_path).await?;
+            let config = MediaEngine::bootstrap(&config_path)?;
+            let base_url = daemon_base_url(&config.server.host, config.server.port);
+            check_daemon(&base_url, &config_path).await?;
             delegate(&base_url, path, self.media_type, force, self.jobs, &LogSink).await?
         };
 
@@ -261,54 +267,40 @@ impl XArgs {
     /// The daemon resolves targets because it owns the entity index; the run
     /// itself happens here so interactive actions keep the caller's terminal
     /// and working directory.
+    ///
+    /// A Lua VM is not `Send`, so it cannot cross an `.await` on a Tokio worker.
+    /// The whole sequence runs on one blocking thread instead: the VM is built,
+    /// `init.lua` runs once, and the HTTP calls are driven with `block_on` on
+    /// that same thread. The VM therefore stays on one stack for its whole life.
     async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
-        let name = self.name.replace('-', "_");
+        let handle = tokio::runtime::Handle::current();
 
-        // A Lua VM is not `Send`, so it cannot live across the awaits below:
-        // one VM builds the request, a fresh one runs the action.
-        let (base_url, dirs) = action_plan(&config_path, &self.dirs)?;
-        require_daemon(&base_url, &config_path).await?;
-        let runs = fetch_runs(
-            &base_url,
-            &name,
-            &dirs,
-            self.media.as_deref(),
-            &self.options,
-        )
-        .await?;
+        tokio::task::spawn_blocking(move || {
+            let name = self.name.replace('-', "_");
+            let engine = media_vm()?;
+            let evaluated = engine.evaluate_config(&config_path)?;
+            let server = &evaluated.config.server;
+            let base_url = daemon_base_url(&server.host, server.port);
+            let dirs = resolve_action_dirs(&self.dirs);
 
-        let engine = action_engine()?;
-        engine.evaluate_config(&config_path)?;
+            handle.block_on(require_daemon(&base_url, &config_path))?;
+            let runs = handle.block_on(fetch_runs(
+                &base_url,
+                &name,
+                &dirs,
+                self.media.as_deref(),
+                &self.options,
+            ))?;
 
-        Ok(run_locally(&engine, &name, &runs, &self.options))
+            Ok(run_locally(&engine, &name, &runs, &self.options))
+        })
+        .await?
     }
-}
-
-/// Evaluates `init.lua` only as far as the request needs it: where the daemon
-/// answers, and the directories to resolve.
-fn action_plan(config_path: &Path, raw_dirs: &[String]) -> Result<(String, Vec<String>)> {
-    let engine = action_engine()?;
-    let evaluated = engine.evaluate_config(config_path)?;
-    let server = &evaluated.config.server;
-    let base_url = daemon_base_url(&server.host, server.port);
-
-    Ok((base_url, resolve_action_dirs(raw_dirs)))
 }
 
 /// The daemon binds `server.host`, so the CLI must call it there.
 fn daemon_base_url(host: &str, port: u16) -> String {
     format!("http://{}", datamile_server::client_authority(host, port))
-}
-
-/// The same lightweight loader `datamile interface` uses: the media DSL and
-/// native helpers, then `init.lua`, with no discovery and no library scan.
-fn action_engine() -> Result<DomainLuaEngine> {
-    let engine = DomainLuaEngine::new()?;
-    engine.load_extension("media.lua", MEDIA_LUA)?;
-    engine.load_extension("compile_root.lua", COMPILE_ROOT_LUA)?;
-    datamile_media::lua_bridge::register_native_helpers(&engine.runtime)?;
-
-    Ok(engine)
 }
 
 /// There is no offline resolver: without a live daemon the targets cannot be

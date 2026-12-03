@@ -275,8 +275,6 @@ fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
             ..datamile_mpd::MpdConfig::default()
         },
         compiler_jobs: None,
-        host: "127.0.0.1".to_string(),
-        port: crate::DEFAULT_PORT,
     };
 
     (state, evaluated.manifest)
@@ -2655,8 +2653,6 @@ fn two_type_shared(f: &TwoTypes) -> Arc<MediaShared> {
         roots,
         mpd: datamile_mpd::MpdConfig::default(),
         compiler_jobs: None,
-        host: "127.0.0.1".to_string(),
-        port: crate::DEFAULT_PORT,
     };
 
     let shared = Arc::new(MediaShared::default());

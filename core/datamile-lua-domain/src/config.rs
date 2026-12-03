@@ -9,6 +9,19 @@ const DEFAULT_STATE_DIR: &str = "~/.local/share/datamile";
 const IPV4_PREFIX_MAX: u8 = 32;
 const IPV6_PREFIX_MAX: u8 = 128;
 
+/// Port used when the config leaves `server.port` at 0.
+pub const DEFAULT_PORT: u16 = 8000;
+
+/// `server.port` falls back to the default when configuration leaves it at 0.
+#[must_use]
+pub const fn default_port(configured: u16) -> u16 {
+    if configured == 0 {
+        DEFAULT_PORT
+    } else {
+        configured
+    }
+}
+
 /// The whole surface of `d.config`. Every key and section is declared here, so
 /// a typo fails the config instead of being carried along unused.
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
@@ -54,7 +67,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             host: "127.0.0.1".to_string(),
-            port: 8000,
+            port: DEFAULT_PORT,
             allowed_origins: Vec::new(),
         }
     }

@@ -22,10 +22,6 @@ pub struct MediaState {
     pub roots: Vec<DiscoveredRoot>,
     pub(crate) mpd: MpdConfig,
     pub(crate) compiler_jobs: Option<usize>,
-    /// `server.host`, so a client dials the same address the daemon binds.
-    pub host: String,
-    /// `server.port`, normalised to the default when the config leaves it at 0.
-    pub port: u16,
 }
 
 impl MediaState {
@@ -82,15 +78,26 @@ impl MediaState {
     }
 }
 
-/// Opens a Lua VM with the media DSL installed and `init.lua` evaluated.
-pub fn open_engine(state: &MediaState) -> Result<DomainLuaEngine> {
+/// A Lua VM with the media DSL installed and `init.lua` not yet evaluated.
+///
+/// The one place the media extensions and the native helpers are installed, so
+/// every caller that opens a VM gets the same language surface.
+pub fn media_vm() -> Result<DomainLuaEngine> {
     let engine = DomainLuaEngine::new()?;
     engine.load_extension("media.lua", MEDIA_LUA)?;
     engine.load_extension("compile_root.lua", COMPILE_ROOT_LUA)?;
     crate::lua_bridge::register_native_helpers(&engine.runtime)?;
+
+    Ok(engine)
+}
+
+/// Opens a Lua VM with the media DSL installed and `init.lua` evaluated.
+pub fn open_engine(state: &MediaState) -> Result<DomainLuaEngine> {
+    let engine = media_vm()?;
     engine
         .evaluate_config(&state.config_path)
         .context("Failed to evaluate init.lua for the media engine")?;
+
     Ok(engine)
 }
 

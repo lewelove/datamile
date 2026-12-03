@@ -13,12 +13,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionCtx, ActionMap, InterfaceDef};
+use datamile_lua_domain::{
+    ActionCtx, ActionMap, DomainConfig, DomainLuaEngine, InterfaceDef, default_port,
+};
 use datamile_mpd::MpdConfig;
 use tokio::sync::RwLock;
 use tokio::sync::mpsc::Sender;
 
-use crate::default_port;
 use crate::deps::{MediaShared, UpdateScope, rebuild_external_index};
 use crate::schema::{discover_roots, read_media_manifest, validate_media_schema};
 use crate::state::{MediaState, open_engine};
@@ -118,6 +119,18 @@ impl MediaEngine {
     /// A hot reload re-reads the path this engine was built with. It never
     /// re-runs path discovery, so the daemon keeps loading one config.
     pub fn reload(&self, logic: &mut LogicEngine) -> Result<ReloadOutcome> {
+        self.reload_with_engine(logic).map(|(outcome, _)| outcome)
+    }
+
+    /// [`Self::reload`], plus the VM that already evaluated `init.lua`.
+    ///
+    /// A CLI that compiles in this process needs both: the discovered roots and
+    /// the VM that produced them. Opening a second VM would run `init.lua`
+    /// twice for the same result.
+    pub fn reload_with_engine(
+        &self,
+        logic: &mut LogicEngine,
+    ) -> Result<(ReloadOutcome, DomainLuaEngine)> {
         let config_path = self.config_path.clone();
         let config_dir = config_path
             .parent()
@@ -138,8 +151,8 @@ impl MediaEngine {
         let mpd = state.mpd.clone();
         let cache_root = state.cache_root.clone();
         let compiler_jobs = state.compiler_jobs;
-        let host = state.host.clone();
-        let port = state.port;
+        let host = evaluated.config.server.host.clone();
+        let port = default_port(evaluated.config.server.port);
 
         // No persisted dependency graph: the reverse index is rebuilt from the
         // state files, which already hold the external entries.
@@ -162,33 +175,43 @@ impl MediaEngine {
             .write()
             .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))? = Some(state);
 
-        Ok(ReloadOutcome {
-            watch_roots,
-            mpd,
-            cache_root,
-            state_root,
-            resolved_dependencies: dependencies,
-            interfaces: evaluated.interfaces,
-            actions,
-            media_types,
-            config_dir,
-            config_path,
-            compiler_jobs,
-            host,
-            allowed_origins: evaluated.config.server.allowed_origins,
-            port,
-        })
+        Ok((
+            ReloadOutcome {
+                watch_roots,
+                mpd,
+                cache_root,
+                state_root,
+                resolved_dependencies: dependencies,
+                interfaces: evaluated.interfaces,
+                actions,
+                media_types,
+                config_dir,
+                config_path,
+                compiler_jobs,
+                host,
+                allowed_origins: evaluated.config.server.allowed_origins,
+                port,
+            },
+            engine,
+        ))
+    }
+
+    /// Reads `init.lua` for `d.config` only: no discovery, no schema check.
+    ///
+    /// A command that may hand its work to a running daemon needs nothing more.
+    /// Discovery walks every media root, so doing it for a config the daemon
+    /// already loaded costs a full library walk for nothing.
+    pub fn bootstrap(config_path: &Path) -> Result<DomainConfig> {
+        let engine = crate::state::media_vm()?;
+
+        Ok(engine.evaluate_config(config_path)?.config)
     }
 
     /// Reads `init.lua`, validates the schema, runs discovery and builds the
     /// media state. It touches no shared lock, so a reload can run it inside a
     /// blocking task before it swaps anything.
     fn load_config(config_path: &Path, config_dir: &Path) -> Result<LoadedConfig> {
-        let engine = datamile_lua_domain::DomainLuaEngine::new()?;
-        engine.load_extension("media.lua", crate::state::MEDIA_LUA)?;
-        engine.load_extension("compile_root.lua", crate::state::COMPILE_ROOT_LUA)?;
-        crate::lua_bridge::register_native_helpers(&engine.runtime)?;
-
+        let engine = crate::state::media_vm()?;
         let evaluated = engine.evaluate_config(config_path)?;
         let media = read_media_manifest(&engine)?;
         validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)?;
@@ -219,7 +242,6 @@ impl MediaEngine {
                 .unwrap_or_else(|_| config_path.to_path_buf()),
         );
 
-        let port = default_port(evaluated.config.server.port);
         let state = MediaState {
             config_path: config_path.to_path_buf(),
             config_dir: config_dir.to_path_buf(),
@@ -228,8 +250,6 @@ impl MediaEngine {
             roots: discovery.roots,
             mpd: evaluated.config.mpd.clone(),
             compiler_jobs: evaluated.config.compiler.jobs,
-            host: evaluated.config.server.host.clone(),
-            port,
         };
 
         Ok(LoadedConfig {

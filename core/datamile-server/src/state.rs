@@ -118,6 +118,12 @@ impl ShutdownSignal {
         self.requested.send_replace(true);
     }
 
+    /// A receiver another task can select on, for example the MPD actor.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.requested.subscribe()
+    }
+
     /// Resolves once [`Self::request`] has been called, now or earlier.
     pub async fn wait(&self) {
         let mut receiver = self.requested.subscribe();

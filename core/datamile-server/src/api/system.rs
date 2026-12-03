@@ -84,13 +84,34 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     let logic_arc = Arc::clone(&state.logic);
     let media = Arc::clone(&state.media);
 
-    let (count, manifest) = tokio::task::spawn_blocking(move || {
-        let mut logic = logic_arc.blocking_write();
-        media.scan_library(&mut logic);
-        (logic.entity_count(), logic.manifest.clone())
-    })
-    .await
-    .unwrap_or_else(|_| (0, datamile_lua_domain::LogicManifest::default()));
+    let scanned = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(usize, datamile_lua_domain::LogicManifest)> {
+            let mut logic = logic_arc.blocking_write();
+            media.scan_library(&mut logic)?;
+            Ok((logic.entity_count(), logic.manifest.clone()))
+        },
+    )
+    .await;
+
+    let (count, manifest) = match scanned {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            log::error!("Failed to rescan the library: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            log::error!("Rescan task failed: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
 
     let elapsed = start_time.elapsed().as_millis();
     log::info!("Updated {count} media items.");

@@ -11,16 +11,6 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-datamile-fs = { workspace = true }
-datamile-lua = { workspace = true }
-datamile-media = { workspace = true }
-datamile-server = { workspace = true }
-reqwest = { workspace = true }
-serde_json = { workspace = true }
-tempfile = { workspace = true }
-tokio = { workspace = true }
-
-[dev-dependencies]
 datamile-lua = { workspace = true }
 datamile-media = { workspace = true }
 datamile-server = { workspace = true }

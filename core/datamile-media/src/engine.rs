@@ -18,7 +18,7 @@ use datamile_mpd::MpdConfig;
 use tokio::sync::RwLock;
 use tokio::sync::mpsc::Sender;
 
-use crate::DEFAULT_PORT;
+use crate::default_port;
 use crate::deps::{MediaShared, UpdateScope, rebuild_external_index};
 use crate::schema::{discover_roots, read_media_manifest, validate_media_schema};
 use crate::state::{MediaState, open_engine};
@@ -69,16 +69,12 @@ impl MediaEngine {
     }
 
     /// Rebuilds the entity index from the compiled locks on disk.
-    pub fn scan_library(&self, logic: &mut LogicEngine) {
-        let Some(state) = self.current_state() else {
-            log::error!("Media state is not loaded; cannot scan");
-            return;
-        };
-
-        let Ok(engine) = open_engine(&state) else {
-            log::error!("Failed to open the media engine for scanning");
-            return;
-        };
+    pub fn scan_library(&self, logic: &mut LogicEngine) -> Result<()> {
+        let state = self
+            .current_state()?
+            .context("Media state is not loaded; cannot scan")?;
+        let engine = open_engine(&state)
+            .context("Failed to open the media engine for scanning")?;
 
         logic.clear();
 
@@ -113,16 +109,14 @@ impl MediaEngine {
         }
 
         logic.build_cache();
+
+        Ok(())
     }
 
     /// Re-reads the config, re-runs discovery and swaps the media state.
     ///
     /// A hot reload re-reads the path this engine was built with. It never
     /// re-runs path discovery, so the daemon keeps loading one config.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "config load, discovery and state swap read as one sequence"
-    )]
     pub fn reload(&self, logic: &mut LogicEngine) -> Result<ReloadOutcome> {
         let config_path = self.config_path.clone();
         let config_dir = config_path
@@ -130,84 +124,43 @@ impl MediaEngine {
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
 
-        let engine = datamile_lua_domain::DomainLuaEngine::new()?;
-        engine.load_extension("media.lua", crate::state::MEDIA_LUA)?;
-        engine.load_extension("compile_root.lua", crate::state::COMPILE_ROOT_LUA)?;
-        crate::lua_bridge::register_native_helpers(&engine.runtime)?;
+        let LoadedConfig {
+            engine,
+            evaluated,
+            actions,
+            state,
+            state_root,
+            dependencies,
+        } = Self::load_config(&config_path, &config_dir)?;
 
-        let evaluated = engine.evaluate_config(&config_path)?;
-        let media = read_media_manifest(&engine)?;
-        validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)?;
-        let actions = engine.resolve_actions(&evaluated.actions)?;
-
-        let discovery = discover_roots(&engine, &media, &config_dir)?;
-        if let Some((media_type, error)) = discovery.failures.first() {
-            return Err(anyhow::anyhow!(
-                "media.root '{media_type}' discovery failed: {error}"
-            ));
-        }
-        let roots = discovery.roots;
-
-        let cache_root = if evaluated.config.storage.cache.is_empty() {
-            crate::state::default_cache_root()
-        } else {
-            datamile_fs::resolve_path(&evaluated.config.storage.cache, &config_dir)
-        };
-        let state_root = if evaluated.config.storage.state.is_empty() {
-            datamile_fs::expand_path("~/.local/share/datamile")
-        } else {
-            datamile_fs::resolve_path(&evaluated.config.storage.state, &config_dir)
-        };
-
-        let mpd = evaluated.config.mpd.clone();
-        let compiler_jobs = evaluated.config.compiler.jobs;
-
-        let mut dependencies = evaluated.dependencies.clone();
-        dependencies.push(
-            config_path
-                .canonicalize()
-                .unwrap_or_else(|_| config_path.clone()),
-        );
-
-        let port = if evaluated.config.server.port == 0 {
-            DEFAULT_PORT
-        } else {
-            evaluated.config.server.port
-        };
-
-        let media_types = media.roots_order.clone();
-        let state = MediaState {
-            config_path: config_path.clone(),
-            config_dir: config_dir.clone(),
-            cache_root: cache_root.clone(),
-            media,
-            roots,
-            mpd: mpd.clone(),
-            compiler_jobs,
-            host: evaluated.config.server.host.clone(),
-            port,
-        };
+        let watch_roots = state.init_dirs();
+        let media_types = state.media.roots_order.clone();
+        let mpd = state.mpd.clone();
+        let cache_root = state.cache_root.clone();
+        let compiler_jobs = state.compiler_jobs;
+        let host = state.host.clone();
+        let port = state.port;
 
         // No persisted dependency graph: the reverse index is rebuilt from the
         // state files, which already hold the external entries.
+        let external = rebuild_external_index(&state);
         *self
             .shared
             .external_index
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            rebuild_external_index(&state);
+            .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))? =
+            external;
 
         let evaluate = |media_type: &str, entity: &datamile_lock::EntityLock| {
             engine.evaluate_logic(media_type, entity)
         };
         logic.reload_manifest(&config_path, evaluated.manifest.clone(), &evaluate);
 
-        let watch_roots = state.init_dirs();
         *self
             .shared
             .state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+            .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))? = Some(state);
 
         Ok(ReloadOutcome {
             watch_roots,
@@ -221,32 +174,94 @@ impl MediaEngine {
             config_dir,
             config_path,
             compiler_jobs,
-            host: evaluated.config.server.host,
+            host,
             allowed_origins: evaluated.config.server.allowed_origins,
             port,
+        })
+    }
+
+    /// Reads `init.lua`, validates the schema, runs discovery and builds the
+    /// media state. It touches no shared lock, so a reload can run it inside a
+    /// blocking task before it swaps anything.
+    fn load_config(config_path: &Path, config_dir: &Path) -> Result<LoadedConfig> {
+        let engine = datamile_lua_domain::DomainLuaEngine::new()?;
+        engine.load_extension("media.lua", crate::state::MEDIA_LUA)?;
+        engine.load_extension("compile_root.lua", crate::state::COMPILE_ROOT_LUA)?;
+        crate::lua_bridge::register_native_helpers(&engine.runtime)?;
+
+        let evaluated = engine.evaluate_config(config_path)?;
+        let media = read_media_manifest(&engine)?;
+        validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)?;
+        let actions = engine.resolve_actions(&evaluated.actions)?;
+
+        let discovery = discover_roots(&engine, &media, config_dir)?;
+        if let Some((media_type, error)) = discovery.failures.first() {
+            return Err(anyhow::anyhow!(
+                "media.root '{media_type}' discovery failed: {error}"
+            ));
+        }
+
+        let cache_root = if evaluated.config.storage.cache.is_empty() {
+            crate::state::default_cache_root()
+        } else {
+            datamile_fs::resolve_path(&evaluated.config.storage.cache, config_dir)
+        };
+        let state_root = if evaluated.config.storage.state.is_empty() {
+            datamile_fs::expand_path("~/.local/share/datamile")
+        } else {
+            datamile_fs::resolve_path(&evaluated.config.storage.state, config_dir)
+        };
+
+        let mut dependencies = evaluated.dependencies.clone();
+        dependencies.push(
+            config_path
+                .canonicalize()
+                .unwrap_or_else(|_| config_path.to_path_buf()),
+        );
+
+        let port = default_port(evaluated.config.server.port);
+        let state = MediaState {
+            config_path: config_path.to_path_buf(),
+            config_dir: config_dir.to_path_buf(),
+            cache_root,
+            media,
+            roots: discovery.roots,
+            mpd: evaluated.config.mpd.clone(),
+            compiler_jobs: evaluated.config.compiler.jobs,
+            host: evaluated.config.server.host.clone(),
+            port,
+        };
+
+        Ok(LoadedConfig {
+            engine,
+            evaluated,
+            actions,
+            state,
+            state_root,
+            dependencies,
         })
     }
 
     /// Runs one action against the loaded config. The caller owns the terminal
     /// and working directory, so this only evaluates Lua.
     pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
-        let state = self.current_state().context("Media state is not loaded")?;
+        let state = self.current_state()?.context("Media state is not loaded")?;
         let engine = open_engine(&state)?;
         engine.execute_action(name, ctx)
     }
 
     /// Extra watch targets beyond the config dir and the media roots:
     /// `(recursive, non-recursive)`.
-    pub fn extra_watch_dirs(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    pub fn extra_watch_dirs(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         let inits = self
-            .current_state()
+            .current_state()?
             .map_or_else(Vec::new, |s| s.init_dirs());
 
         let index = self
             .shared
             .external_index
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
 
         let mut non_recursive = Vec::new();
         for dep_file in index.keys() {
@@ -258,19 +273,18 @@ impl MediaEngine {
         }
         drop(index);
 
-        (Vec::new(), non_recursive)
+        Ok((Vec::new(), non_recursive))
     }
 
     /// Resolves one batch of filesystem events into a typed outcome. The caller
     /// decides how to reload the config or run the update.
-    #[must_use]
     pub fn resolve_watch(
         &self,
         paths: &[PathBuf],
         config_dir: &Path,
         dependencies: &std::collections::HashSet<PathBuf>,
         logic: &LogicEngine,
-    ) -> WatchOutcome {
+    ) -> Result<WatchOutcome> {
         resolve_watch(self, paths, config_dir, dependencies, logic)
     }
 
@@ -313,13 +327,23 @@ impl MediaEngine {
         .await
     }
 
-    fn current_state(&self) -> Option<MediaState> {
+    fn current_state(&self) -> Result<Option<MediaState>> {
         self.shared
             .state
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .map(|guard| guard.clone())
+            .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))
     }
+}
+
+/// Everything `reload` reads before it swaps shared state.
+struct LoadedConfig {
+    engine: datamile_lua_domain::DomainLuaEngine,
+    evaluated: datamile_lua_domain::EvaluatedDomainData,
+    actions: ActionMap,
+    state: MediaState,
+    state_root: PathBuf,
+    dependencies: Vec<PathBuf>,
 }
 
 /// Builds a request that forces one entity to recompile.

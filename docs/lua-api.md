@@ -12,7 +12,7 @@ In Lua, `_G.d` and `_G.datamile` are interchangeable aliases of the exact same t
 | Runtime + Stdlib | `datamile-lua` | `mlua::Lua` VM, unified dependency tracking (`require`, `dofile`, `loadfile`, `d.fs.*`), pure `d.*` stdlib (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `system`, `tbl`, `toml`, `fmt`), generic `init.lua` locator, per-entity reader memoization, compile-time `CompileGuard` blocking `*.lock.json` reads at `record_dependency`. |
 | Domain API | `datamile-lua-domain` | `d.config`, `d.interface`, `d.action`, `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, `d.cabinet`, generic `logic.lua`, `ActionMap`, Datamile config path discovery. |
 | Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path/hash utilities, disk object & `FileStat` caching, `EntityKey`, master QOI + derivative image rendering. |
-| Media Engine | `datamile-media` | `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, generic `inotify` watcher feeding `run_server_update`, generic lock ingestion, `MediaBackend` implementation. |
+| Media Engine | `datamile-media` | `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, generic `inotify` watcher feeding the serialized update pipeline, generic lock ingestion, concrete `MediaEngine`. |
 | Query Index | `datamile-logic` | Per-`media_type` `RoaringBitmap` index, `SortKey` sorting, flat grouper buckets, search, multi-owner playable & CAS image lookups. |
 | Transport & Playback | `datamile-mpd`, `datamile-server` | Reconnecting MPD actor, raw status broadcast, Axum HTTP/WS server, `Host`/`Origin`/CORS enforcement, `ImageTaskRegistry`, generic debounced `notify` watcher loop. |
 
@@ -286,7 +286,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
 
 ## 7. Hot Reloading & Single Write Path (`datamile-media` + `datamile-server`)
 
-Hot recompilation is media-agnostic and routes through one serialized pipeline (`run_server_update`):
+Hot recompilation is media-agnostic and routes through one serialized pipeline (the serialized update pipeline):
 
 1. **Watch Set:**
    - `config_dir` (recursive) + non-recursive parent dirs of `config_deps` (external Lua files `require`d / read by `init.lua`).
@@ -296,11 +296,11 @@ Hot recompilation is media-agnostic and routes through one serialized pipeline (
    - Any `<media_type>.lock.json` written by `datamile-media` is registered in `active_writes` as a latency optimization so self-triggered `inotify` events are skipped. Matching `lock_stat` ensures termination regardless.
 3. **Config Dependency Changes:**
    - Any event matching `config_deps` reloads `init.lua` + `LogicManifest` + `ActionMap` + `ServerConfig`, re-evaluates all indexed entities against the new manifest, and broadcasts `LOGIC_UPDATE { manifest, actions }`. It never recompiles locks: most config edits (actions, interfaces, logic) do not change compiled output, and the rest are rebuilt by `datamile update --force`. A reload that changes `server.port` or `server.host` logs it and exits so the next start binds the new address. A new `server.allowed_origins` takes effect at once: the request guard and the CORS policy read one allowlist that the reload replaces in place. A failed reload is remembered and reported by `GET /api/identity`.
-4. **Media & External Dependency Events → `run_server_update`:**
-   - The watcher does not compile or write locks/state on its own, and holds no `logic`, `state_writer`, or `update_lock` locks across submits. Instead, it resolves affected targets and submits them into `run_server_update`:
+4. **Media & External Dependency Events → the serialized update pipeline:**
+   - The watcher does not compile or write locks/state on its own, and holds no `logic`, `state_writer`, or `update_lock` locks across submits. Instead, it resolves affected targets and submits them into the serialized update pipeline:
      - External dependency hits read `ExternalIndex` directly into a `BTreeSet<EntityKey>`.
      - Watch-root events resolve affected `(media_type, init)` pairs via `known_root_ancestor` and `select_roots` into `EntityKey`s (or scoped `Paths` when an ancestor directory disappears).
-   - `run_server_update` acquires locks in fixed order (`update_lock` -> `state_writer` inside `run_pass` -> `logic.write()`), compiles dirty targets, records `lock_stat` and `files` for every compiled entity, updates `LogicEngine` and `ExternalIndex`, and broadcasts `MEDIA_UPDATED` only for entities whose lock changed or that were added/removed.
+   - the serialized update pipeline acquires locks in fixed order (`update_lock` -> `state_writer` inside `run_pass` -> `logic.write()`), compiles dirty targets, records `lock_stat` and `files` for every compiled entity, updates `LogicEngine` and `ExternalIndex`, and broadcasts `MEDIA_UPDATED` only for entities whose lock changed or that were added/removed.
 
 ## 8. Logic DSL (`library`, `filter`, `grouper`, `order`, `shelf`, `cabinet`)
 

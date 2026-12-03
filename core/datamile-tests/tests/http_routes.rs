@@ -2,7 +2,7 @@
 //! reset, the NDJSON update stream, and the `Host`/`Origin`/CORS guard.
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer};
+use datamile_tests::{TestEnv, TestServer, TestSocket};
 use serde_json::{Value, json};
 
 /// `GET /api/media` counts each indexed type, and `GET /api/media/{type}`
@@ -245,5 +245,52 @@ async fn mutating_routes_require_an_allowed_origin() -> Result<()> {
         );
     }
 
+    server.shutdown().await
+}
+
+/// The same id under two media types resolves to each type's own lock.
+#[tokio::test]
+async fn same_id_resolves_per_media_type() -> Result<()> {
+    let env = TestEnv::new("images")?;
+    env.write("library/A/album.toml", "album = \"Dune\"\n")?;
+    env.write("library/B/book.toml", "title = \"Dune\"\n")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let album: Value = server.get("/api/media/album/Dune").await?.json().await?;
+    assert_eq!(album["album"]["id"], json!("Dune"));
+
+    let book: Value = server.get("/api/media/book/Dune").await?.json().await?;
+    assert_eq!(book["book"]["id"], json!("Dune"));
+
+    server.shutdown().await
+}
+
+/// `POST /api/reset` broadcasts `LOGIC_UPDATE` with the action map, so a
+/// connected client refreshes its actions without a reconnect.
+#[tokio::test]
+async fn reset_broadcasts_the_action_map() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    let mut socket = TestSocket::connect(&server).await?;
+
+    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(init["type"], json!("INIT"));
+    assert_eq!(
+        init["actions"]["open_folder"]["label"],
+        json!("Open folder")
+    );
+
+    let response = server.post_json("/api/reset", &json!({})).await?;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+    let event: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(
+        event["actions"]["open_album"]["media"]["album"]["label"],
+        json!("Open album")
+    );
+
+    drop(socket);
     server.shutdown().await
 }

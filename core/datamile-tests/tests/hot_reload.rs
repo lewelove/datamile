@@ -18,7 +18,7 @@ async fn album_count(server: &TestServer) -> Result<u64> {
 
 async fn wait_for_albums(server: &TestServer, expected: u64) -> Result<()> {
     server
-        .wait_for(WAIT, || async {
+        .wait_until(WAIT, || async {
             album_count(server).await.unwrap_or(u64::MAX) == expected
         })
         .await
@@ -54,7 +54,7 @@ async fn track_edit_recompiles_the_ancestor_root() -> Result<()> {
     env.write("library/A/01.flac", "a much longer audio payload")?;
 
     server
-        .wait_for(WAIT, || async {
+        .wait_until(WAIT, || async {
             let lock = env.read_lock("A", "album").unwrap_or(Value::Null);
             lock["album"]["nodes"]["track"][0]["location"]["byte_size"]
                 .as_u64()
@@ -66,9 +66,9 @@ async fn track_edit_recompiles_the_ancestor_root() -> Result<()> {
     server.shutdown().await
 }
 
-/// An edit the schema never reads does not recompile anything.
+/// An edit the schema never reads keeps the lock unchanged.
 #[tokio::test]
-async fn unrelated_edit_does_not_recompile() -> Result<()> {
+async fn unrelated_edit_keeps_the_lock_unchanged() -> Result<()> {
     let env = TestEnv::new("hot_reload")?;
     env.add_album("A", &["01.flac"])?;
     env.write("library/A/notes.txt", "first")?;
@@ -78,9 +78,21 @@ async fn unrelated_edit_does_not_recompile() -> Result<()> {
     let before = lock_bytes(&env, "A")?;
     env.write("library/A/notes.txt", "nothing the schema reads")?;
 
-    // The watcher debounces for 100 ms, so a short bounded wait is enough to
-    // catch a pass that wrongly recompiles the root.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The walk includes `notes.txt`, so the edit makes the root dirty and the
+    // pass recompiles it. The compile reads only `.flac` files, so the lock
+    // bytes stay identical, the outcome is `Unchanged`, and the pass reports
+    // no add and no update. This is the same resolution the watcher runs.
+    let events = server
+        .post_ndjson(
+            "/api/update",
+            &json!({ "path": env.path("library/A/notes.txt").to_string_lossy() }),
+        )
+        .await?;
+    assert!(
+        !events.iter().any(|event| event["event"] == json!("added")
+            || event["event"] == json!("updated")),
+        "{events:?}"
+    );
     assert_eq!(lock_bytes(&env, "A")?, before);
 
     server.shutdown().await
@@ -156,7 +168,7 @@ async fn config_change_reloads_without_recompiling_locks() -> Result<()> {
     env.write("config/init.lua", &init)?;
 
     server
-        .wait_for(WAIT, || async {
+        .wait_until(WAIT, || async {
             action_status(&server, "new_action")
                 .await
                 .unwrap_or(StatusCode::NOT_FOUND)
@@ -184,7 +196,7 @@ async fn external_dependency_change_recompiles_its_root() -> Result<()> {
     env.write("external/genre.toml", "genre = \"Jazz\"\n")?;
 
     server
-        .wait_for(WAIT, || async {
+        .wait_until(WAIT, || async {
             let lock = env.read_lock("A", "album").unwrap_or(Value::Null);
             lock["album"]["tags"]["genre"] == json!("Jazz")
         })
@@ -264,6 +276,61 @@ async fn watcher_discovered_root_is_clean_on_the_next_pass() -> Result<()> {
             || event["event"] == json!("updated")),
         "{events:?}"
     );
+
+    server.shutdown().await
+}
+
+/// A config reload replaces the allowed origins in place, and a bare address
+/// literal in `server.allowed_origins` admits the Host that names it.
+#[tokio::test]
+async fn config_reload_refreshes_allowed_origins() -> Result<()> {
+    let env = TestEnv::new("multi_type")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let before = server
+        .client()
+        .post(server.url("/api/reset"))
+        .header("host", "box.lan:8000")
+        .send()
+        .await?;
+    assert_eq!(before.status(), StatusCode::OK);
+
+    let init = std::fs::read_to_string(env.config_path())?.replace(
+        "allowed_origins = { \"box.lan\", \"10.0.0.0/8\" }",
+        "allowed_origins = { \"10.0.0.5\", \"[fd00::1]\" }",
+    );
+    let init = format!(
+        "{init}\nd.action(\"reload_probe\", {{ label = \"Probe\", run = function(_ctx) return true end }})\n"
+    );
+    env.write("config/init.lua", &init)?;
+
+    // The new action is the signal that the reload finished.
+    server
+        .wait_until(WAIT, || async {
+            action_status(&server, "reload_probe")
+                .await
+                .unwrap_or(StatusCode::NOT_FOUND)
+                != StatusCode::NOT_FOUND
+        })
+        .await?;
+
+    let removed = server
+        .client()
+        .post(server.url("/api/reset"))
+        .header("host", "box.lan:8000")
+        .send()
+        .await?;
+    assert_eq!(removed.status(), StatusCode::FORBIDDEN);
+
+    for host in ["10.0.0.5:8000", "[fd00::1]:8000"] {
+        let response = server
+            .client()
+            .post(server.url("/api/reset"))
+            .header("host", host)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "host {host}");
+    }
 
     server.shutdown().await
 }

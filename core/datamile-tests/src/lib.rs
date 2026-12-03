@@ -9,6 +9,8 @@
 //! and talks to it over TCP with `reqwest`. It never touches port 8000, so
 //! tests can run in parallel without a free-port race.
 
+mod ws;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,13 +20,12 @@ use datamile_server::{Server, ShutdownSignal};
 use reqwest::Client;
 use serde_json::Value;
 use tempfile::TempDir;
+pub use ws::TestSocket;
 
 /// One isolated config tree copied from `fixtures/configs/<name>/`.
 pub struct TestEnv {
     root: TempDir,
     config: PathBuf,
-    library: PathBuf,
-    external: PathBuf,
     cache: PathBuf,
     state: PathBuf,
 }
@@ -60,16 +61,9 @@ impl TestEnv {
         Ok(Self {
             root,
             config,
-            library,
-            external,
             cache,
             state,
         })
-    }
-
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        self.root.path()
     }
 
     #[must_use]
@@ -78,28 +72,8 @@ impl TestEnv {
     }
 
     #[must_use]
-    pub fn config_dir(&self) -> &Path {
-        &self.config
-    }
-
-    #[must_use]
-    pub fn library(&self) -> &Path {
-        &self.library
-    }
-
-    #[must_use]
-    pub fn external(&self) -> &Path {
-        &self.external
-    }
-
-    #[must_use]
     pub fn cache(&self) -> &Path {
         &self.cache
-    }
-
-    #[must_use]
-    pub fn state(&self) -> &Path {
-        &self.state
     }
 
     /// An absolute path below the temp root.
@@ -262,29 +236,9 @@ impl TestServer {
             .collect()
     }
 
-    /// Polls `check` until it returns `true` or `timeout` runs out. This bounds
-    /// the inotify debounce instead of sleeping for a fixed time.
-    pub async fn wait_until<F>(&self, timeout: Duration, mut check: F) -> Result<()>
-    where
-        F: FnMut() -> bool,
-    {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if check() {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                anyhow::bail!(
-                    "condition was still false after {timeout:?} at {}",
-                    self.base_url
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
     /// Polls an async `check` until it returns `true` or `timeout` runs out.
-    pub async fn wait_for<F, Fut>(&self, timeout: Duration, mut check: F) -> Result<()>
+    /// This bounds the inotify debounce instead of sleeping for a fixed time.
+    pub async fn wait_until<F, Fut>(&self, timeout: Duration, mut check: F) -> Result<()>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,

@@ -35,11 +35,11 @@ pub fn resolve_watch(
     config_dir: &Path,
     dependencies: &HashSet<PathBuf>,
     logic: &LogicEngine,
-) -> WatchOutcome {
+) -> Result<WatchOutcome> {
     let shared = engine.shared();
     let relevant = drain_active_writes(&shared, paths);
     if relevant.is_empty() {
-        return WatchOutcome::Ignore;
+        return Ok(WatchOutcome::Ignore);
     }
 
     if relevant
@@ -49,44 +49,43 @@ pub fn resolve_watch(
         // A config change reloads live state only. Locks are rebuilt by an
         // explicit `datamile update --force`, because most config edits
         // (actions, interfaces, logic) never touch the compile hooks.
-        return WatchOutcome::ReloadConfig;
+        return Ok(WatchOutcome::ReloadConfig);
     }
 
     let Some(state) = shared
         .state
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
         .clone()
     else {
-        return WatchOutcome::Ignore;
+        return Ok(WatchOutcome::Ignore);
     };
 
     let Ok(engine) = open_engine(&state) else {
         log::error!("Failed to open the media engine for hot reload");
-        return WatchOutcome::Ignore;
+        return Ok(WatchOutcome::Ignore);
     };
 
-    resolve_targets(&shared, &state, &engine, logic, &relevant)
-        .map_or(WatchOutcome::Ignore, WatchOutcome::RunUpdate)
+    Ok(resolve_targets(&shared, &state, &engine, logic, &relevant)?
+        .map_or(WatchOutcome::Ignore, WatchOutcome::RunUpdate))
 }
 
 /// The scope a set of changed paths asks for, or `None` when nothing indexed is
 /// affected. Anything that may have removed an entity widens to a paths scope,
 /// so the pass can report the removal instead of failing on a stale target.
-#[must_use]
 pub(crate) fn resolve_targets(
     shared: &MediaShared,
     state: &MediaState,
     engine: &datamile_lua_domain::DomainLuaEngine,
     logic: &LogicEngine,
     paths: &[PathBuf],
-) -> Option<UpdateScope> {
+) -> Result<Option<UpdateScope>> {
     let mut entities: BTreeSet<EntityKey> = BTreeSet::new();
     let mut vanished: HashSet<PathBuf> = HashSet::new();
 
     for path in paths {
         let canon = canonical_or_self(path);
-        collect_external_dependencies(shared, &canon, &mut entities);
+        collect_external_dependencies(shared, &canon, &mut entities)?;
         collect_media_changes(
             state,
             engine,
@@ -103,17 +102,17 @@ pub(crate) fn resolve_targets(
         // removed and edited widens to paths. A clean sibling in a shared dir
         // is still only verified, never recompiled.
         vanished.extend(entities.into_iter().map(|key| key.dir));
-        return Some(UpdateScope::Paths {
+        return Ok(Some(UpdateScope::Paths {
             paths: vanished,
             media_type: None,
-        });
+        }));
     }
 
     if entities.is_empty() {
-        return None;
+        return Ok(None);
     }
 
-    Some(UpdateScope::Entities(entities))
+    Ok(Some(UpdateScope::Entities(entities)))
 }
 
 fn drain_active_writes(shared: &MediaShared, paths: &[PathBuf]) -> Vec<PathBuf> {
@@ -146,15 +145,17 @@ fn collect_external_dependencies(
     shared: &MediaShared,
     canon: &Path,
     entities: &mut BTreeSet<EntityKey>,
-) {
+) -> Result<()> {
     let index = shared
         .external_index
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
 
     if let Some(keys) = index.get(canon) {
         entities.extend(keys.iter().cloned());
     }
+
+    Ok(())
 }
 
 fn collect_media_changes(

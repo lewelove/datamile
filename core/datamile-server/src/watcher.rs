@@ -104,9 +104,9 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
     .await;
 
     match resolved {
-        Ok(WatchOutcome::Ignore) => {}
-        Ok(WatchOutcome::ReloadConfig) => reload_config(state).await,
-        Ok(WatchOutcome::RunUpdate(scope)) => {
+        Ok(Ok(WatchOutcome::Ignore)) => {}
+        Ok(Ok(WatchOutcome::ReloadConfig)) => reload_config(state).await,
+        Ok(Ok(WatchOutcome::RunUpdate(scope))) => {
             let result = state
                 .media
                 .update_scope(
@@ -122,51 +122,67 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
                 Err(e) => log::error!("Watcher update failed: {e}"),
             }
         }
-        Err(e) => log::error!("Watcher resolution failed: {e}"),
+        Ok(Err(e)) => log::error!("Watcher resolution failed: {e}"),
+        Err(e) => log::error!("Watcher resolution task failed: {e}"),
     }
 }
 
 /// Reloads config and manifest. A failure is remembered for `GET /api/identity`.
 async fn reload_config(server: &Arc<ServerState>) {
     log::info!("Filesystem change: reloading config and logic...");
-    let mut logic = server.logic.write().await;
 
-    match server.media.reload(&mut logic) {
-        Ok(outcome) => {
-            let manifest = logic.manifest.clone();
-            let actions = outcome.actions.clone();
-            drop(logic);
+    // The reload opens a Lua VM, runs discovery and touches the filesystem, so
+    // it runs on a blocking thread. The async side takes the logic write lock
+    // only inside that task and never across an await.
+    let media = Arc::clone(&server.media);
+    let logic = Arc::clone(&server.logic);
+    let reloaded = tokio::task::spawn_blocking(move || {
+        let mut logic = logic.blocking_write();
+        media.reload(&mut logic)
+    })
+    .await;
 
-            let (old_host, old_port) = {
-                let config = server.config.read().await;
-                (config.host.clone(), config.port)
-            };
-            let new_host = outcome.host.clone();
-            let new_port = outcome.port;
-            let config = ServerConfig::from(outcome);
-
-            server.reload_allow(&config.host, &config.allowed_origins);
-            *server.config.write().await = config;
-            *server.reload_error.write().await = None;
-
-            let _ = server.tx.send(
-                json!({
-                    "type": "LOGIC_UPDATE",
-                    "manifest": manifest,
-                    "actions": actions
-                })
-                .to_string(),
-            );
-
-            if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
-                log::error!("{message}");
-                server.shutdown.request();
-            }
-        }
-        Err(e) => {
+    let outcome = match reloaded {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => {
             log::error!("Failed to reload config: {e:?}");
             *server.reload_error.write().await = Some(format!("{e:?}"));
+            return;
         }
+        Err(e) => {
+            log::error!("Config reload task failed: {e}");
+            *server.reload_error.write().await = Some(e.to_string());
+            return;
+        }
+    };
+
+    let manifest = server.logic.read().await.manifest.clone();
+    let actions = outcome.actions.clone();
+
+    let (old_host, old_port) = {
+        let config = server.config.read().await;
+        (config.host.clone(), config.port)
+    };
+    let new_host = outcome.host.clone();
+    let new_port = outcome.port;
+    let config = ServerConfig::from(outcome);
+
+    server.reload_allow(&config.host, &config.allowed_origins);
+    *server.config.write().await = config;
+    *server.reload_error.write().await = None;
+
+    let _ = server.tx.send(
+        json!({
+            "type": "LOGIC_UPDATE",
+            "manifest": manifest,
+            "actions": actions
+        })
+        .to_string(),
+    );
+
+    if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
+        log::error!("{message}");
+        server.shutdown.request();
     }
 }
 
@@ -226,7 +242,13 @@ async fn sync_watches(
         )
     };
 
-    let (extra_recursive, extra_non_recursive) = state.media.extra_watch_dirs();
+    let (extra_recursive, extra_non_recursive) = match state.media.extra_watch_dirs() {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            log::error!("Failed to read the external watch dirs: {e}");
+            (Vec::new(), Vec::new())
+        }
+    };
 
     let mut needed_recursive: HashSet<PathBuf> = HashSet::from([config_dir]);
     needed_recursive.extend(watch_roots);

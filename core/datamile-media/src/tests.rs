@@ -9,11 +9,12 @@
     reason = "`_fixture` holds a TempDir guard that tests are meant to read through"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datamile_cache::EntityKey;
+use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionDeclarations, DomainLuaEngine, LogicManifest};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -3288,4 +3289,91 @@ fn schema_accepts_function_and_omitted_node_sort() {
     let media = read_media_manifest(&engine).expect("manifest");
 
     validate_schema_alone(&media).expect("function sort is valid");
+}
+
+// ------------------------------------------------------ watcher unit tests ----
+
+/// Builds an engine with the fixture loaded and its entity index scanned.
+fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, LogicEngine) {
+    let engine = crate::MediaEngine::new(f.config.clone());
+    let mut logic = LogicEngine::new(f.config.clone(), LogicManifest::default());
+    engine.reload(&mut logic).expect("reload");
+    engine.scan_library(&mut logic).expect("scan");
+
+    (engine, logic)
+}
+
+/// A pass that changes nothing rewrites the state file with identical bytes.
+#[test]
+fn state_file_is_byte_stable_across_passes() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let shared = shared_for(&f);
+
+    pass(
+        &shared,
+        &UpdateScope::All { media_type: None },
+        ForceMode::Force,
+    );
+    let file = state_file(&f, "album", &f.lib);
+    let before = std::fs::read(&file).expect("state file");
+
+    pass(
+        &shared,
+        &UpdateScope::All { media_type: None },
+        ForceMode::Preserve,
+    );
+
+    assert_eq!(std::fs::read(&file).expect("state file"), before);
+}
+
+/// A lock this process wrote is drained before resolution, so its own event
+/// never starts a second pass.
+#[test]
+fn self_written_lock_event_is_ignored() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let (engine, logic) = loaded_engine(&f);
+
+    let lock = lock_path(&f.lib, "A");
+    engine.shared().active_writes.record(&lock);
+
+    let outcome = engine
+        .resolve_watch(
+            std::slice::from_ref(&lock),
+            f.config.parent().expect("dir"),
+            &HashSet::new(),
+            &logic,
+        )
+        .expect("resolve");
+
+    assert_eq!(outcome, crate::WatchOutcome::Ignore);
+}
+
+/// A track edit inside a known root resolves to exactly that one entity key.
+#[test]
+fn watcher_resolves_a_track_edit_to_one_entity_key() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let (engine, logic) = loaded_engine(&f);
+
+    let track = f.lib.join("A/01.flac");
+    let outcome = engine
+        .resolve_watch(
+            std::slice::from_ref(&track),
+            f.config.parent().expect("dir"),
+            &HashSet::new(),
+            &logic,
+        )
+        .expect("resolve");
+
+    let expected = EntityKey {
+        media_type: "album".to_string(),
+        dir: f.lib.join("A").canonicalize().expect("canonical"),
+    };
+
+    assert_eq!(
+        outcome,
+        crate::WatchOutcome::RunUpdate(UpdateScope::Entities(BTreeSet::from([expected])))
+    );
 }

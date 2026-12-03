@@ -119,27 +119,49 @@ pub struct Server {
     state: Arc<ServerState>,
 }
 
+/// What the blocking startup task hands back to the async side.
+struct Startup {
+    logic: LogicEngine,
+    outcome: ReloadOutcome,
+    ui_state: serde_json::Value,
+}
+
 impl Server {
     /// Loads the config and media state, starts the watcher and completes the
     /// initial update pass.
     pub async fn load(config_path: PathBuf) -> Result<Self> {
         let media = Arc::new(MediaEngine::new(config_path));
-        let mut logic_engine = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-        let outcome = media
-            .reload(&mut logic_engine)
-            .context("Failed to load application configuration")?;
+        let loader = Arc::clone(&media);
+        let Startup {
+            logic: logic_engine,
+            outcome,
+            ui_state,
+        } = tokio::task::spawn_blocking(move || {
+            let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
+            let outcome = loader
+                .reload(&mut logic)
+                .context("Failed to load application configuration")?;
+            create_directories(&outcome.cache_root, &outcome.state_root);
+            loader.scan_library(&mut logic)?;
+            let ui_state = load_state(&outcome.state_root);
+
+            Ok::<_, anyhow::Error>(Startup {
+                logic,
+                outcome,
+                ui_state,
+            })
+        })
+        .await
+        .context("config load task panicked")??;
         let config = ServerConfig::from(outcome);
 
-        create_directories(&config.cache_root, &config.state_root);
-        media.scan_library(&mut logic_engine);
-
-        let ui_state = load_state(&config.state_root);
         let logic = Arc::new(RwLock::new(logic_engine));
         let (tx, _) = broadcast::channel(1024);
 
+        let shutdown = ShutdownSignal::default();
         let mpd_enabled = config.mpd.enabled;
         let (mpd_engine, mpd_status_tx) = if mpd_enabled {
-            datamile_mpd::start_actor(config.mpd.addr())
+            datamile_mpd::start_actor(config.mpd.addr(), shutdown.subscribe())
         } else {
             // A disabled MPD still needs a command sink; the receiver is
             // dropped, so every command is a no-op.
@@ -163,7 +185,7 @@ impl Server {
             image_tasks: Arc::new(ImageTaskRegistry::default()),
             now_playing: RwLock::new(String::new()),
             reload_error: RwLock::new(None),
-            shutdown: ShutdownSignal::default(),
+            shutdown: shutdown.clone(),
             media: Arc::clone(&media),
         });
 

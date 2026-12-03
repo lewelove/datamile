@@ -168,7 +168,7 @@ async fn run_update_pass(
     let media_state = shared
         .state
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
         .clone()
         .context("Media state is not loaded")?;
 
@@ -212,6 +212,28 @@ async fn run_update_pass(
 
     emit_finished(&*sinks, &result);
     Ok(UpdateOutcome { result, updates })
+}
+
+/// Ends every stream that queued behind the failed pass. Without this, a
+/// second `POST /api/update` would wait forever for a `Finished` line.
+fn fail_queued(pending: PendingUpdate, error: &anyhow::Error) {
+    let sinks: Vec<Arc<dyn UpdateSink>> = pending
+        .event_txs
+        .into_iter()
+        .map(|tx| Arc::new(StreamSink::new(tx)) as Arc<dyn UpdateSink>)
+        .collect();
+    let sink = CompositeSink::new(sinks);
+
+    sink.event(&UpdateEvent::Failed {
+        media_type: "-".to_string(),
+        dir: None,
+        error: error.to_string(),
+    });
+    let result = PassResult {
+        failed: 1,
+        ..PassResult::default()
+    };
+    emit_finished(&sink, &result);
 }
 
 /// When the whole ingest fails, every compiled entity is refused for the same
@@ -332,7 +354,7 @@ pub(crate) async fn run_scope_update(
         let mut lock = shared
             .update_lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| anyhow::anyhow!("update queue lock is poisoned"))?;
         if lock.is_running {
             if let Some(queued) = lock.pending.as_mut() {
                 queued.scope.merge(pending.scope);
@@ -355,12 +377,21 @@ pub(crate) async fn run_scope_update(
             Ok(outcome) => outcome,
             Err(e) => {
                 // A failed pass must not leave the queue marked as running, or
-                // every later update would sit in `pending` forever.
-                let mut lock = shared
-                    .update_lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                lock.is_running = false;
+                // every later update would sit in `pending` forever. A queued
+                // request still gets its `Failed` and `Finished` lines, so an
+                // HTTP stream ends instead of hanging.
+                match shared.update_lock.lock() {
+                    Ok(mut lock) => {
+                        lock.is_running = false;
+                        if let Some(queued) = lock.pending.take() {
+                            drop(lock);
+                            fail_queued(queued, &e);
+                        }
+                    }
+                    Err(_) => log::error!(
+                        "update queue lock is poisoned; later updates may stay queued"
+                    ),
+                }
                 return Err(e);
             }
         };
@@ -371,7 +402,7 @@ pub(crate) async fn run_scope_update(
             let mut lock = shared
                 .update_lock
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .map_err(|_| anyhow::anyhow!("update queue lock is poisoned"))?;
             lock.pending.take().map_or_else(
                 || {
                     lock.is_running = false;

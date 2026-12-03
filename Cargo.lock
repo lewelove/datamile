@@ -854,7 +854,6 @@ dependencies = [
  "datamile-mpd",
  "dirs",
  "futures",
- "image",
  "libc",
  "log",
  "notify",
@@ -863,7 +862,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tower",
  "tower-http",
 ]
 
@@ -872,7 +870,6 @@ name = "datamile-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "datamile-fs",
  "datamile-lua",
  "datamile-media",
  "datamile-server",

@@ -1,7 +1,7 @@
 use mpd_client::Client;
 use mpd_client::client::{ConnectionEvent, Subsystem};
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::commands::{MpdCommand, handle_command};
 use crate::status::{RawMpdStatus, broadcast_status};
@@ -27,15 +27,35 @@ impl MpdEngine {
 ///
 /// Returns the command handle plus the raw status feed. The feed is a
 /// broadcast channel so any number of consumers can enrich the same snapshot.
+///
+/// `shutdown` stops the reconnect loop, so a stopped daemon leaves no actor
+/// task behind.
 #[must_use]
-pub fn start_actor(addr: String) -> (MpdEngine, broadcast::Sender<RawMpdStatus>) {
+pub fn start_actor(
+    addr: String,
+    mut shutdown: watch::Receiver<bool>,
+) -> (MpdEngine, broadcast::Sender<RawMpdStatus>) {
     let (tx, mut rx) = mpsc::channel::<MpdCommand>(32);
     let (status_tx, _) = broadcast::channel::<RawMpdStatus>(64);
     let status_feed = status_tx.clone();
 
     tokio::spawn(async move {
         loop {
-            match TcpStream::connect(&addr).await {
+            if *shutdown.borrow() {
+                break;
+            }
+
+            let connected = tokio::select! {
+                result = TcpStream::connect(&addr) => result,
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            match connected {
                 Ok(stream) => match Client::connect(stream).await {
                     Ok((client, mut events)) => {
                         log::info!("MPD Connected: {addr}");
@@ -75,6 +95,11 @@ pub fn start_actor(addr: String) -> (MpdEngine, broadcast::Sender<RawMpdStatus>)
                                         let _ = broadcast_status(&client, &status_feed).await;
                                     }
                                 }
+                                changed = shutdown.changed() => {
+                                    if changed.is_err() || *shutdown.borrow() {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -86,7 +111,18 @@ pub fn start_actor(addr: String) -> (MpdEngine, broadcast::Sender<RawMpdStatus>)
                     log::error!("MPD Connection Failed: {e}");
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if *shutdown.borrow() {
+                break;
+            }
+
+            tokio::select! {
+                () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
         }
     });
 

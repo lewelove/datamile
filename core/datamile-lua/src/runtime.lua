@@ -29,7 +29,15 @@ local config_deleted = {}
 local current = {}
 local current_deleted = {}
 
+local user_env
+
 local function lookup(_, key)
+    -- `_G` names this environment, never the real globals table. Answering it
+    -- here instead of storing it means `_G = nil` cannot break the alias.
+    if key == "_G" then
+        return user_env
+    end
+
     local value = current[key]
     if value ~= nil then
         return value
@@ -48,6 +56,12 @@ local function lookup(_, key)
 end
 
 local function store(_, key, value)
+    -- `_G` is reserved: a hook that assigns it would replace the environment
+    -- for every later entity, so the assignment is dropped.
+    if key == "_G" then
+        return
+    end
+
     if value == nil then
         current[key] = nil
         current_deleted[key] = true
@@ -57,10 +71,7 @@ local function store(_, key, value)
     end
 end
 
-local user_env = setmetatable({}, { __index = lookup, __newindex = store })
--- A hook that writes `_G[1]` must reach the overlay, so `_G` inside user code
--- is the environment itself. The real globals stay one `rawget` away.
-rawset(user_env, "_G", user_env)
+user_env = setmetatable({}, { __index = lookup, __newindex = store })
 rawset(_G, "__DATAMILE_USER_ENV", user_env)
 
 -- The globals `init.lua` wrote become the config baseline from here on.
@@ -79,7 +90,7 @@ end
 
 local original_loadfile = loadfile
 
-local function record_and_load(filename, mode)
+local function record_and_load(filename, mode, env)
     if filename then
         __DATAMILE_RECORD_DEPENDENCY(filename)
     end
@@ -89,11 +100,13 @@ local function record_and_load(filename, mode)
         return nil, err
     end
 
-    return setfenv(chunk, user_env)
+    -- A caller that names an environment keeps it; otherwise the chunk joins
+    -- the isolated one, so a helper cannot leak a global.
+    return setfenv(chunk, env or user_env)
 end
 
-_G.loadfile = function(filename, mode)
-    return record_and_load(filename, mode)
+_G.loadfile = function(filename, mode, env)
+    return record_and_load(filename, mode, env)
 end
 
 _G.dofile = function(filename)

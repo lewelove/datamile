@@ -1052,6 +1052,29 @@ fn a_hook_global_with_a_numeric_key_does_not_reach_the_next_entity() {
     );
 }
 
+/// A hook that replaces `_G` must not break the environment for later entities.
+///
+/// `_G` inside user code names the isolated environment, so assigning to it is
+/// dropped. Without that, one hook would hand every later entity the real
+/// globals table and every write after it would leak.
+#[test]
+fn a_hook_replacing_the_globals_table_does_not_break_isolation() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.config,
+        &two_album_config(
+            &f,
+            "if name == \"A\" then _G = nil end\n_G.LEAKED = (_G.LEAKED or 0) + 1\nreturn tostring(_G.LEAKED)",
+        ),
+    );
+
+    let (first, second) = two_entities_running(&f);
+    assert_eq!(seen_tag(&first), json!("1"), "A saw a leaked global");
+    assert_eq!(seen_tag(&second), json!("1"), "B saw A's leaked global");
+}
+
 /// Compiles entities A and B on one VM and returns both lock JSONs, so a test
 /// can compare what A saw with what B saw.
 fn two_entities_running(f: &Fixture) -> (String, String) {
@@ -1966,7 +1989,7 @@ fn pass_emits_a_started_and_a_finished_event() {
     let file = state_file(&f, "album", &f.lib);
     assert!(file.exists(), "one state file per media root");
     let states = datamile_cache::load_state(&file).expect("state");
-    assert!(states.contains_key(&f.lib.join("A").to_string_lossy().to_string()));
+    assert!(states.contains_key(&f.lib.join("A")));
 }
 
 /// One worker compiling every entity still gives each entity a clean VM.
@@ -2130,6 +2153,9 @@ fn removed_root_loses_its_entry_and_keeps_its_lock() {
 
     std::fs::remove_file(f.lib.join("A/album.toml")).expect("remove marker");
 
+    // The CLI loads the config right before its pass, and the local pass reuses
+    // what that load discovered. Reload here for the same view.
+    let shared = shared_for(&f);
     let (result, events) = local_pass(&shared, ForceMode::Preserve);
     assert_eq!(result.removed, 1);
 
@@ -2273,7 +2299,7 @@ fn lock_stat_is_recorded_and_a_missing_lock_recompiles() {
         ForceMode::Force,
     );
 
-    let key = f.lib.join("A").to_string_lossy().to_string();
+    let key = f.lib.join("A");
     let entry = datamile_cache::load_state(&state_file(&f, "album", &f.lib))
         .expect("state")
         .remove(&key)
@@ -2319,7 +2345,7 @@ fn recompile_to_identical_bytes_refreshes_the_lock_stat() {
     // A stale stat, as if the lock had been rewritten with the same bytes.
     let path = state_file(&f, "album", &f.lib);
     let mut states = datamile_cache::load_state(&path).expect("state");
-    let key = f.lib.join("A").to_string_lossy().to_string();
+    let key = f.lib.join("A");
     states.get_mut(&key).expect("entry").lock_stat =
         Some(datamile_cache::FileStat::default());
     datamile_cache::save_state(&states, &path).expect("save");
@@ -2403,7 +2429,7 @@ fn read_only_entity_fails_alone_and_keeps_its_state_entry() {
     assert!(message.contains("read-only path"), "unexpected: {message}");
 
     let after = datamile_cache::load_state(&state_file_path).expect("state");
-    let key = f.lib.join("A").to_string_lossy().to_string();
+    let key = f.lib.join("A");
     assert_eq!(
         after.get(&key),
         before.get(&key),
@@ -2499,7 +2525,11 @@ fn record_roots_writes_a_whole_batch() {
         .into_iter()
         .map(|dir| {
             let files = datamile_cache::walk_files(&dir);
-            (dir, files, datamile_cache::FileStat::default())
+            crate::deps::StateEntry {
+                dir,
+                files,
+                lock_stat: datamile_cache::FileStat::default(),
+            }
         })
         .collect();
 
@@ -2856,7 +2886,15 @@ fn concurrent_state_writers_do_not_lose_entries() {
                 let files = datamile_cache::walk_files(dir);
                 let lock_stat = datamile_cache::FileStat::default();
                 shared
-                    .record_roots(&state, "album", vec![(dir.clone(), files, lock_stat)])
+                    .record_roots(
+                        &state,
+                        "album",
+                        vec![crate::deps::StateEntry {
+                            dir: dir.clone(),
+                            files,
+                            lock_stat,
+                        }],
+                    )
                     .expect("record");
             });
         }

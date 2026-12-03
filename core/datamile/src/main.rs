@@ -102,14 +102,20 @@ impl InterfaceArgs {
     }
 }
 
+/// One config, loaded once: the engine that owns the shared state, the state
+/// itself, and the VM that ran `init.lua`.
+///
+/// A command that compiles right away uses `vm`, so the config is never
+/// evaluated a second time.
+struct Loaded {
+    engine: MediaEngine,
+    state: MediaState,
+    vm: DomainLuaEngine,
+}
+
 /// Loads the config through the media engine so CLI commands see the same
 /// roots and manifest as the daemon.
-///
-/// The VM that ran `init.lua` comes back with the state, so a command that
-/// compiles right away never evaluates the config a second time.
-fn load_state(
-    config_path: PathBuf,
-) -> Result<(MediaEngine, MediaState, DomainLuaEngine)> {
+fn load_state(config_path: PathBuf) -> Result<Loaded> {
     let engine = MediaEngine::new(config_path);
     let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
     let (_, vm) = engine.reload_with_engine(&mut logic)?;
@@ -122,7 +128,7 @@ fn load_state(
         .clone()
         .context("Media state is not loaded")?;
 
-    Ok((engine, state, vm))
+    Ok(Loaded { engine, state, vm })
 }
 
 fn roots_under<'a>(
@@ -153,7 +159,7 @@ struct CompileArgs {
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
     fn run(self, config_path: PathBuf) -> Result<()> {
-        let (_engine, state, engine) = load_state(config_path)?;
+        let Loaded { state, vm, .. } = load_state(config_path)?;
         let path = expand_path(&self.path)
             .canonicalize()
             .unwrap_or_else(|_| expand_path(&self.path));
@@ -164,8 +170,7 @@ impl CompileArgs {
         }
 
         for root in roots {
-            let lock =
-                preview_root(&engine, &root.media_type, &root.dir, &state.cache_root)?;
+            let lock = preview_root(&vm, &root.media_type, &root.dir, &state.cache_root)?;
             if self.pretty {
                 println!("{lock}");
             } else {
@@ -209,7 +214,7 @@ impl UpdateArgs {
         };
 
         let result = if lock.is_some() {
-            let (engine, _state, _vm) = load_state(config_path)?;
+            let engine = load_state(config_path)?.engine;
             datamile_media::update::run_local(
                 &engine.shared(),
                 path,
@@ -219,7 +224,7 @@ impl UpdateArgs {
                 &LogSink,
             )?
         } else {
-            let config = MediaEngine::bootstrap(&config_path)?;
+            let config = datamile_media::load_config_only(&config_path)?;
             let base_url = daemon_base_url(&config.server.host, config.server.port);
             check_daemon(&base_url, &config_path).await?;
             delegate(&base_url, path, self.media_type, force, self.jobs, &LogSink).await?

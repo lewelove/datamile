@@ -18,7 +18,7 @@ use crate::state::ServerState;
 
 const UPDATE_HINT: &str = "run 'datamile update'";
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct XRequest {
     pub name: String,
     #[serde(default)]
@@ -169,19 +169,52 @@ pub(crate) async fn run(
 
         vec![XRun::targetless()]
     } else {
-        let logic = state.logic.read().await;
-        resolve_targets(&logic, &action, &request)
+        resolve_in_background(&state, &action, &request).await
     };
-
-    for run in &mut runs {
-        attach_lock(run);
-    }
 
     if request.execute {
         execute_runs(&state, &name, &request.options, &mut runs).await;
     }
 
     Json(XResponse { runs }).into_response()
+}
+
+/// Resolves every requested dir and reads its lock off the executor.
+///
+/// Canonicalizing a dir and reading a lock both hit the filesystem, and the
+/// entity index is behind a blocking lock, so the whole step runs on a blocking
+/// thread. No lock is held across an await.
+async fn resolve_in_background(
+    state: &Arc<ServerState>,
+    action: &ActionEntry,
+    request: &XRequest,
+) -> Vec<XRun> {
+    let logic = Arc::clone(&state.logic);
+    let action = action.clone();
+    let request = request.clone();
+
+    let resolved = tokio::task::spawn_blocking(move || {
+        let mut runs = {
+            let logic = logic.blocking_read();
+            resolve_targets(&logic, &action, &request)
+        };
+
+        for run in &mut runs {
+            attach_lock(run);
+        }
+
+        runs
+    })
+    .await;
+
+    match resolved {
+        Ok(runs) => runs,
+        Err(e) => vec![XRun::failed(
+            None,
+            None,
+            format!("target resolution failed: {e}"),
+        )],
+    }
 }
 
 /// A non-JSON body is `415`; anything else the extractor rejects is `422`.

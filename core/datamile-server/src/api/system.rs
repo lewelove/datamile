@@ -37,9 +37,9 @@ pub(crate) async fn trigger_update(
 
 /// `GET /api/identity`: what a CLI compares before it delegates anything.
 pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response {
+    // Already canonical: the config load resolved it once, so this handler does
+    // no filesystem work.
     let config_path = state.config.read().await.config_path.clone();
-    // Canonical on both sides, so the CLI's match rule cannot fail on a symlink.
-    let config_path = config_path.canonicalize().unwrap_or(config_path);
     let reload_error = state.reload_error.read().await.clone();
 
     Json(json!({

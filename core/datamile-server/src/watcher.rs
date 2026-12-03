@@ -39,9 +39,13 @@ fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
 /// so an edit made right after startup is never missed.
 pub(crate) async fn start(state: Arc<ServerState>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut fs_watcher = setup_watcher(tx);
-    let mut watched_dirs = HashSet::new();
-    sync_watches(&mut fs_watcher, &mut watched_dirs, &state).await;
+
+    let Some((fs_watcher, watched_dirs)) =
+        sync_watches(setup_watcher(tx), HashSet::new(), &state).await
+    else {
+        log::error!("Failed to register the initial watches; hot reload is off");
+        return;
+    };
 
     tokio::spawn(async move {
         run_loop(rx, fs_watcher, watched_dirs, state).await;
@@ -73,7 +77,15 @@ async fn run_loop(
                 paths.dedup();
 
                 handle_paths(&state, &paths).await;
-                sync_watches(&mut watcher, &mut watched_dirs, &state).await;
+
+                let Some((next_watcher, next_dirs)) =
+                    sync_watches(watcher, watched_dirs, &state).await
+                else {
+                    log::error!("Failed to refresh the watches; hot reload is off");
+                    break;
+                };
+                watcher = next_watcher;
+                watched_dirs = next_dirs;
             }
         }
     }
@@ -228,11 +240,17 @@ fn apply_watch_set(
     }
 }
 
+/// Brings the watch set in line with the loaded config.
+///
+/// Testing a directory and registering a watch both hit the filesystem, so the
+/// whole step runs on a blocking thread. The watcher is handed over and comes
+/// back because it must not be borrowed across the await. `None` means the
+/// blocking task died, which leaves no watcher to keep.
 async fn sync_watches(
-    watcher: &mut RecommendedWatcher,
-    watched_dirs: &mut HashSet<PathBuf>,
+    watcher: RecommendedWatcher,
+    watched_dirs: HashSet<PathBuf>,
     state: &Arc<ServerState>,
-) {
+) -> Option<(RecommendedWatcher, HashSet<PathBuf>)> {
     let (config_dir, watch_roots, dependencies) = {
         let guard = state.config.read().await;
         (
@@ -241,33 +259,49 @@ async fn sync_watches(
             guard.resolved_dependencies.clone(),
         )
     };
+    let media = Arc::clone(&state.media);
 
-    let (extra_recursive, extra_non_recursive) = match state.media.extra_watch_dirs() {
-        Ok(dirs) => dirs,
+    let synced = tokio::task::spawn_blocking(move || {
+        let (extra_recursive, extra_non_recursive) = match media.extra_watch_dirs() {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                log::error!("Failed to read the external watch dirs: {e}");
+                (Vec::new(), Vec::new())
+            }
+        };
+
+        let mut needed_recursive: HashSet<PathBuf> = HashSet::from([config_dir]);
+        needed_recursive.extend(watch_roots);
+        needed_recursive.extend(extra_recursive);
+
+        let mut needed_non_recursive: HashSet<PathBuf> =
+            crate::dependency_dirs(&dependencies).into_iter().collect();
+        needed_non_recursive.extend(extra_non_recursive);
+
+        let mut watcher = watcher;
+        let mut watched_dirs = watched_dirs;
+        apply_watch_set(
+            &mut watcher,
+            &mut watched_dirs,
+            needed_recursive,
+            RecursiveMode::Recursive,
+        );
+        apply_watch_set(
+            &mut watcher,
+            &mut watched_dirs,
+            needed_non_recursive,
+            RecursiveMode::NonRecursive,
+        );
+
+        (watcher, watched_dirs)
+    })
+    .await;
+
+    match synced {
+        Ok(pair) => Some(pair),
         Err(e) => {
-            log::error!("Failed to read the external watch dirs: {e}");
-            (Vec::new(), Vec::new())
+            log::error!("Watch sync task failed: {e}");
+            None
         }
-    };
-
-    let mut needed_recursive: HashSet<PathBuf> = HashSet::from([config_dir]);
-    needed_recursive.extend(watch_roots);
-    needed_recursive.extend(extra_recursive);
-
-    let mut needed_non_recursive: HashSet<PathBuf> =
-        crate::dependency_dirs(&dependencies).into_iter().collect();
-    needed_non_recursive.extend(extra_non_recursive);
-
-    apply_watch_set(
-        watcher,
-        watched_dirs,
-        needed_recursive,
-        RecursiveMode::Recursive,
-    );
-    apply_watch_set(
-        watcher,
-        watched_dirs,
-        needed_non_recursive,
-        RecursiveMode::NonRecursive,
-    );
+    }
 }

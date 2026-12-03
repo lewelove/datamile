@@ -2,7 +2,6 @@
 //! decision.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use datamile_cache::EntityKey;
@@ -100,7 +99,7 @@ pub(super) fn compile_roots(
         };
     };
 
-    let failures = Mutex::new(0usize);
+    let failures = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
 
     // Opening one VM per entity runs the whole config once per entity, which
@@ -115,13 +114,9 @@ pub(super) fn compile_roots(
         .flatten()
         .collect();
 
-    let failures = failures
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
     Compiled {
         roots: compiled,
-        failures,
+        failures: failures.into_inner(),
     }
 }
 
@@ -137,7 +132,7 @@ fn compile_worker(
     active_writes: &SelfWrites,
     known: &HashSet<EntityKey>,
     sink: &dyn UpdateSink,
-    failures: &Mutex<usize>,
+    failures: &AtomicUsize,
 ) -> Vec<CompiledRoot> {
     let mut engine: Option<DomainLuaEngine> = None;
     let mut compiled = Vec::new();
@@ -183,7 +178,7 @@ fn compile_worker(
 /// Reports a failed entity on the pass sink and counts it.
 fn report_failure(
     sink: &dyn UpdateSink,
-    failures: &Mutex<usize>,
+    failures: &AtomicUsize,
     entity: &DiscoveredRoot,
     error: String,
 ) {
@@ -192,7 +187,5 @@ fn report_failure(
         dir: Some(entity.dir.clone()),
         error,
     });
-    if let Ok(mut count) = failures.lock() {
-        *count += 1;
-    }
+    failures.fetch_add(1, Ordering::Relaxed);
 }

@@ -57,7 +57,7 @@ pub fn calculate_path_hash(path: &Path) -> String {
 /// entities cannot nest, so every path is internal to at most one of them.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq, Debug)]
 pub struct RootState {
-    pub files: BTreeMap<String, FileStat>,
+    pub files: BTreeMap<PathBuf, FileStat>,
     /// Stat of `<dir>/<media_type>.lock.json` at the end of the last pass.
     ///
     /// `None` means the entry predates lock tracking, so the root recompiles
@@ -67,14 +67,14 @@ pub struct RootState {
 }
 
 /// One media root's state file, keyed by root entity directory.
-pub type RootStates = BTreeMap<String, RootState>;
+pub type RootStates = BTreeMap<PathBuf, RootState>;
 
 /// Every source file under `dir`, keyed by absolute path.
 ///
 /// Compiled locks are skipped: they are outputs, so they never fingerprint an
 /// entity and adding one must not make the entity dirty.
 #[must_use]
-pub fn walk_files(dir: &Path) -> BTreeMap<String, FileStat> {
+pub fn walk_files(dir: &Path) -> BTreeMap<PathBuf, FileStat> {
     walkdir::WalkDir::new(dir)
         .follow_links(true)
         .into_iter()
@@ -82,10 +82,7 @@ pub fn walk_files(dir: &Path) -> BTreeMap<String, FileStat> {
         .filter(|entry| entry.file_type().is_file() && !is_lock_file(entry.path()))
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
-            Some((
-                entry.path().to_string_lossy().to_string(),
-                FileStat::from(&meta),
-            ))
+            Some((entry.path().to_path_buf(), FileStat::from(&meta)))
         })
         .collect()
 }
@@ -96,11 +93,11 @@ pub fn walk_files(dir: &Path) -> BTreeMap<String, FileStat> {
 /// file that no longer exists is dropped, which makes the next pass retry the
 /// compile.
 #[must_use]
-pub fn root_files(dir: &Path, external: &[PathBuf]) -> BTreeMap<String, FileStat> {
+pub fn root_files(dir: &Path, external: &[PathBuf]) -> BTreeMap<PathBuf, FileStat> {
     let mut files = walk_files(dir);
     for dep in external {
         if let Ok(meta) = fs::metadata(dep) {
-            files.insert(dep.to_string_lossy().to_string(), FileStat::from(&meta));
+            files.insert(dep.clone(), FileStat::from(&meta));
         }
     }
     files
@@ -112,7 +109,7 @@ pub fn root_files(dir: &Path, external: &[PathBuf]) -> BTreeMap<String, FileStat
 pub fn root_is_dirty(
     dir: &Path,
     media_type: &str,
-    walked: &BTreeMap<String, FileStat>,
+    walked: &BTreeMap<PathBuf, FileStat>,
     entry: Option<&RootState>,
 ) -> bool {
     let Some(entry) = entry else {
@@ -130,13 +127,13 @@ pub fn root_is_dirty(
 /// The walked set must match the internal part of the recorded map exactly.
 fn walked_changed(
     dir: &Path,
-    walked: &BTreeMap<String, FileStat>,
+    walked: &BTreeMap<PathBuf, FileStat>,
     entry: &RootState,
 ) -> bool {
     let internal = entry
         .files
         .keys()
-        .filter(|path| Path::new(path).starts_with(dir))
+        .filter(|path| path.starts_with(dir))
         .count();
 
     if internal != walked.len() {
@@ -153,7 +150,7 @@ fn external_changed(dir: &Path, entry: &RootState) -> bool {
     entry
         .files
         .iter()
-        .filter(|(path, _)| !Path::new(path).starts_with(dir))
+        .filter(|(path, _)| !path.starts_with(dir))
         .any(|(path, stat)| {
             fs::metadata(path).map_or(true, |meta| FileStat::from(&meta) != *stat)
         })

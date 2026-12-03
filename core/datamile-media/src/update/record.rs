@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anyhow::Result;
 use datamile_cache::EntityKey;
 
 use super::{UpdateEvent, UpdateSink};
@@ -28,20 +29,20 @@ pub(super) fn record_state(
     compiled: &[CompiledRoot],
     removals: &[EntityKey],
     sink: &dyn UpdateSink,
-) -> Recorded {
+) -> Result<Recorded> {
     let mut recorded = Recorded::default();
 
     let mut index = shared
         .external_index
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
 
     for root in compiled {
         index_entity(&mut index, &root.key(), &root.dependencies);
     }
 
     for (media_type, entries) in state_entries(compiled) {
-        let dirs: Vec<PathBuf> = entries.iter().map(|(dir, ..)| dir.clone()).collect();
+        let dirs: Vec<PathBuf> = entries.iter().map(|entry| entry.dir.clone()).collect();
 
         if let Err(e) = shared.record_roots(state, &media_type, entries) {
             for dir in dirs {
@@ -90,5 +91,5 @@ pub(super) fn record_state(
         }
     }
 
-    recorded
+    Ok(recorded)
 }

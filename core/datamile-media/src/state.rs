@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_cache::calculate_path_hash;
-use datamile_lua_domain::DomainLuaEngine;
+use datamile_lua_domain::{DomainConfig, DomainLuaEngine};
 use datamile_mpd::MpdConfig;
 
 use crate::schema::{DiscoveredRoot, MediaManifest, MediaRootSchema};
@@ -89,6 +89,17 @@ pub fn media_vm() -> Result<DomainLuaEngine> {
     crate::lua_bridge::register_native_helpers(&engine.runtime)?;
 
     Ok(engine)
+}
+
+/// Reads `init.lua` for `d.config` only: no discovery, no schema check.
+///
+/// A command that may hand its work to a running daemon needs nothing more.
+/// Discovery walks every media root, so doing it for a config the daemon
+/// already loaded costs a full library walk for nothing.
+pub fn load_config_only(config_path: &Path) -> Result<DomainConfig> {
+    let engine = media_vm()?;
+
+    Ok(engine.evaluate_config(config_path)?.config)
 }
 
 /// Opens a Lua VM with the media DSL installed and `init.lua` evaluated.

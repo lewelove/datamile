@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -53,10 +53,10 @@ fn state_round_trips_and_is_byte_stable() {
 
     let mut states = RootStates::new();
     states.insert(
-        "/music/A".to_string(),
+        PathBuf::from("/music/A"),
         RootState {
             files: std::iter::once((
-                "album.toml".to_string(),
+                PathBuf::from("album.toml"),
                 FileStat { mtime: 7, size: 42 },
             ))
             .collect(),

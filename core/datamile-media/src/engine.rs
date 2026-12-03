@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::{
-    ActionCtx, ActionMap, DomainConfig, DomainLuaEngine, InterfaceDef, default_port,
+    ActionCtx, ActionMap, DomainLuaEngine, InterfaceDef, default_port,
 };
 use datamile_mpd::MpdConfig;
 use tokio::sync::RwLock;
@@ -153,6 +153,18 @@ impl MediaEngine {
         let compiler_jobs = state.compiler_jobs;
         let host = evaluated.config.server.host.clone();
         let port = default_port(evaluated.config.server.port);
+        // `GET /api/identity` reports this path and every CLI compares it, so
+        // the one canonical form is decided here, not on each request.
+        let identity_path = match config_path.canonicalize() {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!(
+                    "failed to canonicalize '{}': {error}",
+                    config_path.display()
+                );
+                config_path.clone()
+            }
+        };
 
         // No persisted dependency graph: the reverse index is rebuilt from the
         // state files, which already hold the external entries.
@@ -186,7 +198,7 @@ impl MediaEngine {
                 actions,
                 media_types,
                 config_dir,
-                config_path,
+                config_path: identity_path,
                 compiler_jobs,
                 host,
                 allowed_origins: evaluated.config.server.allowed_origins,
@@ -194,17 +206,6 @@ impl MediaEngine {
             },
             engine,
         ))
-    }
-
-    /// Reads `init.lua` for `d.config` only: no discovery, no schema check.
-    ///
-    /// A command that may hand its work to a running daemon needs nothing more.
-    /// Discovery walks every media root, so doing it for a config the daemon
-    /// already loaded costs a full library walk for nothing.
-    pub fn bootstrap(config_path: &Path) -> Result<DomainConfig> {
-        let engine = crate::state::media_vm()?;
-
-        Ok(engine.evaluate_config(config_path)?.config)
     }
 
     /// Reads `init.lua`, validates the schema, runs discovery and builds the

@@ -34,7 +34,7 @@ pub fn rebuild_external_index(state: &MediaState) -> ExternalIndex {
         for (dir, entry) in &states {
             let key = EntityKey {
                 media_type: media_type.clone(),
-                dir: PathBuf::from(dir),
+                dir: dir.clone(),
             };
             for file in external_files(&key.dir, entry) {
                 index.entry(file).or_default().insert(key.clone());
@@ -50,8 +50,8 @@ fn external_files(dir: &Path, entry: &RootState) -> Vec<PathBuf> {
     entry
         .files
         .keys()
-        .filter(|path| !Path::new(path).starts_with(dir))
-        .map(PathBuf::from)
+        .filter(|path| !path.starts_with(dir))
+        .cloned()
         .collect()
 }
 
@@ -231,11 +231,15 @@ impl Default for MediaShared {
 }
 
 /// The fingerprints of one root entity: its walked files plus the external ones.
-pub(crate) type RootFiles = BTreeMap<String, FileStat>;
+pub(crate) type RootFiles = BTreeMap<PathBuf, FileStat>;
 
 /// One pending state entry: the root entity's directory, its file map, and the
 /// stat of the lock the pass wrote or verified.
-pub(crate) type StateEntry = (PathBuf, RootFiles, FileStat);
+pub(crate) struct StateEntry {
+    pub(crate) dir: PathBuf,
+    pub(crate) files: RootFiles,
+    pub(crate) lock_stat: FileStat,
+}
 
 /// Pending state entries, grouped by media type.
 pub(crate) type StateEntries = BTreeMap<String, Vec<StateEntry>>;
@@ -253,11 +257,11 @@ pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
         grouped
             .entry(root.media_type().to_string())
             .or_default()
-            .push((
-                root.dir.clone(),
-                root_files(&root.dir, &root.dependencies),
-                root.lock_stat,
-            ));
+            .push(StateEntry {
+                dir: root.dir.clone(),
+                files: root_files(&root.dir, &root.dependencies),
+                lock_stat: root.lock_stat,
+            });
     }
 
     grouped
@@ -276,12 +280,12 @@ impl MediaShared {
         entries: Vec<StateEntry>,
     ) -> Result<()> {
         self.write_state(state, media_type, |states| {
-            for (dir, files, lock_stat) in entries {
-                let entry = RootState {
-                    files,
-                    lock_stat: Some(lock_stat),
+            for entry in entries {
+                let state = RootState {
+                    files: entry.files,
+                    lock_stat: Some(entry.lock_stat),
                 };
-                states.insert(dir.to_string_lossy().to_string(), entry);
+                states.insert(entry.dir, state);
             }
         })
     }
@@ -296,7 +300,7 @@ impl MediaShared {
     ) -> Result<()> {
         self.write_state(state, media_type, |states| {
             for dir in dirs {
-                states.remove(&dir.to_string_lossy().to_string());
+                states.remove(*dir);
             }
         })
     }
@@ -320,7 +324,7 @@ impl MediaShared {
         let _guard = self
             .state_writer
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| anyhow::anyhow!("state writer lock is poisoned"))?;
 
         let mut states = load_state(&path)?;
         mutate(&mut states);

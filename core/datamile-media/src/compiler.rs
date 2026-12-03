@@ -300,7 +300,11 @@ fn compile_root_impl(
         .collect();
     external_deps.sort();
 
-    let entity = raw.into_lock(&root_canon, cache_root, &mut external_deps)?;
+    let entity = raw.into_lock(&mut RenderCtx {
+        root: &root_canon,
+        cache_root,
+        deps: &mut external_deps,
+    })?;
     let lock = LockFile {
         media_type: media_type.to_string(),
         entity,
@@ -476,19 +480,25 @@ fn parse_image_spec(spec: &Value, namespace: &str) -> Result<ParsedImage> {
     Ok(ParsedImage { edit, sources })
 }
 
+/// What every image render needs: the entity dir the sources resolve against,
+/// the master cache, and the external dependencies collected so far.
+struct RenderCtx<'a> {
+    root: &'a Path,
+    cache_root: &'a Path,
+    deps: &'a mut Vec<PathBuf>,
+}
+
 fn render_entries(
-    root: &Path,
-    cache_root: &Path,
+    ctx: &mut RenderCtx<'_>,
     namespace: &str,
     parsed: &ParsedImage,
-    deps: &mut Vec<PathBuf>,
 ) -> Result<Vec<ImageEntry>> {
     let mut entries = Vec::new();
     for raw in &parsed.sources {
         let target = if Path::new(raw).is_absolute() {
             PathBuf::from(raw)
         } else {
-            root.join(raw)
+            ctx.root.join(raw)
         };
         let Ok(canonical) = target.canonicalize() else {
             continue;
@@ -497,26 +507,29 @@ fn render_entries(
             continue;
         }
 
-        let master =
-            match render_master_cached(&canonical, parsed.edit.as_ref(), cache_root) {
-                Ok(master) => master,
-                Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => {
-                    continue;
-                }
-                Err(error) => {
-                    log::error!("image '{namespace}' ({}): {error}", canonical.display());
-                    return Err(error).with_context(|| {
-                        format!("image '{namespace}' ({})", canonical.display())
-                    });
-                }
-            };
+        let master = match render_master_cached(
+            &canonical,
+            parsed.edit.as_ref(),
+            ctx.cache_root,
+        ) {
+            Ok(master) => master,
+            Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => {
+                continue;
+            }
+            Err(error) => {
+                log::error!("image '{namespace}' ({}): {error}", canonical.display());
+                return Err(error).with_context(|| {
+                    format!("image '{namespace}' ({})", canonical.display())
+                });
+            }
+        };
 
-        let path_for_json = canonical.strip_prefix(root).map_or_else(
+        let path_for_json = canonical.strip_prefix(ctx.root).map_or_else(
             |_| canonical.to_string_lossy().to_string(),
             |rel| rel.to_string_lossy().to_string(),
         );
-        if !canonical.starts_with(root) && !deps.contains(&canonical) {
-            deps.push(canonical);
+        if !canonical.starts_with(ctx.root) && !ctx.deps.contains(&canonical) {
+            ctx.deps.push(canonical);
         }
 
         entries.push(ImageEntry {
@@ -561,30 +574,34 @@ struct RawEntity {
 
 impl RawEntity {
     /// Renders every image and turns the raw tree into the typed lock entity.
-    fn into_lock(
-        self,
-        root: &Path,
-        cache_root: &Path,
-        deps: &mut Vec<PathBuf>,
-    ) -> Result<datamile_lock::EntityLock> {
-        let mut nodes = BTreeMap::new();
-        for (name, children) in self.nodes {
-            let mut rendered = Vec::with_capacity(children.len());
-            for child in children {
-                rendered.push(child.into_lock(root, cache_root, deps)?);
-            }
-            nodes.insert(name, rendered);
-        }
-
+    fn into_lock(self, ctx: &mut RenderCtx<'_>) -> Result<datamile_lock::EntityLock> {
         Ok(datamile_lock::EntityLock {
             id: self.id,
             location: self.location,
             tags: self.tags,
             objects: self.objects,
-            images: render_images(root, cache_root, self.images, deps)?,
-            nodes: Nodes::from_map(nodes),
+            images: render_images(ctx, self.images)?,
+            nodes: render_nodes(ctx, self.nodes)?,
         })
     }
+}
+
+/// Converts one node namespace map, rendering the children bottom-up.
+fn render_nodes(
+    ctx: &mut RenderCtx<'_>,
+    nodes: BTreeMap<String, Vec<RawNode>>,
+) -> Result<Nodes> {
+    let mut rendered = BTreeMap::new();
+
+    for (name, children) in nodes {
+        let mut converted = Vec::with_capacity(children.len());
+        for child in children {
+            converted.push(child.into_lock(ctx)?);
+        }
+        rendered.insert(name, converted);
+    }
+
+    Ok(Nodes::from_map(rendered))
 }
 
 /// One child node as a hook returned it.
@@ -603,27 +620,13 @@ struct RawNode {
 }
 
 impl RawNode {
-    fn into_lock(
-        self,
-        root: &Path,
-        cache_root: &Path,
-        deps: &mut Vec<PathBuf>,
-    ) -> Result<NodeLock> {
-        let mut nodes = BTreeMap::new();
-        for (name, children) in self.nodes {
-            let mut rendered = Vec::with_capacity(children.len());
-            for child in children {
-                rendered.push(child.into_lock(root, cache_root, deps)?);
-            }
-            nodes.insert(name, rendered);
-        }
-
+    fn into_lock(self, ctx: &mut RenderCtx<'_>) -> Result<NodeLock> {
         Ok(NodeLock {
             location: self.location,
             tags: self.tags,
             objects: self.objects,
-            images: render_images(root, cache_root, self.images, deps)?,
-            nodes: Nodes::from_map(nodes),
+            images: render_images(ctx, self.images)?,
+            nodes: render_nodes(ctx, self.nodes)?,
         })
     }
 }
@@ -659,18 +662,13 @@ impl<'de> Deserialize<'de> for RawImages {
 }
 
 /// Renders every namespace and drops the ones that produced no entry.
-fn render_images(
-    root: &Path,
-    cache_root: &Path,
-    images: RawImages,
-    deps: &mut Vec<PathBuf>,
-) -> Result<Images> {
+fn render_images(ctx: &mut RenderCtx<'_>, images: RawImages) -> Result<Images> {
     let mut rendered = BTreeMap::new();
 
     for (namespace, specs) in images.0 {
         let mut entries = Vec::new();
         for spec in &specs {
-            entries.extend(render_entries(root, cache_root, &namespace, spec, deps)?);
+            entries.extend(render_entries(ctx, &namespace, spec)?);
         }
         rendered.insert(namespace, entries);
     }

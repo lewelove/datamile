@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 /// Paths this process writes itself. A filesystem watcher drains the set, so a
 /// write of its own output never looks like a user edit.
@@ -18,8 +18,9 @@ impl SelfWrites {
         self.paths().remove(path)
     }
 
-    /// One place for the poison rule: a panicked writer left the set sound.
+    /// One place for the poison rule: a panicked writer left the set sound, so
+    /// a poisoned lock must stop the process instead of being ignored.
     fn paths(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock().expect("self-writes lock poisoned")
     }
 }

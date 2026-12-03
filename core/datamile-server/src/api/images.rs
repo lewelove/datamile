@@ -62,6 +62,25 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
+/// Whether `path` is on disk, asked off the async worker.
+///
+/// `NotFound` is a plain "no". Any other failure means the image store cannot be
+/// read, which is a server error: answering `404` would hide it behind a
+/// missing image.
+async fn exists(path: &StdPath) -> Result<bool, (StatusCode, &'static str)> {
+    match tokio::fs::metadata(path).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => {
+            log::error!("failed to stat '{}': {error}", path.display());
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Image store is unreadable",
+            ))
+        }
+    }
+}
+
 async fn ensure_master_image(
     state: &Arc<ServerState>,
     cache_root: &StdPath,
@@ -70,7 +89,7 @@ async fn ensure_master_image(
     let not_found = (StatusCode::NOT_FOUND, "Image not found");
     let master_qoi = master_path(cache_root, address);
 
-    if master_qoi.exists() {
+    if exists(&master_qoi).await? {
         return Ok(master_qoi);
     }
 
@@ -79,7 +98,10 @@ async fn ensure_master_image(
         Some(ImageClaim::Claimed(guard)) => guard,
         Some(ImageClaim::InFlight(mut rx)) => {
             let _ = rx.wait_for(|done| *done).await;
-            return master_qoi.exists().then_some(master_qoi).ok_or(not_found);
+            return exists(&master_qoi)
+                .await?
+                .then_some(master_qoi)
+                .ok_or(not_found);
         }
         None => {
             return Err((
@@ -89,8 +111,8 @@ async fn ensure_master_image(
         }
     };
 
-    // The owner may have finished between our `exists()` check and the claim.
-    if master_qoi.exists() {
+    // The owner may have finished between our check and the claim.
+    if exists(&master_qoi).await? {
         return Ok(master_qoi);
     }
 
@@ -105,12 +127,14 @@ async fn ensure_master_image(
 
     // Every owner of an address renders identical bytes, so the first source
     // that still exists on disk is as good as any other.
-    let Some((_, original_path)) = lookup
-        .sources
-        .iter()
-        .find(|(_, path)| path.exists())
-        .cloned()
-    else {
+    let mut original_path = None;
+    for (_, path) in &lookup.sources {
+        if exists(path).await? {
+            original_path = Some(path.clone());
+            break;
+        }
+    }
+    let Some(original_path) = original_path else {
         return Err(not_found);
     };
 
@@ -471,8 +495,11 @@ async fn run_cache_images_batch(
                 derivative_filename(size, m_dimension, filter, quality, wire_format);
             let target_path = master_dir(&cache_root, &address).join(&cache_filename);
 
-            if target_path.exists() {
-                return;
+            // An unreadable path is reported by `exists`; drop this candidate
+            // instead of answering from a stale one.
+            match exists(&target_path).await {
+                Ok(false) => {}
+                Ok(true) | Err(_) => return,
             }
 
             process_cache_candidate(

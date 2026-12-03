@@ -77,6 +77,8 @@ pub struct ServerConfig {
     /// unregistered `media` value before it resolves directories.
     pub media_types: Vec<String>,
     pub config_dir: PathBuf,
+    /// Canonical path of the loaded `init.lua`. `/api/identity` reports it and a
+    /// CLI compares it, so it is resolved once at load time.
     pub config_path: PathBuf,
     pub compiler_jobs: Option<usize>,
     /// `server.host`; the daemon binds it at startup.
@@ -162,10 +164,9 @@ impl ServerState {
     /// Rebuilds the allowlist from `server.host` and `server.allowed_origins`.
     /// A config reload calls this after it swaps the config.
     pub fn reload_allow(&self, host: &str, allowed_origins: &[String]) {
-        *self
-            .allow
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        // A panic while the list was held leaves it sound, and a reload cannot
+        // report an error it has no way to recover from.
+        *self.allow.write().expect("allowlist lock poisoned") =
             AllowList::from_config(host, allowed_origins);
     }
 

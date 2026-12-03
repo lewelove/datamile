@@ -2,7 +2,6 @@
 //! it drops.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use datamile_cache::{EntityKey, root_is_dirty, walk_files};
 
@@ -63,17 +62,15 @@ pub(super) fn plan_work(
         for dir in plan.states.keys() {
             // The key set is the list of root entities that existed at the end
             // of the last pass.
-            planned.known.insert(EntityKey {
+            let key = EntityKey {
                 media_type: plan.media_type.clone(),
-                dir: PathBuf::from(dir),
-            });
+                dir: dir.clone(),
+            };
 
-            if !found.iter().any(|root| root.dir == Path::new(dir)) {
-                planned.removals.push(EntityKey {
-                    media_type: plan.media_type.clone(),
-                    dir: PathBuf::from(dir),
-                });
+            if !found.iter().any(|root| root.dir == *dir) {
+                planned.removals.push(key.clone());
             }
+            planned.known.insert(key);
         }
 
         for root in found {
@@ -88,7 +85,7 @@ pub(super) fn plan_work(
                 continue;
             }
 
-            let entry = plan.states.get(&root.dir.to_string_lossy().to_string());
+            let entry = plan.states.get(&root.dir);
             let walked = walk_files(&root.dir);
             if root_is_dirty(&root.dir, &root.media_type, &walked, entry) {
                 planned.dirty.push(root.clone());

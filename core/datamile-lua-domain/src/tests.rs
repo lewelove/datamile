@@ -20,7 +20,7 @@ fn user_env(engine: &DomainLuaEngine) -> mlua::Table {
         .runtime
         .lua
         .globals()
-        .get("__DATAMILE_USER_ENV")
+        .get(datamile_lua::USER_ENV_GLOBAL)
         .expect("user environment")
 }
 

@@ -16,6 +16,11 @@ use serde::de::DeserializeOwned;
 
 const LUA_RUNTIME: &str = include_str!("runtime.lua");
 
+/// Global holding the environment every config chunk runs in.
+///
+/// `runtime.lua` installs it; Rust reads it back to load user chunks there.
+pub const USER_ENV_GLOBAL: &str = "__DATAMILE_USER_ENV";
+
 /// Memo key for one reader result: reader kind plus canonical file path.
 type MemoKey = (String, PathBuf);
 
@@ -323,7 +328,7 @@ impl LuaRuntime {
     fn user_env(&self) -> Result<mlua::Table> {
         self.lua
             .globals()
-            .get("__DATAMILE_USER_ENV")
+            .get(USER_ENV_GLOBAL)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 

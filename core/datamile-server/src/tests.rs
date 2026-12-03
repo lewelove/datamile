@@ -168,7 +168,7 @@ fn test_config() -> ServerConfig {
         compiler_jobs: None,
         host: "127.0.0.1".to_string(),
         allowed_origins: Vec::new(),
-        port: crate::DEFAULT_PORT,
+        port: crate::default_port(0),
     }
 }
 

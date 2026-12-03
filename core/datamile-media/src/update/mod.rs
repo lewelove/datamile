@@ -356,11 +356,18 @@ pub(crate) fn emit_finished(sink: &dyn UpdateSink, result: &PassResult) {
     });
 }
 
-/// One discovery, compile and state update pass. It emits `Started` first and
-/// leaves `Finished` to the caller.
-///
-/// Discovery is always full: `--path` and `--type` narrow compilation only, so
-/// removals are reported whatever the scope.
+/// The state the shared slot holds, or an error when nothing loaded it yet.
+fn loaded_state(shared: &Arc<MediaShared>) -> Result<MediaState> {
+    shared
+        .state
+        .read()
+        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
+        .clone()
+        .context("Media state is not loaded")
+}
+
+/// One pass for the daemon: it rediscovers the roots, so a directory pasted into
+/// the library shows up without a config reload.
 pub(crate) fn run_pass(
     shared: &Arc<MediaShared>,
     scope: &UpdateScope,
@@ -368,18 +375,28 @@ pub(crate) fn run_pass(
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
 ) -> Result<PassOutcome> {
-    let state = shared
-        .state
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .context("Media state is not loaded")?;
-
+    let state = loaded_state(shared)?;
     let engine = open_engine(&state)?;
     let discovery = discover_roots(&engine, &state.media, &state.config_dir)?;
 
+    run_discovered(shared, &state, &discovery, scope, force, jobs, sink)
+}
+
+/// One compile and state update pass over an already discovered root set. It
+/// emits `Started` first and leaves `Finished` to the caller.
+///
+/// The scope narrows compilation only: removals are reported whatever it says.
+pub(crate) fn run_discovered(
+    shared: &Arc<MediaShared>,
+    state: &MediaState,
+    discovery: &Discovery,
+    scope: &UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    sink: &dyn UpdateSink,
+) -> Result<PassOutcome> {
     let mut result = PassResult::default();
-    let Loaded { plans, failed } = load_plans(&state, &discovery, sink);
+    let Loaded { plans, failed } = load_plans(state, discovery, sink);
     result.failed += failed;
 
     let Planned {
@@ -410,11 +427,11 @@ pub(crate) fn run_pass(
     let Compiled {
         roots: compiled,
         failures,
-    } = compile_roots(&state, &dirty, jobs, &shared.active_writes, &known, sink);
+    } = compile_roots(state, &dirty, jobs, &shared.active_writes, &known, sink);
     result.failed += failures;
 
     let Recorded { removed, failed } =
-        record_state(shared, &state, &compiled, &removals, sink);
+        record_state(shared, state, &compiled, &removals, sink)?;
     result.removed += removed;
     result.failed += failed;
 
@@ -448,6 +465,10 @@ pub(crate) fn run_pass(
 }
 
 /// Runs one pass in this process, for a CLI that holds the instance lock.
+///
+/// The config was loaded moments ago, and a load rejects any discovery failure,
+/// so the roots it found are the whole picture. Reusing them means `init.lua`
+/// runs once and the library is walked once.
 pub fn run_local(
     shared: &Arc<MediaShared>,
     path: Option<PathBuf>,
@@ -456,6 +477,12 @@ pub fn run_local(
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
 ) -> Result<PassResult> {
+    let state = loaded_state(shared)?;
+    let discovery = Discovery {
+        roots: state.roots.clone(),
+        failures: Vec::new(),
+    };
+
     let media_type = media_type.map(str::to_string);
     let scope = match path {
         Some(path) => UpdateScope::Paths {
@@ -465,7 +492,7 @@ pub fn run_local(
         None => UpdateScope::All { media_type },
     };
 
-    let outcome = run_pass(shared, &scope, force, jobs, sink)?;
+    let outcome = run_discovered(shared, &state, &discovery, &scope, force, jobs, sink)?;
     emit_finished(sink, &outcome.result);
     Ok(outcome.result)
 }

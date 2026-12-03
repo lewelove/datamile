@@ -1,15 +1,16 @@
 # Coding Standards
 
+## Mandatory at Code Review
+
+Every standard and No-Go pattern in this document is **mandatory at code review**, including automated `/code-review` passes. Static lints catch only a subset of structural rot; any violation must **reject the code until fixed**.
+
 ## Architecture & Layered Boundaries
 
 - **Deep modules with clear seams:** A crate or module must encapsulate substantial complexity behind a small, self-evident public interface. Avoid shallow pass-through wrappers, single-function crates, and monolithic structs that bundle unrelated indices, caches, or state stores.
-- **Strict acyclic layering:** Organize crates and modules into a strict directed acyclic hierarchy where each layer only communicates with its immediate neighbor directly below it. Never punch holes through layers (e.g., controllers or UI components must never directly call database queries, raw hardware drivers, or low-level network clients; always route through the intermediate service layer), and lower layers must never import, mutate, or construct payloads on behalf of upper layers.
-- **Program to levels of abstraction:** Lower-level mechanics (e.g., raw hardware I/O, sector parsing, direct socket streams) must be encapsulated in a dedicated concrete driver or abstraction module. Expose clean, high-level domain APIs to the rest of the application so calling code works with domain concepts, not raw implementation details.
-- **No speculative polymorphism:** Do not introduce a `trait`, trait object (`dyn Trait`), or boxed trait future when only one production implementation exists. Use concrete types and direct calls until a second real implementation justifies the abstraction.
-- **Single boundary crossing:** Parse external or unstructured inputs once at the boundary into strongly typed structs and enums. Never pass untyped dynamic value trees through intermediate logic, and never serialize a typed structure only to re-parse it immediately downstream.
-- **Encapsulated state and synchronization:** Never expose raw synchronization primitives (`Mutex`, `RwLock`) as `pub` fields across module or crate boundaries. Expose domain methods that own their locking discipline.
-- **Explicit runtime configuration:** Pass runtime configuration and context explicitly as parameters rather than storing them in hidden global statics (`OnceLock`, mutable `LazyLock`, or thread/runtime-global registries).
-- **Process lifetime belongs to entrypoints:** Never call `std::process::exit` inside library crates. Return typed errors or explicit outcomes so only binary entrypoints decide process exit status.
+- **Strict acyclic layering:** Organize crates and modules into a strict directed acyclic hierarchy where each layer only communicates with its immediate neighbor directly below it. Never punch holes through layers, and lower layers must never import, mutate, or construct payloads on behalf of upper layers.
+- **Program to levels of abstraction:** Lower-level mechanics (raw I/O, binary parsing, network/socket streams, Lua FFI) must be encapsulated in dedicated concrete modules. Expose clean, high-level domain APIs to the rest of the application so calling code works with domain concepts, not raw implementation details.
+- **Single boundary crossing:** Parse external or unstructured inputs once at the boundary into strongly typed structs and enums, pass those domain types across internal layers, and serialize once at the exit boundary.
+- **Encapsulated state and synchronization:** Never expose raw synchronization primitives (`Mutex`, `RwLock`) as `pub` fields across module or crate boundaries. Expose domain methods that own their locking discipline, respect async/blocking boundaries, and propagate lock failures.
 
 ## Anti-Accretion & Visibility
 
@@ -17,8 +18,6 @@
 - **Delete with the replacement:** When a new implementation supersedes an older mechanism, remove the obsolete functions, types, tests, and dependency declarations in the same change.
 - **No test-only public APIs:** Never keep an unused `pub` function alive solely because a unit test calls it. In-crate unit tests can verify internal (`pub(crate)` or private) logic directly; if production has no callers, remove both the symbol and its dedicated tests.
 - **Zero orphaned dependencies:** Every entry in `[dependencies]` and `[dev-dependencies]` in `Cargo.toml` must be actively used. Remove unused crate dependencies immediately when refactoring.
-- **Fail fast without silent guesses:** Never invent silent fallbacks or default values to mask missing required inputs or broken invariants. Fail fast by returning explicit, contextual `Result` errors naming the offending input or path.
-- **Scoped minimal diffs:** Don't touch blocks of code unrelated to the feature or fix you implement. As much as possible, minimize the number of changed lines.
 
 ## Naming, Types & Literals
 
@@ -33,18 +32,80 @@
 - **Always brace blocks:** Always use `{}`, even on one-line `if` statements in languages where braces are optional.
 - **Visual breathing room:** Let the reader of the code breathe by adding empty lines between logical blocks of code.
 - **Enforced size and complexity bounds:** Respect the function line-count and cognitive-complexity bounds by decomposing multi-phase functions into cohesive helpers along natural abstraction boundaries.
-- **Justified `#[allow]` attributes only:** Always document `#[allow]` blocks with a `reason`. Use them only if a genuine reason exists (such as a single-level exhaustive `match` mapping table)—no exceptions.
-- **No `unwrap` in production:** Propagate errors with `?` or use `.expect("invariant")` only when failure is logically impossible. Never use `.unwrap()` outside tests.
+- **Justified `#[allow]` attributes only:** Document every `#[allow]` with `reason = "..."`. Never suppress complexity, argument-count, or line-count bounds to avoid decomposition.
+- **No `unwrap` or silent error evasion in production:** Propagate errors with `?`, or use `.expect("invariant")` only when failure is logically impossible. Never use `.unwrap()` outside tests, and never silence fallible results.
 
 ## Documentation & Inline Comment
 
 - **Mandatory `/simple-english` skill:** Load and apply the `/simple-english` skill before writing or editing any inline documentation (`///`, `//!`) or inline code comments. No exceptions.
-- **Explain *why*, never *what*:** Add a small, to-the-point comment to explain *why* the block does what it does (invariants, ordering constraints, edge cases), and use examples when possible. Never narrate syntax.
-- **Concise test documentation:** Always document tests with a concise `///` doc comment stating the invariant or failure mode being verified, rather than restating the test name. Be concise and to the point.
-- **No comments on untouched code:** Don't add comments or docstrings to a block of code you did not create or modify.
+- **Optimize for cold-reader understanding, not brevity:** Do not sacrifice clarity or omit important context just to keep a comment short—`/simple-english` already keeps the wording clean and direct. Write enough for a developer opening the file cold to understand the mental model on first read.
+- **Explain intent, invariants, and examples:** Explain *why* a block exists, any ordering or locking invariants (including what breaks if the order changes), and non-obvious edge cases. Include concrete input/output or failure examples whenever behavior is not obvious at a glance.
+- **Full test documentation:** Document every test with a `///` doc comment explaining the scenario, the invariant under test, and the failure mode it catches, rather than restating the test name.
 
 ## Testing & Verification
 
-- **Separate unit tests from fixture and E2E tests:** Keep in-crate unit tests (`#[cfg(test)]`) fast, pure, and self-contained—no shared binary fixtures, no relative cross-crate fixture paths, and no mocking of upper-layer state. Place multi-crate integration tests, binary E2E tests, and shared test fixtures in dedicated test crates that exercise real public entrypoints.
+- **Separate unit tests from fixture and E2E tests:** Keep in-crate unit tests (`#[cfg(test)]`) fast, pure, and self-contained—no shared binary fixtures, no relative cross-crate fixture paths, and no mocking of upper-layer state. Place multi-crate integration tests, binary E2E tests, and shared fixtures in dedicated test crates that exercise real public entrypoints.
 - **Dedicated test files:** Keep Rust tests in files or modules dedicated to them (`tests.rs` or `tests/`) rather than mixing test code into production source files.
 - **Test-first bug fixes:** If a bug is found while you are working, or the prompt itself indicates that a bug is being fixed, don't write the fix right away. First write the test, observe it failing, then write the fix, and then observe the test passing.
+
+## No-Go Rust Patterns
+
+1. **Single-implementation traits and dynamic dispatch (`trait`, `dyn Trait`, `Pin<Box<dyn Future>>`, `&dyn Fn`)**
+   - *Avoid:* Traits, trait objects, or boxed trait futures backed by a single production implementation.
+   - *Use instead:* Direct calls on concrete structs and functions, or `match` over a closed `enum`. Introduce a `trait` only when two or more real production implementations exist.
+
+2. **Process termination (`std::process::exit`)**
+   - *Avoid:* Calling `std::process::exit` anywhere in libraries or binary crates.
+   - *Use instead:* Propagate typed `Result` errors or return `ExitCode` from `main`.
+
+3. **Hidden global and ambient state (`OnceLock`, `static mut`, global registries)**
+   - *Avoid:* Mutable or lazily initialized process-wide singletons that hide runtime dependencies from function signatures.
+   - *Use instead:* Pass configuration, paths, and handles explicitly as arguments or struct fields. *(Plain immutable `static` data and stateless `LazyLock<Regex>` constants are permitted.)*
+
+4. **Runtime borrow traps, lock soup, and poisoned-lock silencing (`RefCell`, `PoisonError::into_inner`)**
+   - *Avoid:* `RefCell`/`UnsafeCell` runtime borrow checking, holding blocking locks (`std::sync::Mutex`/`RwLock`) across `.await`, mixing sync and async locks on the same state, or discarding lock poison via `.unwrap_or_else(PoisonError::into_inner)`.
+   - *Use instead:* Pass `&mut` borrows or owned values, keep locks private to a single owning struct, drop blocking locks before `.await` or `spawn_blocking`, and propagate poison errors explicitly.
+
+5. **Higher-order closure inversion (`impl FnOnce(&mut State)`, callback-wrapped steps)**
+   - *Avoid:* Wrapping a linear `load -> mutate -> save` or `check -> compute -> store` sequence inside a generic closure parameter.
+   - *Use instead:* Write sequential imperative steps top-to-bottom or expose direct `load` and `save` methods.
+
+6. **Combinator and arithmetic golf (nested `map_or_else`, long iterator chains, `.mul_add`)**
+   - *Avoid:* Inside-out `Option`/`Result` combinator chains (`map_or_else`, chained `and_then`) and fused arithmetic methods like `.mul_add(...)` that obscure standard formulas.
+   - *Use instead:* Use `let ... else`, `if let`, `match`, early returns, simple `for` loops, and standard `+` / `*` operators that read left-to-right.
+
+7. **Representation ping-pong (`serde_json::Value` trees, redundant parse/serialize round-trips)**
+   - *Avoid:* Passing or mutating untyped `serde_json::Value` trees, probing JSON maps by string keys, or serializing a struct only to re-parse it downstream.
+   - *Use instead:* Parse once at the outer boundary into concrete Rust structs and enums, pass those types through all internal layers, and serialize once on output.
+
+8. **Silent fallbacks, error swallowing, and stringly-typed guesses**
+   - *Avoid:* Dropping fallible results with `let _ =`, `.ok()`, or `.unwrap_or_default()`, substituting silent defaults for missing required fields, or indexing untyped string maps.
+   - *Use instead:* Validate required inputs at the boundary and fail fast with contextual `Result` errors naming the failing input or path. Reserve `let _ =` strictly for channel `send` (where receiver drop is expected) and cleanup inside `Drop`.
+
+9. **Dual conventions and copy-paste accretion**
+   - *Avoid:* Keeping parallel helpers, duplicate parsers, or copy-pasted logic across modules or crates (including `core/` vs `actions/`).
+   - *Use instead:* Unify behind one canonical owner and delete the obsolete code, types, tests, and Cargo dependencies in the same change.
+
+10. **Blocking I/O and heavy sync work inside `async fn`**
+    - *Avoid:* Calling `std::fs` (`exists`, `canonicalize`, `read`, `WalkDir`), synchronous Lua evaluation, or CPU-heavy image/audio work directly on the async executor—especially while holding an async lock.
+    - *Use instead:* Isolate blocking and CPU work in synchronous functions invoked via `tokio::task::spawn_blocking` (or `tokio::fs` for single async file operations) after dropping async locks.
+
+11. **Stringly-typed filesystem paths (`String` instead of `PathBuf` / `&Path`)**
+    - *Avoid:* Storing, keying, or passing filesystem paths as `String`, or stripping path types with `.to_string_lossy()` inside domain types and maps.
+    - *Use instead:* Keep `PathBuf` and `&Path` across structs, map keys, and internal APIs; format for display only at UI or log edges.
+
+12. **Anonymous multi-tuples and tuple type aliases**
+    - *Avoid:* Passing or returning 3+ element tuples (`(A, B, C)`) or hiding tuple layouts behind `type Foo = (A, B, C)`.
+    - *Use instead:* Define a named `struct` with self-documenting field names.
+
+13. **Silencing complexity and size lints (`#[allow(clippy::too_many_*)]`)**
+    - *Avoid:* Adding `#[allow]` for `too_many_arguments`, `too_many_lines`, or `cognitive_complexity` to bypass refactoring, or adding per-item `#[allow]` for lints already enabled as `"allow"` under `[workspace.lints.clippy]` in `Cargo.toml`.
+    - *Use instead:* Group parameters into a request/context struct and split multi-phase functions into cohesive step functions. *(Only flat, single-level exhaustive `match` mapping tables may allow `too_many_lines`.)*
+
+14. **Shell string interpolation and ad-hoc text parsers (`sh -c`, manual arg loops)**
+    - *Avoid:* Formatting shell strings with `format!` for `sh -c`, hand-rolling CLI parsers over `std::env::args()`, or repeating inline `.split(',')` parsing.
+    - *Use instead:* Pass argv directly via `Command::new(bin).arg(...)`, centralize option parsing in one typed function, and use `clap` for CLI arguments unless ordered per-item flag grouping cannot be expressed cleanly (document the exception).
+
+15. **Unbounded task fan-out (`tokio::spawn` in loops)**
+    - *Avoid:* Spawning an unbounded `tokio::spawn` per item in a loop or detaching background tasks with no concurrency or shutdown bound.
+    - *Use instead:* Bound concurrency (`buffer_unordered(n)` or a fixed worker pool) and tie background tasks to explicit shutdown or channel closure.

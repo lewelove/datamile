@@ -1,5 +1,17 @@
 cognitive-complexity-threshold = 15
+too-many-lines-threshold = 100
 max-fn-params-bools = 0
 
 # Tests assert; production code uses expect with a reason instead.
 allow-unwrap-in-tests = true
+
+disallowed-types = [
+  { path = "std::sync::OnceLock", reason = "pass runtime configuration and state explicitly instead of using hidden global singletons" },
+  { path = "std::cell::RefCell", reason = "RefCell turns compile-time borrow checks into runtime panics; pass &mut or restructure ownership" },
+  { path = "std::cell::UnsafeCell", reason = "avoid raw interior mutability; use safe ownership or standard synchronization primitives" },
+]
+
+disallowed-methods = [
+  { path = "std::process::exit", reason = "return typed errors or ExitCode to the binary entrypoint instead of terminating the process mid-stack" },
+  { path = "std::boxed::Box::leak", reason = "avoid leaking heap allocations to fake 'static lifetimes; pass references or owned values" },
+]

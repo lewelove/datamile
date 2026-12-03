@@ -2,11 +2,21 @@
 
 Coding standards: see `CODING_STANDARDS.md`. All rules in `CODING_STANDARDS.md` are mandatory.
 
+## Programming Values
+
+When trade-offs arise across any language in this repository, optimize for:
+
+1. **Cold-read comprehension over cleverness.** A newcomer opening a file cold should follow the flow top-to-bottom without decoding dense tricks or chasing behavior across layers.
+2. **Elegance through subtraction.** Fewer concepts, fewer layers, and less code beat speculative abstractions and flexibility hooks.
+3. **One canonical truth over accretion.** A single owner and complete replacement beat parallel code paths, shims, and copy-paste convenience.
+4. **Loud correctness over silent resilience.** Validated boundaries and immediate contextual failure beat guessed defaults and hidden recovery.
+5. **Deep ownership over thin glue.** Cohesive modules with strict one-way boundaries beat pass-through wrappers and cross-layer shortcuts.
+
 ## Tooling
 
 No Rust toolchain in the ambient PATH; always go through devenv. Everything below is a script in `devenv.nix`, run as `devenv shell -- <script>`.
 
-- `devenv shell -- format` — `cargo fmt --all` over the workspace. Run it after every Rust edit. Arguments pass through, so `devenv shell -- format --check` reports without rewriting.
+- `devenv shell -- format` — `cargo fmt --all` over the workspace. Arguments pass through, so `devenv shell -- format --check` reports without rewriting.
 - `devenv shell -- lint` — the full gate before reporting work done. Four steps:
   1. `cargo fmt --all --check` — code must already be formatted.
   2. `cargo clippy --workspace --all-targets -- --deny warnings` — `all` and `pedantic` lints (with targeted cast and `implicit_hasher` allows), plus `cognitive_complexity`, `fn_params_excessive_bools`, `unwrap_used`, and `allow_attributes_without_reason` (every `#[allow]` needs `reason = "..."`).
@@ -16,13 +26,11 @@ No Rust toolchain in the ambient PATH; always go through devenv. Everything belo
 - `devenv shell -- tests` — `cargo test --workspace`, then `bun run test` (bun unit tests) and `bun run lint` for the web app (svelte-check, eslint, stylelint).
 - `devenv shell -- build` — artifacts only: `cargo build --release` for `datamile` and the action binaries, refresh the `actions/` python symlinks, then the web app's `vite build`. It runs no checks; use `lint`, `check` and `tests` for those.
 
-Use `devenv shell -- lint` as the full suite before reporting work done. While iterating, scope clippy to one crate with `devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`, then finish with the full `lint`. If `lint` fails, fix the code. Do not relax the lint. Format only through `devenv shell -- format`.
+Use `devenv shell -- lint` as the full suite before reporting work done. While iterating, scope clippy to one crate with `devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`, then finish with the full `lint`. If `lint` fails, fix the code. Do not relax the lint.
 
 After all work is finalized (code committed, `lint` and `tests` pass), run
 `devenv shell -- build`. This step is mandatory: you use the built binaries and
 the built web app, so a finished change must leave a fresh build behind.
-
-One shell collision to keep in mind: the script is `tests`, not `test`, because coreutils' `test` shadows it in the shell. The formatter script is `format` for the same reason — coreutils ships a `fmt`.
 
 ## Agent skills
 

@@ -17,19 +17,7 @@ fn fixture() -> Result<TestEnv> {
 fn album_run(decls: &str) -> Result<TestEnv> {
     let env = TestEnv::blank()?;
     env.add_album("A", &[])?;
-    env.write_config(&format!(
-        r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
-        local album = d.media.root("album", {{
-            init = "{lib}",
-            select = function(dir) return d.fs.roots(dir, "album.toml") end,
-            id = function() return "a" end,
-        }})
-        {decls}
-        "#,
-        cache = env.cache().display(),
-        lib = env.library().display(),
-    ))?;
+    env.write_config(&media::album_schema(&env, decls))?;
     Ok(env)
 }
 
@@ -73,10 +61,6 @@ fn item_titles(lock: &Value) -> Vec<Value> {
 
 /// One root emits physical tracks, a virtual node and an image, each with its
 /// own location and key order.
-#[allow(
-    clippy::cognitive_complexity,
-    reason = "one lock asserts every node kind, image field and tag it produced"
-)]
 #[test]
 fn compile_emits_physical_and_virtual_nodes_and_images() -> Result<()> {
     let env = fixture()?;
@@ -296,7 +280,7 @@ fn compile_refuses_to_read_a_lock_file() -> Result<()> {
         lib = env.library().display()
     ))?;
 
-    let engine = media::engine(&env)?;
+    let engine = media::lua_engine(&env)?;
     let root = env.library().join("A");
     let err = datamile_media::preview_root(&engine, "album", &root, env.cache())
         .expect_err("a lock read must fail the compile");
@@ -375,7 +359,7 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
 fn read_toml_is_memoized_within_one_entity() -> Result<()> {
     let env = fixture()?;
     env.add_album("A", &["01.flac"])?;
-    let engine = media::engine(&env)?;
+    let engine = media::lua_engine(&env)?;
     let root = env.library().join("A");
 
     let first = datamile_media::preview_root(&engine, "album", &root, env.cache())?;

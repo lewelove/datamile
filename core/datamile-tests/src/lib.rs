@@ -96,12 +96,6 @@ impl TestEnv {
         self.path("external")
     }
 
-    /// The directory the fixtures write their action markers into.
-    #[must_use]
-    pub fn state_dir(&self) -> &Path {
-        &self.state
-    }
-
     /// An absolute path below the temp root.
     #[must_use]
     pub fn path(&self, relative: &str) -> PathBuf {
@@ -211,8 +205,12 @@ impl TestEnv {
 
 /// Every directory entry of `dir`, or an empty list when it does not exist.
 fn read_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(Vec::new());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error.into()),
     };
 
     let mut dirs = Vec::new();

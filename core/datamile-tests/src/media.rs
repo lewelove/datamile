@@ -17,12 +17,30 @@ use crate::TestEnv;
 ///
 /// The returned VM is what `preview_root` and the `d.fs` readers run on, so a
 /// test can compile a root and then call a reader on the same VM.
-pub fn engine(env: &TestEnv) -> Result<DomainLuaEngine> {
+pub fn lua_engine(env: &TestEnv) -> Result<DomainLuaEngine> {
     let engine = datamile_media::media_vm()?;
     engine
         .evaluate_config(&env.config_path())
         .context("evaluate init.lua")?;
     Ok(engine)
+}
+
+/// The standard single-album schema with `decls` appended.
+#[must_use]
+pub fn album_schema(env: &TestEnv, decls: &str) -> String {
+    format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }} }})
+        local album = d.media.root("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function() return "a" end,
+        }})
+        {decls}
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    )
 }
 
 /// Compiles `root` through the public preview entrypoint and returns its lock
@@ -37,7 +55,7 @@ pub fn preview_lock(env: &TestEnv, media_type: &str, root: &Path) -> Result<Valu
 
 /// [`preview_lock`] without parsing, for tests that assert on the raw text.
 pub fn preview_lock_json(env: &TestEnv, media_type: &str, root: &Path) -> Result<String> {
-    let engine = engine(env)?;
+    let engine = lua_engine(env)?;
     let raw = datamile_media::preview_root(&engine, media_type, root, env.cache())?;
     Ok(raw.to_string())
 }
@@ -51,4 +69,32 @@ pub fn media_engine(env: &TestEnv) -> Result<MediaEngine> {
     let mut logic = LogicEngine::new(env.config_path(), LogicManifest::default());
     engine.reload(&mut logic).context("reload init.lua")?;
     Ok(engine)
+}
+
+/// QOI header fields of one master file.
+pub struct QoiHeader {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+}
+
+/// Reads the QOI header of `path`.
+pub fn qoi_header(path: &Path) -> Result<QoiHeader> {
+    let bytes = std::fs::read(path)?;
+    anyhow::ensure!(
+        bytes.len() >= 14,
+        "{} is too short for a QOI header",
+        path.display()
+    );
+    anyhow::ensure!(
+        &bytes[..4] == b"qoif",
+        "{} is not a QOI file",
+        path.display()
+    );
+
+    Ok(QoiHeader {
+        width: u32::from_be_bytes(bytes[4..8].try_into().expect("four width bytes")),
+        height: u32::from_be_bytes(bytes[8..12].try_into().expect("four height bytes")),
+        channels: bytes[12],
+    })
 }

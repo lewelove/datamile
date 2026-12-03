@@ -1,10 +1,8 @@
 //! Image serving against a real daemon: resized and identity masters, a cold
 //! cache rebuilt from a surviving owner, and the prewarm request guard.
 
-use std::path::Path;
-
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer};
+use datamile_tests::{TestEnv, TestServer, media};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -14,15 +12,6 @@ fn address(lock: &Value, media_type: &str, namespace: &str) -> String {
         .as_str()
         .expect("image address")
         .to_string()
-}
-
-/// QOI header fields: width, height, channel count.
-fn qoi_header(path: &Path) -> (u32, u32, u8) {
-    let bytes = std::fs::read(path).expect("master bytes");
-    assert_eq!(&bytes[..4], b"qoif", "not a QOI file");
-    let width = u32::from_be_bytes(bytes[4..8].try_into().expect("width"));
-    let height = u32::from_be_bytes(bytes[8..12].try_into().expect("height"));
-    (width, height, bytes[12])
 }
 
 /// Adds one album with all three image sources the fixture asks for.
@@ -48,7 +37,8 @@ async fn serves_a_resized_image_and_builds_the_master() -> Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
 
     let master = env.cache().join("images").join(&address).join("master.qoi");
-    assert_eq!(qoi_header(&master), (16, 16, 3));
+    let header = media::qoi_header(&master)?;
+    assert_eq!((header.width, header.height, header.channels), (16, 16, 3));
 
     server.shutdown().await
 }
@@ -67,7 +57,12 @@ async fn identity_master_keeps_alpha() -> Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
 
     let master = env.cache().join("images").join(&address).join("master.qoi");
-    assert_eq!(qoi_header(&master), (8, 8, 4), "the alpha channel survives");
+    let header = media::qoi_header(&master)?;
+    assert_eq!(
+        (header.width, header.height, header.channels),
+        (8, 8, 4),
+        "the alpha channel survives"
+    );
 
     server.shutdown().await
 }
@@ -86,9 +81,13 @@ async fn inside_edit_fits_a_non_square_source() -> Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
 
     let master = env.cache().join("images").join(&address).join("master.qoi");
-    let (width, height, _) = qoi_header(&master);
-    assert_eq!(width, 5);
-    assert!(height <= 5, "height {height} must fit the box");
+    let header = media::qoi_header(&master)?;
+    assert_eq!(header.width, 5);
+    assert!(
+        header.height <= 5,
+        "height {} must fit the box",
+        header.height
+    );
 
     server.shutdown().await
 }
@@ -126,7 +125,8 @@ async fn cold_cache_rebuilds_from_a_surviving_owner() -> Result<()> {
         .join("images")
         .join(&album_address)
         .join("master.qoi");
-    assert_eq!(qoi_header(&master), (16, 16, 3));
+    let header = media::qoi_header(&master)?;
+    assert_eq!((header.width, header.height, header.channels), (16, 16, 3));
 
     server.shutdown().await
 }

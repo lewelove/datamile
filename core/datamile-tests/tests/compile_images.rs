@@ -15,19 +15,7 @@ fn image_run(decls: &str) -> Result<TestEnv> {
     let env = TestEnv::blank()?;
     env.add_album("A", &[])?;
     env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
-    env.write_config(&format!(
-        r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
-        local album = d.media.root("album", {{
-            init = "{lib}",
-            select = function(dir) return d.fs.roots(dir, "album.toml") end,
-            id = function() return "a" end,
-        }})
-        {decls}
-        "#,
-        cache = env.cache().display(),
-        lib = env.library().display(),
-    ))?;
+    env.write_config(&media::album_schema(&env, decls))?;
     Ok(env)
 }
 
@@ -48,23 +36,20 @@ fn cached_master(cache: &Path, image: &Value) -> PathBuf {
     datamile_images::master_path(cache, address)
 }
 
-/// QOI header fields: width, height, channel count.
-fn qoi_header(path: &Path) -> (u32, u32, u8) {
-    let bytes = std::fs::read(path).expect("master bytes");
-    assert_eq!(&bytes[..4], b"qoif", "not a QOI file");
-    let width = u32::from_be_bytes(bytes[4..8].try_into().expect("width"));
-    let height = u32::from_be_bytes(bytes[8..12].try_into().expect("height"));
-    (width, height, bytes[12])
-}
-
 /// Number of cached probe files under `<cache_root>/objects/`.
-fn object_count(cache: &Path) -> usize {
-    std::fs::read_dir(cache.join("objects")).map_or(0, std::iter::Iterator::count)
+fn object_count(cache: &Path) -> Result<usize> {
+    let dir = cache.join("objects");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(entries.count())
 }
 
 /// Runs one Lua expression and returns its value as JSON.
 fn lua_json(env: &TestEnv, code: &str) -> Result<Value> {
-    let engine = media::engine(env)?;
+    let engine = media::lua_engine(env)?;
     let value: mlua::Value = engine.runtime.lua.load(code).eval().expect("lua");
     engine.runtime.from_value(value)
 }
@@ -82,8 +67,12 @@ fn image_without_edit_copies_the_source() -> Result<()> {
     assert_eq!(image["height"], json!(8));
     assert!(image.get("edit").is_none(), "identity entry has no edit");
 
-    let (width, height, channels) = qoi_header(&cached_master(env.cache(), &image));
-    assert_eq!((width, height, channels), (8, 8, 3), "RGB source stays RGB");
+    let header = media::qoi_header(&cached_master(env.cache(), &image))?;
+    assert_eq!(
+        (header.width, header.height, header.channels),
+        (8, 8, 3),
+        "RGB source stays RGB"
+    );
 
     Ok(())
 }
@@ -103,10 +92,8 @@ fn image_edit_resizes_and_records_the_filter() -> Result<()> {
         (json!(4), json!(4))
     );
     assert_eq!(image["edit"], json!({ "fit": "crop", "filter": "lanczos" }));
-    assert_eq!(
-        qoi_header(&cached_master(explicit.cache(), &image)),
-        (4, 4, 3)
-    );
+    let header = media::qoi_header(&cached_master(explicit.cache(), &image))?;
+    assert_eq!((header.width, header.height, header.channels), (4, 4, 3));
 
     let defaulted = image_run(
         r#"album.image("main", function()
@@ -183,10 +170,9 @@ fn ingest_keeps_the_rendered_size_for_a_rebuild() -> Result<()> {
 
     let compiled_bytes =
         std::fs::read(datamile_images::master_path(env.cache(), &entry.address))?;
-    assert_eq!(
-        qoi_header(&datamile_images::master_path(env.cache(), &entry.address)),
-        (4, 1, 3)
-    );
+    let header =
+        media::qoi_header(&datamile_images::master_path(env.cache(), &entry.address))?;
+    assert_eq!((header.width, header.height, header.channels), (4, 1, 3));
 
     let rebuilt = env.cache().join("rebuild.qoi");
     datamile_images::write_master_at_size(
@@ -272,11 +258,11 @@ fn read_image_returns_the_header_and_reuses_the_probe_cache() -> Result<()> {
         &format!("return datamile.fs.read_image('{}')", cover.display()),
     )?;
     assert_eq!(alias["width"], json!(8));
-    assert_eq!(object_count(env.cache()), 1, "one probe file");
+    assert_eq!(object_count(env.cache())?, 1, "one probe file");
 
     datamile_images::render_master_cached(&cover, None, env.cache())?;
     assert_eq!(
-        object_count(env.cache()),
+        object_count(env.cache())?,
         1,
         "the render reuses the cached probe"
     );
@@ -335,8 +321,24 @@ fn image_hook_can_branch_on_the_source_size() -> Result<()> {
         "large source is resized"
     );
     assert_eq!(large["edit"]["fit"], json!("crop"));
-    assert_eq!(qoi_header(&cached_master(env.cache(), small)), (8, 8, 3));
-    assert_eq!(qoi_header(&cached_master(env.cache(), large)), (4, 4, 3));
+    let small_header = media::qoi_header(&cached_master(env.cache(), small))?;
+    assert_eq!(
+        (
+            small_header.width,
+            small_header.height,
+            small_header.channels
+        ),
+        (8, 8, 3)
+    );
+    let large_header = media::qoi_header(&cached_master(env.cache(), large))?;
+    assert_eq!(
+        (
+            large_header.width,
+            large_header.height,
+            large_header.channels
+        ),
+        (4, 4, 3)
+    );
 
     Ok(())
 }
@@ -361,7 +363,7 @@ fn read_image_returns_nil_for_anything_that_is_not_an_image() -> Result<()> {
         assert!(value.is_null(), "{case}: expected nil, got {value}");
     }
 
-    assert_eq!(object_count(env.cache()), 0, "nothing is cached");
+    assert_eq!(object_count(env.cache())?, 0, "nothing is cached");
 
     Ok(())
 }
@@ -371,7 +373,7 @@ fn read_image_returns_nil_for_anything_that_is_not_an_image() -> Result<()> {
 #[test]
 fn read_image_is_memoized_within_one_entity() -> Result<()> {
     let env = image_run("")?;
-    let engine = media::engine(&env)?;
+    let engine = media::lua_engine(&env)?;
     let cover = env.library().join("A/cover.png");
     let code = format!("return d.fs.read_image('{}').width", cover.display());
 
@@ -398,6 +400,7 @@ fn read_image_refuses_a_lock_file_while_compiling() -> Result<()> {
             return { sources = d.fs.read_image(ctx.path .. "/album.lock.json") }
         end)"#,
     )?;
+    env.write("library/A/album.lock.json", "{}")?;
 
     let err = album_lock(&env).expect_err("a lock read must fail");
     assert!(

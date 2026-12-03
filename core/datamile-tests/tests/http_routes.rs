@@ -225,6 +225,47 @@ async fn configured_origins_reach_the_guard_and_the_cors_policy() -> Result<()> 
     server.shutdown().await
 }
 
+/// Bare IPv4 and IPv6 literals in `server.allowed_origins` admit the Host
+/// that names them and reach the CORS policy.
+#[tokio::test]
+async fn bare_address_literals_reach_the_guard_and_the_cors_policy() -> Result<()> {
+    let env = TestEnv::new("multi_type")?;
+    let init = std::fs::read_to_string(env.config_path())?.replace(
+        "allowed_origins = { \"box.lan\", \"10.0.0.0/8\" }",
+        "allowed_origins = { \"10.0.0.5\", \"[fd00::1]\" }",
+    );
+    env.write_config(&init)?;
+    let mut server = TestServer::start(&env).await?;
+
+    for host in ["10.0.0.5:8000", "[fd00::1]:8000"] {
+        let response = server
+            .client()
+            .post(server.url("/api/reset"))
+            .header("host", host)
+            .send()
+            .await?;
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "host {host}");
+    }
+
+    let response = server
+        .client()
+        .post(server.url("/api/reset"))
+        .header("host", "10.0.0.5:8000")
+        .header("origin", "http://10.0.0.5:5173")
+        .send()
+        .await?;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .expect("cors header"),
+        "http://10.0.0.5:5173"
+    );
+
+    server.shutdown().await
+}
+
 /// `Origin: null` and public origins are rejected on mutating routes.
 #[tokio::test]
 async fn mutating_routes_require_an_allowed_origin() -> Result<()> {

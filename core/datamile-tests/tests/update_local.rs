@@ -31,16 +31,7 @@ fn local_pass(
     engine: &MediaEngine,
     force: ForceMode,
 ) -> Result<(PassResult, Vec<UpdateEvent>)> {
-    let recorder = Recorder::default();
-    let result = datamile_media::update::run_local(
-        &engine.shared(),
-        None,
-        None,
-        force,
-        None,
-        &recorder,
-    )?;
-    Ok((result, recorder.events.into_inner().expect("events")))
+    run_local_pass(engine, None, force)
 }
 
 /// One pass scoped to `path`.
@@ -49,10 +40,18 @@ fn path_pass(
     path: &Path,
     force: ForceMode,
 ) -> Result<(PassResult, Vec<UpdateEvent>)> {
+    run_local_pass(engine, Some(path), force)
+}
+
+fn run_local_pass(
+    engine: &MediaEngine,
+    path: Option<&Path>,
+    force: ForceMode,
+) -> Result<(PassResult, Vec<UpdateEvent>)> {
     let recorder = Recorder::default();
     let result = datamile_media::update::run_local(
         &engine.shared(),
-        Some(path.to_path_buf()),
+        path.map(Path::to_path_buf),
         None,
         force,
         None,
@@ -105,6 +104,11 @@ fn pass_emits_a_started_and_a_finished_event() -> Result<()> {
     assert_eq!(
         event_count(&events, |event| matches!(event, UpdateEvent::Added { .. })),
         1
+    );
+
+    assert!(
+        env.path("library/A/album.lock.json").exists(),
+        "the first pass writes the lock"
     );
 
     let file = env.state_file("album")?;

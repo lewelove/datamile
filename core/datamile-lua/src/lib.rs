@@ -35,7 +35,6 @@ pub struct EngineContext {
     captured_deps: HashSet<PathBuf>,
     memo: HashMap<MemoKey, mlua::Value>,
     compile_depth: Arc<AtomicU32>,
-    globals_baseline: Option<mlua::Table>,
 }
 
 impl EngineContext {
@@ -46,22 +45,7 @@ impl EngineContext {
             captured_deps: HashSet::new(),
             memo: HashMap::new(),
             compile_depth: Arc::new(AtomicU32::new(0)),
-            globals_baseline: None,
         }
-    }
-
-    /// Records the globals the config itself declared.
-    fn set_globals_baseline(&mut self, baseline: mlua::Table) {
-        self.globals_baseline = Some(baseline);
-    }
-
-    /// The globals a compile must leave as `init.lua` left them.
-    ///
-    /// Cloning a Lua table handle is cheap: it takes a registry reference, not
-    /// a copy of the table.
-    #[must_use]
-    fn globals_baseline(&self) -> Option<mlua::Table> {
-        self.globals_baseline.clone()
     }
 
     /// Starts a compile scope. Every guard counts, so nested compiles stay
@@ -310,11 +294,36 @@ impl LuaRuntime {
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Runs one of the domain's own scripts, in the real globals.
     pub fn exec_chunk(&self, code: &str, name: &str) -> Result<()> {
         self.lua
             .load(code)
             .set_name(name)
             .exec()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Runs a chunk from the config itself, inside the isolated user
+    /// environment.
+    ///
+    /// `init.lua` and every file it loads must run there: what the config
+    /// writes is config state, and what a hook writes must not reach the next
+    /// entity.
+    pub fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
+        let env = self.user_env()?;
+        self.lua
+            .load(code)
+            .set_name(name)
+            .set_environment(env)
+            .exec()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// The stable environment table every config chunk runs in.
+    fn user_env(&self) -> Result<mlua::Table> {
+        self.lua
+            .globals()
+            .get("__DATAMILE_USER_ENV")
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
@@ -345,70 +354,33 @@ impl LuaRuntime {
         ctx.clear_entity_memo();
     }
 
-    /// Records the globals `init.lua` left behind as the baseline for
-    /// [`Self::reset_globals`].
-    pub fn capture_globals(&self) -> Result<()> {
-        let baseline = self
-            .lua
-            .create_table()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        for pair in self.lua.globals().pairs::<mlua::Value, mlua::Value>() {
-            let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
-            baseline
-                .raw_set(key, value)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-        }
-
-        let mut ctx = self
-            .lua
-            .app_data_mut::<EngineContext>()
-            .expect("LuaRuntime always installs an EngineContext");
-        ctx.set_globals_baseline(baseline);
-
-        Ok(())
+    /// Makes the globals `init.lua` wrote the baseline every hook overlays.
+    ///
+    /// A hook still reads them, but nothing it writes lands there.
+    pub fn config_loaded(&self) -> Result<()> {
+        self.call_runtime("__DATAMILE_CONFIG_LOADED")
     }
 
-    /// Puts `_G` back to the state `init.lua` left it in, so the next entity
-    /// starts clean.
+    /// Drops every global the previous entity's hooks wrote.
     ///
-    /// This covers every top-level change a hook can make: a new key (of any
-    /// type), an overwritten value, a deleted one. It does not reach inside a
-    /// config table a hook mutates in place, and it cannot undo a closure
-    /// upvalue captured at `init.lua` time. A failed compile reopens the VM
-    /// instead of relying on this.
-    pub fn reset_globals(&self) -> Result<()> {
-        // No baseline means `init.lua` never ran on this VM, so nothing it
-        // creates can be a leak yet.
-        let Some(baseline) = self
+    /// This is a constant-time swap, not a walk of `_G`. It covers every
+    /// top-level change a hook can make: a new key of any type, an overwritten
+    /// value, a deleted one. It does not reach inside a config table a hook
+    /// mutates in place, and it cannot undo a closure upvalue captured at
+    /// `init.lua` time. A failed compile reopens the VM instead of relying on
+    /// this.
+    pub fn clear_entity_env(&self) -> Result<()> {
+        self.call_runtime("__DATAMILE_CLEAR_ENTITY_ENV")
+    }
+
+    /// Calls one of the plumbing functions `runtime.lua` installs.
+    fn call_runtime(&self, name: &str) -> Result<()> {
+        let func: mlua::Function = self
             .lua
-            .app_data_ref::<EngineContext>()
-            .and_then(|ctx| ctx.globals_baseline())
-        else {
-            return Ok(());
-        };
-
-        let globals = self.lua.globals();
-        let mut present = Vec::new();
-        for pair in globals.pairs::<mlua::Value, mlua::Value>() {
-            let (key, _) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
-            present.push(key);
-        }
-
-        // Raw writes on purpose: a hook that sets an `_G` metatable must not
-        // see the restore through `__newindex`.
-        for key in present {
-            globals
-                .raw_set(key, mlua::Value::Nil)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-        }
-        for pair in baseline.pairs::<mlua::Value, mlua::Value>() {
-            let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
-            globals
-                .raw_set(key, value)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-        }
-        Ok(())
+            .globals()
+            .get(name)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        func.call::<()>(()).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Starts a compile scope on this VM.

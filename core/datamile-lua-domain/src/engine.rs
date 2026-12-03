@@ -92,7 +92,7 @@ impl DomainLuaEngine {
 
         let name = path.to_string_lossy();
         self.runtime
-            .exec_chunk(&content, &name)
+            .exec_user_chunk(&content, &name)
             .context("Failed to execute init.lua")?;
 
         let mut config: DomainConfig =
@@ -122,7 +122,7 @@ impl DomainLuaEngine {
 
         // Everything the config declared is now known, so a compile that adds
         // a global by accident can be told apart from the config's own globals.
-        self.runtime.capture_globals()?;
+        self.runtime.config_loaded()?;
 
         Ok(EvaluatedDomainData {
             config,

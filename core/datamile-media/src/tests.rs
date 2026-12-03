@@ -1052,6 +1052,125 @@ fn a_hook_global_with_a_numeric_key_does_not_reach_the_next_entity() {
     );
 }
 
+/// Compiles entities A and B on one VM and returns both lock JSONs, so a test
+/// can compare what A saw with what B saw.
+fn two_entities_running(f: &Fixture) -> (String, String) {
+    let engine = engine_for(&f.config);
+    let first =
+        compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None).expect("A");
+    let second =
+        compile_root(&engine, "album", &f.lib.join("B"), &f.cache, None).expect("B");
+
+    (first.lock_json.to_string(), second.lock_json.to_string())
+}
+
+/// A global written by a `require`d helper belongs to one entity only.
+///
+/// A helper is ordinary user code, so it inherits the same isolated
+/// environment a hook runs in.
+#[test]
+fn a_required_helper_global_does_not_reach_the_next_entity() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.config.parent().expect("config dir").join("helper.lua"),
+        r"
+        local helper = {}
+        function helper.mark()
+            LEAKED = (LEAKED or 0) + 1
+            return tostring(LEAKED)
+        end
+        return helper
+        ",
+    );
+    write(
+        &f.config,
+        &two_album_config(&f, "return require(\"helper\").mark()"),
+    );
+
+    let (first, second) = two_entities_running(&f);
+    assert_eq!(seen_tag(&first), json!("1"), "A saw a leaked global");
+    assert_eq!(seen_tag(&second), json!("1"), "B saw A's leaked global");
+}
+
+/// A global written by a `dofile`d chunk belongs to one entity only.
+#[test]
+fn a_dofiled_chunk_global_does_not_reach_the_next_entity() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.config.parent().expect("config dir").join("probe.lua"),
+        "DOFILED = (DOFILED or 0) + 1\nreturn tostring(DOFILED)\n",
+    );
+    write(
+        &f.config,
+        &two_album_config(&f, "return dofile(REGISTRY.config_dir .. \"/probe.lua\")"),
+    );
+
+    let (first, second) = two_entities_running(&f);
+    assert_eq!(seen_tag(&first), json!("1"), "A saw a leaked global");
+    assert_eq!(seen_tag(&second), json!("1"), "B saw A's leaked global");
+}
+
+/// A global written by a `loadfile`d chunk belongs to one entity only.
+#[test]
+fn a_loadfiled_chunk_global_does_not_reach_the_next_entity() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.config.parent().expect("config dir").join("probe.lua"),
+        "LOADFILED = (LOADFILED or 0) + 1\nreturn tostring(LOADFILED)\n",
+    );
+    write(
+        &f.config,
+        &two_album_config(
+            &f,
+            "return loadfile(REGISTRY.config_dir .. \"/probe.lua\")()",
+        ),
+    );
+
+    let (first, second) = two_entities_running(&f);
+    assert_eq!(seen_tag(&first), json!("1"), "A saw a leaked global");
+    assert_eq!(seen_tag(&second), json!("1"), "B saw A's leaked global");
+}
+
+/// A global `init.lua` wrote while loading is config state, not a leak.
+///
+/// The load-time overlay is promoted to the baseline, so a `require` at the top
+/// of the config keeps its module state for every entity.
+#[test]
+fn a_global_from_config_load_time_reaches_every_entity() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    write(
+        &f.config.parent().expect("config dir").join("shared.lua"),
+        "SHARED_AT_LOAD = \"config\"\nreturn {}\n",
+    );
+    write(
+        &f.config,
+        &format!(
+            "{}\nrequire(\"shared\")\n",
+            two_album_config(&f, "return SHARED_AT_LOAD")
+        ),
+    );
+
+    let (first, second) = two_entities_running(&f);
+    assert_eq!(
+        seen_tag(&first),
+        json!("config"),
+        "A lost the config global"
+    );
+    assert_eq!(
+        seen_tag(&second),
+        json!("config"),
+        "B lost the config global"
+    );
+}
+
 /// A failed compile leaves the VM usable for the next entity.
 #[test]
 fn a_failed_compile_does_not_break_the_next_entity() {

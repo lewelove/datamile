@@ -12,6 +12,18 @@ use crate::config::{ActionCtx, ActionMap};
 use crate::engine::DomainLuaEngine;
 use crate::sort::{SortKey, value_to_sort_key};
 
+/// The environment a config chunk runs in.
+///
+/// A global `init.lua` or a callback wrote lives here, never in the real `_G`.
+fn user_env(engine: &DomainLuaEngine) -> mlua::Table {
+    engine
+        .runtime
+        .lua
+        .globals()
+        .get("__DATAMILE_USER_ENV")
+        .expect("user environment")
+}
+
 /// Writes `init.lua` into a fresh temp dir and returns a ready engine.
 fn setup(init: &str) -> (TempDir, DomainLuaEngine, PathBuf) {
     let dir = TempDir::new().expect("temp dir");
@@ -105,10 +117,7 @@ fn interface_runs_with_the_given_context() {
         .execute_interface("probe", &json!({ "endpoint": "ws://local" }))
         .expect("interface must run");
 
-    let seen: String = engine
-        .runtime
-        .lua
-        .globals()
+    let seen: String = user_env(&engine)
         .get("PROBE_CTX")
         .expect("interface set the global");
     assert_eq!(seen, "ws://local");
@@ -166,11 +175,11 @@ fn action_runs_with_the_action_context() {
         .execute_action("probe", &ctx)
         .expect("action must run");
 
-    let globals = engine.runtime.lua.globals();
-    let lock: String = globals.get("PROBE_LOCK").expect("lock reached run");
-    let media: String = globals.get("PROBE_MEDIA").expect("media reached run");
-    let options: String = globals.get("PROBE_OPTIONS").expect("options reached run");
-    let isatty: bool = globals.get("PROBE_ISATTY").expect("isatty reached run");
+    let env = user_env(&engine);
+    let lock: String = env.get("PROBE_LOCK").expect("lock reached run");
+    let media: String = env.get("PROBE_MEDIA").expect("media reached run");
+    let options: String = env.get("PROBE_OPTIONS").expect("options reached run");
+    let isatty: bool = env.get("PROBE_ISATTY").expect("isatty reached run");
 
     assert_eq!(lock, "Abbey Road");
     assert_eq!(media, "album");

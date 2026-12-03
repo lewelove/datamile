@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionMap, InterfaceDef};
 use datamile_mpd::{MpdConfig, MpdEngine};
-use tokio::sync::{RwLock, broadcast, watch};
+use tokio::sync::{Notify, RwLock, broadcast, watch};
 
 use crate::AllowList;
 use crate::backend::MediaBackend;
@@ -86,6 +86,35 @@ pub struct ServerConfig {
     pub port: u16,
 }
 
+/// The stop signal the server loop waits on.
+///
+/// A config reload that changes the bound address cannot move a listening
+/// socket. It asks the server to stop instead of killing the process, so the
+/// instance lock is released and `datamile server` exits with `Ok(())`. The
+/// next start binds the new address.
+#[derive(Clone, Default)]
+pub struct ShutdownSignal {
+    notify: Arc<Notify>,
+}
+
+impl ShutdownSignal {
+    /// Asks the server loop to stop.
+    ///
+    /// This is safe before the loop starts waiting: the request stays pending
+    /// until the loop reaches its `wait` call.
+    pub fn request(&self) {
+        self.notify.notify_one();
+    }
+
+    /// Resolves once [`Self::request`] has been called.
+    ///
+    /// The serve loop is the only production caller. The media watcher tests
+    /// wait on it too, because they drive the reload that requests the stop.
+    pub async fn wait(&self) {
+        self.notify.notified().await;
+    }
+}
+
 pub struct ServerState {
     pub logic: Arc<RwLock<LogicEngine>>,
     pub ui_state: RwLock<serde_json::Value>,
@@ -101,6 +130,9 @@ pub struct ServerState {
     /// Why the last config reload failed, if it did. `/api/identity` reports it
     /// so a CLI refuses to delegate to a daemon with a stale config.
     pub reload_error: RwLock<Option<String>>,
+    /// Stops the server loop when a reload cannot keep serving the current
+    /// bound address.
+    pub shutdown: ShutdownSignal,
     pub backend: Arc<dyn MediaBackend>,
 }
 

@@ -1,6 +1,5 @@
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use datamile_cache::EntityKey;
 use datamile_lock::EntityLock;
@@ -144,20 +143,23 @@ fn engine_with_two_entities() -> LogicEngine {
 #[test]
 fn reload_manifest_evaluates_the_inner_entity() {
     let mut engine = engine_with_two_entities();
-    let seen = RefCell::new(Vec::new());
+    let seen = Mutex::new(Vec::new());
 
     engine.reload_manifest(
         &PathBuf::from("/config/init.lua"),
         manifest(),
         &|_media_type, entity: &EntityLock| {
-            seen.borrow_mut().push(entity.id.clone());
+            seen.lock()
+                .expect("seen ids are not poisoned")
+                .push(entity.id.clone());
 
             Ok(eval("all", "owned", "recent", "Rock", "Beta"))
         },
     );
 
-    assert_eq!(seen.borrow().len(), 2, "every entity is re-evaluated");
-    for id in seen.borrow().iter() {
+    let seen = seen.into_inner().expect("seen ids are not poisoned");
+    assert_eq!(seen.len(), 2, "every entity is re-evaluated");
+    for id in &seen {
         assert!(
             ["a", "b"].contains(&id.as_str()),
             "unexpected entity id: {id}"

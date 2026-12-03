@@ -353,6 +353,7 @@ async fn test_state_with_backend(
         image_tasks: Arc::new(ImageTaskRegistry::default()),
         now_playing: tokio::sync::RwLock::new("Artist/Album/01.flac".to_string()),
         reload_error: tokio::sync::RwLock::new(None),
+        shutdown: crate::ShutdownSignal::default(),
         backend,
     })
 }
@@ -1745,4 +1746,33 @@ async fn update_stream_reports_a_start_failure_as_events() {
     );
     assert_eq!(events[1]["event"], json!("finished"));
     assert_eq!(events[1]["failed"], json!(1));
+}
+
+/// The serve loop must stop when the shutdown signal fires and return `Ok(())`.
+///
+/// Returning `Ok(())` is what releases the instance lock and lets the next
+/// start bind a new address. This catches a serve loop that only stops when
+/// the process is killed.
+#[tokio::test]
+async fn serving_stops_when_shutdown_is_requested() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free loopback port");
+    let shutdown = crate::ShutdownSignal::default();
+    let serving = tokio::spawn(crate::serve(
+        listener,
+        axum::Router::new(),
+        shutdown.clone(),
+    ));
+
+    // The request may land before the loop waits. `notify_one` stores the
+    // permit, so the wait still returns at once.
+    shutdown.request();
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), serving)
+        .await
+        .expect("the serve loop must stop")
+        .expect("the serve task must not panic");
+
+    assert!(result.is_ok(), "a clean stop returns Ok: {result:?}");
 }

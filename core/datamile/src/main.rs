@@ -3,6 +3,7 @@ mod update_client;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,13 +52,30 @@ enum Commands {
 }
 
 impl Commands {
-    async fn execute(self) -> Result<()> {
+    /// Runs one subcommand against `config_path`.
+    ///
+    /// Only `update` and `x` can report a failed run while still succeeding as
+    /// commands, so only they choose an exit code. Every command returns through
+    /// `main`, and nothing terminates the process mid-stack.
+    async fn execute(self, config_path: PathBuf) -> Result<ExitCode> {
         match self {
-            Self::Server(cmd) => cmd.run().await,
-            Self::Interface(cmd) => cmd.run(),
-            Self::Compile(cmd) => cmd.run(),
-            Self::Update(cmd) => cmd.run().await,
-            Self::X(cmd) => cmd.run().await,
+            Self::Server(cmd) => {
+                cmd.run(config_path).await?;
+
+                Ok(ExitCode::SUCCESS)
+            }
+            Self::Interface(cmd) => {
+                cmd.run(&config_path)?;
+
+                Ok(ExitCode::SUCCESS)
+            }
+            Self::Compile(cmd) => {
+                cmd.run(config_path)?;
+
+                Ok(ExitCode::SUCCESS)
+            }
+            Self::Update(cmd) => cmd.run(config_path).await,
+            Self::X(cmd) => cmd.run(config_path).await,
         }
     }
 }
@@ -67,9 +85,10 @@ impl Commands {
 struct ServerArgs {}
 
 impl ServerArgs {
-    async fn run(self) -> Result<()> {
+    async fn run(self, config_path: PathBuf) -> Result<()> {
         let _lock = InstanceLock::acquire().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let backend = Arc::new(MediaEngineBackend::new());
+        let backend = Arc::new(MediaEngineBackend::new(config_path));
+
         datamile_server::run(backend).await
     }
 }
@@ -81,15 +100,15 @@ struct InterfaceArgs {
 }
 
 impl InterfaceArgs {
-    fn run(self) -> Result<()> {
-        interface::execute(self.name)
+    fn run(self, config_path: &Path) -> Result<()> {
+        interface::execute(config_path, self.name)
     }
 }
 
 /// Loads the config through the media backend so CLI commands see the same
 /// roots and manifest as the daemon.
-fn load_state() -> Result<(MediaEngineBackend, MediaState)> {
-    let backend = MediaEngineBackend::new();
+fn load_state(config_path: PathBuf) -> Result<(MediaEngineBackend, MediaState)> {
+    let backend = MediaEngineBackend::new(config_path);
     let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
     backend.reload_config_and_logic(&mut logic)?;
 
@@ -131,8 +150,8 @@ struct CompileArgs {
 
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
-    fn run(self) -> Result<()> {
-        let (_backend, state) = load_state()?;
+    fn run(self, config_path: PathBuf) -> Result<()> {
+        let (_backend, state) = load_state(config_path)?;
         let path = expand_path(&self.path)
             .canonicalize()
             .unwrap_or_else(|_| expand_path(&self.path));
@@ -171,8 +190,8 @@ struct UpdateArgs {
 }
 
 impl UpdateArgs {
-    async fn run(self) -> Result<()> {
-        let (backend, state) = load_state()?;
+    async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
+        let (backend, state) = load_state(config_path)?;
         let path = self.path.map(|p| {
             let expanded = expand_path(&p);
             expanded.canonicalize().unwrap_or(expanded)
@@ -206,9 +225,10 @@ impl UpdateArgs {
 
         // Any failure in a pass exits non-zero, including under `--silent`.
         if result.ok() {
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
-        std::process::exit(1)
+
+        Ok(ExitCode::FAILURE)
     }
 }
 
@@ -243,10 +263,8 @@ impl XArgs {
     /// The daemon resolves targets because it owns the entity index; the run
     /// itself happens here so interactive actions keep the caller's terminal
     /// and working directory.
-    async fn run(self) -> Result<()> {
+    async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
         let name = self.name.replace('-', "_");
-        let config_path = datamile_lua_domain::resolve_config_path()
-            .context("Failed to resolve init.lua")?;
 
         // A Lua VM is not `Send`, so it cannot live across the awaits below:
         // one VM builds the request, a fresh one runs the action.
@@ -263,9 +281,8 @@ impl XArgs {
 
         let engine = action_engine()?;
         engine.evaluate_config(&config_path)?;
-        run_locally(&engine, &name, &runs, &self.options);
 
-        Ok(())
+        Ok(run_locally(&engine, &name, &runs, &self.options))
     }
 }
 
@@ -354,7 +371,15 @@ async fn fetch_runs(
 
 /// Runs every resolved target in this process and lets the remaining targets
 /// proceed when one fails.
-fn run_locally(engine: &DomainLuaEngine, name: &str, runs: &[XRun], options: &[String]) {
+///
+/// One failed target makes the whole run a failure, but only after every target
+/// had its chance to run.
+fn run_locally(
+    engine: &DomainLuaEngine,
+    name: &str,
+    runs: &[XRun],
+    options: &[String],
+) -> ExitCode {
     let isatty = std::io::stdin().is_terminal();
     let mut failed = false;
 
@@ -379,8 +404,10 @@ fn run_locally(engine: &DomainLuaEngine, name: &str, runs: &[XRun], options: &[S
     }
 
     if failed {
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+
+    ExitCode::SUCCESS
 }
 
 /// The daemon only accepts expanded absolute paths, so the CLI expands `~` and
@@ -444,7 +471,7 @@ fn init_logger(level: log::LevelFilter) {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     // The filter is chosen after parsing, because `-v` and `--silent` are flags.
     let cli = Cli::parse();
     let level = if cli.silent {
@@ -456,9 +483,26 @@ async fn main() -> Result<()> {
     };
     init_logger(level);
 
-    if let Some(dir) = cli.config {
-        datamile_lua_domain::set_config_dir(dir);
-    }
+    // The config path is resolved once and passed down as a value. No global
+    // static holds it, so every command loads exactly the path it was given.
+    let config_path =
+        match datamile_lua_domain::resolve_config_path(cli.config.as_deref())
+            .context("Failed to resolve init.lua")
+        {
+            Ok(path) => path,
+            Err(err) => return report_error(&err),
+        };
 
-    cli.command.execute().await
+    match cli.command.execute(config_path).await {
+        Ok(code) => code,
+        Err(err) => report_error(&err),
+    }
+}
+
+/// Prints one top-level failure with its full context chain and returns the
+/// failure exit code.
+fn report_error(err: &anyhow::Error) -> ExitCode {
+    eprintln!("Error: {err:#}");
+
+    ExitCode::FAILURE
 }

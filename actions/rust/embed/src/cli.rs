@@ -6,7 +6,27 @@ use anyhow::Result;
 use crate::mapping::{canonical_key, flag_to_item_key};
 use crate::models::{AutoMode, CliOptions, CoverDeleteMode, TagDeleteMode, TrackTask};
 
-pub fn parse_cli_args() -> Result<CliOptions> {
+/// What the raw argument list asks the binary to do.
+///
+/// Help and version end the run without touching any file. Keeping them as
+/// values instead of ending the process here lets `main` decide what to print
+/// and which exit code to return.
+pub enum CliAction {
+    /// Print the usage line and stop.
+    Help,
+    /// Print the version and stop.
+    Version,
+    /// Run the tag write with these options.
+    Run(CliOptions),
+}
+
+/// Parses the raw argument list.
+///
+/// This is a hand-written parser, not `clap`, because each `--track` starts a
+/// new task and every option after it belongs to that task. That ordered
+/// per-item grouping is what `CODING_STANDARDS.md` rule 14 allows as the one
+/// documented exception to the `clap` rule.
+pub fn parse_cli_args() -> Result<CliAction> {
     let mut cover: Option<PathBuf> = None;
     let mut delete_other_tags = TagDeleteMode::PreserveOther;
     let mut delete_other_covers = CoverDeleteMode::PreserveOther;
@@ -21,11 +41,9 @@ pub fn parse_cli_args() -> Result<CliOptions> {
         let arg = &raw_args[i];
 
         if arg == "-h" || arg == "--help" {
-            println!("Usage: embed [OPTIONS] --track <FILE> [TAG_OPTIONS]...");
-            std::process::exit(0);
+            return Ok(CliAction::Help);
         } else if arg == "-V" || arg == "--version" {
-            println!("embed 0.1.0");
-            std::process::exit(0);
+            return Ok(CliAction::Version);
         } else if arg == "-c" || arg == "--cover" {
             i += 1;
             if i < raw_args.len() {
@@ -98,11 +116,11 @@ pub fn parse_cli_args() -> Result<CliOptions> {
         }
     }
 
-    Ok(CliOptions {
+    Ok(CliAction::Run(CliOptions {
         cover,
         delete_other_tags,
         delete_other_covers,
         auto_mode,
         tasks,
-    })
+    }))
 }

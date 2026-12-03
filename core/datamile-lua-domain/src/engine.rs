@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use datamile_lua::LuaRuntime;
@@ -18,21 +17,23 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 
 const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
 
-/// Config directory passed on the command line. Process-wide because the server
-/// re-loads the config on file changes, long after main parsed the arguments.
-static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-pub fn set_config_dir(dir: PathBuf) {
-    let _ = CONFIG_DIR.set(dir);
-}
-
-pub fn resolve_config_path() -> Result<PathBuf> {
+/// Finds the `init.lua` to run.
+///
+/// `flag_dir` is the `--config` directory from the command line, if any. The
+/// caller resolves the path once and passes it down as a value, so no global
+/// static holds it. The search order is: the flag directory, then
+/// `DATAMILE_CONFIG_PATH`, then `~/.config/datamile`, then the nearest
+/// `config/init.lua` or `init.lua` above the working directory.
+pub fn resolve_config_path(flag_dir: Option<&Path>) -> Result<PathBuf> {
     let env_dir = std::env::var_os("DATAMILE_CONFIG_PATH").map(PathBuf::from);
     let home_init = dirs::home_dir().map(|h| h.join(".config/datamile/init.lua"));
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    // The search below walks up from the working directory. A failure here is
+    // fatal: guessing `.` would silently search a different tree.
+    let cwd = std::env::current_dir().context("Failed to read the working directory")?;
 
     datamile_lua::resolve_config(
-        CONFIG_DIR.get().map(PathBuf::as_path),
+        flag_dir,
         env_dir.as_deref(),
         home_init.as_deref(),
         &cwd,

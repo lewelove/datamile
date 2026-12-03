@@ -27,7 +27,7 @@ pub use datamile_lua_domain::{ActionCtx, ActionEntry, ActionMap};
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
 use serde_json::json;
-pub use state::{ImageTaskRegistry, ServerConfig, ServerState};
+pub use state::{ImageTaskRegistry, ServerConfig, ServerState, ShutdownSignal};
 
 /// Port used when the config leaves `server.port` at 0.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -147,6 +147,7 @@ pub async fn run(backend: Arc<dyn MediaBackend>) -> Result<()> {
         image_tasks: Arc::new(ImageTaskRegistry::default()),
         now_playing: RwLock::new(String::new()),
         reload_error: RwLock::new(None),
+        shutdown: ShutdownSignal::default(),
         backend: Arc::clone(&backend),
     });
 
@@ -164,8 +165,31 @@ pub async fn run(backend: Arc<dyn MediaBackend>) -> Result<()> {
     let app = secured_router(Arc::clone(&state));
 
     let addr = SocketAddr::new(host, port);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     log::info!("Datamile Server listening on http://{addr}");
-    axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;
+
+    // A reload that changes the bound address cannot move this socket. It asks
+    // for a shutdown instead, so the lock is released and the next start binds
+    // the new address.
+    serve(listener, app, state.shutdown.clone()).await?;
+    log::info!("Datamile Server stopped");
+
+    Ok(())
+}
+
+/// Serves `app` on `listener` until `shutdown` fires, then lets open
+/// connections finish.
+///
+/// Returning `Ok(())` is what lets the caller drop the instance lock and exit
+/// cleanly, so the next start can bind the new address.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: ShutdownSignal,
+) -> Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move { shutdown.wait().await })
+        .await?;
 
     Ok(())
 }

@@ -12,6 +12,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use datamile_cache::EntityKey;
 use datamile_logic::{LogicEngine, SortOrder};
@@ -1788,7 +1789,7 @@ async fn make_server() -> Server {
     write(&f.lib.join("A/notes.txt"), "first");
     let (state, manifest) = media_state(&f);
 
-    let backend = Arc::new(MediaEngineBackend::new());
+    let backend = Arc::new(MediaEngineBackend::new(f.config.clone()));
     *backend.shared().state.write().expect("state") = Some(state.clone());
 
     let (mpd_tx, _mpd_rx) = tokio::sync::mpsc::channel(1);
@@ -1822,6 +1823,7 @@ async fn make_server() -> Server {
         image_tasks: Arc::new(ImageTaskRegistry::default()),
         now_playing: tokio::sync::RwLock::new(String::new()),
         reload_error: tokio::sync::RwLock::new(None),
+        shutdown: datamile_server::ShutdownSignal::default(),
         backend: backend.clone(),
     });
 
@@ -2061,9 +2063,9 @@ async fn config_change_reloads_without_recompiling_locks() {
 }
 
 /// The daemon cannot move its bound address in place, so a reload that changes
-/// it must exit instead of leaving a CLI pointed at nothing.
+/// it must stop the server instead of leaving a CLI pointed at nothing.
 #[test]
-fn a_reload_that_moves_the_bound_address_exits() {
+fn a_reload_that_moves_the_bound_address_is_reported() {
     for (old_host, old_port, new_host, new_port) in [
         ("127.0.0.1", 8000, "127.0.0.1", 8000),
         ("", 8000, "127.0.0.1", 8000),
@@ -2084,8 +2086,45 @@ fn a_reload_that_moves_the_bound_address_exits() {
     ] {
         let message = bind_change(old_host, old_port, new_host, new_port)
             .unwrap_or_else(|| panic!("{old_host}:{old_port} -> {new_host}:{new_port}"));
-        assert!(message.contains("exiting"), "message: {message}");
+        assert!(message.contains("stopping"), "message: {message}");
     }
+}
+
+/// Rewrites a config so the next reload binds a different address.
+///
+/// `d.config` replaces the whole config table. The new `server` key therefore
+/// goes into the existing call: a second `d.config` call would drop storage.
+fn move_bind(init: &str) -> String {
+    init.replacen(
+        "d.config({",
+        "d.config({\n    server = { host = \"0.0.0.0\", port = 9001 },",
+        1,
+    )
+}
+
+/// A reload that changes `server.host` or `server.port` must ask the server to
+/// stop, not kill the process. The listening socket cannot move, so the next
+/// start has to bind the new address.
+///
+/// This catches two regressions: a reload that terminates the process in the
+/// middle of an update, and a reload that keeps serving the old address while
+/// the config names a new one.
+#[tokio::test]
+async fn a_reload_that_moves_the_bind_requests_shutdown() {
+    let server = make_server().await;
+    let init = album_dsl(
+        &server._fixture.lib,
+        &server._fixture.cache,
+        &server._fixture.state_dir,
+        &server._fixture.external,
+    );
+    write(&server._fixture.config, &move_bind(&init));
+
+    handle(&server, std::slice::from_ref(&server._fixture.config)).await;
+
+    tokio::time::timeout(Duration::from_secs(1), server.state.shutdown.wait())
+        .await
+        .expect("the reload must ask the server to stop");
 }
 
 /// A watcher edit inside a known root resolves to exactly that one entity key.

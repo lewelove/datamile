@@ -558,11 +558,7 @@ fn test_d_fs_read() {
     let content: String = engine.lua.load(&code).eval().expect("Execution failed");
     assert_eq!(content, "test content");
 
-    let deps = engine
-        .lua
-        .app_data_ref::<crate::EngineContext>()
-        .unwrap()
-        .take_dependencies();
+    let deps = engine.take_dependencies();
     assert!(deps.iter().any(|d| d.to_string_lossy().contains(&path_str)));
 
     let missing_code = "return d.fs.read('/tmp/non_existent_datamile_test_file.tmp')";
@@ -645,11 +641,7 @@ fn test_d_fs_read_dotenv() {
     assert_eq!(port, "8080");
     assert_eq!(multiline, "first\nsecond");
 
-    let deps = engine
-        .lua
-        .app_data_ref::<crate::EngineContext>()
-        .unwrap()
-        .take_dependencies();
+    let deps = engine.take_dependencies();
     assert!(deps.iter().any(|d| d.to_string_lossy().contains(&path_str)));
 
     let missing_code =

@@ -19,19 +19,17 @@ use crate::state::{MediaState, open_engine};
 /// Schema-driven media engine backend.
 pub struct MediaEngineBackend {
     shared: Arc<MediaShared>,
-}
-
-impl Default for MediaEngineBackend {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// The `init.lua` this backend loads. A hot reload re-reads exactly this
+    /// file, so it never re-runs the command line search for a config.
+    config_path: PathBuf,
 }
 
 impl MediaEngineBackend {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(config_path: PathBuf) -> Self {
         Self {
             shared: Arc::new(MediaShared::default()),
+            config_path,
         }
     }
 
@@ -101,14 +99,9 @@ impl MediaBackend for MediaEngineBackend {
         reason = "config load, discovery and state swap read as one sequence"
     )]
     fn reload_config_and_logic(&self, logic: &mut LogicEngine) -> Result<ServerConfig> {
-        // Prefer the path already loaded by this backend: a hot reload must
-        // re-read the same file, not re-run path discovery.
-        let config_path = self
-            .current_state()
-            .map_or_else(datamile_lua_domain::resolve_config_path, |state| {
-                Ok(state.config_path)
-            })
-            .context("Failed to resolve init.lua")?;
+        // A hot reload re-reads the path this backend was built with. It never
+        // re-runs path discovery, so the daemon keeps loading one config.
+        let config_path = self.config_path.clone();
         let config_dir = config_path
             .parent()
             .unwrap_or_else(|| Path::new("."))

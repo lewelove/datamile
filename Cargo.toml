@@ -43,6 +43,10 @@ fn_params_excessive_bools = "deny"
 # Restriction lints opted in one by one.
 unwrap_used = "deny"
 allow_attributes_without_reason = "deny"
+# The no-go patterns in CODING_STANDARDS.md. The paths and reasons live in
+# clippy.toml; these lines make a regression a hard error.
+disallowed_types = "deny"
+disallowed_methods = "deny"
 
 [workspace.dependencies]
 

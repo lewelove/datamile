@@ -11,7 +11,7 @@ use mlua::serde::SerializeOptions;
 use mlua::{Lua, Table};
 use walkdir::WalkDir;
 
-use crate::{EngineContext, compute_and_memoize};
+use crate::{EngineContext, compute_and_memoize, engine_cache_root, engine_context_mut};
 
 const LUA_FS: &str = include_str!("mod.lua");
 
@@ -25,27 +25,24 @@ fn expand_path_arg(path_str: Option<String>) -> Option<PathBuf> {
     Some(datamile_fs::expand_path(&raw_path))
 }
 
-fn parse_path_with_ctx(
-    ctx: &EngineContext,
+/// Expands one Lua path argument and records it as a hot-reload dependency.
+///
+/// The caller gets the path back and may then read the file or call Lua with no
+/// borrow of the VM context held.
+fn parse_and_record_path(
+    lua: &Lua,
     path_str: Option<String>,
 ) -> mlua::Result<Option<PathBuf>> {
     let Some(path) = expand_path_arg(path_str) else {
         return Ok(None);
     };
-    ctx.record_dependency(&path)?;
+
+    // Canonicalize before the borrow: it walks the path and hits the disk.
+    let canon_path = EngineContext::canonical_path(&path);
+    let mut ctx = engine_context_mut(lua)?;
+    ctx.record_dependency_canonical(&canon_path)?;
 
     Ok(Some(path))
-}
-
-fn parse_and_record_path(
-    lua: &Lua,
-    path_str: Option<String>,
-) -> mlua::Result<Option<PathBuf>> {
-    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-        return Ok(None);
-    };
-
-    parse_path_with_ctx(&ctx, path_str)
 }
 
 /// Whether a compile is running, in which case lock files are outputs and must
@@ -177,11 +174,6 @@ fn create_fs_reader(
     expected_ext: &'static str,
 ) -> mlua::Result<mlua::Function> {
     lua.create_function(move |lua, path_str: Option<String>| {
-        let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-            return Err(mlua::Error::external(anyhow::anyhow!(
-                "EngineContext is not initialized"
-            )));
-        };
         let Some(path) = expand_path_arg(path_str) else {
             return Ok(mlua::Value::Nil);
         };
@@ -189,7 +181,14 @@ fn create_fs_reader(
         // Canonicalize once: the guard, memo and cache all key on it. The guard
         // runs before the extension check so a lock is refused by every reader.
         let canon_path = EngineContext::canonical_path(&path);
-        ctx.record_dependency_canonical(&canon_path)?;
+
+        // One short borrow for the dependency record and the memo lookup. The
+        // cached read below runs with no borrow held.
+        let memoized = {
+            let mut ctx = engine_context_mut(lua)?;
+            ctx.record_dependency_canonical(&canon_path)?;
+            ctx.memo_get(expected_ext, &canon_path)
+        };
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !ext.eq_ignore_ascii_case(expected_ext) {
@@ -203,14 +202,14 @@ fn create_fs_reader(
 
         // A memo hit survives the file vanishing mid-entity; a fresh read of a
         // missing file is `nil`, matching `d.fs.read`.
-        if let Some(value) = ctx.memo_get(expected_ext, &canon_path) {
+        if let Some(value) = memoized {
             return Ok(value);
         }
         if !canon_path.exists() {
             return Ok(mlua::Value::Nil);
         }
 
-        let cache_root = ctx.cache_root.clone();
+        let cache_root = engine_cache_root(lua)?;
         compute_and_memoize(lua, expected_ext, &canon_path, |cache_path| {
             Ok(datamile_cache::read_object_cached_canonical(
                 &path,

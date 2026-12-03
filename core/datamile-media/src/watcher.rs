@@ -164,8 +164,9 @@ fn is_config_change(
 }
 
 /// The daemon cannot move its bound address in place, so a reload that changes
-/// it must exit: a CLI reading the new config would find nothing listening.
-/// Returns the log message that says why, or `None` when the bind is unchanged.
+/// it must stop the server: a CLI reading the new config would find nothing
+/// listening. Returns the log message that says why, or `None` when the bind is
+/// unchanged.
 pub(crate) fn bind_change(
     old_host: &str,
     old_port: u16,
@@ -186,7 +187,7 @@ pub(crate) fn bind_change(
 
     (old != new).then(|| {
         format!(
-            "bound address changed from {old} to {new}; exiting so the next start binds it"
+            "bound address changed from {old} to {new}; stopping so the next start binds it"
         )
     })
 }
@@ -223,7 +224,7 @@ async fn reload_config(server: &Arc<ServerState>) {
 
             if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
                 log::error!("{message}");
-                std::process::exit(0);
+                server.shutdown.request();
             }
         }
         Err(e) => {

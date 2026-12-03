@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use datamile_images::ImageError;
-use datamile_lua::{EngineContext, LuaRuntime, read_with_entity_memo};
+use datamile_lua::{
+    LuaRuntime, engine_cache_root, read_with_entity_memo, record_dependency,
+};
 use mlua::{Lua, Value};
 use serde::Serialize;
 
@@ -38,16 +40,11 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
         .map_err(lua_err)?;
 
     runtime.register_fs_function("read_audio", |lua, path_str| {
-        let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-            return Err(mlua::Error::external(anyhow::anyhow!(
-                "EngineContext is not initialized"
-            )));
-        };
         let Some(raw) = path_str else {
             return Ok(Value::Nil);
         };
         let path = datamile_fs::expand_path(&raw);
-        let cache_root = ctx.cache_root.clone();
+        let cache_root = engine_cache_root(lua)?;
 
         read_with_entity_memo(lua, "audio", &path, |probe_path| {
             crate::audio::probe_file_cached_canonical(probe_path, &cache_root)
@@ -55,20 +52,14 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
     })?;
 
     runtime.register_fs_function("read_image", |lua, path_str| {
-        let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-            return Err(mlua::Error::external(anyhow::anyhow!(
-                "EngineContext is not initialized"
-            )));
-        };
         let Some(raw) = path_str else {
             return Ok(Value::Nil);
         };
         if raw.trim().is_empty() {
             return Ok(Value::Nil);
         }
-        let cache_root = ctx.cache_root.clone();
-        drop(ctx);
         let path = datamile_fs::expand_path(&raw);
+        let cache_root = engine_cache_root(lua)?;
 
         read_with_entity_memo(lua, "read_image", &path, |probe_path| {
             probe_image(probe_path, &cache_root)
@@ -109,14 +100,6 @@ fn resolve_target(root: &Path, raw: &str) -> PathBuf {
     }
 }
 
-fn record_external(lua: &Lua, canonical: &Path) -> mlua::Result<()> {
-    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-        return Ok(());
-    };
-
-    ctx.record_dependency(canonical)
-}
-
 fn mtime_seconds(meta: &std::fs::Metadata) -> u64 {
     datamile_fs::file_meta(meta).map_or(0, |m| m.mtime)
 }
@@ -151,7 +134,9 @@ fn node_location(lua: &Lua, root: &str, raw: &str) -> mlua::Result<Value> {
     let location_path = if let Ok(rel) = canonical.strip_prefix(&root_canon) {
         rel.to_string_lossy().to_string()
     } else {
-        record_external(lua, &canonical)?;
+        // A target outside the media root is a hot-reload dependency: the
+        // watcher has to see it change even though no root contains it.
+        record_dependency(lua, &canonical)?;
         canonical.to_string_lossy().to_string()
     };
 

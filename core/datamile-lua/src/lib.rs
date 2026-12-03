@@ -3,7 +3,6 @@ pub(crate) mod functions;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result};
 use mlua::serde::SerializeOptions;
-use mlua::{Lua, LuaSerdeExt, Table};
+use mlua::{AppDataRefMut, Lua, LuaSerdeExt, Table};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -23,14 +22,20 @@ type MemoKey = (String, PathBuf);
 /// Per-VM state: the cache directory `d.fs.read_json`/`read_toml` resolve
 /// against, every script the config loaded, and the per-entity reader memo.
 ///
-/// The memo holds Lua registry keys rather than JSON so a file read by several
+/// The memo holds Lua registry keys rather than JSON. A file read by several
 /// hooks of the same entity is converted to Lua exactly once.
+///
+/// Every field is plain data. A caller reads the state through
+/// `lua.app_data_ref::<EngineContext>()` and changes it through
+/// [`engine_context_mut`]. Keep that borrow to one short block. Never hold it
+/// across a file read, a `compute` call, or a Lua call: a second mutable borrow
+/// panics.
 pub struct EngineContext {
     pub cache_root: PathBuf,
-    pub(crate) captured_deps: RefCell<HashSet<PathBuf>>,
-    memo: RefCell<HashMap<MemoKey, mlua::Value>>,
+    captured_deps: HashSet<PathBuf>,
+    memo: HashMap<MemoKey, mlua::Value>,
     compile_depth: Arc<AtomicU32>,
-    globals_baseline: RefCell<Option<mlua::Table>>,
+    globals_baseline: Option<mlua::Table>,
 }
 
 impl EngineContext {
@@ -38,16 +43,16 @@ impl EngineContext {
     pub(crate) fn new(cache_root: PathBuf) -> Self {
         Self {
             cache_root,
-            captured_deps: RefCell::new(HashSet::new()),
-            memo: RefCell::new(HashMap::new()),
+            captured_deps: HashSet::new(),
+            memo: HashMap::new(),
             compile_depth: Arc::new(AtomicU32::new(0)),
-            globals_baseline: RefCell::new(None),
+            globals_baseline: None,
         }
     }
 
     /// Records the globals the config itself declared.
-    fn set_globals_baseline(&self, baseline: mlua::Table) {
-        *self.globals_baseline.borrow_mut() = Some(baseline);
+    fn set_globals_baseline(&mut self, baseline: mlua::Table) {
+        self.globals_baseline = Some(baseline);
     }
 
     /// The globals a compile must leave as `init.lua` left them.
@@ -56,7 +61,7 @@ impl EngineContext {
     /// a copy of the table.
     #[must_use]
     fn globals_baseline(&self) -> Option<mlua::Table> {
-        self.globals_baseline.borrow().clone()
+        self.globals_baseline.clone()
     }
 
     /// Starts a compile scope. Every guard counts, so nested compiles stay
@@ -87,29 +92,33 @@ impl EngineContext {
     /// Returns the memoized Lua value for `(kind, canonical path)`, if any.
     #[must_use]
     pub(crate) fn memo_get(&self, kind: &str, canon_path: &Path) -> Option<mlua::Value> {
-        self.memo
-            .borrow()
-            .get(&Self::memo_key(kind, canon_path))
-            .cloned()
+        self.memo.get(&Self::memo_key(kind, canon_path)).cloned()
     }
 
-    pub(crate) fn memo_insert(&self, kind: &str, canon_path: &Path, value: mlua::Value) {
-        self.memo
-            .borrow_mut()
-            .insert(Self::memo_key(kind, canon_path), value);
+    pub(crate) fn memo_insert(
+        &mut self,
+        kind: &str,
+        canon_path: &Path,
+        value: mlua::Value,
+    ) {
+        self.memo.insert(Self::memo_key(kind, canon_path), value);
     }
 
     /// Drops every memoized reader result. Called between root entities.
-    pub(crate) fn clear_entity_memo(&self) {
-        self.memo.borrow_mut().clear();
+    pub(crate) fn clear_entity_memo(&mut self) {
+        self.memo.clear();
     }
 
     /// Records an already canonical `path` as a hot-reload dependency.
     ///
     /// During a compile a `*.lock.json` path is an error instead: a lock is
     /// always an output, so reading one must never feed the next lock.
+    ///
+    /// The caller canonicalizes first, so this method does no path walking. The
+    /// one `is_file` check below cannot re-enter the VM, so it may stay inside
+    /// the caller's borrow.
     pub(crate) fn record_dependency_canonical(
-        &self,
+        &mut self,
         canon_path: &Path,
     ) -> mlua::Result<()> {
         if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
@@ -120,22 +129,52 @@ impl EngineContext {
         }
 
         if canon_path.is_file() {
-            self.captured_deps
-                .borrow_mut()
-                .insert(canon_path.to_path_buf());
+            self.captured_deps.insert(canon_path.to_path_buf());
         }
 
         Ok(())
     }
 
-    /// Records `path` as a hot-reload dependency, canonicalizing it first.
-    pub fn record_dependency(&self, path: &Path) -> mlua::Result<()> {
-        self.record_dependency_canonical(&Self::canonical_path(path))
+    pub(crate) fn take_dependencies(&mut self) -> HashSet<PathBuf> {
+        std::mem::take(&mut self.captured_deps)
     }
+}
 
-    pub(crate) fn take_dependencies(&self) -> HashSet<PathBuf> {
-        std::mem::take(&mut *self.captured_deps.borrow_mut())
-    }
+/// Records an already canonical `path` as a hot-reload dependency of `lua`'s
+/// VM.
+///
+/// The borrow is taken and dropped inside this function, so no caller can hold
+/// it across a file read or a Lua call.
+pub fn record_dependency(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
+    let mut ctx = engine_context_mut(lua)?;
+
+    ctx.record_dependency_canonical(canon_path)
+}
+
+/// Borrows the per-VM context to change it.
+///
+/// Every `LuaRuntime` installs one context when it is built, so a missing one
+/// is a bug, not a state a hook can reach. Drop the guard before any file read,
+/// `compute` call, or Lua call: a second mutable borrow panics.
+pub(crate) fn engine_context_mut(
+    lua: &Lua,
+) -> mlua::Result<AppDataRefMut<'_, EngineContext>> {
+    lua.app_data_mut::<EngineContext>()
+        .ok_or_else(missing_context)
+}
+
+/// Copies the cache root, so the caller can read files and call Lua with no
+/// borrow of the context held.
+pub fn engine_cache_root(lua: &Lua) -> mlua::Result<PathBuf> {
+    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
+        return Err(missing_context());
+    };
+
+    Ok(ctx.cache_root.clone())
+}
+
+fn missing_context() -> mlua::Error {
+    mlua::Error::external(anyhow::anyhow!("EngineContext is not initialized"))
 }
 
 /// Marks the VM as compiling for as long as it is alive.
@@ -169,15 +208,17 @@ where
     T: Serialize,
     F: FnOnce(&Path) -> anyhow::Result<T>,
 {
-    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-        return Err(mlua::Error::external(anyhow::anyhow!(
-            "EngineContext is not initialized"
-        )));
-    };
     let canon_path = EngineContext::canonical_path(path);
-    ctx.record_dependency_canonical(&canon_path)?;
 
-    if let Some(value) = ctx.memo_get(kind, &canon_path) {
+    // One short mutable borrow: record the dependency and look for a memo hit.
+    // Nothing below this block holds the context.
+    let memoized = {
+        let mut ctx = engine_context_mut(lua)?;
+        ctx.record_dependency_canonical(&canon_path)?;
+        ctx.memo_get(kind, &canon_path)
+    };
+
+    if let Some(value) = memoized {
         return Ok(value);
     }
 
@@ -196,13 +237,12 @@ where
     T: Serialize,
     F: FnOnce(&Path) -> anyhow::Result<T>,
 {
-    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-        return Err(mlua::Error::external(anyhow::anyhow!(
-            "EngineContext is not initialized"
-        )));
-    };
+    // The read and the Lua conversion run with no context borrow held, so a
+    // reader that calls back into Lua never finds the context borrowed.
     let computed = compute(canon_path).map_err(mlua::Error::external)?;
     let value = lua.to_value_with(&computed, LuaRuntime::serialize_options())?;
+
+    let mut ctx = engine_context_mut(lua)?;
     ctx.memo_insert(kind, canon_path, value.clone());
 
     Ok(value)
@@ -278,16 +318,31 @@ impl LuaRuntime {
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Takes every dependency recorded since the last call.
+    ///
+    /// The context always exists: `with_cache_root` installs it, and nothing
+    /// removes it. An empty set therefore means "no dependency recorded", not
+    /// "no VM state", so a missing context must fail loudly instead of looking
+    /// like a hook that read nothing.
+    #[must_use]
     pub fn take_dependencies(&self) -> HashSet<PathBuf> {
-        self.lua
-            .app_data_ref::<EngineContext>()
-            .map_or_else(HashSet::new, |ctx| ctx.take_dependencies())
+        let mut ctx = self
+            .lua
+            .app_data_mut::<EngineContext>()
+            .expect("LuaRuntime always installs an EngineContext");
+
+        ctx.take_dependencies()
     }
 
+    /// Drops every memoized reader result, so the next entity reads fresh
+    /// files. A missing context is a bug, so it fails loudly.
     pub fn clear_entity_memo(&self) {
-        if let Some(ctx) = self.lua.app_data_ref::<EngineContext>() {
-            ctx.clear_entity_memo();
-        }
+        let mut ctx = self
+            .lua
+            .app_data_mut::<EngineContext>()
+            .expect("LuaRuntime always installs an EngineContext");
+
+        ctx.clear_entity_memo();
     }
 
     /// Records the globals `init.lua` left behind as the baseline for
@@ -305,11 +360,12 @@ impl LuaRuntime {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
 
-        // An engine with no `EngineContext` (`Lua::new`) cannot hold a
-        // baseline; every engine built by `with_cache_root` installs one.
-        if let Some(ctx) = self.lua.app_data_ref::<EngineContext>() {
-            ctx.set_globals_baseline(baseline);
-        }
+        let mut ctx = self
+            .lua
+            .app_data_mut::<EngineContext>()
+            .expect("LuaRuntime always installs an EngineContext");
+        ctx.set_globals_baseline(baseline);
+
         Ok(())
     }
 
@@ -409,15 +465,16 @@ impl LuaRuntime {
     }
 }
 
-fn record_dependency(lua: &Lua, raw: Option<String>) -> mlua::Result<()> {
+/// Lua callback behind `__DATAMILE_RECORD_DEPENDENCY`.
+fn record_dependency_from_lua(lua: &Lua, raw: Option<String>) -> mlua::Result<()> {
     let Some(raw) = raw else {
         return Ok(());
     };
-    let Some(ctx) = lua.app_data_ref::<EngineContext>() else {
-        return Ok(());
-    };
 
-    ctx.record_dependency(&datamile_fs::expand_path(&raw))
+    // Canonicalize before the borrow: it walks the path and hits the disk.
+    let canon_path = EngineContext::canonical_path(&datamile_fs::expand_path(&raw));
+
+    record_dependency(lua, &canon_path)
 }
 
 fn register_native_functions(lua: &Lua) -> mlua::Result<()> {
@@ -432,7 +489,7 @@ fn register_native_functions(lua: &Lua) -> mlua::Result<()> {
     globals.set("d", datamile_table)?;
     globals.set(
         "__DATAMILE_RECORD_DEPENDENCY",
-        lua.create_function(record_dependency)?,
+        lua.create_function(record_dependency_from_lua)?,
     )?;
     Ok(())
 }

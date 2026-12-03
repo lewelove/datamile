@@ -7,6 +7,7 @@ mod tag;
 mod tests;
 
 use anyhow::Result;
+use cli::CliAction;
 use models::{AutoMode, CliOptions, CoverDiffDisplay, CoverStatus};
 
 fn process_album_batch(mut opts: CliOptions) -> Result<()> {
@@ -54,8 +55,21 @@ fn process_album_batch(mut opts: CliOptions) -> Result<()> {
     Ok(())
 }
 
+/// The usage line `-h` and `--help` print.
+const USAGE: &str = "Usage: embed [OPTIONS] --track <FILE> [TAG_OPTIONS]...";
+
 fn main() -> Result<()> {
-    let opts = cli::parse_cli_args()?;
-    process_album_batch(opts)?;
-    Ok(())
+    match cli::parse_cli_args()? {
+        CliAction::Run(opts) => process_album_batch(opts),
+        CliAction::Help => {
+            println!("{USAGE}");
+
+            Ok(())
+        }
+        CliAction::Version => {
+            println!("embed {}", env!("CARGO_PKG_VERSION"));
+
+            Ok(())
+        }
+    }
 }

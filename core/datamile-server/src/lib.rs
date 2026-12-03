@@ -1,5 +1,4 @@
 mod api;
-mod backend;
 mod instance;
 pub(crate) mod mpd_bridge;
 mod state;
@@ -19,27 +18,37 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-pub use backend::{MediaBackend, PlaybackSlice, UpdateRequest};
 pub use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::LogicManifest;
 pub use datamile_lua_domain::{ActionCtx, ActionEntry, ActionMap};
+pub use datamile_media::{
+    DEFAULT_PORT, MediaEngine, ReloadOutcome, UpdateRequest, UpdateScope, default_port,
+};
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
 use serde_json::json;
 pub use state::{ImageTaskRegistry, ServerConfig, ServerState, ShutdownSignal};
 
-/// Port used when the config leaves `server.port` at 0.
-pub const DEFAULT_PORT: u16 = 8000;
-
-/// `server.port` falls back to the default when configuration leaves it at 0.
-#[must_use]
-pub const fn default_port(configured: u16) -> u16 {
-    if configured == 0 {
-        return DEFAULT_PORT;
+impl From<ReloadOutcome> for ServerConfig {
+    fn from(outcome: ReloadOutcome) -> Self {
+        Self {
+            watch_roots: outcome.watch_roots,
+            mpd: outcome.mpd,
+            cache_root: outcome.cache_root,
+            state_root: outcome.state_root,
+            resolved_dependencies: outcome.resolved_dependencies,
+            interfaces: outcome.interfaces,
+            actions: outcome.actions,
+            media_types: outcome.media_types,
+            config_dir: outcome.config_dir,
+            config_path: outcome.config_path,
+            compiler_jobs: outcome.compiler_jobs,
+            host: outcome.host,
+            allowed_origins: outcome.allowed_origins,
+            port: outcome.port,
+        }
     }
-
-    configured
 }
 
 /// The `host:port` every client dials for a daemon bound to `host`.
@@ -99,82 +108,128 @@ fn default_state() -> serde_json::Value {
     })
 }
 
-/// Boots the HTTP/WS server around a media backend.
+/// A loaded daemon, ready to serve.
 ///
-/// The backend owns every domain decision: what a media type is, how a lock
-/// maps to playable URIs, and how an update runs.
-pub async fn run(backend: Arc<dyn MediaBackend>) -> Result<()> {
-    let mut logic_engine = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-    let config = backend
-        .reload_config_and_logic(&mut logic_engine)
-        .context("Failed to load application configuration")?;
+/// `load` does every startup step that must finish before the first request:
+/// config load, directory creation, the entity scan, the watcher's first
+/// `sync_watches`, and the initial update pass. `run` only binds and serves.
+/// Tests build the same type, bind their own `127.0.0.1:0` listener and call
+/// `run_on`, so there is no test-only entry point and no port race.
+pub struct Server {
+    state: Arc<ServerState>,
+}
 
-    create_directories(&config.cache_root, &config.state_root);
-    backend.scan_library(&mut logic_engine);
+impl Server {
+    /// Loads the config and media state, starts the watcher and completes the
+    /// initial update pass.
+    pub async fn load(config_path: PathBuf) -> Result<Self> {
+        let media = Arc::new(MediaEngine::new(config_path));
+        let mut logic_engine = LogicEngine::new(PathBuf::new(), LogicManifest::default());
+        let outcome = media
+            .reload(&mut logic_engine)
+            .context("Failed to load application configuration")?;
+        let config = ServerConfig::from(outcome);
 
-    let ui_state = load_state(&config.state_root);
-    let logic = Arc::new(RwLock::new(logic_engine));
-    let (tx, _) = broadcast::channel(1024);
+        create_directories(&config.cache_root, &config.state_root);
+        media.scan_library(&mut logic_engine);
 
-    let mpd_enabled = config.mpd.enabled;
-    let (mpd_engine, mpd_status_tx) = if mpd_enabled {
-        datamile_mpd::start_actor(config.mpd.addr())
-    } else {
-        // A disabled MPD still needs a command sink; the receiver is dropped, so
-        // every command is a no-op.
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let (status_tx, _) = broadcast::channel(1);
-        (datamile_mpd::MpdEngine::new(tx), status_tx)
-    };
+        let ui_state = load_state(&config.state_root);
+        let logic = Arc::new(RwLock::new(logic_engine));
+        let (tx, _) = broadcast::channel(1024);
 
-    let port = default_port(config.port);
-    let host: IpAddr = config
-        .host
-        .parse()
-        .with_context(|| format!("server.host '{}' is not an IP address", config.host))?;
-    let allow = std::sync::RwLock::new(AllowList::from_config(
-        &config.host,
-        &config.allowed_origins,
-    ));
+        let mpd_enabled = config.mpd.enabled;
+        let (mpd_engine, mpd_status_tx) = if mpd_enabled {
+            datamile_mpd::start_actor(config.mpd.addr())
+        } else {
+            // A disabled MPD still needs a command sink; the receiver is
+            // dropped, so every command is a no-op.
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let (status_tx, _) = broadcast::channel(1);
+            (datamile_mpd::MpdEngine::new(tx), status_tx)
+        };
 
-    let state = Arc::new(ServerState {
-        logic,
-        ui_state: RwLock::new(ui_state),
-        tx: tx.clone(),
-        config: RwLock::new(config),
-        allow,
-        mpd_engine,
-        image_tasks: Arc::new(ImageTaskRegistry::default()),
-        now_playing: RwLock::new(String::new()),
-        reload_error: RwLock::new(None),
-        shutdown: ShutdownSignal::default(),
-        backend: Arc::clone(&backend),
-    });
+        let allow = std::sync::RwLock::new(AllowList::from_config(
+            &config.host,
+            &config.allowed_origins,
+        ));
 
-    if mpd_enabled {
-        mpd_bridge::start_status_bridge(&mpd_status_tx, Arc::clone(&state));
+        let state = Arc::new(ServerState {
+            logic: Arc::clone(&logic),
+            ui_state: RwLock::new(ui_state),
+            tx: tx.clone(),
+            config: RwLock::new(config),
+            allow,
+            mpd_engine,
+            image_tasks: Arc::new(ImageTaskRegistry::default()),
+            now_playing: RwLock::new(String::new()),
+            reload_error: RwLock::new(None),
+            shutdown: ShutdownSignal::default(),
+            media: Arc::clone(&media),
+        });
+
+        if mpd_enabled {
+            mpd_bridge::start_status_bridge(&mpd_status_tx, Arc::clone(&state));
+        }
+
+        // The first update writes the state files that list external
+        // dependencies, so the watcher starts after it. The watcher then does
+        // its first `sync_watches` before `load` returns, which is before the
+        // listener accepts anything.
+        match media
+            .update(Arc::clone(&logic), UpdateRequest::preserve(), Vec::new())
+            .await
+        {
+            Ok(outcome) => state.broadcast_update(outcome),
+            Err(e) => log::error!("Startup auto-update error: {e}"),
+        }
+
+        watcher::start(Arc::clone(&state)).await;
+
+        Ok(Self { state })
     }
-    watcher::start(Arc::clone(&state));
 
-    if let Err(e) =
-        backend.trigger_update(Arc::clone(&state), UpdateRequest::preserve(), Vec::new())
-    {
-        log::error!("Startup auto-update error: {e}");
+    /// Binds `server.host:server.port` and serves until shutdown.
+    pub async fn run(self) -> Result<()> {
+        let (host, port) = {
+            let config = self.state.config.read().await;
+            (config.host.clone(), config.port)
+        };
+        let host: IpAddr = host
+            .parse()
+            .with_context(|| format!("server.host '{host}' is not an IP address"))?;
+        let listener =
+            tokio::net::TcpListener::bind(SocketAddr::new(host, default_port(port)))
+                .await?;
+
+        self.run_on(listener).await
     }
 
-    let app = secured_router(Arc::clone(&state));
+    /// Serves on a caller-provided listener until shutdown.
+    ///
+    /// A reload that changes the bound address cannot move this socket. It asks
+    /// for a shutdown instead, so the lock is released and the next start binds
+    /// the new address.
+    pub async fn run_on(self, listener: tokio::net::TcpListener) -> Result<()> {
+        let addr = listener.local_addr()?;
+        let app = secured_router(Arc::clone(&self.state));
+        log::info!("Datamile Server listening on http://{addr}");
 
-    let addr = SocketAddr::new(host, port);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    log::info!("Datamile Server listening on http://{addr}");
+        serve(listener, app, self.state.shutdown.clone()).await?;
+        log::info!("Datamile Server stopped");
 
-    // A reload that changes the bound address cannot move this socket. It asks
-    // for a shutdown instead, so the lock is released and the next start binds
-    // the new address.
-    serve(listener, app, state.shutdown.clone()).await?;
-    log::info!("Datamile Server stopped");
+        Ok(())
+    }
 
-    Ok(())
+    /// The stop signal, so a caller can request and await a clean stop.
+    #[must_use]
+    pub fn shutdown(&self) -> ShutdownSignal {
+        self.state.shutdown.clone()
+    }
+}
+
+/// Boots the HTTP/WS server for the config at `config_path`.
+pub async fn run(config_path: PathBuf) -> Result<()> {
+    Server::load(config_path).await?.run().await
 }
 
 /// Serves `app` on `listener` until `shutdown` fires, then lets open

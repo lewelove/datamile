@@ -1,0 +1,31 @@
+[package]
+name = "datamile-tests"
+version = "0.1.0"
+edition = "2024"
+description = "Fixture and multi-crate integration tests for Datamile."
+license = "AGPL-3.0-only"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+datamile-fs = { workspace = true }
+datamile-lua = { workspace = true }
+datamile-media = { workspace = true }
+datamile-server = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+datamile-lua = { workspace = true }
+datamile-media = { workspace = true }
+datamile-server = { workspace = true }
+mlua = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }

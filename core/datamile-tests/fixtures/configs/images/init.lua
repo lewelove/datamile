@@ -1,0 +1,56 @@
+-- Image namespaces: a resized master, an untouched identity master and a
+-- shared address. `album` and `book` read the same `cover.png`, so both point
+-- at one image address and the daemon can rebuild a cold master from either.
+
+d.config({
+    storage = { cache = "../cache", state = "../state" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+
+local album = d.media.root("album", {
+    init = "../library",
+    select = function(dir)
+        return d.fs.roots(dir, "album.toml")
+    end,
+    id = function(ctx)
+        return ctx.tags.album
+    end,
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+album.image("main", function(ctx)
+    return {
+        edit = { fit = { "crop", 16, 16 }, filter = "lanczos" },
+        sources = { d.fs.first(ctx.path, { "cover.png" }) },
+    }
+end)
+album.image("identity", function(ctx)
+    return { sources = { d.fs.first(ctx.path, { "identity.png" }) } }
+end)
+album.image("wide", function(ctx)
+    return {
+        edit = { fit = { "inside", 5, 5 }, filter = "catmullrom" },
+        sources = { d.fs.first(ctx.path, { "wide.png" }) },
+    }
+end)
+
+local book = d.media.root("book", {
+    init = "../library",
+    select = function(dir)
+        return d.fs.roots(dir, "book.toml")
+    end,
+    id = function(ctx)
+        return ctx.tags.title
+    end,
+})
+book.tag("title", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "book.toml")).title
+end)
+book.image("main", function(ctx)
+    return {
+        edit = { fit = { "crop", 16, 16 }, filter = "lanczos" },
+        sources = { d.fs.first(ctx.path, { "cover.png" }) },
+    }
+end)

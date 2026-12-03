@@ -17,6 +17,7 @@ datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
 datamile-lua-domain = { workspace = true }
 datamile-mpd = { workspace = true }
+datamile-media = { workspace = true }
 
 anyhow = { workspace = true }
 axum = { workspace = true }

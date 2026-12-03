@@ -376,11 +376,11 @@ async fn execute(
     name: &str,
     ctx: &ActionCtx,
 ) -> anyhow::Result<()> {
-    let backend = Arc::clone(&state.backend);
+    let media = Arc::clone(&state.media);
     let name = name.to_string();
     let ctx = ctx.clone();
 
-    tokio::task::spawn_blocking(move || backend.execute_action(&name, &ctx))
+    tokio::task::spawn_blocking(move || media.execute_action(&name, &ctx))
         .await
         .context("action task panicked")?
 }

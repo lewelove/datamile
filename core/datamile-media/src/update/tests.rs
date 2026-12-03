@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use datamile_cache::EntityKey;
-use datamile_server::UpdateRequest;
 
 use super::{StreamSink, UpdateEvent, UpdateSink, scope_for_request};
 use crate::deps::{ExternalIndex, UpdateScope, index_entity, unindex_entity};
+use crate::update::UpdateRequest;
 
 fn added() -> UpdateEvent {
     UpdateEvent::Added {

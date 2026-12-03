@@ -105,6 +105,21 @@ in
     ROOT=$(git rev-parse --show-toplevel)
     cd "$ROOT"
 
+    # Keep the tool caches reachable before HOME points at a scratch dir.
+    export CARGO_HOME="''${CARGO_HOME:-$HOME/.cargo}"
+    export BUN_INSTALL="''${BUN_INSTALL:-$HOME/.bun}"
+
+    # Ambient overrides would leak the developer's config and MPD host into
+    # every test, so a test could read or write the real library.
+    unset DATAMILE_CONFIG_PATH MPD_HOST MPD_PORT
+
+    # No test may touch ~/.config/datamile, ~/.cache/datamile or the instance
+    # lock. Each test also builds its own TempDir for storage, library and
+    # external files; this only closes the ambient home path.
+    HOME=$(mktemp -d)
+    export HOME
+    trap 'rm -rf "$HOME"' EXIT
+
     cargo test --workspace
     (cd "$ROOT/interfaces/web-app" && bun run test && bun run lint)
   '';
@@ -128,6 +143,19 @@ in
     if grep -rnE --include='*.rs' '\bfn get_[a-z]' core actions; then
       printf '\n' >&2
       echo 'lint: drop the get_ prefix, name the getter after the value' >&2
+      exit 1
+    fi
+
+    # The media crate is the lower layer: it must never reach up to the
+    # server crate, and the old backend trait must stay deleted.
+    if grep -nE 'datamile-server' core/datamile-media/Cargo.toml; then
+      printf '\n' >&2
+      echo 'lint: datamile-media must not depend on datamile-server' >&2
+      exit 1
+    fi
+    if grep -rnE --include='*.rs' 'trait MediaBackend' core; then
+      printf '\n' >&2
+      echo 'lint: trait MediaBackend is deleted; call the concrete MediaEngine' >&2
       exit 1
     fi
   '';

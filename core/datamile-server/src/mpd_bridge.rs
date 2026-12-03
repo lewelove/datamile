@@ -138,8 +138,16 @@ pub(crate) fn start_status_bridge(
     let mut rx = status_tx.subscribe();
 
     tokio::spawn(async move {
-        while let Ok(raw) = rx.recv().await {
-            publish(&raw, &state).await;
+        loop {
+            tokio::select! {
+                () = state.shutdown.wait() => break,
+                raw = rx.recv() => {
+                    let Ok(raw) = raw else {
+                        break;
+                    };
+                    publish(&raw, &state).await;
+                }
+            }
         }
     });
 }

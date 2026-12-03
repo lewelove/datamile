@@ -76,7 +76,7 @@ pub(crate) fn unindex_entity(index: &mut ExternalIndex, key: &EntityKey) {
 /// What one update pass must cover. `media_type` narrows a pass that already
 /// covers whole media roots; explicit entity keys widen nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UpdateScope {
+pub enum UpdateScope {
     All {
         media_type: Option<String>,
     },

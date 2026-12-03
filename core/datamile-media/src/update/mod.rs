@@ -1,16 +1,17 @@
 //! The update pass: the wire type, the sinks, the result types, the composition,
 //! the local path and the state-file load.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use datamile_cache::{EntityKey, load_state};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::compiler::CompiledRoot;
-use crate::deps::{MediaShared, UpdateScope};
+use crate::deps::MediaShared;
 use crate::schema::{Discovery, discover_roots};
 use crate::state::{MediaState, open_engine, state_path};
 
@@ -26,6 +27,49 @@ use compile::{Compiled, Outcome, compile_roots, outcome_of};
 pub(crate) use daemon::{run_scope_update, scope_for_request};
 use plan::{Planned, plan_work};
 use record::{Recorded, record_state};
+
+pub use crate::deps::UpdateScope;
+
+/// One update request, as the HTTP API and the CLI send it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateRequest {
+    pub path: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    /// Exact entity keys to recompile. Non-empty means `path` and `media_type`
+    /// are ignored, so forcing one entity never recompiles its sibling media
+    /// types in the same directory.
+    #[serde(default)]
+    pub entities: Vec<EntityKey>,
+    #[serde(default)]
+    pub force: bool,
+    pub jobs: Option<usize>,
+}
+
+impl UpdateRequest {
+    /// A pass that keeps existing state instead of forcing a recompile.
+    #[must_use]
+    pub fn preserve() -> Self {
+        Self::default()
+    }
+}
+
+/// What one caller must broadcast after a pass. The media engine never sends
+/// WebSocket payloads itself.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateOutcome {
+    pub result: PassResult,
+    pub updates: Vec<MediaUpdate>,
+}
+
+/// One media type's changed entities, ready for the `MEDIA_UPDATED` payload.
+#[derive(Debug, Clone)]
+pub struct MediaUpdate {
+    pub media_type: String,
+    pub updated: HashMap<String, Box<RawValue>>,
+    pub removed: Vec<String>,
+    pub shelves: HashMap<String, Vec<String>>,
+}
 
 /// One typed line of a pass. Rendered through `Display` and delivered to the
 /// daemon log, the CLI and the HTTP response.

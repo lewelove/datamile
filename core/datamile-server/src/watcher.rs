@@ -1,12 +1,23 @@
+//! The debounced `notify` loop.
+//!
+//! The loop owns no domain logic. It asks the media engine to resolve one batch
+//! of paths into a typed [`WatchOutcome`], then performs the server-side step:
+//! reload the config or run the scope and broadcast the result. It stops when
+//! the shutdown signal fires, so a test server leaves no `inotify` watch behind.
+
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use datamile_media::WatchOutcome;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::state::ServerState;
+use crate::{ServerConfig, default_port};
 
 fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     RecommendedWatcher::new(
@@ -24,36 +35,168 @@ fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     .expect("Failed to create inotify watcher")
 }
 
-pub(crate) fn start(state: Arc<ServerState>) {
+/// Starts the watcher. The first `sync_watches` completes before this returns,
+/// so an edit made right after startup is never missed.
+pub(crate) async fn start(state: Arc<ServerState>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut fs_watcher = setup_watcher(tx);
+    let mut watched_dirs = HashSet::new();
+    sync_watches(&mut fs_watcher, &mut watched_dirs, &state).await;
 
     tokio::spawn(async move {
-        run_loop(rx, &mut fs_watcher, state).await;
+        run_loop(rx, fs_watcher, watched_dirs, state).await;
     });
 }
 
 async fn run_loop(
     mut rx: UnboundedReceiver<Vec<PathBuf>>,
-    watcher: &mut RecommendedWatcher,
+    mut watcher: RecommendedWatcher,
+    mut watched_dirs: HashSet<PathBuf>,
     state: Arc<ServerState>,
 ) {
-    let mut watched_dirs = HashSet::new();
-    sync_watches(watcher, &mut watched_dirs, &state).await;
+    loop {
+        tokio::select! {
+            () = state.shutdown.wait() => break,
+            maybe = rx.recv() => {
+                let Some(mut paths) = maybe else {
+                    break;
+                };
 
-    while let Some(mut paths) = rx.recv().await {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        while let Ok(more_paths) = rx.try_recv() {
-            paths.extend(more_paths);
+                // Coalesce the burst one edit usually produces. The pass then
+                // sees one sorted, deduplicated batch.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                while let Ok(more_paths) = rx.try_recv() {
+                    paths.extend(more_paths);
+                }
+
+                paths.sort();
+                paths.dedup();
+
+                handle_paths(&state, &paths).await;
+                sync_watches(&mut watcher, &mut watched_dirs, &state).await;
+            }
         }
-
-        paths.sort();
-        paths.dedup();
-
-        state.backend.handle_fs_events(&paths, &state).await;
-
-        sync_watches(watcher, &mut watched_dirs, &state).await;
     }
+}
+
+async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
+    let (config_dir, dependencies) = {
+        let guard = state.config.read().await;
+        (
+            guard.config_dir.clone(),
+            guard
+                .resolved_dependencies
+                .iter()
+                .cloned()
+                .collect::<HashSet<_>>(),
+        )
+    };
+
+    // The resolution opens a Lua VM and reads state files, so it runs off the
+    // async executor. The logic guard is taken inside that blocking task.
+    let media = Arc::clone(&state.media);
+    let logic = Arc::clone(&state.logic);
+    let paths = paths.to_vec();
+    let resolved = tokio::task::spawn_blocking(move || {
+        let logic = logic.blocking_read();
+        media.resolve_watch(&paths, &config_dir, &dependencies, &logic)
+    })
+    .await;
+
+    match resolved {
+        Ok(WatchOutcome::Ignore) => {}
+        Ok(WatchOutcome::ReloadConfig) => reload_config(state).await,
+        Ok(WatchOutcome::RunUpdate(scope)) => {
+            let result = state
+                .media
+                .update_scope(
+                    Arc::clone(&state.logic),
+                    scope,
+                    datamile_media::ForceMode::Preserve,
+                    None,
+                    Vec::new(),
+                )
+                .await;
+            match result {
+                Ok(outcome) => state.broadcast_update(outcome),
+                Err(e) => log::error!("Watcher update failed: {e}"),
+            }
+        }
+        Err(e) => log::error!("Watcher resolution failed: {e}"),
+    }
+}
+
+/// Reloads config and manifest. A failure is remembered for `GET /api/identity`.
+async fn reload_config(server: &Arc<ServerState>) {
+    log::info!("Filesystem change: reloading config and logic...");
+    let mut logic = server.logic.write().await;
+
+    match server.media.reload(&mut logic) {
+        Ok(outcome) => {
+            let manifest = logic.manifest.clone();
+            let actions = outcome.actions.clone();
+            drop(logic);
+
+            let (old_host, old_port) = {
+                let config = server.config.read().await;
+                (config.host.clone(), config.port)
+            };
+            let new_host = outcome.host.clone();
+            let new_port = outcome.port;
+            let config = ServerConfig::from(outcome);
+
+            server.reload_allow(&config.host, &config.allowed_origins);
+            *server.config.write().await = config;
+            *server.reload_error.write().await = None;
+
+            let _ = server.tx.send(
+                json!({
+                    "type": "LOGIC_UPDATE",
+                    "manifest": manifest,
+                    "actions": actions
+                })
+                .to_string(),
+            );
+
+            if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
+                log::error!("{message}");
+                server.shutdown.request();
+            }
+        }
+        Err(e) => {
+            log::error!("Failed to reload config: {e:?}");
+            *server.reload_error.write().await = Some(format!("{e:?}"));
+        }
+    }
+}
+
+/// The daemon cannot move its bound address in place, so a reload that changes
+/// it must stop the server: a CLI reading the new config would find nothing
+/// listening. Returns the log message that says why, or `None` when the bind is
+/// unchanged.
+pub(crate) fn bind_change(
+    old_host: &str,
+    old_port: u16,
+    new_host: &str,
+    new_port: u16,
+) -> Option<String> {
+    let bound = |host: &str, port: u16| {
+        let port = default_port(port);
+        let host = if host.is_empty() { "127.0.0.1" } else { host };
+
+        host.parse::<IpAddr>().map_or_else(
+            |_| format!("{host}:{port}"),
+            |ip| SocketAddr::new(ip, port).to_string(),
+        )
+    };
+    let old = bound(old_host, old_port);
+    let new = bound(new_host, new_port);
+
+    (old != new).then(|| {
+        format!(
+            "bound address changed from {old} to {new}; stopping so the next start binds it"
+        )
+    })
 }
 
 fn apply_watch_set(
@@ -83,7 +226,7 @@ async fn sync_watches(
         )
     };
 
-    let (extra_recursive, extra_non_recursive) = state.backend.extra_watch_dirs(state);
+    let (extra_recursive, extra_non_recursive) = state.media.extra_watch_dirs();
 
     let mut needed_recursive: HashSet<PathBuf> = HashSet::from([config_dir]);
     needed_recursive.extend(watch_roots);

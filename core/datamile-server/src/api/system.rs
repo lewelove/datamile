@@ -4,9 +4,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use datamile_media::UpdateRequest;
 use serde_json::json;
 
-use crate::backend::UpdateRequest;
 use crate::state::ServerState;
 
 /// `POST /api/update`: one serialized event per line, consumed only by the CLI.
@@ -16,19 +16,9 @@ pub(crate) async fn trigger_update(
 ) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(100);
 
-    if let Err(e) =
-        state
-            .backend
-            .trigger_update(Arc::clone(&state), payload, vec![tx.clone()])
-    {
-        // The stream contract is one JSON event per line, ending in `Finished`,
-        // so the CLI can report the failure instead of a truncated stream.
-        for line in start_failure(&e.to_string()) {
-            let _ = tx.send(line).await;
-        }
-    }
-    // The backend owns the only other sender; dropping ours ends the stream when
-    // the pass is over.
+    state.spawn_update(payload, vec![tx.clone()]);
+    // The background task owns the only other sender; dropping ours ends the
+    // stream when the pass is over.
     drop(tx);
 
     let stream = futures::stream::unfold(rx, |mut rx| async move {
@@ -43,28 +33,6 @@ pub(crate) async fn trigger_update(
         )
         .body(axum::body::Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-/// The two lines that keep the stream contract when a pass cannot even start: a
-/// `Failed` event, then `Finished` with one failure.
-fn start_failure(error: &str) -> [String; 2] {
-    let failed = json!({
-        "event": "failed",
-        "media_type": "-",
-        "dir": null,
-        "error": error,
-    });
-    let finished = json!({
-        "event": "finished",
-        "discovered": 0,
-        "added": 0,
-        "updated": 0,
-        "unchanged": 0,
-        "removed": 0,
-        "failed": 1,
-    });
-
-    [failed.to_string(), finished.to_string()]
 }
 
 /// `GET /api/identity`: what a CLI compares before it delegates anything.
@@ -114,11 +82,11 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     let start_time = std::time::Instant::now();
 
     let logic_arc = Arc::clone(&state.logic);
-    let backend = Arc::clone(&state.backend);
+    let media = Arc::clone(&state.media);
 
     let (count, manifest) = tokio::task::spawn_blocking(move || {
         let mut logic = logic_arc.blocking_write();
-        backend.scan_library(&mut logic);
+        media.scan_library(&mut logic);
         (logic.entity_count(), logic.manifest.clone())
     })
     .await

@@ -7,7 +7,7 @@ use datamile_lua::LuaRuntime;
 use datamile_media::lua_bridge::register_native_helpers;
 
 /// Small tagged MPEG file, copied here so no test reads another crate's tree.
-const FIXTURE_MP3: &[u8] = include_bytes!("../fixtures/full_test.mp3");
+const FIXTURE_MP3: &[u8] = include_bytes!("../fixtures/audio/full_test.mp3");
 
 /// A runtime whose audio cache writes under `cache_root`.
 fn runtime(cache_root: &Path) -> LuaRuntime {

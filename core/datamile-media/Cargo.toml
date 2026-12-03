@@ -18,7 +18,6 @@ datamile-logic = { workspace = true }
 datamile-lua = { workspace = true }
 datamile-lua-domain = { workspace = true }
 datamile-mpd = { workspace = true }
-datamile-server = { workspace = true }
 
 anyhow = { workspace = true }
 alphanumeric-sort = { workspace = true }

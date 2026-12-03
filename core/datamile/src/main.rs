@@ -4,7 +4,6 @@ mod update_client;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -14,9 +13,9 @@ use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionCtx, DomainLuaEngine, LogicManifest};
 use datamile_media::state::{COMPILE_ROOT_LUA, MEDIA_LUA};
 use datamile_media::{
-    ForceMode, LogSink, MediaEngineBackend, MediaState, open_engine, preview_root,
+    ForceMode, LogSink, MediaEngine, MediaState, open_engine, preview_root,
 };
-use datamile_server::{Identity, InstanceError, InstanceLock, MediaBackend};
+use datamile_server::{Identity, InstanceError, InstanceLock};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -87,9 +86,8 @@ struct ServerArgs {}
 impl ServerArgs {
     async fn run(self, config_path: PathBuf) -> Result<()> {
         let _lock = InstanceLock::acquire().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let backend = Arc::new(MediaEngineBackend::new(config_path));
 
-        datamile_server::run(backend).await
+        datamile_server::run(config_path).await
     }
 }
 
@@ -105,14 +103,14 @@ impl InterfaceArgs {
     }
 }
 
-/// Loads the config through the media backend so CLI commands see the same
+/// Loads the config through the media engine so CLI commands see the same
 /// roots and manifest as the daemon.
-fn load_state(config_path: PathBuf) -> Result<(MediaEngineBackend, MediaState)> {
-    let backend = MediaEngineBackend::new(config_path);
+fn load_state(config_path: PathBuf) -> Result<(MediaEngine, MediaState)> {
+    let engine = MediaEngine::new(config_path);
     let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-    backend.reload_config_and_logic(&mut logic)?;
+    engine.reload(&mut logic)?;
 
-    let state = backend
+    let state = engine
         .shared()
         .state
         .read()
@@ -120,7 +118,7 @@ fn load_state(config_path: PathBuf) -> Result<(MediaEngineBackend, MediaState)> 
         .clone()
         .context("Media state is not loaded")?;
 
-    Ok((backend, state))
+    Ok((engine, state))
 }
 
 fn roots_under<'a>(
@@ -151,7 +149,7 @@ struct CompileArgs {
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
     fn run(self, config_path: PathBuf) -> Result<()> {
-        let (_backend, state) = load_state(config_path)?;
+        let (_engine, state) = load_state(config_path)?;
         let path = expand_path(&self.path)
             .canonicalize()
             .unwrap_or_else(|_| expand_path(&self.path));
@@ -191,7 +189,7 @@ struct UpdateArgs {
 
 impl UpdateArgs {
     async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
-        let (backend, state) = load_state(config_path)?;
+        let (engine, state) = load_state(config_path)?;
         let path = self.path.map(|p| {
             let expanded = expand_path(&p);
             expanded.canonicalize().unwrap_or(expanded)
@@ -208,7 +206,7 @@ impl UpdateArgs {
 
         let result = if lock.is_some() {
             datamile_media::update::run_local(
-                &backend.shared(),
+                &engine.shared(),
                 path,
                 self.media_type.as_deref(),
                 force,

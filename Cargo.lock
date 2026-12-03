@@ -815,7 +815,6 @@ dependencies = [
  "datamile-lua",
  "datamile-lua-domain",
  "datamile-mpd",
- "datamile-server",
  "image",
  "lofty",
  "log",
@@ -851,6 +850,7 @@ dependencies = [
  "datamile-lock",
  "datamile-logic",
  "datamile-lua-domain",
+ "datamile-media",
  "datamile-mpd",
  "dirs",
  "futures",
@@ -871,10 +871,16 @@ dependencies = [
 name = "datamile-tests"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "datamile-fs",
  "datamile-lua",
  "datamile-media",
+ "datamile-server",
  "mlua",
+ "reqwest 0.13.4",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,269 @@
+//! Hot reload against a real daemon: edits inside a root, external
+//! dependencies, a config reload, removals and the refused-entity retry.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use datamile_tests::{TestEnv, TestServer};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The album count the daemon reports.
+async fn album_count(server: &TestServer) -> Result<u64> {
+    let types: Value = server.get("/api/media").await?.json().await?;
+    Ok(types["types"]["album"].as_u64().unwrap_or(0))
+}
+
+async fn wait_for_albums(server: &TestServer, expected: u64) -> Result<()> {
+    server
+        .wait_for(WAIT, || async {
+            album_count(server).await.unwrap_or(u64::MAX) == expected
+        })
+        .await
+}
+
+fn lock_bytes(env: &TestEnv, dir: &str) -> Result<Vec<u8>> {
+    Ok(std::fs::read(
+        env.path(&format!("library/{dir}/album.lock.json")),
+    )?)
+}
+
+/// The status of one generic action call, used to see a config reload.
+async fn action_status(server: &TestServer, name: &str) -> Result<StatusCode> {
+    Ok(server
+        .post_json("/api/x", &json!({ "name": name, "execute": false }))
+        .await?
+        .status())
+}
+
+/// An edit inside a known root recompiles that root and refreshes the lock.
+#[tokio::test]
+async fn track_edit_recompiles_the_ancestor_root() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    let before = env.read_lock("A", "album")?;
+    let before_size = before["album"]["nodes"]["track"][0]["location"]["byte_size"]
+        .as_u64()
+        .unwrap_or(0);
+
+    env.write("library/A/01.flac", "a much longer audio payload")?;
+
+    server
+        .wait_for(WAIT, || async {
+            let lock = env.read_lock("A", "album").unwrap_or(Value::Null);
+            lock["album"]["nodes"]["track"][0]["location"]["byte_size"]
+                .as_u64()
+                .unwrap_or(0)
+                > before_size
+        })
+        .await?;
+
+    server.shutdown().await
+}
+
+/// An edit the schema never reads does not recompile anything.
+#[tokio::test]
+async fn unrelated_edit_does_not_recompile() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    env.write("library/A/notes.txt", "first")?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    let before = lock_bytes(&env, "A")?;
+    env.write("library/A/notes.txt", "nothing the schema reads")?;
+
+    // The watcher debounces for 100 ms, so a short bounded wait is enough to
+    // catch a pass that wrongly recompiles the root.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(lock_bytes(&env, "A")?, before);
+
+    server.shutdown().await
+}
+
+/// A vanished marker drops the entity and its state entry, never its lock.
+#[tokio::test]
+async fn deleting_the_marker_removes_the_root_and_keeps_its_lock() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    env.remove("library/A/album.toml")?;
+    wait_for_albums(&server, 0).await?;
+
+    assert!(
+        env.path("library/A/album.lock.json").exists(),
+        "the lock is never deleted"
+    );
+
+    server.shutdown().await
+}
+
+/// Removing the whole entity dir removes the entity from the index.
+#[tokio::test]
+async fn deleting_the_whole_root_removes_the_entity() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    env.remove("library/A")?;
+    wait_for_albums(&server, 0).await?;
+
+    server.shutdown().await
+}
+
+/// A pasted album is discovered and added.
+#[tokio::test]
+async fn pasted_album_is_discovered_and_added() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    env.add_album("B", &["01.flac"])?;
+    wait_for_albums(&server, 2).await?;
+    assert!(env.path("library/B/album.lock.json").exists());
+
+    server.shutdown().await
+}
+
+/// A config change reloads the action map but never recompiles locks.
+#[tokio::test]
+async fn config_change_reloads_without_recompiling_locks() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    assert_eq!(
+        action_status(&server, "new_action").await?,
+        StatusCode::NOT_FOUND
+    );
+    let before = lock_bytes(&env, "A")?;
+
+    let mut init = std::fs::read_to_string(env.config_path())?;
+    init.push_str(
+        "\nalbum.tag(\"extra\", function(_ctx) return \"x\" end)\n\
+         d.action(\"new_action\", { label = \"New\", run = function(_ctx) return true end })\n",
+    );
+    env.write("config/init.lua", &init)?;
+
+    server
+        .wait_for(WAIT, || async {
+            action_status(&server, "new_action")
+                .await
+                .unwrap_or(StatusCode::NOT_FOUND)
+                != StatusCode::NOT_FOUND
+        })
+        .await?;
+
+    assert_eq!(
+        lock_bytes(&env, "A")?,
+        before,
+        "a config reload must not compile"
+    );
+
+    server.shutdown().await
+}
+
+/// A change in an external dependency recompiles only the root that reads it.
+#[tokio::test]
+async fn external_dependency_change_recompiles_its_root() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    env.write("external/genre.toml", "genre = \"Jazz\"\n")?;
+
+    server
+        .wait_for(WAIT, || async {
+            let lock = env.read_lock("A", "album").unwrap_or(Value::Null);
+            lock["album"]["tags"]["genre"] == json!("Jazz")
+        })
+        .await?;
+
+    server.shutdown().await
+}
+
+/// A reload that changes the bound address stops the server, so the next start
+/// can bind the new address.
+#[tokio::test]
+async fn a_reload_that_moves_the_bind_stops_the_server() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    let init = std::fs::read_to_string(env.config_path())?.replace(
+        "server = { host = \"127.0.0.1\", port = 0 },",
+        "server = { host = \"0.0.0.0\", port = 9001 },",
+    );
+    env.write("config/init.lua", &init)?;
+
+    server.wait_stopped(WAIT).await
+}
+
+/// An entity the index refuses is reported and retried on the next pass.
+#[tokio::test]
+async fn a_refused_entity_is_reported_and_retried() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    // Same tags, so the second dir collides on the id.
+    env.add_album("B", &["01.flac"])?;
+    env.write(
+        "library/B/album.toml",
+        "album = \"A\"\nalbumartist = \"Artist\"\n",
+    )?;
+    let mut server = TestServer::start(&env).await?;
+
+    let first = server.post_ndjson("/api/update", &json!({})).await?;
+    let refused = first
+        .iter()
+        .find(|event| event["event"] == json!("failed"))
+        .expect("a Failed event");
+    assert!(
+        refused["error"]
+            .as_str()
+            .expect("error")
+            .contains("Duplicate media id"),
+        "{refused}"
+    );
+
+    let second = server.post_ndjson("/api/update", &json!({})).await?;
+    let retried = second
+        .iter()
+        .find(|event| event["event"] == json!("failed"))
+        .expect("the retry reports the same failure");
+    assert_eq!(retried["error"], refused["error"]);
+
+    server.shutdown().await
+}
+
+/// A root the watcher already compiled is clean on the next pass.
+#[tokio::test]
+async fn watcher_discovered_root_is_clean_on_the_next_pass() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    env.add_album("B", &["01.flac"])?;
+    wait_for_albums(&server, 2).await?;
+
+    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    assert!(
+        !events.iter().any(|event| event["event"] == json!("added")
+            || event["event"] == json!("updated")),
+        "{events:?}"
+    );
+
+    server.shutdown().await
+}

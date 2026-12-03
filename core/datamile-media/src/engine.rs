@@ -1,30 +1,60 @@
-use std::future::Future;
+//! The concrete media engine: one `init.lua`, its discovered roots, the hot
+//! reload watcher state and the serialized update pipeline.
+//!
+//! The engine owns every media decision. It knows nothing about HTTP, Axum,
+//! WebSocket payloads or the server's `ServerState`. Callers hand it a
+//! `LogicEngine` to fill, a scope to update and a sink for update events; the
+//! engine returns typed outcomes instead of broadcasting anything.
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use datamile_lock::EntityLock;
+use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
-use datamile_server::{
-    ActionCtx, DEFAULT_PORT, EntityKey, MediaBackend, PlaybackSlice, ServerConfig,
-    ServerState, UpdateRequest,
-};
-use tokio::sync::mpsc;
+use datamile_lua_domain::{ActionCtx, ActionMap, InterfaceDef};
+use datamile_mpd::MpdConfig;
+use tokio::sync::RwLock;
+use tokio::sync::mpsc::Sender;
 
-use crate::deps::{MediaShared, rebuild_external_index};
+use crate::DEFAULT_PORT;
+use crate::deps::{MediaShared, UpdateScope, rebuild_external_index};
 use crate::schema::{discover_roots, read_media_manifest, validate_media_schema};
 use crate::state::{MediaState, open_engine};
+use crate::update::{UpdateOutcome, UpdateRequest, scope_for_request};
+use crate::watcher::{WatchOutcome, resolve_watch};
 
-/// Schema-driven media engine backend.
-pub struct MediaEngineBackend {
+/// Everything a config reload hands back to the caller that owns the daemon
+/// state. The fields are the server-facing part of the loaded config.
+pub struct ReloadOutcome {
+    /// Every registered `d.media.root` `init` directory, watched recursively.
+    pub watch_roots: Vec<PathBuf>,
+    pub mpd: MpdConfig,
+    pub cache_root: PathBuf,
+    pub state_root: PathBuf,
+    pub resolved_dependencies: Vec<PathBuf>,
+    pub interfaces: HashMap<String, InterfaceDef>,
+    pub actions: ActionMap,
+    /// Every media type declared by `d.media`, in declaration order.
+    pub media_types: Vec<String>,
+    pub config_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub compiler_jobs: Option<usize>,
+    pub host: String,
+    pub allowed_origins: Vec<String>,
+    pub port: u16,
+}
+
+/// The schema-driven media engine.
+pub struct MediaEngine {
     shared: Arc<MediaShared>,
-    /// The `init.lua` this backend loads. A hot reload re-reads exactly this
+    /// The `init.lua` this engine loads. A hot reload re-reads exactly this
     /// file, so it never re-runs the command line search for a config.
     config_path: PathBuf,
 }
 
-impl MediaEngineBackend {
+impl MediaEngine {
     #[must_use]
     pub fn new(config_path: PathBuf) -> Self {
         Self {
@@ -38,17 +68,8 @@ impl MediaEngineBackend {
         Arc::clone(&self.shared)
     }
 
-    fn current_state(&self) -> Option<MediaState> {
-        self.shared
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl MediaBackend for MediaEngineBackend {
-    fn scan_library(&self, logic: &mut LogicEngine) {
+    /// Rebuilds the entity index from the compiled locks on disk.
+    pub fn scan_library(&self, logic: &mut LogicEngine) {
         let Some(state) = self.current_state() else {
             log::error!("Media state is not loaded; cannot scan");
             return;
@@ -94,13 +115,15 @@ impl MediaBackend for MediaEngineBackend {
         logic.build_cache();
     }
 
+    /// Re-reads the config, re-runs discovery and swaps the media state.
+    ///
+    /// A hot reload re-reads the path this engine was built with. It never
+    /// re-runs path discovery, so the daemon keeps loading one config.
     #[allow(
         clippy::too_many_lines,
         reason = "config load, discovery and state swap read as one sequence"
     )]
-    fn reload_config_and_logic(&self, logic: &mut LogicEngine) -> Result<ServerConfig> {
-        // A hot reload re-reads the path this backend was built with. It never
-        // re-runs path discovery, so the daemon keeps loading one config.
+    pub fn reload(&self, logic: &mut LogicEngine) -> Result<ReloadOutcome> {
         let config_path = self.config_path.clone();
         let config_dir = config_path
             .parent()
@@ -137,7 +160,6 @@ impl MediaBackend for MediaEngineBackend {
         };
 
         let mpd = evaluated.config.mpd.clone();
-
         let compiler_jobs = evaluated.config.compiler.jobs;
 
         let mut dependencies = evaluated.dependencies.clone();
@@ -175,7 +197,7 @@ impl MediaBackend for MediaEngineBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             rebuild_external_index(&state);
 
-        let evaluate = |media_type: &str, entity: &EntityLock| {
+        let evaluate = |media_type: &str, entity: &datamile_lock::EntityLock| {
             engine.evaluate_logic(media_type, entity)
         };
         logic.reload_manifest(&config_path, evaluated.manifest.clone(), &evaluate);
@@ -187,7 +209,7 @@ impl MediaBackend for MediaEngineBackend {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
 
-        Ok(ServerConfig {
+        Ok(ReloadOutcome {
             watch_roots,
             mpd,
             cache_root,
@@ -205,38 +227,17 @@ impl MediaBackend for MediaEngineBackend {
         })
     }
 
-    fn resolve_playback_uris(
-        &self,
-        media_type: &str,
-        id: &str,
-        slice: PlaybackSlice,
-        logic: &LogicEngine,
-    ) -> Vec<String> {
-        let Some(record) = logic.entity_record(media_type, id) else {
-            return Vec::new();
-        };
-        slice.apply(&record.playable_uris).to_vec()
-    }
-
-    fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
+    /// Runs one action against the loaded config. The caller owns the terminal
+    /// and working directory, so this only evaluates Lua.
+    pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
         let state = self.current_state().context("Media state is not loaded")?;
         let engine = open_engine(&state)?;
         engine.execute_action(name, ctx)
     }
 
-    fn handle_fs_events<'a>(
-        &'a self,
-        paths: &'a [PathBuf],
-        state: &'a Arc<ServerState>,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(crate::watcher::handle_fs_events(
-            Arc::clone(&self.shared),
-            paths,
-            state,
-        ))
-    }
-
-    fn extra_watch_dirs(&self, _state: &ServerState) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    /// Extra watch targets beyond the config dir and the media roots:
+    /// `(recursive, non-recursive)`.
+    pub fn extra_watch_dirs(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let inits = self
             .current_state()
             .map_or_else(Vec::new, |s| s.init_dirs());
@@ -260,59 +261,73 @@ impl MediaBackend for MediaEngineBackend {
         (Vec::new(), non_recursive)
     }
 
-    fn trigger_update(
+    /// Resolves one batch of filesystem events into a typed outcome. The caller
+    /// decides how to reload the config or run the update.
+    #[must_use]
+    pub fn resolve_watch(
         &self,
-        state: Arc<ServerState>,
-        request: UpdateRequest,
-        event_txs: Vec<mpsc::Sender<String>>,
-    ) -> Result<()> {
-        let shared = Arc::clone(&self.shared);
-        tokio::spawn(async move {
-            if let Err(e) = crate::update::run_scope_update(
-                state,
-                shared,
-                crate::update::scope_for_request(&request),
-                request.force.into(),
-                request.jobs,
-                event_txs,
-            )
-            .await
-            {
-                log::error!("Server update failed: {e}");
-            }
-        });
-        Ok(())
+        paths: &[PathBuf],
+        config_dir: &Path,
+        dependencies: &std::collections::HashSet<PathBuf>,
+        logic: &LogicEngine,
+    ) -> WatchOutcome {
+        resolve_watch(self, paths, config_dir, dependencies, logic)
     }
 
-    fn force_update_entity(
+    /// Runs the scope a request asks for and returns what the caller must
+    /// broadcast.
+    pub async fn update(
         &self,
-        state: Arc<ServerState>,
-        media_type: &str,
-        id: &str,
-    ) -> Result<bool> {
-        let key = {
-            let Ok(logic) = state.logic.try_read() else {
-                return Ok(false);
-            };
-            logic.entity_record(media_type, id).map(|record| EntityKey {
-                media_type: record.media_type.clone(),
-                dir: record.path.clone(),
-            })
-        };
+        logic: Arc<RwLock<LogicEngine>>,
+        request: UpdateRequest,
+        event_txs: Vec<Sender<String>>,
+    ) -> Result<UpdateOutcome> {
+        let force = crate::update::ForceMode::from(request.force);
+        self.update_scope(
+            logic,
+            scope_for_request(&request),
+            force,
+            request.jobs,
+            event_txs,
+        )
+        .await
+    }
 
-        let Some(key) = key else {
-            return Ok(false);
-        };
+    /// Runs one already-resolved scope through the single serialized pipeline.
+    pub async fn update_scope(
+        &self,
+        logic: Arc<RwLock<LogicEngine>>,
+        scope: UpdateScope,
+        force: crate::update::ForceMode,
+        jobs: Option<usize>,
+        event_txs: Vec<Sender<String>>,
+    ) -> Result<UpdateOutcome> {
+        crate::update::run_scope_update(
+            Arc::clone(&self.shared),
+            logic,
+            scope,
+            force,
+            jobs,
+            event_txs,
+        )
+        .await
+    }
 
-        self.trigger_update(
-            state,
-            UpdateRequest {
-                entities: vec![key],
-                force: true,
-                ..UpdateRequest::default()
-            },
-            Vec::new(),
-        )?;
-        Ok(true)
+    fn current_state(&self) -> Option<MediaState> {
+        self.shared
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Builds a request that forces one entity to recompile.
+#[must_use]
+pub fn force_entity_request(key: EntityKey) -> UpdateRequest {
+    UpdateRequest {
+        entities: vec![key],
+        force: true,
+        ..UpdateRequest::default()
     }
 }

@@ -1,5 +1,8 @@
-//! The daemon pipeline: the queue, the ingest, the cache rebuild, the broadcast
-//! and the client streams.
+//! The daemon pipeline: the queue, the ingest, the cache rebuild and the
+//! per-type outcome the caller broadcasts.
+//!
+//! The engine never sends a WebSocket payload. It returns [`UpdateOutcome`],
+//! and the server turns that into `MEDIA_UPDATED` messages.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -8,13 +11,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use datamile_cache::EntityKey;
 use datamile_logic::LogicEngine;
-use datamile_server::{ServerState, UpdateRequest};
-use serde_json::json;
+use tokio::sync::RwLock;
 
 use super::compile::{Outcome, outcome_of};
 use super::{
-    CompositeSink, ForceMode, LogSink, PassOutcome, PassResult, StreamSink, UpdateEvent,
-    UpdateSink, canonical_or_self, emit_finished, run_pass,
+    CompositeSink, ForceMode, LogSink, MediaUpdate, PassOutcome, PassResult, StreamSink,
+    UpdateEvent, UpdateOutcome, UpdateRequest, UpdateSink, canonical_or_self,
+    emit_finished, run_pass,
 };
 use crate::deps::{MediaShared, PendingUpdate, UpdateScope};
 use crate::state::{MediaState, open_engine};
@@ -126,10 +129,10 @@ fn shelves_for(logic: &LogicEngine, media_type: &str) -> HashMap<String, Vec<Str
 }
 
 async fn run_update_pass(
-    state: Arc<ServerState>,
     shared: Arc<MediaShared>,
+    logic: Arc<RwLock<LogicEngine>>,
     pending: PendingUpdate,
-) -> Result<PassResult> {
+) -> Result<UpdateOutcome> {
     let PendingUpdate {
         scope,
         force,
@@ -169,10 +172,10 @@ async fn run_update_pass(
         .clone()
         .context("Media state is not loaded")?;
 
-    let logic_arc = Arc::clone(&state.logic);
     let ingest_state = media_state.clone();
+    let logic_for_ingest = Arc::clone(&logic);
     let (per_type, outcome, refused) = tokio::task::spawn_blocking(move || {
-        let mut logic = logic_arc.blocking_write();
+        let mut logic = logic_for_ingest.blocking_write();
         let ingested = ingest_outcome(&ingest_state, &mut logic, &outcome);
         drop(logic);
         match ingested {
@@ -190,28 +193,25 @@ async fn run_update_pass(
     let mut result = outcome.result;
     report_refused(&shared, &media_state, &refused, &*sinks, &mut result);
 
+    let mut updates = Vec::new();
     for (media_type, (updated, removed)) in per_type {
         if updated.is_empty() && removed.is_empty() {
             continue;
         }
         let shelves = {
-            let logic = state.logic.read().await;
+            let logic = logic.read().await;
             shelves_for(&logic, &media_type)
         };
-        let _ = state.tx.send(
-            json!({
-                "type": "MEDIA_UPDATED",
-                "media_type": media_type,
-                "updated": updated,
-                "removed": removed,
-                "shelves": shelves
-            })
-            .to_string(),
-        );
+        updates.push(MediaUpdate {
+            media_type,
+            updated,
+            removed,
+            shelves,
+        });
     }
 
     emit_finished(&*sinks, &result);
-    Ok(result)
+    Ok(UpdateOutcome { result, updates })
 }
 
 /// When the whole ingest fails, every compiled entity is refused for the same
@@ -312,15 +312,15 @@ pub(crate) fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
 }
 
 /// Runs one scope through the single serialized pipeline. The watcher submits
-/// here too, so it never compiles, writes state or broadcasts on its own.
+/// here too, so it never compiles or writes state on its own.
 pub(crate) async fn run_scope_update(
-    state: Arc<ServerState>,
     shared: Arc<MediaShared>,
+    logic: Arc<RwLock<LogicEngine>>,
     scope: UpdateScope,
     force: ForceMode,
     jobs: Option<usize>,
     event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
-) -> Result<PassResult> {
+) -> Result<UpdateOutcome> {
     let mut pending = PendingUpdate {
         scope,
         force: force == ForceMode::Force,
@@ -342,16 +342,30 @@ pub(crate) async fn run_scope_update(
             } else {
                 lock.pending = Some(pending);
             }
-            return Ok(PassResult::default());
+            return Ok(UpdateOutcome::default());
         }
         lock.is_running = true;
     }
 
-    let mut last;
+    let mut combined = UpdateOutcome::default();
     loop {
-        let result =
-            run_update_pass(Arc::clone(&state), Arc::clone(&shared), pending).await;
-        last = result;
+        let outcome =
+            run_update_pass(Arc::clone(&shared), Arc::clone(&logic), pending).await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                // A failed pass must not leave the queue marked as running, or
+                // every later update would sit in `pending` forever.
+                let mut lock = shared
+                    .update_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                lock.is_running = false;
+                return Err(e);
+            }
+        };
+        combined.result = outcome.result;
+        combined.updates.extend(outcome.updates);
 
         let next = {
             let mut lock = shared
@@ -373,5 +387,5 @@ pub(crate) async fn run_scope_update(
         pending = next;
     }
 
-    last
+    Ok(combined)
 }

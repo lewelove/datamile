@@ -9,6 +9,7 @@ use datamile_lock::LockFile;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::EntityKey;
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
@@ -94,19 +95,21 @@ pub(crate) async fn update_media(
     Path((media_type, id)): Path<(String, String)>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    match state
-        .backend
-        .force_update_entity(Arc::clone(&state), &media_type, &id)
-    {
-        Ok(true) => Json(json!({"status": "ok"})).into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => {
-            log::error!("Failed to force update '{id}': {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response()
-        }
-    }
+    let key = {
+        let logic = state.logic.read().await;
+        logic
+            .entity_record(&media_type, &id)
+            .map(|record| EntityKey {
+                media_type: record.media_type.clone(),
+                dir: record.path.clone(),
+            })
+    };
+
+    let Some(key) = key else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    state.spawn_update(datamile_media::force_entity_request(key), Vec::new());
+
+    Json(json!({"status": "ok"})).into_response()
 }

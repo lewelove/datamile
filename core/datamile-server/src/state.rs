@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex};
 
 use datamile_logic::LogicEngine;
 use datamile_lua_domain::{ActionMap, InterfaceDef};
+use datamile_media::{MediaEngine, UpdateOutcome, UpdateRequest};
 use datamile_mpd::{MpdConfig, MpdEngine};
-use tokio::sync::{Notify, RwLock, broadcast, watch};
+use serde_json::json;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::{RwLock, broadcast, watch};
 
 use crate::AllowList;
-use crate::backend::MediaBackend;
 
 pub enum ImageClaim {
     Claimed(ImageTaskGuard),
@@ -92,26 +94,38 @@ pub struct ServerConfig {
 /// socket. It asks the server to stop instead of killing the process, so the
 /// instance lock is released and `datamile server` exits with `Ok(())`. The
 /// next start binds the new address.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ShutdownSignal {
-    notify: Arc<Notify>,
+    requested: Arc<watch::Sender<bool>>,
+}
+
+impl Default for ShutdownSignal {
+    fn default() -> Self {
+        let (requested, _) = watch::channel(false);
+        Self {
+            requested: Arc::new(requested),
+        }
+    }
 }
 
 impl ShutdownSignal {
-    /// Asks the server loop to stop.
+    /// Asks every waiter to stop.
     ///
-    /// This is safe before the loop starts waiting: the request stays pending
-    /// until the loop reaches its `wait` call.
+    /// A `watch` channel stores the request, so a stop asked for before anyone
+    /// waits still reaches the next waiter. `Notify::notify_one` would wake
+    /// only one of the watcher and the serve loop, which hangs the other.
     pub fn request(&self) {
-        self.notify.notify_one();
+        self.requested.send_replace(true);
     }
 
-    /// Resolves once [`Self::request`] has been called.
-    ///
-    /// The serve loop is the only production caller. The media watcher tests
-    /// wait on it too, because they drive the reload that requests the stop.
+    /// Resolves once [`Self::request`] has been called, now or earlier.
     pub async fn wait(&self) {
-        self.notify.notified().await;
+        let mut receiver = self.requested.subscribe();
+        while !*receiver.borrow_and_update() {
+            if receiver.changed().await.is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -133,7 +147,9 @@ pub struct ServerState {
     /// Stops the server loop when a reload cannot keep serving the current
     /// bound address.
     pub shutdown: ShutdownSignal,
-    pub backend: Arc<dyn MediaBackend>,
+    /// The concrete media engine. The server owns every broadcast and every
+    /// state write around it.
+    pub media: Arc<MediaEngine>,
 }
 
 impl ServerState {
@@ -146,4 +162,75 @@ impl ServerState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             AllowList::from_config(host, allowed_origins);
     }
+
+    /// Runs one update request in the background and broadcasts what changed.
+    ///
+    /// A pass that cannot start still ends every attached stream with `Failed`
+    /// then `Finished`, so the CLI reports the failure instead of reading a
+    /// truncated stream.
+    pub fn spawn_update(
+        self: &Arc<Self>,
+        request: UpdateRequest,
+        event_txs: Vec<Sender<String>>,
+    ) {
+        let state = Arc::clone(self);
+        let stream_txs = event_txs.clone();
+        tokio::spawn(async move {
+            match state
+                .media
+                .update(Arc::clone(&state.logic), request, event_txs)
+                .await
+            {
+                Ok(outcome) => state.broadcast_update(outcome),
+                Err(e) => {
+                    log::error!("Server update failed: {e}");
+                    for tx in stream_txs {
+                        for line in start_failure_lines(&e.to_string()) {
+                            let _ = tx.send(line).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Sends one `MEDIA_UPDATED` per media type that changed. The engine only
+    /// returns the data; the broadcast lives here so the lower layer stays
+    /// blind to WebSocket payloads.
+    pub fn broadcast_update(&self, outcome: UpdateOutcome) {
+        for update in outcome.updates {
+            let _ = self.tx.send(
+                json!({
+                    "type": "MEDIA_UPDATED",
+                    "media_type": update.media_type,
+                    "updated": update.updated,
+                    "removed": update.removed,
+                    "shelves": update.shelves,
+                })
+                .to_string(),
+            );
+        }
+    }
+}
+
+/// The two lines that keep the update stream contract when a pass cannot even
+/// start: a `Failed` event, then `Finished` with one failure.
+fn start_failure_lines(error: &str) -> [String; 2] {
+    let failed = json!({
+        "event": "failed",
+        "media_type": "-",
+        "dir": null,
+        "error": error,
+    });
+    let finished = json!({
+        "event": "finished",
+        "discovered": 0,
+        "added": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "removed": 0,
+        "failed": 1,
+    });
+
+    [failed.to_string(), finished.to_string()]
 }

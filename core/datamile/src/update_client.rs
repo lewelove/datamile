@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use datamile_media::{ForceMode, PassResult, UpdateEvent, UpdateSink};
-use datamile_server::UpdateRequest;
+use datamile_media::{ForceMode, PassResult, UpdateEvent, UpdateRequest, UpdateSink};
 
 #[cfg(test)]
 mod tests;

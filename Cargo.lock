@@ -815,7 +815,6 @@ dependencies = [
  "datamile-lua",
  "datamile-lua-domain",
  "datamile-mpd",
- "image",
  "lofty",
  "log",
  "mlua",
@@ -870,7 +869,12 @@ name = "datamile-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "datamile-cache",
+ "datamile-images",
+ "datamile-lock",
+ "datamile-logic",
  "datamile-lua",
+ "datamile-lua-domain",
  "datamile-media",
  "datamile-server",
  "mlua",

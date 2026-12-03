@@ -11,6 +11,8 @@
 
 mod ws;
 
+pub mod media;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -34,6 +36,18 @@ impl TestEnv {
     /// Copies `fixtures/configs/<name>/init.lua` and the shared external file
     /// into a fresh tree.
     pub fn new(name: &str) -> Result<Self> {
+        let env = Self::blank()?;
+        fs::copy(
+            fixtures_dir().join("configs").join(name).join("init.lua"),
+            env.config.join("init.lua"),
+        )
+        .with_context(|| format!("copy fixture config '{name}'"))?;
+        Ok(env)
+    }
+
+    /// A fresh tree with every standard directory and the shared external
+    /// file, but no `init.lua`. The test writes its own schema.
+    pub fn blank() -> Result<Self> {
         let root = TempDir::new().context("temp dir")?;
         let config = root.path().join("config");
         let library = root.path().join("library");
@@ -46,14 +60,8 @@ impl TestEnv {
                 .with_context(|| format!("create {}", dir.display()))?;
         }
 
-        let fixtures = fixtures_dir();
         fs::copy(
-            fixtures.join("configs").join(name).join("init.lua"),
-            config.join("init.lua"),
-        )
-        .with_context(|| format!("copy fixture config '{name}'"))?;
-        fs::copy(
-            fixtures.join("external").join("genre.toml"),
+            fixtures_dir().join("external").join("genre.toml"),
             external.join("genre.toml"),
         )
         .context("copy external genre")?;
@@ -76,10 +84,58 @@ impl TestEnv {
         &self.cache
     }
 
+    /// The media root directory the fixtures select their entities from.
+    #[must_use]
+    pub fn library(&self) -> PathBuf {
+        self.path("library")
+    }
+
+    /// The directory that holds files a schema reads from outside its roots.
+    #[must_use]
+    pub fn external(&self) -> PathBuf {
+        self.path("external")
+    }
+
+    /// The directory the fixtures write their action markers into.
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
+        &self.state
+    }
+
     /// An absolute path below the temp root.
     #[must_use]
     pub fn path(&self, relative: &str) -> PathBuf {
         self.root.path().join(relative)
+    }
+
+    /// Replaces `config/init.lua` with `init`.
+    pub fn write_config(&self, init: &str) -> Result<()> {
+        self.write("config/init.lua", init)
+    }
+
+    /// Finds the one generated state file for `media_type`.
+    ///
+    /// The path includes two hashes, so tests locate the file by walking
+    /// `<cache>/configs/*/roots/<media_type>/*/state.json` instead of
+    /// rebuilding the path from a private helper.
+    pub fn state_file(&self, media_type: &str) -> Result<PathBuf> {
+        let configs = self.cache.join("configs");
+        let mut found = Vec::new();
+
+        for config in read_dirs(&configs)? {
+            for root in read_dirs(&config.join("roots").join(media_type))? {
+                let state = root.join("state.json");
+                if state.is_file() {
+                    found.push(state);
+                }
+            }
+        }
+
+        anyhow::ensure!(
+            found.len() == 1,
+            "expected one '{media_type}' state file, found {found:?}"
+        );
+        Ok(found.remove(0))
     }
 
     pub fn write(&self, relative: &str, content: &str) -> Result<()> {
@@ -151,6 +207,22 @@ impl TestEnv {
         let path = self.state.join(format!("{name}.txt"));
         fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
     }
+}
+
+/// Every directory entry of `dir`, or an empty list when it does not exist.
+fn read_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(Vec::new());
+    };
+
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_dir() {
+            dirs.push(path);
+        }
+    }
+    Ok(dirs)
 }
 
 fn fixtures_dir() -> PathBuf {

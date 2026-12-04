@@ -9,8 +9,8 @@ In Lua, `_G.d` and `_G.datamile` are interchangeable aliases of the exact same t
 
 | Layer | Crate | Responsibility |
 | --- | --- | --- |
-| Runtime + Stdlib | `datamile-lua` | `mlua::Lua` VM, unified dependency tracking (`require`, `dofile`, `loadfile`, `d.fs.*`), pure `d.*` stdlib (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `system`, `tbl`, `toml`, `fmt`), generic `init.lua` locator, per-entity reader memoization, compile-time `CompileGuard` blocking `*.lock.json` reads at `record_dependency`. |
-| Domain API | `datamile-lua-domain` | `d.config`, `d.interface`, `d.action`, `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, `d.cabinet`, generic `logic.lua`, `ActionMap`, Datamile config path discovery. |
+| Runtime + Stdlib | `datamile-lua-stdlib` | Pure `d.*` stdlib (`fn`, `fmt`, `fs`, `get`, `json`, `list`, `str`, `system`, `tbl`, `toml`) with no Datamile dependency. It mounts into any `mlua::Lua` and exposes the `FsHooks`, `Memo` and `EnvHooks` host seams. See [`docs/lua-api/stdlib/`](lua-api/stdlib/README.md). |
+| Domain API | `datamile-lua-domain` | The `mlua::Lua` VM, unified dependency tracking (`require`, `dofile`, `loadfile`, `d.fs.*`) through the stdlib hooks, `d.config`, `d.interface`, `d.action`, `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, `d.cabinet`, generic `logic.lua`, `ActionMap`, Datamile config path discovery, per-entity reader memoization, and the compile-time `CompileGuard` that blocks `*.lock.json` reads. |
 | Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path/hash utilities, disk object & `FileStat` caching, `EntityKey`, master QOI + derivative image rendering. |
 | Media Engine | `datamile-media` | `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, generic `inotify` watcher feeding the serialized update pipeline, generic lock ingestion, concrete `MediaEngine`. |
 | Query Index | `datamile-logic` | Per-`media_type` `RoaringBitmap` index, `SortKey` sorting, flat grouper buckets, search, multi-owner playable & CAS image lookups. |
@@ -67,23 +67,27 @@ d.config({
 
 ## 3. Standard Library (`d.*` / `datamile.*`)
 
-All existing `d.*` modules (`fn`, `fs`, `get`, `iter`, `json`, `list`, `str`, `system`, `tbl`, `toml`) remain media-agnostic. Additions required for `d.media`:
+The full per-module reference lives in [`docs/lua-api/stdlib/`](lua-api/stdlib/README.md). The modules below are the parts the media engine depends on. Every module is media-agnostic.
 
 ### 3.1 `d.fs`
-- Existing: `d.fs.normalize(path)`, `d.fs.read_toml(path)`, `d.fs.read_json(path)`, `d.fs.read(path)`, `d.fs.read_lines(path)`, `d.fs.read_dotenv(path)`, `d.fs.exists(path)`, etc.
+- **Pure paths:** `d.fs.basename`, `d.fs.dirname`, `d.fs.normalize`, `d.fs.joinpath`, `d.fs.abspath`, `d.fs.relpath`, `d.fs.parents`.
+- **Readers:** `d.fs.exists(path)`, `d.fs.read(path)`, `d.fs.read_lines(path)`, `d.fs.read_dotenv(path)`, `d.fs.read_json(path)`, `d.fs.read_toml(path)`.
+  - `d.fs.read_lines` returns a clean 1-based array of trimmed, non-empty, non-comment lines. It has no reverse lookup. Build one with `d.tbl.invert(d.fs.read_lines(path))` when you need it.
+  - `d.fs.read_json` and `d.fs.read_toml` accept any file extension and parse with the reader's own format. A missing file returns `nil`; invalid text raises an error.
 - **Discovery helpers:**
   - `d.fs.roots(dir, marker, opts?)` — walks `dir` (following symlinks) and returns canonical directory paths containing the marker. `marker` is a marker path below `dir` (e.g., `"album.toml"` or `"Info/meta.json"`) or a flat array of names. Markers must be relative and may not contain `.` or `..` components. `opts.prune = true` stops the walk below a matched directory (default `false`). Bad `dir`, `marker` or `opts` raise an error.
   - `d.fs.files(dir, opts?)` — returns naturally-sorted (`alphanumeric-sort`) file entries under `dir` (`opts`: `{ ext = { ... } | "flac", recursive = true | false, paths_only = true | false }`). Each entry is stat-enriched in a single `readdir`/`walkdir` pass: `{ path, name, stem, ext, mtime, byte_size }` (or plain paths when `paths_only = true`), avoiding redundant `stat()` syscalls.
   - `d.fs.dirs(dir, opts?)` — naturally-sorted subdirectory entries under `dir`.
-  - `d.fs.first(dir, candidates, opts?)` — returns the first matching existing file path from `candidates` (supporting exact filenames or extensions), or `nil`.
+  - `d.fs.files`, `d.fs.dirs` and `d.fs.roots` return an empty list for a missing directory. They never raise for a missing root.
 - **Audio reader (injected by `datamile-media`):**
-  - `d.fs.read_audio(path)` — probes audio tags and stream physics through the audio module inside `datamile-media`, backed by `<cache_root>/objects/` (`datamile-cache`). `datamile-lua` itself remains blind to this probing code.
+  - `d.fs.read_audio(path)` — probes audio tags and stream physics through the audio module inside `datamile-media`, backed by `<cache_root>/objects/` (`datamile-cache`). The stdlib remains blind to this probing code; `datamile-media` injects the reader.
 - **Image reader (injected by `datamile-media`):**
-  - `d.fs.read_image(path)` — probes the image header via `datamile-images`, backed by `<cache_root>/objects/` (the same probe a **Compile** render reuses). It returns `{ width, height, format }`, where `format` is the lowercase format name (`"png"`, `"jpeg"`), or `nil` when `path` is `nil`, empty, not a file, or not a decodable image. `datamile-lua` itself remains blind to `datamile-images` and its codecs.
+  - `d.fs.read_image(path)` — probes the image header via `datamile-images`, backed by `<cache_root>/objects/` (the same probe a **Compile** render reuses). It returns `{ width, height, format }`, where `format` is the lowercase format name (`"png"`, `"jpeg"`), or `nil` when `path` is `nil`, empty, not a file, or not a decodable image. The stdlib remains blind to `datamile-images` and its codecs; `datamile-media` injects the reader.
 - **Per-entity in-memory memoization:**
-  - During compilation of a single entity, `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` memoize their Lua result in `EngineContext` keyed by canonical file path so repeated reads across entity/nodes (`tags`, `objects`, etc.) hit RAM once. The memo map is cleared immediately after the entity finishes compiling.
+  - During compilation of a single entity, `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` memoize their Lua result in the stdlib `Memo` keyed by reader kind and canonical file path, so repeated reads across entity/nodes (`tags`, `objects`, etc.) hit RAM once. The memo is cleared immediately after the entity finishes compiling.
 - **Compile-time lock-read ban (`CompileGuard`):**
-  - While an entity is compiling, reading any `*.lock.json` file via `d.fs` fails at `EngineContext::record_dependency` as a config error, while directory enumerators (`files`, `dirs`, `roots`, `first`, `dir`) filter out `*.lock.json` entries. Raw Lua `io.open` is outside `d.fs` and is neither tracked nor guarded. Locks are outputs, never inputs.
+  - While an entity is compiling, reading any `*.lock.json` file via `d.fs` fails at the host `FsHooks::on_read` hook as a config error, while the directory walkers (`files`, `dirs`, `roots`) hide `*.lock.json` entries through `FsHooks::allow_entry`. Raw Lua `io.open` is outside `d.fs` and is neither tracked nor guarded. Locks are outputs, never inputs.
+- **Function helpers:** `d.fn.check(value, kind)` returns `nil` for `nil` and `""` and raises on a value that does not match a strict kind such as `"string"`, `"integer"`, `"datetime"`, `"path"` or `"url"`. `d.tbl.invert` builds a reverse map and raises on a duplicate value.
 
 ### 3.2 `d.str`, `d.list`, `d.fmt`
 - `d.str.leading_int(s)` — parses an integer prefix (e.g., `"01.flac"` → `1`, `"3/12"` → `3`, or `nil`).
@@ -114,7 +118,11 @@ local album = d.media.root("album", {
     ctx.album = meta.album or {}
     ctx.entries = meta.tracks or {}
     ctx.files = d.fs.files(ctx.path, { ext = { "flac", "mp3" }, recursive = true, paths_only = true })
-    ctx.cover = d.fs.first(ctx.path, { "cover.jpg", "cover.png" })
+    local function existing(dir, name)
+      local path = d.fs.joinpath(dir, name)
+      return d.fs.exists(path) and path or nil
+    end
+    ctx.cover = existing(ctx.path, "cover.jpg") or existing(ctx.path, "cover.png")
   end,
 
   -- Unique identifier within this media_type.
@@ -212,7 +220,7 @@ Keys compare as follows:
 `ctx` is built hybridly—auto-seeded by the compiler, optionally enriched by your `ctx(ctx)` hook, and progressively filled as phases run (one Rust↔Lua boundary crossing per entity):
 1. **Auto-seeded fields:** Root entities start with `{ path, location }`; child nodes start with `{ parent = parent_ctx, item?, path, location? }`.
 2. **Manual `ctx(ctx)` hook (optional):** Mutates `ctx` in place before any `.tag`, `.object`, `id`, `.image`, or child `nodes` run.
-   - **Recommended pattern:** Run directory scans (`d.fs.files`, `d.fs.first`), shared manifest reads, and shared derivations once inside `ctx(ctx)` and pull from `ctx` in `.tag` / `.object` / `.image`. While `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` are memoized per entity, `d.fs.files`, `d.fs.first`, `d.fs.dirs`, `d.fs.read`, and Lua derivations are not; only call `d.fs.read` directly inside a hook when that single hook consumes the file.
+   - **Recommended pattern:** Run directory scans (`d.fs.files`), shared manifest reads, and shared derivations once inside `ctx(ctx)` and pull from `ctx` in `.tag` / `.object` / `.image`. While `d.fs.read_toml`, `d.fs.read_json`, `d.fs.read_audio`, and `d.fs.read_image` are memoized per entity, `d.fs.files`, `d.fs.dirs`, `d.fs.read`, and Lua derivations are not; only call `d.fs.read` directly inside a hook when that single hook consumes the file.
 3. **Registered `.tag(name, fn)` hooks:** Run against `ctx` and populate `ctx.tags` (`.tag` hooks run before `ctx.objects` and `ctx.id` exist). A tag value is one scalar (`string`, `integer`, finite `float`, `boolean`) or a flat list of scalars of one kind. `nil`, `""`, `[]`, and empty `{}` are omitted. A nested table, a dictionary table, a non-finite number, or a mixed list fails **Compile** with an error that names the tag.
 4. **Registered `.object(name, fn)` hooks:** Wrapped in a lazy `ctx.objects` proxy (accessing `ctx.objects.other` evaluates `objects.other(ctx)` once and caches it; cycles raise an immediate error). `.object` hooks can read `ctx.tags` and other `ctx.objects`.
 5. **`id(ctx)` (root entity only):** Runs with `{ path, location, tags, objects, ... }` and sets `ctx.id`.
@@ -281,7 +289,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
    - An entity is dirty (`root_is_dirty`) when it has no entry, `lock_stat` is `None`, the walked or external files changed/vanished, `<media_type>.lock.json` is missing on disk, or its on-disk `FileStat` differs from `lock_stat`. Removed entities are `state.keys() - discovery`. A config change never marks an entity dirty: rebuild the locks with `datamile update --force` after editing compile hooks.
 3. **Phase 2 — Parallel Compilation (`rayon`, 1 Lua VM per worker chunk):**
    - The pass splits the dirty root entities into at most one chunk per worker thread. A chunk opens one `DomainLuaEngine` on first use and reopens it after a failed compile, so `init.lua` runs once per chunk instead of once per entity.
-   - Before each entity a compile clears dependencies, per-entity memoization, and puts `_G` back to the state `init.lua` left it in; it collects the entity's external dependencies after the entity runs. `EngineContext` keeps that baseline as a Lua table, so a global a hook adds (under a string or any other key), overwrites or deletes never reaches the next entity. Nested tables a hook changes in place (`SHARED.x = ...`) and closure upvalues captured at `init.lua` time are outside that guarantee, which is why a failed compile reopens the VM. The compile activates `CompileGuard` (`EngineContext`) to forbid reading any `*.lock.json` via `d.fs`.
+   - Before each entity a compile clears dependencies, per-entity memoization, and resets the isolated environment to the state `init.lua` left it in; it collects the entity's external dependencies after the entity runs. The stdlib `EnvHooks` seam keeps the config baseline as a Lua table, so a global a hook adds (under a string or any other key), overwrites or deletes never reaches the next entity. Nested tables a hook changes in place (`SHARED.x = ...`), closure upvalues captured at `init.lua` time, and a `rawset(_G, ...)` write are outside that guarantee, which is why a failed compile reopens the VM. The compile activates `CompileGuard` (`EngineState`) to forbid reading any `*.lock.json` via `d.fs`.
    - Writes `<media_type>.lock.json` atomically only when the serialized JSON differs from disk (failing only that entity on `PermissionDenied`/`EROFS` read-only paths). Records `lock_stat` in `RootState` for **every** compiled entity, written or unchanged.
 
 ## 7. Hot Reloading & Single Write Path (`datamile-media` + `datamile-server`)

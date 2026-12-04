@@ -765,26 +765,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "datamile-lua"
-version = "0.1.0"
-dependencies = [
- "alphanumeric-sort",
- "anyhow",
- "chrono",
- "datamile-cache",
- "datamile-fs",
- "datamile-lock",
- "dirs",
- "dotenv-ng-core",
- "mlua",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "walkdir",
-]
-
-[[package]]
 name = "datamile-lua-domain"
 version = "0.1.0"
 dependencies = [

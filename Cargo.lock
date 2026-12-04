@@ -790,8 +790,10 @@ version = "0.1.0"
 dependencies = [
  "alphanumeric-sort",
  "anyhow",
+ "datamile-cache",
  "datamile-fs",
- "datamile-lua",
+ "datamile-lock",
+ "datamile-lua-stdlib",
  "datamile-mpd",
  "dirs",
  "indexmap",
@@ -799,6 +801,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "datamile-lua-stdlib"
+version = "0.1.0"
+dependencies = [
+ "alphanumeric-sort",
+ "anyhow",
+ "dirs",
+ "dotenv-ng-core",
+ "libc",
+ "mlua",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "walkdir",
 ]
 
 [[package]]
@@ -812,8 +831,8 @@ dependencies = [
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-lua",
  "datamile-lua-domain",
+ "datamile-lua-stdlib",
  "datamile-mpd",
  "lofty",
  "log",
@@ -873,7 +892,6 @@ dependencies = [
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-lua",
  "datamile-lua-domain",
  "datamile-media",
  "datamile-server",

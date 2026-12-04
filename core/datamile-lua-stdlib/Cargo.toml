@@ -1,0 +1,24 @@
+[package]
+name = "datamile-lua-stdlib"
+version = "0.1.0"
+edition = "2024"
+description = "The d.* Lua standard library, mountable in any mlua host with no side effects."
+license = "AGPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+alphanumeric-sort = { workspace = true }
+anyhow = { workspace = true }
+dirs = { workspace = true }
+dotenv-ng-core = { workspace = true }
+libc = { workspace = true }
+mlua = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+walkdir = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

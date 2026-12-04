@@ -9,8 +9,10 @@ license = "AGPL-3.0-only"
 workspace = true
 
 [dependencies]
+datamile-cache = { workspace = true }
 datamile-fs = { workspace = true }
-datamile-lua = { workspace = true }
+datamile-lock = { workspace = true }
+datamile-lua-stdlib = { workspace = true }
 datamile-mpd = { workspace = true }
 
 alphanumeric-sort = { workspace = true }

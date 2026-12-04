@@ -8,6 +8,12 @@ d.config({
     mpd = { enabled = false, music_directory = "../library" },
 })
 
+-- The named file under `dir`, or nil when it is missing.
+local function image_file(dir, name)
+    local path = d.fs.joinpath(dir, name)
+    return d.fs.exists(path) and path or nil
+end
+
 local album = d.media.root("album", {
     init = "../library",
     select = function(dir)
@@ -23,16 +29,16 @@ end)
 album.image("main", function(ctx)
     return {
         edit = { fit = { "crop", 16, 16 }, filter = "lanczos" },
-        sources = { d.fs.first(ctx.path, { "cover.png" }) },
+        sources = { image_file(ctx.path, "cover.png") },
     }
 end)
 album.image("identity", function(ctx)
-    return { sources = { d.fs.first(ctx.path, { "identity.png" }) } }
+    return { sources = { image_file(ctx.path, "identity.png") } }
 end)
 album.image("wide", function(ctx)
     return {
         edit = { fit = { "inside", 5, 5 }, filter = "catmullrom" },
-        sources = { d.fs.first(ctx.path, { "wide.png" }) },
+        sources = { image_file(ctx.path, "wide.png") },
     }
 end)
 
@@ -51,6 +57,6 @@ end)
 book.image("main", function(ctx)
     return {
         edit = { fit = { "crop", 16, 16 }, filter = "lanczos" },
-        sources = { d.fs.first(ctx.path, { "cover.png" }) },
+        sources = { image_file(ctx.path, "cover.png") },
     }
 end)

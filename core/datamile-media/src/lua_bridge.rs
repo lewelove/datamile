@@ -3,10 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use datamile_images::ImageError;
-use datamile_lua::{
-    LuaRuntime, engine_cache_root, read_with_entity_memo, record_dependency,
-};
-use mlua::{Lua, Value};
+use datamile_lua_domain::{DomainLuaEngine, engine_cache_root, record_dependency};
+use datamile_lua_stdlib::read_memoized;
+use mlua::{Lua, Table, Value};
 use serde::Serialize;
 
 /// The image header `d.fs.read_image` hands to Lua.
@@ -19,8 +18,8 @@ struct ImageInfo {
 
 /// Registers the native helpers `media.lua` and `compile_root.lua` call, plus
 /// the audio and image readers injected into `d.fs`.
-pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
-    let lua = &runtime.lua;
+pub fn register_native_helpers(engine: &DomainLuaEngine) -> Result<()> {
+    let lua = &engine.lua;
     let lua_err = |e: mlua::Error| anyhow::anyhow!("{e}");
 
     let dir_fn = lua
@@ -39,34 +38,51 @@ pub fn register_native_helpers(runtime: &LuaRuntime) -> Result<()> {
         .set("__DATAMILE_NODE_LOCATION", node_fn)
         .map_err(lua_err)?;
 
-    runtime.register_fs_function("read_audio", |lua, path_str| {
-        let Some(raw) = path_str else {
-            return Ok(Value::Nil);
-        };
-        let path = datamile_fs::expand_path(&raw);
-        let cache_root = engine_cache_root(lua)?;
+    let fs_table: Table = lua
+        .globals()
+        .get::<Table>("datamile")
+        .and_then(|datamile| datamile.get::<Table>("fs"))
+        .map_err(lua_err)?;
 
-        read_with_entity_memo(lua, "audio", &path, |probe_path| {
-            crate::audio::probe_file_cached_canonical(probe_path, &cache_root)
-        })
-    })?;
-
-    runtime.register_fs_function("read_image", |lua, path_str| {
-        let Some(raw) = path_str else {
-            return Ok(Value::Nil);
-        };
-        if raw.trim().is_empty() {
-            return Ok(Value::Nil);
-        }
-        let path = datamile_fs::expand_path(&raw);
-        let cache_root = engine_cache_root(lua)?;
-
-        read_with_entity_memo(lua, "read_image", &path, |probe_path| {
-            probe_image(probe_path, &cache_root)
-        })
-    })?;
+    fs_table
+        .set("read_audio", audio_reader(lua).map_err(lua_err)?)
+        .map_err(lua_err)?;
+    fs_table
+        .set("read_image", image_reader(lua).map_err(lua_err)?)
+        .map_err(lua_err)?;
 
     Ok(())
+}
+
+/// Builds `d.fs.read_audio`, which reads tag and stream data through the memo.
+fn audio_reader(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|lua, raw: Option<String>| {
+        let Some(path) = raw else {
+            return Ok(Value::Nil);
+        };
+        let cache_root = engine_cache_root(lua)?;
+
+        read_memoized(lua, "audio", Path::new(&path), |probe_path| {
+            crate::audio::probe_file_cached_canonical(probe_path, &cache_root)
+        })
+    })
+}
+
+/// Builds `d.fs.read_image`, which reads an image header through the memo.
+fn image_reader(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|lua, raw: Option<String>| {
+        let Some(path) = raw else {
+            return Ok(Value::Nil);
+        };
+        if path.trim().is_empty() {
+            return Ok(Value::Nil);
+        }
+        let cache_root = engine_cache_root(lua)?;
+
+        read_memoized(lua, "image", Path::new(&path), |probe_path| {
+            probe_image(probe_path, &cache_root)
+        })
+    })
 }
 
 /// Reads one image header, or `None` when the path holds no readable image.

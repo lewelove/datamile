@@ -43,8 +43,9 @@ pub enum CacheError {
     JsonSerialize(#[from] serde_json::Error),
 }
 
+/// File format a cached object reader parses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ObjectFormat {
+pub enum ObjectFormat {
     Json,
     Toml,
 }
@@ -74,6 +75,20 @@ pub fn read_object_cached_canonical(
 ) -> Result<Value, CacheError> {
     let format = object_format(path)?;
 
+    read_object_cached_canonical_with_format(path, canon_path, cache_root, format)
+}
+
+/// [`read_object_cached_canonical`] with a caller-chosen format.
+///
+/// A host reader such as `d.fs.read_json` already knows the format, so the
+/// file extension must not override it. A `.txt` file read by `read_json` is
+/// parsed as JSON, and the cache entry still belongs to the JSON reader.
+pub fn read_object_cached_canonical_with_format(
+    path: &Path,
+    canon_path: &Path,
+    cache_root: &Path,
+    format: ObjectFormat,
+) -> Result<Value, CacheError> {
     read_or_compute_cached_at(
         path,
         canon_path,

@@ -291,7 +291,6 @@ fn compile_refuses_to_read_a_lock_file() -> Result<()> {
 
     // The failed compile released its guard: the same read works outside it.
     let text: String = engine
-        .runtime
         .lua
         .load(format!(
             "return d.fs.read('{}')",

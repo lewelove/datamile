@@ -86,7 +86,7 @@ pub fn media_vm() -> Result<DomainLuaEngine> {
     let engine = DomainLuaEngine::new()?;
     engine.load_extension("media.lua", MEDIA_LUA)?;
     engine.load_extension("compile_root.lua", COMPILE_ROOT_LUA)?;
-    crate::lua_bridge::register_native_helpers(&engine.runtime)?;
+    crate::lua_bridge::register_native_helpers(&engine)?;
 
     Ok(engine)
 }

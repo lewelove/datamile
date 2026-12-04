@@ -7,6 +7,12 @@ d.config({
     mpd = { enabled = false, music_directory = "../library" },
 })
 
+-- The named file under `dir`, or nil when it is missing.
+local function image_file(dir, name)
+    local path = d.fs.joinpath(dir, name)
+    return d.fs.exists(path) and path or nil
+end
+
 local chapter = d.media.node("chapter", {
     select = function(ctx)
         return d.fs.dirs(ctx.path, { paths_only = true })
@@ -16,7 +22,7 @@ chapter.tag("title", function(ctx)
     return d.fs.basename(ctx.path)
 end)
 chapter.image("art", function(ctx)
-    return { sources = { d.fs.first(ctx.path, { "art.png" }) } }
+    return { sources = { image_file(ctx.path, "art.png") } }
 end)
 
 local track = d.media.node("track", {
@@ -29,7 +35,7 @@ track.tag("title", function(ctx)
     return d.fs.basename(ctx.path)
 end)
 track.image("cover", function(ctx)
-    return { sources = { d.fs.first(ctx.path, { "cover.png" }) } }
+    return { sources = { image_file(ctx.path, "cover.png") } }
 end)
 
 local album = d.media.root("album", {
@@ -46,5 +52,5 @@ album.tag("album", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
 end)
 album.image("main", function(ctx)
-    return { sources = { d.fs.first(ctx.path, { "cover.png" }) } }
+    return { sources = { image_file(ctx.path, "cover.png") } }
 end)

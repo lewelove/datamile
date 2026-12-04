@@ -41,7 +41,7 @@ fn engine_and_data(
     engine
         .load_extension("compile_root.lua", COMPILE_ROOT_LUA)
         .expect("compile_root.lua");
-    register_native_helpers(&engine.runtime).expect("natives");
+    register_native_helpers(&engine).expect("natives");
     let evaluated = engine
         .evaluate_config(config_path)
         .expect("evaluate config");
@@ -72,6 +72,11 @@ fn album_dsl(lib: &Path, cache: &Path, state_dir: &Path, external: &Path) -> Str
 d.config({{
     storage = {{ cache = "{cache}", state = "{state}" }}
 }})
+
+local function image_file(dir, name)
+    local path = d.fs.joinpath(dir, name)
+    return d.fs.exists(path) and path or nil
+end
 
 local track = d.media.node("track", {{
     select = function(ctx)
@@ -111,7 +116,7 @@ album.object("info", function(_ctx) return {{ owned = true }} end)
 album.image("main", function(ctx)
     return {{
         edit = {{ fit = {{ "crop", 32, 32 }}, filter = "lanczos" }},
-        sources = {{ d.fs.first(ctx.path, {{ "cover.png" }}) }}
+        sources = {{ image_file(ctx.path, "cover.png") }}
     }}
 end)
 "#,

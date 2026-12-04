@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::{CacheError, read_object_cached_canonical, read_or_compute_cached};
+use crate::{
+    CacheError, ObjectFormat, read_object_cached_canonical,
+    read_object_cached_canonical_with_format, read_or_compute_cached,
+};
 
 /// Stand-in compute step: the file contents, or the IO error.
 fn read_text(path: &Path) -> std::io::Result<String> {
@@ -321,6 +324,26 @@ fn unsupported_extensions_are_rejected() {
         err,
         CacheError::InvalidFileExtension { expected, .. } if expected == "json or toml"
     ));
+}
+
+/// A caller that already knows the format overrides the file extension, so a
+/// `.txt` document is parsed as the reader asked.
+#[test]
+fn explicit_format_overrides_the_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_root = dir.path().join("cache");
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, "a = 3\n").unwrap();
+
+    let value = read_object_cached_canonical_with_format(
+        &path,
+        &path,
+        &cache_root,
+        ObjectFormat::Toml,
+    )
+    .unwrap();
+
+    assert_eq!(value, json!({ "a": 3 }));
 }
 
 /// A missing source file surfaces the underlying not-found IO error.

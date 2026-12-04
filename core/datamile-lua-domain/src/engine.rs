@@ -2,14 +2,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use datamile_lua::LuaRuntime;
-use mlua::Table;
+use datamile_lua_stdlib::serialize_options;
+use mlua::{Lua, LuaSerdeExt, Table};
+use serde::de::DeserializeOwned;
 
 use crate::config::{
     ActionCtx, ActionDeclarations, ActionMap, DomainConfig, InterfaceDef,
 };
 use crate::logic::LogicManifest;
 use crate::sort::SortSection;
+use crate::state::{CompileGuard, EngineState};
 
 const LUA_CORE: &str = include_str!("core.lua");
 const LUA_CONFIG: &str = include_str!("config.lua");
@@ -17,34 +19,14 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 
 const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
 
-/// Finds the `init.lua` to run.
-///
-/// `flag_dir` is the `--config` directory from the command line, if any. The
-/// caller resolves the path once and passes it down as a value, so no global
-/// static holds it. The search order is: the flag directory, then
-/// `DATAMILE_CONFIG_PATH`, then `~/.config/datamile`, then the nearest
-/// `config/init.lua` or `init.lua` above the working directory.
-pub fn resolve_config_path(flag_dir: Option<&Path>) -> Result<PathBuf> {
-    let env_dir = std::env::var_os("DATAMILE_CONFIG_PATH").map(PathBuf::from);
-    let home_init = dirs::home_dir().map(|h| h.join(".config/datamile/init.lua"));
-
-    // The search below walks up from the working directory. A failure here is
-    // fatal: guessing `.` would silently search a different tree.
-    let cwd = std::env::current_dir().context("Failed to read the working directory")?;
-
-    datamile_lua::resolve_config(
-        flag_dir,
-        env_dir.as_deref(),
-        home_init.as_deref(),
-        &cwd,
-    )?
-    .ok_or_else(|| anyhow::anyhow!("Could not locate init.lua"))
-}
-
 /// The media-agnostic Datamile Lua API: `config`, `interface`, `action`,
 /// `filter`, `grouper`, `order`, `library`, `shelf`, `cabinet`.
+///
+/// The engine owns the one VM and every method that talks to it. A caller
+/// reads the VM through the `lua` field only when it needs a raw global, which
+/// keeps the host wiring in this crate.
 pub struct DomainLuaEngine {
-    pub runtime: LuaRuntime,
+    pub lua: Lua,
 }
 
 pub struct EvaluatedDomainData {
@@ -57,9 +39,22 @@ pub struct EvaluatedDomainData {
 
 impl DomainLuaEngine {
     pub fn new() -> Result<Self> {
-        let runtime =
-            LuaRuntime::with_cache_root(datamile_fs::expand_path(DEFAULT_CACHE_ROOT))?;
-        let engine = Self { runtime };
+        Self::with_cache_root(datamile_fs::expand_path(DEFAULT_CACHE_ROOT))
+    }
+
+    /// Builds a VM whose object readers cache under `cache_root`.
+    ///
+    /// `new` uses the default user cache; a caller that already resolved a
+    /// cache root, such as the config's `storage.cache`, passes it here.
+    pub fn with_cache_root(cache_root: PathBuf) -> Result<Self> {
+        let lua = Lua::new();
+        lua.set_app_data(EngineState::new(cache_root));
+
+        datamile_lua_stdlib::install(&lua).map_err(|e| anyhow::anyhow!("{e}"))?;
+        datamile_lua_stdlib::enable_memo(&lua);
+        crate::state::install_hooks(&lua)?;
+
+        let engine = Self { lua };
 
         for (name, script) in [
             ("core.lua", LUA_CORE),
@@ -74,8 +69,7 @@ impl DomainLuaEngine {
 
     /// Attaches a domain script (e.g. an album compiler) before `init.lua` runs.
     pub fn load_extension(&self, name: &str, script: &str) -> Result<()> {
-        self.runtime
-            .exec_chunk(script, name)
+        self.exec_chunk(script, name)
             .context(format!("Failed to load {name}"))
     }
 
@@ -84,19 +78,17 @@ impl DomainLuaEngine {
             .context(format!("Failed to read {}", path.display()))?;
 
         if let Some(parent) = path.parent() {
-            self.runtime.append_package_path(parent)?;
+            self.append_package_path(parent)?;
             self.registry()?
                 .set("config_dir", parent.to_string_lossy().to_string())
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
 
         let name = path.to_string_lossy();
-        self.runtime
-            .exec_user_chunk(&content, &name)
+        self.exec_user_chunk(&content, &name)
             .context("Failed to execute init.lua")?;
 
-        let mut config: DomainConfig =
-            self.runtime.call_global("__DATAMILE_GET_CONFIG")?;
+        let mut config: DomainConfig = self.call_global("__DATAMILE_GET_CONFIG")?;
         config.mpd = config.mpd.with_env_overrides();
         config.server.validate().map_err(anyhow::Error::msg)?;
 
@@ -106,23 +98,22 @@ impl DomainLuaEngine {
         } else {
             datamile_fs::resolve_path(&config.storage.cache, config_dir)
         };
-        self.runtime.set_cache_root(resolved_cache);
+        self.set_cache_root(resolved_cache);
 
         let interfaces: HashMap<String, InterfaceDef> =
-            self.runtime.call_global("__DATAMILE_GET_INTERFACES")?;
-        let actions: ActionDeclarations =
-            self.runtime.call_global("__DATAMILE_GET_ACTIONS")?;
+            self.call_global("__DATAMILE_GET_INTERFACES")?;
+        let actions: ActionDeclarations = self.call_global("__DATAMILE_GET_ACTIONS")?;
         let mut manifest: LogicManifest =
-            self.runtime.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
+            self.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
         manifest.normalize();
 
         let mut dependencies: Vec<PathBuf> =
-            self.runtime.take_dependencies().into_iter().collect();
+            self.take_dependencies().into_iter().collect();
         dependencies.sort();
 
         // Everything the config declared is now known, so a compile that adds
         // a global by accident can be told apart from the config's own globals.
-        self.runtime.config_loaded()?;
+        self.config_loaded()?;
 
         Ok(EvaluatedDomainData {
             config,
@@ -145,7 +136,7 @@ impl DomainLuaEngine {
             .get("run")
             .map_err(|_| anyhow::anyhow!("Interface '{name}' has no run function."))?;
 
-        let lua_ctx = self.runtime.to_value(ctx)?;
+        let lua_ctx = self.to_value(ctx)?;
         run_fn
             .call::<()>(lua_ctx)
             .map_err(|e| anyhow::anyhow!("Error executing interface '{name}': {e}"))?;
@@ -165,7 +156,7 @@ impl DomainLuaEngine {
             .get("run")
             .map_err(|_| anyhow::anyhow!("Action '{name}' has no run function."))?;
 
-        let lua_ctx = self.runtime.to_value(ctx)?;
+        let lua_ctx = self.to_value(ctx)?;
         run_fn
             .call::<()>(lua_ctx)
             .map_err(|e| anyhow::anyhow!("Error executing action '{name}': {e}"))?;
@@ -180,18 +171,17 @@ impl DomainLuaEngine {
         declarations: &ActionDeclarations,
     ) -> Result<ActionMap> {
         let resolve_fn: mlua::Function = self
-            .runtime
             .lua
             .globals()
             .get("__DATAMILE_RESOLVE_ACTIONS")
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        let lua_declarations = self.runtime.to_value(declarations)?;
+        let lua_declarations = self.to_value(declarations)?;
         let resolved: mlua::Value = resolve_fn
             .call(lua_declarations)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        self.runtime.from_value(resolved)
+        self.from_value(resolved)
     }
 
     /// Runs `logic.lua` against one entity payload.
@@ -204,13 +194,12 @@ impl DomainLuaEngine {
         entity: &E,
     ) -> Result<serde_json::Value> {
         let eval_fn: mlua::Function = self
-            .runtime
             .lua
             .globals()
             .get("__DATAMILE_EVALUATE_LOGIC")
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        let lua_entity = self.runtime.to_value(entity)?;
+        let lua_entity = self.to_value(entity)?;
         let res: mlua::Table = eval_fn
             .call((media_type, lua_entity))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -221,8 +210,7 @@ impl DomainLuaEngine {
         let orders = take_sort_section(&res, SortSection::Orders)?;
         let shelf_sorts = take_sort_section(&res, SortSection::ShelfSorts)?;
 
-        let mut result: serde_json::Value =
-            self.runtime.from_value(mlua::Value::Table(res))?;
+        let mut result: serde_json::Value = self.from_value(mlua::Value::Table(res))?;
         let object = result
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("Logic result is not a table"))?;
@@ -238,9 +226,132 @@ impl DomainLuaEngine {
         Ok(result)
     }
 
-    fn registry(&self) -> Result<Table> {
-        self.runtime
+    /// Sets the cache root the object readers use.
+    pub fn set_cache_root(&self, cache_root: PathBuf) {
+        if let Some(mut state) = self.lua.app_data_mut::<EngineState>() {
+            state.set_cache_root(cache_root);
+        } else {
+            self.lua.set_app_data(EngineState::new(cache_root));
+        }
+    }
+
+    /// Adds `dir` to the Lua module search path.
+    pub fn append_package_path(&self, dir: &Path) -> Result<()> {
+        let package: Table = self
             .lua
+            .globals()
+            .get("package")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let current: String = package.get("path").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let updated = format!("{current};{}/?.lua", dir.display());
+        package
+            .set("path", updated)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Runs one of the domain's own scripts, in the real globals.
+    pub fn exec_chunk(&self, code: &str, name: &str) -> Result<()> {
+        self.lua
+            .load(code)
+            .set_name(name)
+            .exec()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Runs a chunk from the config itself, inside the isolated user
+    /// environment.
+    ///
+    /// `init.lua` and every file it loads must run there: what the config
+    /// writes is config state, and what a hook writes must not reach the next
+    /// entity.
+    pub fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
+        datamile_lua_stdlib::exec_in_env(&self.lua, code, name)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Takes every dependency recorded since the last call.
+    ///
+    /// The state always exists: `with_cache_root` installs it, and nothing
+    /// removes it. An empty set therefore means "no dependency recorded", not
+    /// "no VM state", so a missing state must fail loudly instead of looking
+    /// like a hook that read nothing.
+    #[must_use]
+    pub fn take_dependencies(&self) -> std::collections::HashSet<PathBuf> {
+        let mut state = self
+            .lua
+            .app_data_mut::<EngineState>()
+            .expect("DomainLuaEngine always installs an EngineState");
+
+        state.take_dependencies()
+    }
+
+    /// Drops every dependency recorded since the last call, without returning
+    /// the set.
+    ///
+    /// A compile starts from a clean dependency set. The caller does not read
+    /// the previous set, so this avoids discarding a `#[must_use]` value.
+    pub fn clear_dependencies(&self) {
+        let mut state = self
+            .lua
+            .app_data_mut::<EngineState>()
+            .expect("DomainLuaEngine always installs an EngineState");
+
+        state.clear_dependencies();
+    }
+
+    /// Drops every memoized reader result, so the next entity reads fresh
+    /// files.
+    pub fn clear_entity_memo(&self) {
+        datamile_lua_stdlib::clear_memo(&self.lua);
+    }
+
+    /// Makes the globals `init.lua` wrote the baseline every hook overlays.
+    ///
+    /// A hook still reads them, but nothing it writes lands there.
+    pub fn config_loaded(&self) -> Result<()> {
+        datamile_lua_stdlib::promote_env_baseline(&self.lua)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Drops every global the previous entity's hooks wrote.
+    pub fn clear_entity_env(&self) -> Result<()> {
+        datamile_lua_stdlib::reset_env_overlay(&self.lua)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Starts a compile scope on this VM.
+    pub fn compile_guard(&self) -> Result<CompileGuard> {
+        self.lua
+            .app_data_ref::<EngineState>()
+            .map(|state| state.compile_guard())
+            .context("EngineState is not initialized")
+    }
+
+    pub fn to_value<T: serde::Serialize>(&self, value: &T) -> Result<mlua::Value> {
+        self.lua
+            .to_value_with(value, serialize_options())
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub fn from_value<T: DeserializeOwned>(&self, value: mlua::Value) -> Result<T> {
+        self.lua
+            .from_value(value)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {
+        let func: mlua::Function = self
+            .lua
+            .globals()
+            .get(fn_name)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let value: mlua::Value = func.call(()).map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        self.from_value(value)
+    }
+
+    fn registry(&self) -> Result<Table> {
+        self.lua
             .globals()
             .get("REGISTRY")
             .map_err(|e| anyhow::anyhow!("{e}"))

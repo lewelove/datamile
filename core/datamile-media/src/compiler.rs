@@ -257,15 +257,14 @@ fn compile_root_impl(
         .canonicalize()
         .unwrap_or_else(|_| root_dir.to_path_buf());
 
-    engine.runtime.clear_entity_memo();
-    let _ = engine.runtime.take_dependencies();
-    engine.runtime.clear_entity_env()?;
+    engine.clear_entity_memo();
+    engine.clear_dependencies();
+    engine.clear_entity_env()?;
 
     // Held until this function returns, `?` included: a lock is never an input.
-    let _compile_guard = engine.runtime.compile_guard()?;
+    let _compile_guard = engine.compile_guard()?;
 
     let compile_fn: mlua::Function = engine
-        .runtime
         .lua
         .globals()
         .get("__DATAMILE_COMPILE_ROOT")
@@ -278,7 +277,6 @@ fn compile_root_impl(
         reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     let value: Value = engine
-        .runtime
         .from_value(lua_value)
         .context("Compiled root is not representable as JSON")?;
 
@@ -293,7 +291,6 @@ fn compile_root_impl(
     }
 
     let mut external_deps: Vec<PathBuf> = engine
-        .runtime
         .take_dependencies()
         .into_iter()
         .filter(|dep| !dep.starts_with(&root_canon))
@@ -325,7 +322,7 @@ fn compile_root_impl(
         WriteMode::Preview => FileStat::default(),
     };
 
-    engine.runtime.clear_entity_memo();
+    engine.clear_entity_memo();
 
     Ok(CompiledRoot {
         dir: root_canon,

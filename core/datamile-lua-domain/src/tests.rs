@@ -12,16 +12,47 @@ use crate::config::{ActionCtx, ActionMap};
 use crate::engine::DomainLuaEngine;
 use crate::sort::{SortKey, value_to_sort_key};
 
-/// The environment a config chunk runs in.
+/// Reads a global from the isolated config environment.
 ///
-/// A global `init.lua` or a callback wrote lives here, never in the real `_G`.
-fn user_env(engine: &DomainLuaEngine) -> mlua::Table {
+/// A global `init.lua` or a callback wrote lives there, never in the real `_G`.
+/// The chunk cannot return a value, so it hands the global to a host function
+/// that stores it in the real globals for the test.
+fn env_value<T: serde::de::DeserializeOwned>(engine: &DomainLuaEngine, name: &str) -> T {
+    let capture = engine
+        .lua
+        .create_function(|lua, value: mlua::Value| {
+            lua.globals().set("__TEST_ENV_VALUE", value)
+        })
+        .expect("capture function");
     engine
-        .runtime
         .lua
         .globals()
-        .get(datamile_lua::USER_ENV_GLOBAL)
-        .expect("user environment")
+        .set("__TEST_ENV_CAPTURE", capture)
+        .expect("register capture");
+
+    let code = format!("__TEST_ENV_CAPTURE({name})");
+    datamile_lua_stdlib::exec_in_env(&engine.lua, &code, "test")
+        .expect("read the environment");
+
+    let value: mlua::Value = engine
+        .lua
+        .globals()
+        .get("__TEST_ENV_VALUE")
+        .expect("captured value");
+    let result = engine.from_value(value).expect("convert the value");
+
+    engine
+        .lua
+        .globals()
+        .set("__TEST_ENV_CAPTURE", mlua::Value::Nil)
+        .expect("remove the capture");
+    engine
+        .lua
+        .globals()
+        .set("__TEST_ENV_VALUE", mlua::Value::Nil)
+        .expect("remove the captured value");
+
+    result
 }
 
 /// Writes `init.lua` into a fresh temp dir and returns a ready engine.
@@ -32,6 +63,34 @@ fn setup(init: &str) -> (TempDir, DomainLuaEngine, PathBuf) {
 
     let engine = DomainLuaEngine::new().expect("engine");
     (dir, engine, path)
+}
+
+/// `d.fs.read_json` and `d.fs.read_toml` use the reader's format, not the
+/// file extension. The host cache must not override the format the stdlib
+/// chose, so a `.txt` file still parses as the caller asked.
+#[test]
+fn object_readers_follow_the_reader_format() {
+    let dir = TempDir::new().expect("temp dir");
+    let engine =
+        DomainLuaEngine::with_cache_root(dir.path().join("cache")).expect("engine");
+    let json_path = dir.path().join("payload.txt");
+    fs::write(&json_path, r#"{"kind": "json"}"#).expect("write json");
+    let toml_path = dir.path().join("more.txt");
+    fs::write(&toml_path, "kind = \"toml\"\n").expect("write toml");
+
+    let json = read_object(&engine, "read_json", &json_path);
+    assert_eq!(json["kind"], json!("json"));
+
+    let toml = read_object(&engine, "read_toml", &toml_path);
+    assert_eq!(toml["kind"], json!("toml"));
+}
+
+/// Calls one object reader on `path` and returns its value as JSON.
+fn read_object(engine: &DomainLuaEngine, reader: &str, path: &Path) -> serde_json::Value {
+    let code = format!("return d.fs.{reader}('{}')", path.display());
+    let value: mlua::Value = engine.lua.load(code).eval().expect("read the object");
+
+    engine.from_value(value).expect("convert the object")
 }
 
 /// Every declared section and key survives the Lua round-trip.
@@ -117,9 +176,7 @@ fn interface_runs_with_the_given_context() {
         .execute_interface("probe", &json!({ "endpoint": "ws://local" }))
         .expect("interface must run");
 
-    let seen: String = user_env(&engine)
-        .get("PROBE_CTX")
-        .expect("interface set the global");
+    let seen: String = env_value(&engine, "PROBE_CTX");
     assert_eq!(seen, "ws://local");
 }
 
@@ -175,11 +232,10 @@ fn action_runs_with_the_action_context() {
         .execute_action("probe", &ctx)
         .expect("action must run");
 
-    let env = user_env(&engine);
-    let lock: String = env.get("PROBE_LOCK").expect("lock reached run");
-    let media: String = env.get("PROBE_MEDIA").expect("media reached run");
-    let options: String = env.get("PROBE_OPTIONS").expect("options reached run");
-    let isatty: bool = env.get("PROBE_ISATTY").expect("isatty reached run");
+    let lock: String = env_value(&engine, "PROBE_LOCK");
+    let media: String = env_value(&engine, "PROBE_MEDIA");
+    let options: String = env_value(&engine, "PROBE_OPTIONS");
+    let isatty: bool = env_value(&engine, "PROBE_ISATTY");
 
     assert_eq!(lock, "Abbey Road");
     assert_eq!(media, "album");
@@ -573,7 +629,6 @@ fn d_and_datamile_are_the_same_table() {
     let (_dir, engine, _path) = setup("");
 
     let same: bool = engine
-        .runtime
         .lua
         .load("return d == datamile")
         .eval()

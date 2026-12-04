@@ -50,8 +50,8 @@ fn object_count(cache: &Path) -> Result<usize> {
 /// Runs one Lua expression and returns its value as JSON.
 fn lua_json(env: &TestEnv, code: &str) -> Result<Value> {
     let engine = media::lua_engine(env)?;
-    let value: mlua::Value = engine.runtime.lua.load(code).eval().expect("lua");
-    engine.runtime.from_value(value)
+    let value: mlua::Value = engine.lua.load(code).eval().expect("lua");
+    engine.from_value(value)
 }
 
 /// An image with no `edit` copies the source pixels and leaves the lock entry
@@ -377,15 +377,15 @@ fn read_image_is_memoized_within_one_entity() -> Result<()> {
     let cover = env.library().join("A/cover.png");
     let code = format!("return d.fs.read_image('{}').width", cover.display());
 
-    let first: u32 = engine.runtime.lua.load(&code).eval().expect("first read");
+    let first: u32 = engine.lua.load(&code).eval().expect("first read");
     assert_eq!(first, 8);
 
     env.copy_image("wide_10x3.png", "library/A/cover.png")?;
-    let cached: u32 = engine.runtime.lua.load(&code).eval().expect("cached read");
+    let cached: u32 = engine.lua.load(&code).eval().expect("cached read");
     assert_eq!(cached, 8, "the memo keeps the first header");
 
-    engine.runtime.clear_entity_memo();
-    let fresh: u32 = engine.runtime.lua.load(&code).eval().expect("fresh read");
+    engine.clear_entity_memo();
+    let fresh: u32 = engine.lua.load(&code).eval().expect("fresh read");
     assert_eq!(fresh, 10, "a cleared memo re-probes the file");
 
     Ok(())

@@ -210,7 +210,6 @@ fn select_media_roots(
         })?;
 
     let select_fn: mlua::Function = engine
-        .runtime
         .lua
         .globals()
         .get("__DATAMILE_MEDIA_SELECT")
@@ -219,7 +218,6 @@ fn select_media_roots(
         .call((media_type, init_path.to_string_lossy()))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let selected: Vec<String> = engine
-        .runtime
         .from_value(selected_value)
         .context("select must return a list of paths")?;
 
@@ -278,7 +276,6 @@ fn reject_nesting(roots: &[DiscoveredRoot]) -> Result<()> {
 /// Reads the data-only schema out of the Lua VM.
 pub fn read_media_manifest(engine: &DomainLuaEngine) -> Result<MediaManifest> {
     engine
-        .runtime
         .call_global("__DATAMILE_GET_MEDIA_MANIFEST")
         .context("Failed to read the media manifest")
 }

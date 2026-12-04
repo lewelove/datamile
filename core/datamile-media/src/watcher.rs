@@ -266,7 +266,6 @@ fn select_roots(
     dir: &Path,
 ) -> Result<Vec<PathBuf>> {
     let select_fn: mlua::Function = engine
-        .runtime
         .lua
         .globals()
         .get("__DATAMILE_MEDIA_SELECT")
@@ -275,7 +274,6 @@ fn select_roots(
         .call((media_type, dir.to_string_lossy()))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let raw: Vec<String> = engine
-        .runtime
         .from_value(value)
         .context("select must return a list of paths")?;
 

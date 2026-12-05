@@ -270,10 +270,7 @@ fn parse_object(
     }
 
     if let Some(read_object) = crate::copy_hooks::<FsHooks>(lua).read_object {
-        // `mlua::Error` is not `Sync`, so it cannot become an `anyhow::Error`
-        // directly; the text keeps the hook's message.
-        let json = read_object(lua, format, path, canon)
-            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let json = read_object(lua, format, path, canon)?;
 
         return serde_lua::from_json_value(json);
     }

@@ -140,7 +140,7 @@ fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
 
         let raw: mlua::Value = sidecar.get("key")?;
         entries.push((
-            lua_to_sort_key(&raw, &owner).map_err(mlua::Error::external)?,
+            lua_to_sort_key(&raw, &owner)?,
             location_tie(&item)?,
             index,
             item,
@@ -195,9 +195,9 @@ fn reject_non_finite_tag_table(tags: &mlua::Table) -> mlua::Result<()> {
 
 fn reject_non_finite_tag_value(name: &str, value: &mlua::Value) -> mlua::Result<()> {
     match value {
-        mlua::Value::Number(number) if !number.is_finite() => Err(mlua::Error::external(
-            anyhow::anyhow!("tag '{name}': numbers must be finite"),
-        )),
+        mlua::Value::Number(number) if !number.is_finite() => {
+            Err(anyhow::anyhow!("tag '{name}': numbers must be finite").into())
+        }
         mlua::Value::Table(list) => {
             for item in list.sequence_values::<mlua::Value>() {
                 reject_non_finite_tag_value(name, &item?)?;
@@ -263,20 +263,14 @@ fn compile_root_impl(
     // Held until this function returns, `?` included: a lock is never an input.
     let _compile_guard = engine.compile_guard()?;
 
-    let compile_fn: mlua::Function = engine
-        .lua
-        .globals()
-        .get("__DATAMILE_COMPILE_ROOT")
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let lua_value: mlua::Value = compile_fn
-        .call((media_type, root_canon.to_string_lossy()))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let compile_fn: mlua::Function =
+        engine.lua.globals().get("__DATAMILE_COMPILE_ROOT")?;
+    let lua_value: mlua::Value =
+        compile_fn.call((media_type, root_canon.to_string_lossy()))?;
     let image_tree = if let mlua::Value::Table(root) = &lua_value {
-        apply_node_sorts(root).map_err(|e| anyhow::anyhow!("{e}"))?;
-        reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
-        take_images(root)
-            .map_err(|e| anyhow::anyhow!("{e}"))
-            .context("Compiled root is not a valid lock entity")?
+        apply_node_sorts(root)?;
+        reject_non_finite_tags(root)?;
+        take_images(root).context("Compiled root is not a valid lock entity")?
     } else {
         ImageTree::default()
     };
@@ -354,9 +348,12 @@ struct ParsedImage {
     sources: Vec<String>,
 }
 
-/// Builds one image validation error with the namespace in the text.
+/// Builds one image validation error from its message.
+///
+/// The caller writes the `image '{namespace}':` prefix, so a spec error always
+/// names the image the config declared.
 fn image_error(message: String) -> mlua::Error {
-    mlua::Error::external(anyhow::anyhow!(message))
+    anyhow::anyhow!(message).into()
 }
 
 /// Reads and removes one entity's `images` tree from Lua.

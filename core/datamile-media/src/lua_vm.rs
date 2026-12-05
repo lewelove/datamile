@@ -48,7 +48,7 @@ impl MediaVm {
         let lua = Lua::new();
         lua.set_app_data(EngineState::new(cache_root));
 
-        datamile_lua_stdlib::install(&lua).map_err(|e| anyhow::anyhow!("{e}"))?;
+        datamile_lua_stdlib::install(&lua)?;
         datamile_lua_stdlib::enable_memo(&lua);
         crate::lua_state::install_hooks(&lua)?;
 
@@ -81,8 +81,7 @@ impl MediaVm {
         if let Some(parent) = path.parent() {
             self.append_package_path(parent)?;
             self.registry()?
-                .set("config_dir", parent.to_string_lossy().to_string())
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                .set("config_dir", parent.to_string_lossy().to_string())?;
         }
 
         let name = path.to_string_lossy();
@@ -150,9 +149,7 @@ impl MediaVm {
         ctx: &T,
     ) -> Result<()> {
         let registry = self.registry()?;
-        let entries: Table = registry
-            .get(registry_key)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let entries: Table = registry.get(registry_key)?;
         let entry: Table = entries.get(name).map_err(|_| {
             anyhow::anyhow!("{label} '{name}' is not declared in configuration.")
         })?;
@@ -174,16 +171,11 @@ impl MediaVm {
         &self,
         declarations: &ActionDeclarations,
     ) -> Result<ActionMap> {
-        let resolve_fn: mlua::Function = self
-            .lua
-            .globals()
-            .get("__DATAMILE_RESOLVE_ACTIONS")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resolve_fn: mlua::Function =
+            self.lua.globals().get("__DATAMILE_RESOLVE_ACTIONS")?;
 
         let lua_declarations = self.encode(declarations)?;
-        let resolved: mlua::Value = resolve_fn
-            .call(lua_declarations)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resolved: mlua::Value = resolve_fn.call(lua_declarations)?;
 
         self.decode(resolved)
     }
@@ -197,16 +189,11 @@ impl MediaVm {
         media_type: &str,
         entity: &E,
     ) -> Result<EvaluatedEntity> {
-        let eval_fn: mlua::Function = self
-            .lua
-            .globals()
-            .get("__DATAMILE_EVALUATE_LOGIC")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let eval_fn: mlua::Function =
+            self.lua.globals().get("__DATAMILE_EVALUATE_LOGIC")?;
 
         let lua_entity = self.encode(entity)?;
-        let res: mlua::Table = eval_fn
-            .call((media_type, lua_entity))
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let res: mlua::Table = eval_fn.call((media_type, lua_entity))?;
 
         Ok(EvaluatedEntity {
             libraries: true_names(&res, "libraries")?,
@@ -225,14 +212,10 @@ impl MediaVm {
         media_type: &str,
         init: &Path,
     ) -> Result<Vec<String>> {
-        let select_fn: mlua::Function = self
-            .lua
-            .globals()
-            .get("__DATAMILE_MEDIA_SELECT")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let selected: mlua::Value = select_fn
-            .call((media_type, init.to_string_lossy()))
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let select_fn: mlua::Function =
+            self.lua.globals().get("__DATAMILE_MEDIA_SELECT")?;
+        let selected: mlua::Value =
+            select_fn.call((media_type, init.to_string_lossy()))?;
 
         self.decode(selected)
             .context("select must return a list of paths")
@@ -245,25 +228,15 @@ impl MediaVm {
 
     /// Adds `dir` to the Lua module search path.
     pub(crate) fn append_package_path(&self, dir: &Path) -> Result<()> {
-        let package: Table = self
-            .lua
-            .globals()
-            .get("package")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let current: String = package.get("path").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let package: Table = self.lua.globals().get("package")?;
+        let current: String = package.get("path")?;
         let updated = format!("{current};{}/?.lua", dir.display());
-        package
-            .set("path", updated)
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(package.set("path", updated)?)
     }
 
     /// Runs one of the domain's own scripts, in the real globals.
     pub(crate) fn exec_chunk(&self, code: &str, name: &str) -> Result<()> {
-        self.lua
-            .load(code)
-            .set_name(name)
-            .exec()
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(self.lua.load(code).set_name(name).exec()?)
     }
 
     /// Runs a chunk from the config itself, inside the isolated user
@@ -273,8 +246,7 @@ impl MediaVm {
     /// writes is config state, and what a hook writes must not reach the next
     /// entity.
     pub(crate) fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
-        datamile_lua_stdlib::exec_in_env(&self.lua, code, name)
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(datamile_lua_stdlib::exec_in_env(&self.lua, code, name)?)
     }
 
     /// Takes every dependency recorded since the last call.
@@ -307,14 +279,12 @@ impl MediaVm {
     ///
     /// A hook still reads them, but nothing it writes lands there.
     pub(crate) fn config_loaded(&self) -> Result<()> {
-        datamile_lua_stdlib::promote_env_baseline(&self.lua)
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(datamile_lua_stdlib::promote_env_baseline(&self.lua)?)
     }
 
     /// Drops every global the previous entity's hooks wrote.
     pub(crate) fn clear_entity_env(&self) -> Result<()> {
-        datamile_lua_stdlib::reset_env_overlay(&self.lua)
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(datamile_lua_stdlib::reset_env_overlay(&self.lua)?)
     }
 
     /// Starts a compile scope on this VM.
@@ -326,33 +296,22 @@ impl MediaVm {
     }
 
     pub(crate) fn encode<T: serde::Serialize>(&self, value: &T) -> Result<mlua::Value> {
-        self.lua
-            .to_value_with(value, serialize_options())
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(self.lua.to_value_with(value, serialize_options())?)
     }
 
     pub(crate) fn decode<T: DeserializeOwned>(&self, value: mlua::Value) -> Result<T> {
-        self.lua
-            .from_value(value)
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(self.lua.from_value(value)?)
     }
 
     pub(crate) fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {
-        let func: mlua::Function = self
-            .lua
-            .globals()
-            .get(fn_name)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let value: mlua::Value = func.call(()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let func: mlua::Function = self.lua.globals().get(fn_name)?;
+        let value: mlua::Value = func.call(())?;
 
         self.decode(value)
     }
 
     fn registry(&self) -> Result<Table> {
-        self.lua
-            .globals()
-            .get("REGISTRY")
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        Ok(self.lua.globals().get("REGISTRY")?)
     }
 }
 
@@ -361,10 +320,7 @@ impl MediaVm {
 /// The logic script always writes all six sections, but a caller that swaps the
 /// script must not lose an entity because a section is absent.
 fn optional_table(res: &Table, field: &str) -> Result<Option<Table>> {
-    match res
-        .get::<mlua::Value>(field)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-    {
+    match res.get::<mlua::Value>(field)? {
         mlua::Value::Table(table) => Ok(Some(table)),
         mlua::Value::Nil => Ok(None),
         other => Err(anyhow::anyhow!(
@@ -385,7 +341,7 @@ fn true_names(res: &Table, field: &str) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
 
     for pair in table.pairs::<String, mlua::Value>() {
-        let (name, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (name, value) = pair?;
         if matches!(value, mlua::Value::Boolean(true)) {
             names.insert(name);
         }
@@ -405,10 +361,10 @@ fn grouper_names(res: &Table) -> Result<HashMap<String, Vec<String>>> {
     let mut groupers = HashMap::new();
 
     for pair in table.pairs::<String, Table>() {
-        let (name, list) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (name, list) = pair?;
         let mut names = Vec::new();
         for item in list.sequence_values::<String>() {
-            names.push(item.map_err(|e| anyhow::anyhow!("{e}"))?);
+            names.push(item?);
         }
         groupers.insert(name, names);
     }
@@ -424,7 +380,7 @@ fn sort_section(res: &Table, section: SortSection) -> Result<HashMap<String, Sor
     let mut extracted = HashMap::new();
 
     for pair in table.pairs::<String, mlua::Value>() {
-        let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (key, value) = pair?;
         let owner = format!("{} '{key}'", section.unit());
         extracted.insert(key, crate::lua_sort::lua_to_sort_key(&value, &owner)?);
     }

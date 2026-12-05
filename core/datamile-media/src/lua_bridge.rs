@@ -22,36 +22,20 @@ struct ImageInfo {
 /// the audio and image readers injected into `d.fs`.
 pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
     let lua = &engine.lua;
-    let lua_err = |e: mlua::Error| anyhow::anyhow!("{e}");
 
-    let dir_fn = lua
-        .create_function(|lua, root: String| dir_location(lua, &root))
-        .map_err(lua_err)?;
-    lua.globals()
-        .set("__DATAMILE_DIR_LOCATION", dir_fn)
-        .map_err(lua_err)?;
+    let dir_fn = lua.create_function(|lua, root: String| dir_location(lua, &root))?;
+    lua.globals().set("__DATAMILE_DIR_LOCATION", dir_fn)?;
 
-    let node_fn = lua
-        .create_function(|lua, (root, raw): (String, String)| {
-            node_location(lua, &root, &raw)
-        })
-        .map_err(lua_err)?;
-    lua.globals()
-        .set("__DATAMILE_NODE_LOCATION", node_fn)
-        .map_err(lua_err)?;
+    let node_fn = lua.create_function(|lua, (root, raw): (String, String)| {
+        node_location(lua, &root, &raw)
+    })?;
+    lua.globals().set("__DATAMILE_NODE_LOCATION", node_fn)?;
 
-    let fs_table: Table = lua
-        .globals()
-        .get::<Table>("datamile")
-        .and_then(|datamile| datamile.get::<Table>("fs"))
-        .map_err(lua_err)?;
+    let datamile: Table = lua.globals().get("datamile")?;
+    let fs_table: Table = datamile.get("fs")?;
 
-    fs_table
-        .set("read_audio", audio_reader(lua).map_err(lua_err)?)
-        .map_err(lua_err)?;
-    fs_table
-        .set("read_image", image_reader(lua).map_err(lua_err)?)
-        .map_err(lua_err)?;
+    fs_table.set("read_audio", audio_reader(lua)?)?;
+    fs_table.set("read_image", image_reader(lua)?)?;
 
     Ok(())
 }

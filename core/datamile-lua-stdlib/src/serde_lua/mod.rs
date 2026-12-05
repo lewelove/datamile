@@ -60,7 +60,7 @@ pub(crate) fn decoder(
     let empty_dict_mt = empty_dict_mt.clone();
 
     lua.create_function(move |lua: &Lua, text: String| {
-        let tree = parse(&text).map_err(mlua::Error::external)?;
+        let tree = parse(&text)?;
 
         to_lua(lua, &tree, &empty_dict_mt)
     })
@@ -71,7 +71,7 @@ pub(crate) fn encoder(lua: &Lua, write: Writer) -> mlua::Result<Function> {
     lua.create_function(move |_lua: &Lua, value: LuaValue| {
         let tree = from_lua(value)?;
 
-        write(&tree).map_err(mlua::Error::external)
+        Ok(write(&tree)?)
     })
 }
 

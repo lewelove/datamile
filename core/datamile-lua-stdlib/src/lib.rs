@@ -284,7 +284,7 @@ where
         return Ok(value);
     }
 
-    let computed = compute(&canon_path).map_err(mlua::Error::external)?;
+    let computed = compute(&canon_path)?;
     let value = convert(lua, &computed)?;
 
     memo_store(lua, kind, &canon_path, value.clone());

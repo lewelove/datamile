@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_cache::EntityKey;
-use datamile_lock::{EntityLock, LockFile};
-use datamile_lua_domain::LogicManifest;
+use datamile_lock::{EntityKey, EntityLock, LockFile};
 use roaring::RoaringBitmap;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
+
+use crate::LogicManifest;
 
 /// The resize that produced an image, or `None` for an untouched copy.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -10,12 +10,11 @@ repository = "https://github.com/lewelove/datamile"
 workspace = true
 
 [dependencies]
-datamile-cache = { workspace = true }
 datamile-lock = { workspace = true }
-datamile-lua-domain = { workspace = true }
 
 alphanumeric-sort = { workspace = true }
 anyhow = { workspace = true }
+indexmap = { workspace = true }
 roaring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }

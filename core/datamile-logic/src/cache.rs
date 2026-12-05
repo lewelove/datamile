@@ -1,8 +1,10 @@
-use datamile_lua_domain::sort::{SortKey, SortOrder, SortSection, value_to_sort_key};
 use roaring::RoaringBitmap;
 use serde_json::Value;
 
 use crate::engine::{LogicEngine, TypeIndex};
+use crate::{
+    LogicManifest, SortKey, SortOrder, SortSection, applies_to, value_to_sort_key,
+};
 
 fn value_to_display_string(val: &Value) -> String {
     val.as_str()
@@ -18,8 +20,8 @@ struct FlatBucket {
 
 impl LogicEngine {
     pub fn build_cache(&mut self) {
-        for (media_type, index) in &mut self.types {
-            populate_eval_caches(index, media_type, &self.manifest);
+        for index in self.types.values_mut() {
+            populate_eval_caches(index, &self.manifest);
             populate_groupers_cache(index);
             populate_shelves_cache(index, &self.manifest);
             populate_orders_cache(index, &self.manifest);
@@ -86,11 +88,8 @@ impl LogicEngine {
     }
 }
 
-fn populate_eval_caches(
-    index: &mut TypeIndex,
-    media_type: &str,
-    manifest: &datamile_lua_domain::LogicManifest,
-) {
+fn populate_eval_caches(index: &mut TypeIndex, manifest: &LogicManifest) {
+    let media_type = index.media_type.clone();
     index.libraries_cache.clear();
     index.filters_cache.clear();
     index.shelves_cache.clear();
@@ -104,7 +103,7 @@ fn populate_eval_caches(
                 if manifest
                     .libraries
                     .get(lib_id)
-                    .is_some_and(|def| def.media == media_type)
+                    .is_some_and(|def| applies_to(&def.media, &media_type))
                 {
                     index
                         .libraries_cache
@@ -123,7 +122,7 @@ fn populate_eval_caches(
                 if manifest
                     .filters
                     .get(filter_id)
-                    .is_some_and(|def| def.media == media_type)
+                    .is_some_and(|def| applies_to(&def.media, &media_type))
                 {
                     index
                         .filters_cache
@@ -142,7 +141,7 @@ fn populate_eval_caches(
                 if manifest
                     .shelves
                     .get(shelf_id)
-                    .is_some_and(|def| def.media == media_type)
+                    .is_some_and(|def| applies_to(&def.media, &media_type))
                 {
                     index
                         .shelves_cache
@@ -182,14 +181,11 @@ fn populate_groupers_cache(index: &mut TypeIndex) {
     }
 }
 
-fn populate_shelves_cache(
-    index: &mut TypeIndex,
-    manifest: &datamile_lua_domain::LogicManifest,
-) {
+fn populate_shelves_cache(index: &mut TypeIndex, manifest: &LogicManifest) {
     let shelves: Vec<(String, bool)> = manifest
         .shelves
         .iter()
-        .filter(|(_, def)| def.media == index.media_type)
+        .filter(|(_, def)| applies_to(&def.media, &index.media_type))
         .map(|(key, def)| (key.clone(), def.reverse))
         .collect();
 
@@ -219,14 +215,11 @@ fn populate_shelves_cache(
     }
 }
 
-fn populate_orders_cache(
-    index: &mut TypeIndex,
-    manifest: &datamile_lua_domain::LogicManifest,
-) {
+fn populate_orders_cache(index: &mut TypeIndex, manifest: &LogicManifest) {
     let orders: Vec<(String, bool)> = manifest
         .orders
         .iter()
-        .filter(|(_, def)| def.media == index.media_type)
+        .filter(|(_, def)| applies_to(&def.media, &index.media_type))
         .map(|(key, def)| (key.clone(), def.reverse))
         .collect();
 

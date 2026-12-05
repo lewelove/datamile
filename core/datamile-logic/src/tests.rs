@@ -1,18 +1,17 @@
+use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use datamile_cache::EntityKey;
-use datamile_lock::EntityLock;
-use datamile_lua_domain::LogicManifest;
+use datamile_lock::{EntityKey, EntityLock};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::SortOrder;
 use crate::engine::{
     CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert,
     LogicEngine, PlayableLookupItem,
 };
 use crate::text::tag_text;
+use crate::{LogicManifest, SortKey, SortOrder, value_to_sort_key};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -738,4 +737,296 @@ fn find_ids_is_scoped() {
         engine.media_types(),
         vec![(ALBUM.to_string(), 2), (BOOK.to_string(), 1)]
     );
+}
+
+/// The Lua DSL accepts `media = "album"` and `media = { "album", "book" }`;
+/// both land in one list so every consumer reads the same shape.
+#[test]
+fn media_accepts_one_string_or_a_list() {
+    let manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": {
+            "one": { "media": "album", "label": "One" },
+            "two": { "media": ["album", "book"], "label": "Two" }
+        }
+    }))
+    .expect("manifest parses");
+
+    assert_eq!(manifest.filters["one"].media, vec!["album"]);
+    assert_eq!(manifest.filters["two"].media, vec!["album", "book"]);
+}
+
+/// A unit declared for two media types indexes under both, and each type sees
+/// only its own entities.
+#[test]
+fn multi_media_units_index_under_every_declared_type() {
+    let mut engine =
+        LogicEngine::new(PathBuf::from("/config/init.lua"), multi_media_manifest());
+
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", "/library/a"),
+            Vec::new(),
+            Vec::new(),
+            eval("shared", "owned", "recent", "Rock", "Beta"),
+        )
+        .expect("album ingests");
+    engine
+        .upsert_entity(
+            record(BOOK, "b", "/books/b"),
+            Vec::new(),
+            Vec::new(),
+            eval("shared", "owned", "recent", "Jazz", "Alpha"),
+        )
+        .expect("book ingests");
+    engine.build_cache();
+
+    assert_eq!(
+        engine.request_view(
+            ALBUM,
+            "shared",
+            Some("owned"),
+            "alpha",
+            None,
+            None,
+            SortOrder::Forward
+        ),
+        vec!["a".to_string()]
+    );
+    assert_eq!(
+        engine.request_view(
+            BOOK,
+            "shared",
+            Some("owned"),
+            "alpha",
+            None,
+            None,
+            SortOrder::Forward
+        ),
+        vec!["b".to_string()]
+    );
+    assert_eq!(
+        engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
+        vec!["a".to_string()]
+    );
+    assert_eq!(
+        engine.request_shelf_view(BOOK, "recent", None, SortOrder::Forward),
+        vec!["b".to_string()]
+    );
+}
+
+/// A unit declared for one media type never indexes another type's entities,
+/// even when that type's evaluated logic claims the unit.
+#[test]
+fn single_media_units_stay_out_of_other_type_caches() {
+    let mut manifest = multi_media_manifest();
+    manifest.filters["owned"].media = vec![ALBUM.to_string()];
+    manifest.shelves["recent"].media = vec![ALBUM.to_string()];
+
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
+    engine
+        .upsert_entity(
+            record(BOOK, "b", "/books/b"),
+            Vec::new(),
+            Vec::new(),
+            eval("shared", "owned", "recent", "Jazz", "Alpha"),
+        )
+        .expect("book ingests");
+    engine.build_cache();
+
+    let book = engine.types.get(BOOK).expect("book index");
+    assert!(
+        !book.filters_cache.contains_key("owned"),
+        "an album-only filter must not index a book"
+    );
+    assert!(
+        !book.shelves_cache.contains_key("recent"),
+        "an album-only shelf must not index a book"
+    );
+}
+
+/// A target that covers every media type of its owner passes validation.
+#[test]
+fn validate_targets_accepts_a_covering_target() {
+    let manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "media": ["album", "book"], "label": "Owned" } },
+        "libraries": {
+            "all": { "media": "album", "label": "All", "filters": ["owned"] }
+        }
+    }))
+    .expect("manifest parses");
+
+    assert!(manifest.validate_targets().is_ok());
+}
+
+/// A target name that does not exist is a config bug, not a silent drop from
+/// the web app's allowed list.
+#[test]
+fn validate_targets_rejects_an_unknown_target() {
+    let manifest: LogicManifest = serde_json::from_value(json!({
+        "libraries": {
+            "all": { "media": "album", "label": "All", "filters": ["nope"] }
+        }
+    }))
+    .expect("manifest parses");
+
+    let error = manifest
+        .validate_targets()
+        .expect_err("unknown target must fail")
+        .to_string();
+    assert!(error.contains("unknown filter 'nope'"), "{error}");
+}
+
+/// A target whose media types do not cover the owner's types is rejected, for
+/// both a library and a cabinet.
+#[test]
+fn validate_targets_rejects_a_cross_media_target() {
+    let library: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "media": "album", "label": "Owned" } },
+        "libraries": {
+            "all": {
+                "media": ["album", "book"],
+                "label": "All",
+                "filters": ["owned"]
+            }
+        }
+    }))
+    .expect("manifest parses");
+    let error = library
+        .validate_targets()
+        .expect_err("cross-media target must fail")
+        .to_string();
+    assert!(error.contains("does not declare media: book"), "{error}");
+
+    let cabinet: LogicManifest = serde_json::from_value(json!({
+        "shelves": { "recent": { "media": "album", "label": "Recent" } },
+        "cabinets": {
+            "shelf": {
+                "media": "book",
+                "label": "Shelf",
+                "shelves": ["recent"]
+            }
+        }
+    }))
+    .expect("manifest parses");
+    let error = cabinet
+        .validate_targets()
+        .expect_err("cross-media cabinet shelf must fail")
+        .to_string();
+    assert!(error.contains("does not declare media: book"), "{error}");
+}
+
+/// Sort keys order by kind, numbers compare across integer and float, strings
+/// compare naturally, tuples lexicographically with shorter prefixes first, and
+/// `Null` always lands last.
+#[test]
+fn sort_keys_order_by_kind_and_value() {
+    assert!(value_to_sort_key(&json!(2)) < value_to_sort_key(&json!(10)));
+    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!(1.5)));
+    assert!(value_to_sort_key(&json!(1.5)) < value_to_sort_key(&json!(2)));
+    assert!(value_to_sort_key(&json!(false)) < value_to_sort_key(&json!(true)));
+    assert!(value_to_sort_key(&json!("track 2")) < value_to_sort_key(&json!("track 10")));
+    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!("a")));
+    assert!(value_to_sort_key(&json!("a")) < value_to_sort_key(&json!(["a"])));
+    assert!(value_to_sort_key(&json!([1])) < value_to_sort_key(&json!([1, 1])));
+    assert!(value_to_sort_key(&json!([1, 2])) < value_to_sort_key(&json!([2])));
+
+    for present in [
+        json!(false),
+        json!(0),
+        json!(""),
+        json!([]),
+        json!([null, 1]),
+    ] {
+        assert!(
+            value_to_sort_key(&present) < value_to_sort_key(&json!(null)),
+            "{present} must sort before null"
+        );
+    }
+
+    assert_eq!(
+        value_to_sort_key(&json!(["a", 2])),
+        SortKey::Tuple(vec![SortKey::String("a".to_string()), SortKey::Number(2)])
+    );
+}
+
+/// A Lua `0/0` arrives as NaN and still gets a place in the order instead of
+/// comparing equal to every other number.
+#[test]
+fn a_nan_sort_key_still_has_an_order() {
+    let nan = SortKey::Float(f64::NAN);
+
+    assert!(SortKey::Float(1.0) < nan);
+    assert!(nan > SortKey::Float(1.0));
+    assert_eq!(nan.cmp(&nan), Ordering::Equal);
+}
+
+/// Normalization keeps declaration order, fills the grouper defaults and keeps
+/// only the known target names in the web app's allowed lists.
+#[test]
+fn normalize_keeps_declaration_order_and_allowed_targets() {
+    let mut manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "b": { "label": "B" }, "a": { "label": "A" } },
+        "groupers": { "g": { "label": "G" } },
+        "orders": { "z": { "label": "Z" }, "y": { "label": "Y" } },
+        "libraries": {
+            "lib": {
+                "label": "Lib",
+                "filters": ["a", "missing"],
+                "groupers": ["g"],
+                "orders": ["y"]
+            }
+        }
+    }))
+    .expect("manifest parses");
+    manifest.normalize();
+
+    assert_eq!(manifest.filters_order, vec!["b", "a"]);
+    assert_eq!(manifest.orders_order, vec!["z", "y"]);
+
+    let grouper = &manifest.groupers["g"];
+    assert_eq!(grouper.index, Some(false));
+    assert_eq!(grouper.count, Some(true));
+
+    let library = &manifest.libraries["lib"];
+    assert_eq!(library.allowed_filters, vec!["a"]);
+    assert_eq!(library.allowed_groupers, vec!["g"]);
+    assert_eq!(library.allowed_orders, vec!["y"]);
+}
+
+/// A declared unit resolves to one media type only when it names exactly one.
+#[test]
+fn manifest_resolves_a_single_media_unit() {
+    let manifest: LogicManifest = serde_json::from_value(json!({
+        "libraries": {
+            "one": { "media": "album", "label": "One" },
+            "many": { "media": ["album", "book"], "label": "Many" }
+        },
+        "shelves": {
+            "one": { "media": "album", "label": "One" },
+            "many": { "media": ["album", "book"], "label": "Many" }
+        }
+    }))
+    .expect("manifest parses");
+
+    assert_eq!(manifest.library_media("one"), Some("album"));
+    assert_eq!(manifest.library_media("many"), None);
+    assert_eq!(manifest.library_media("missing"), None);
+    assert_eq!(manifest.shelf_media("one"), Some("album"));
+    assert_eq!(manifest.shelf_media("many"), None);
+    assert_eq!(manifest.shelf_media("missing"), None);
+}
+
+/// A manifest whose logic units are shared by two media types.
+fn multi_media_manifest() -> LogicManifest {
+    let mut manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "media": ["album", "book"], "label": "Owned" } },
+        "groupers": { "genre": { "media": ["album", "book"], "label": "Genre" } },
+        "orders": { "alpha": { "media": ["album", "book"], "label": "A-Z" } },
+        "libraries": { "shared": { "media": ["album", "book"], "label": "Shared" } },
+        "shelves": { "recent": { "media": ["album", "book"], "label": "Recent" } },
+        "cabinets": {}
+    }))
+    .expect("multi-media manifest parses");
+    manifest.normalize();
+    manifest
 }

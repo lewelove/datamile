@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::entity::EntityLocation;
-use crate::{EntityLock, LOCK_SUFFIX, LockFile, is_lock_file, lock_path};
+use crate::{EntityKey, EntityLock, LOCK_SUFFIX, LockFile, is_lock_file, lock_path};
 
 fn minimal() -> LockFile {
     LockFile {
@@ -353,4 +353,28 @@ fn entity_round_trips_byte_for_byte() {
 
     let value: Value = serde_json::from_str(&bytes).expect("json");
     assert_eq!(value["album"]["id"], json!("x"));
+}
+
+/// One directory can hold several media types, so the key keeps them apart:
+/// the same dir under two media types is two keys, ordered by media type
+/// first, and the key survives a round-trip through JSON.
+#[test]
+fn entity_key_separates_media_types_in_one_dir() {
+    let album = EntityKey {
+        media_type: "album".to_string(),
+        dir: PathBuf::from("/lib/A"),
+    };
+    let vinyl = EntityKey {
+        media_type: "vinyl".to_string(),
+        dir: PathBuf::from("/lib/A"),
+    };
+
+    assert_ne!(album, vinyl);
+    assert!(album < vinyl, "the media type orders first");
+
+    let raw = serde_json::to_string(&album).expect("serialize");
+    assert_eq!(
+        serde_json::from_str::<EntityKey>(&raw).expect("parse"),
+        album
+    );
 }

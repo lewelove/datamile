@@ -1,51 +1,42 @@
+//! State entries: what one root entity looked like at the end of the last
+//! compile pass, so the next pass can tell a clean root from a dirty one.
+
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use datamile_lock::is_lock_file;
 use serde::{Deserialize, Serialize};
-
-use crate::CacheError;
 
 #[cfg(test)]
 mod tests;
 
-/// The unique identity of one compiled entity: its media type and entity dir.
-///
-/// One directory may hold `<media_type>.lock.json` for several media types, so
-/// the directory alone never identifies an entity.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct EntityKey {
-    pub media_type: String,
-    /// Always canonicalized before storage or comparison.
-    pub dir: PathBuf,
-}
-
-/// Cheap change detector for a file: its nanosecond mtime and its size.
+/// Change detector for one file: its nanosecond mtime and its byte size.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct FileStat {
     pub mtime: u128,
     pub size: u64,
 }
 
-impl From<&std::fs::Metadata> for FileStat {
-    fn from(meta: &std::fs::Metadata) -> Self {
-        let mtime = meta
-            .modified()
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+impl FileStat {
+    /// Reads the stat of `meta`.
+    ///
+    /// A failed read is an error, never a guessed zero: the value keys a
+    /// cache entry and decides whether a root entity is dirty.
+    pub fn read(meta: &std::fs::Metadata) -> std::io::Result<Self> {
+        let stamp = datamile_fs::file_stamp(meta)?;
 
-        Self {
-            mtime,
-            size: meta.len(),
-        }
+        Ok(Self {
+            mtime: stamp.mtime_ns,
+            size: stamp.byte_size,
+        })
     }
 }
 
 #[must_use]
-pub fn calculate_path_hash(path: &Path) -> String {
+pub(crate) fn calculate_path_hash(path: &Path) -> String {
     blake3::hash(path.as_os_str().as_encoded_bytes())
         .to_hex()
         .to_string()
@@ -72,19 +63,25 @@ pub type RootStates = BTreeMap<PathBuf, RootState>;
 /// Every source file under `dir`, keyed by absolute path.
 ///
 /// Compiled locks are skipped: they are outputs, so they never fingerprint an
-/// entity and adding one must not make the entity dirty.
-#[must_use]
-pub fn walk_files(dir: &Path) -> BTreeMap<PathBuf, FileStat> {
-    walkdir::WalkDir::new(dir)
-        .follow_links(true)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_file() && !is_lock_file(entry.path()))
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            Some((entry.path().to_path_buf(), FileStat::from(&meta)))
-        })
-        .collect()
+/// entity and adding one must not make the entity dirty. A walk or stat error
+/// is returned, never skipped: dropping a file from the map would leave the
+/// root looking clean and it would never recompile.
+pub(crate) fn walk_files(dir: &Path) -> Result<BTreeMap<PathBuf, FileStat>> {
+    let mut files = BTreeMap::new();
+
+    for entry in walkdir::WalkDir::new(dir).follow_links(true) {
+        let entry = entry.with_context(|| format!("failed to walk {}", dir.display()))?;
+        if !entry.file_type().is_file() || is_lock_file(entry.path()) {
+            continue;
+        }
+
+        let meta = entry
+            .metadata()
+            .with_context(|| format!("failed to stat {}", entry.path().display()))?;
+        files.insert(entry.path().to_path_buf(), FileStat::read(&meta)?);
+    }
+
+    Ok(files)
 }
 
 /// The full fingerprint map for a root entity.
@@ -92,21 +89,34 @@ pub fn walk_files(dir: &Path) -> BTreeMap<PathBuf, FileStat> {
 /// Its walked files plus the stat of every external file it read. An external
 /// file that no longer exists is dropped, which makes the next pass retry the
 /// compile.
-#[must_use]
-pub fn root_files(dir: &Path, external: &[PathBuf]) -> BTreeMap<PathBuf, FileStat> {
-    let mut files = walk_files(dir);
+pub(crate) fn root_files(
+    dir: &Path,
+    external: &[PathBuf],
+) -> Result<BTreeMap<PathBuf, FileStat>> {
+    let mut files = walk_files(dir)?;
+
     for dep in external {
-        if let Ok(meta) = fs::metadata(dep) {
-            files.insert(dep.clone(), FileStat::from(&meta));
+        match fs::metadata(dep) {
+            Ok(meta) => {
+                files.insert(dep.clone(), FileStat::read(&meta)?);
+            }
+            // A vanished external file drops out so the next pass retries the
+            // compile. Any other read error is real and must fail the pass.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to stat {}", dep.display()));
+            }
         }
     }
-    files
+
+    Ok(files)
 }
 
 /// The dirty rule: no state entry, no recorded lock stat, a changed walked set,
 /// a changed or missing external file, or a missing or changed lock on disk.
 #[must_use]
-pub fn root_is_dirty(
+pub(crate) fn root_is_dirty(
     dir: &Path,
     media_type: &str,
     walked: &BTreeMap<PathBuf, FileStat>,
@@ -152,7 +162,9 @@ fn external_changed(dir: &Path, entry: &RootState) -> bool {
         .iter()
         .filter(|(path, _)| !path.starts_with(dir))
         .any(|(path, stat)| {
-            fs::metadata(path).map_or(true, |meta| FileStat::from(&meta) != *stat)
+            fs::metadata(path)
+                .and_then(|meta| FileStat::read(&meta))
+                .map_or(true, |found| found != *stat)
         })
 }
 
@@ -161,26 +173,25 @@ fn external_changed(dir: &Path, entry: &RootState) -> bool {
 fn lock_changed(dir: &Path, media_type: &str, recorded: FileStat) -> bool {
     let path = datamile_lock::lock_path(dir, media_type);
 
-    fs::metadata(path).map_or(true, |meta| FileStat::from(&meta) != recorded)
+    fs::metadata(path)
+        .and_then(|meta| FileStat::read(&meta))
+        .map_or(true, |found| found != recorded)
 }
 
 /// Reads a state file. A missing file is empty; an unparsable one is an error,
 /// because treating it as empty would report every root entity as removed.
-pub fn load_state(path: &Path) -> Result<RootStates, CacheError> {
+pub fn load_state(path: &Path) -> anyhow::Result<RootStates> {
     match fs::read_to_string(path) {
-        Ok(content) => {
-            serde_json::from_str(&content).map_err(|source| CacheError::JsonParse {
-                path: path.to_path_buf(),
-                source,
-            })
-        }
+        Ok(content) => serde_json::from_str(&content)
+            .with_context(|| format!("failed to parse state file {}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RootStates::new()),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e)
+            .with_context(|| format!("failed to read state file {}", path.display())),
     }
 }
 
 /// Writes a state file atomically, sorted, and skipped when the bytes match.
-pub fn save_state(states: &RootStates, path: &Path) -> Result<(), CacheError> {
+pub fn save_state(states: &RootStates, path: &Path) -> anyhow::Result<()> {
     let content = serde_json::to_string_pretty(states)?;
     if fs::read_to_string(path).is_ok_and(|old| old == content) {
         return Ok(());

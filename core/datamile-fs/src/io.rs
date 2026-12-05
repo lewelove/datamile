@@ -30,6 +30,33 @@ pub fn file_meta(meta: &std::fs::Metadata) -> std::io::Result<FileMeta> {
     })
 }
 
+/// The nanosecond mtime and byte size of one file, for change detection.
+///
+/// It is finer than [`FileMeta`], which is the lock wire format in whole
+/// seconds. Two consumers key work on it: the object cache hashes it into a
+/// cache file name, and the state files record it to decide whether a root
+/// entity is dirty. A file whose mtime cannot be read is an error, never a
+/// guessed zero: the value keys a cache entry, so a default would point at
+/// the wrong one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub mtime_ns: u128,
+    pub byte_size: u64,
+}
+
+pub fn file_stamp(meta: &std::fs::Metadata) -> io::Result<FileStamp> {
+    let mtime_ns = meta
+        .modified()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+
+    Ok(FileStamp {
+        mtime_ns,
+        byte_size: meta.len(),
+    })
+}
+
 /// Tagged, human-readable digest: `blake3-<standard base64>`.
 #[must_use]
 pub fn format_blake3_string(raw_hash: &[u8; 32]) -> String {

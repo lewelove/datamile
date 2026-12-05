@@ -8,7 +8,8 @@ mod serde_conv;
 mod tests;
 
 pub use io::{
-    FileMeta, file_meta, format_blake3_string, write_atomic, write_atomic_declared,
+    FileMeta, FileStamp, file_meta, file_stamp, format_blake3_string, write_atomic,
+    write_atomic_declared,
 };
 pub use paths::{expand_path, resolve_path};
 pub use scan::has_extension;

@@ -1,23 +1,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use datamile_fs::{FileStamp, file_stamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;
-
-mod stat;
 
 /// Every cached reader result lives here, regardless of media type.
 const OBJECTS_DIR: &str = "objects";
 
 #[cfg(test)]
 mod tests;
-
-pub use stat::{
-    EntityKey, FileStat, RootState, RootStates, calculate_path_hash, load_state,
-    root_files, root_is_dirty, save_state, walk_files,
-};
 
 #[derive(Error, Debug)]
 pub enum CacheError {
@@ -163,8 +157,8 @@ where
     E: From<std::io::Error>,
     F: FnOnce(&Path) -> Result<T, E>,
 {
-    let stat = FileStat::from(&fs::metadata(path)?);
-    let cache_file = disk_cache_file(cache_root, canon_path, key, stat);
+    let stamp = file_stamp(&fs::metadata(path)?)?;
+    let cache_file = disk_cache_file(cache_root, canon_path, key, stamp);
 
     if let Some(cached) = read_cached_value(&cache_file) {
         return Ok(cached);
@@ -189,13 +183,13 @@ fn disk_cache_file(
     cache_root: &Path,
     canon_path: &Path,
     key: &str,
-    stat: FileStat,
+    stamp: FileStamp,
 ) -> PathBuf {
     let mut hasher = blake3::Hasher::new();
     hasher.update(key.as_bytes());
     hasher.update(&[HASH_SEPARATOR]);
-    hasher.update(&stat.size.to_le_bytes());
-    hasher.update(&stat.mtime.to_le_bytes());
+    hasher.update(&stamp.byte_size.to_le_bytes());
+    hasher.update(&stamp.mtime_ns.to_le_bytes());
     hasher.update(canon_path.as_os_str().as_encoded_bytes());
 
     cache_root

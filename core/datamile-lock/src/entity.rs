@@ -7,6 +7,17 @@ use serde_json::Value;
 
 use crate::LockError;
 
+/// The unique identity of one compiled entity: its media type and entity dir.
+///
+/// One directory may hold `<media_type>.lock.json` for several media types, so
+/// the directory alone never identifies an entity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct EntityKey {
+    pub media_type: String,
+    /// Always canonicalized before storage or comparison.
+    pub dir: PathBuf,
+}
+
 /// Root entity of one compiled lock.
 ///
 /// Field declaration order is the serialized key order: a reader meets `id`,

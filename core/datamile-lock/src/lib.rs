@@ -12,8 +12,8 @@ mod lock_file;
 mod tests;
 
 pub use entity::{
-    EntityLocation, EntityLock, ImageEdit, ImageEntry, ImageSource, ImageSourceFile,
-    Images, Location, NodeLock, Nodes, Objects, Tags,
+    EntityKey, EntityLocation, EntityLock, ImageEdit, ImageEntry, ImageSource,
+    ImageSourceFile, Images, Location, NodeLock, Nodes, Objects, Tags,
 };
 pub use error::LockError;
 pub use lock_file::{LOCK_SUFFIX, LockFile, WriteOutcome, is_lock_file, lock_path};

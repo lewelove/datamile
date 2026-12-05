@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::{
+use crate::stat::{
     FileStat, RootState, RootStates, calculate_path_hash, load_state, root_files,
     root_is_dirty, save_state, walk_files,
 };
@@ -12,7 +12,7 @@ use crate::{
 fn write_lock(dir: &Path, media_type: &str) -> FileStat {
     let path = dir.join(format!("{media_type}.lock.json"));
     fs::write(&path, "{}").unwrap();
-    FileStat::from(&fs::metadata(&path).unwrap())
+    FileStat::read(&fs::metadata(&path).unwrap()).unwrap()
 }
 
 /// A stat carries the byte size and the epoch nanoseconds of the file mtime.
@@ -23,7 +23,7 @@ fn file_stat_mirrors_metadata() {
     fs::write(&path, b"hello").unwrap();
 
     let meta = fs::metadata(&path).unwrap();
-    let stat = FileStat::from(&meta);
+    let stat = FileStat::read(&meta).unwrap();
     let expected_mtime = meta
         .modified()
         .unwrap()
@@ -97,7 +97,7 @@ fn walk_files_skips_lock_files() {
     fs::write(dir.path().join("album.lock.json"), "{}").unwrap();
     fs::write(dir.path().join("vinyl.lock.json"), "{}").unwrap();
 
-    let walked = walk_files(dir.path());
+    let walked = walk_files(dir.path()).expect("walk");
 
     assert_eq!(walked.len(), 1, "only the entity manifest is walked");
     assert!(walked.keys().all(|path| path.ends_with("album.toml")));
@@ -123,7 +123,7 @@ fn dirty_rule_covers_the_walked_set() {
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("album.toml"), "a").unwrap();
 
-    let mut walked = walk_files(&root);
+    let mut walked = walk_files(&root).expect("walk");
     let clean = RootState {
         files: walked.clone(),
         lock_stat: Some(write_lock(&root, "album")),
@@ -136,7 +136,7 @@ fn dirty_rule_covers_the_walked_set() {
     assert!(!root_is_dirty(&root, "album", &walked, Some(&clean)));
 
     fs::write(root.join("01.flac"), "audio").unwrap();
-    walked = walk_files(&root);
+    walked = walk_files(&root).expect("walk");
     assert!(
         root_is_dirty(&root, "album", &walked, Some(&clean)),
         "a new file is dirty"
@@ -152,7 +152,7 @@ fn dirty_rule_covers_the_lock_file() {
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("album.toml"), "a").unwrap();
 
-    let walked = walk_files(&root);
+    let walked = walk_files(&root).expect("walk");
     let untracked = RootState {
         files: walked.clone(),
         lock_stat: None,
@@ -205,12 +205,12 @@ fn dirty_rule_covers_external_files() {
     fs::write(root.join("album.toml"), "a").unwrap();
     fs::write(&external, "genre = \"Rock\"").unwrap();
 
-    let files = root_files(&root, std::slice::from_ref(&external));
+    let files = root_files(&root, std::slice::from_ref(&external)).expect("root files");
     let entry = RootState {
         files,
         lock_stat: Some(write_lock(&root, "album")),
     };
-    let walked = walk_files(&root);
+    let walked = walk_files(&root).expect("walk");
 
     assert!(!root_is_dirty(&root, "album", &walked, Some(&entry)));
 

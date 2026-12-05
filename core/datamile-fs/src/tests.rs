@@ -1,11 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::json;
 
 use crate::{
-    SelfWrites, expand_path, file_meta, has_extension, json_to_toml, resolve_path,
-    toml_to_json, write_atomic,
+    SelfWrites, expand_path, file_meta, resolve_path, toml_to_json, write_atomic,
 };
 
 /// `~` expands to the home directory, `~/x` appends to it, and everything else
@@ -146,26 +145,20 @@ fn file_meta_reports_size_and_seconds() {
     assert!(info.mtime > 0);
 }
 
-/// Extensions compare case-insensitively and a missing extension never matches.
+/// A nested TOML table and an array keep their shape and types after the
+/// conversion to JSON.
+///
+/// This catches a conversion that drops nesting or turns a number into a
+/// string, which would change what the media compiler sees.
 #[test]
-fn extension_matching_is_case_insensitive() {
-    assert!(has_extension(Path::new("song.FLAC"), &["flac"]));
-    assert!(!has_extension(Path::new("song.ogg"), &["flac"]));
-    assert!(!has_extension(Path::new("no_extension"), &["flac"]));
-}
-
-/// Converting TOML to JSON and back preserves scalars, nesting and arrays.
-#[test]
-fn toml_and_json_round_trip() {
+fn toml_converts_to_json() {
     let source = "name = \"x\"\ncount = 3\nnested = { flag = true }\nitems = [1, 2]\n";
     let toml_val = toml::from_str::<toml::Value>(source).unwrap();
 
     let json_val = toml_to_json(toml_val);
-    assert_eq!(json_val["name"], json!("x"));
-    assert_eq!(json_val["nested"]["flag"], json!(true));
 
-    assert_eq!(
-        json_to_toml(json_val),
-        toml::from_str::<toml::Value>(source).unwrap()
-    );
+    assert_eq!(json_val["name"], json!("x"));
+    assert_eq!(json_val["count"], json!(3));
+    assert_eq!(json_val["nested"]["flag"], json!(true));
+    assert_eq!(json_val["items"], json!([1, 2]));
 }

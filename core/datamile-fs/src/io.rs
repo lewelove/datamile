@@ -4,9 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-
 use crate::SelfWrites;
 
 /// File metadata embedded in locks: whole seconds since the Unix epoch and the
@@ -55,12 +52,6 @@ pub fn file_stamp(meta: &std::fs::Metadata) -> io::Result<FileStamp> {
         mtime_ns,
         byte_size: meta.len(),
     })
-}
-
-/// Tagged, human-readable digest: `blake3-<standard base64>`.
-#[must_use]
-pub fn format_blake3_string(raw_hash: &[u8; 32]) -> String {
-    format!("blake3-{}", STANDARD.encode(raw_hash))
 }
 
 /// Counter behind [`write_atomic`]'s temp names: the process id and this value

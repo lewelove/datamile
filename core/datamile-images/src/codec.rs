@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 pub use fast_image_resize::FilterType;
-use fast_image_resize::images::Image;
+use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::ImageEncoder;
 
@@ -154,6 +154,15 @@ pub(crate) fn calculate_rendered_dimensions(
     }
 }
 
+/// Borrows decoded pixels for the resizer.
+///
+/// The resizer only reads the source, so a borrow avoids one full RGB buffer
+/// copy per resize. The size check in `new` keeps a malformed image from
+/// reaching the resampler.
+fn source_view(src: &image::RgbImage) -> Option<ImageRef<'_>> {
+    ImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x3).ok()
+}
+
 #[must_use]
 pub(crate) fn resize_image_fit(
     src: &image::RgbImage,
@@ -165,13 +174,7 @@ pub(crate) fn resize_image_fit(
     let src_width = src.width();
     let src_height = src.height();
 
-    let src_image = Image::from_vec_u8(
-        src_width,
-        src_height,
-        src.clone().into_raw(),
-        PixelType::U8x3,
-    )
-    .ok()?;
+    let src_image = source_view(src)?;
 
     let mut resizer = Resizer::new();
 
@@ -229,13 +232,7 @@ pub(crate) fn resize_image_exact(
     let width = width.clamp(1, MAX_IMAGE_DIMENSION);
     let height = height.clamp(1, MAX_IMAGE_DIMENSION);
 
-    let src_image = Image::from_vec_u8(
-        src.width(),
-        src.height(),
-        src.clone().into_raw(),
-        PixelType::U8x3,
-    )
-    .ok()?;
+    let src_image = source_view(src)?;
 
     let mut dst_image = Image::new(width, height, PixelType::U8x3);
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
@@ -267,13 +264,7 @@ pub(crate) fn resize_image_max_edge(
     let dst_w = (f64::from(src_width) * scale).round() as u32;
     let dst_h = (f64::from(src_height) * scale).round() as u32;
 
-    let src_image = Image::from_vec_u8(
-        src_width,
-        src_height,
-        src.clone().into_raw(),
-        PixelType::U8x3,
-    )
-    .ok()?;
+    let src_image = source_view(src)?;
 
     let mut dst_image = Image::new(
         dst_w.clamp(1, MAX_IMAGE_DIMENSION),

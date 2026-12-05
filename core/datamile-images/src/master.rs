@@ -54,9 +54,6 @@ pub struct RenderedMaster {
     pub source_width: u32,
     pub source_height: u32,
     pub source_format: String,
-    /// Content digest of the source, kept internal so a warm recompile can
-    /// reuse the address without decoding the image.
-    pub source_hash: String,
     pub source_mtime: u64,
     pub source_byte_size: u64,
 }
@@ -280,9 +277,6 @@ pub fn render_master_cached(
         source_width: probe.width,
         source_height: probe.height,
         source_format: probe.format,
-        source_hash: datamile_fs::format_blake3_string(
-            &probe.raw_hash.as_slice().try_into().unwrap_or([0; 32]),
-        ),
         source_mtime: probe.mtime,
         source_byte_size: probe.byte_size,
     })

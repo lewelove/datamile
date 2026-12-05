@@ -3,21 +3,22 @@
 //! Everything that drives HTTP, actions, images or hot reload against a real
 //! daemon lives in `core/datamile-tests/`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use datamile_logic::{
-    EntityRecord, LogicEngine, LogicManifest, PlayableLookupItem, SortOrder,
+    EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
+    PlayableMeta, SortKey, SortOrder,
 };
 use datamile_media::{ConfigSnapshot, MediaEngine};
-use datamile_mpd::MpdEngine;
+use datamile_mpd::{MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::api::websocket::{WsRequest, request_response};
-use crate::state::{ImageClaim, ImageTaskRegistry, ServerState, ServerStateParts};
+use crate::state::{ImageClaim, ImageTaskRegistry, ServerState};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -74,7 +75,14 @@ fn playable(media_type: &str, media_id: &str, uri: &str) -> PlayableLookupItem {
         node_index: 0,
         node_path: vec![("track".to_string(), 0)],
         path: uri.to_string(),
-        meta: json!({ "title": "Track" }),
+        meta: PlayableMeta {
+            title: Some("Track".to_string()),
+            artist: None,
+            track_no: 0,
+            disc_no: 1,
+            duration: String::new(),
+            duration_ms: 0,
+        },
     }
 }
 
@@ -107,18 +115,29 @@ fn empty_engine() -> LogicEngine {
     engine
 }
 
-fn album_eval() -> Value {
-    json!({
-        "libraries": { "all": true },
-        "filters": { "owned": true },
-        "shelves": { "recent": true },
-        "groupers": { "genre": ["Rock"] },
-        "orders": { "alpha": "a" },
-        "shelf_sorts": { "recent": "a" }
-    })
+fn album_eval() -> EvaluatedEntity {
+    EvaluatedEntity {
+        libraries: BTreeSet::from(["all".to_string()]),
+        filters: BTreeSet::from(["owned".to_string()]),
+        shelves: BTreeSet::from(["recent".to_string()]),
+        groupers: HashMap::from([("genre".to_string(), vec!["Rock".to_string()])]),
+        orders: HashMap::from([("alpha".to_string(), SortKey::String("a".to_string()))]),
+        shelf_sorts: HashMap::from([(
+            "recent".to_string(),
+            SortKey::String("a".to_string()),
+        )]),
+    }
 }
 
-fn engine_with(entries: &[(&str, &str, Value)]) -> LogicEngine {
+/// The one-media book result the fixtures use.
+fn books_eval() -> EvaluatedEntity {
+    EvaluatedEntity {
+        libraries: BTreeSet::from(["books".to_string()]),
+        ..EvaluatedEntity::default()
+    }
+}
+
+fn engine_with(entries: &[(&str, &str, EvaluatedEntity)]) -> LogicEngine {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
     for (media_type, id, eval) in entries {
         engine
@@ -156,7 +175,7 @@ const TEST_CONFIG: &str = "
 ///
 /// `ConfigSnapshot` is built only by the media engine, so the tests load a
 /// small `init.lua` instead of hand-building the type.
-fn test_snapshot() -> (tempfile::TempDir, Arc<ConfigSnapshot>) {
+fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
     let root = tempfile::TempDir::new().expect("temp dir");
     let config_dir = root.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -170,7 +189,7 @@ fn test_snapshot() -> (tempfile::TempDir, Arc<ConfigSnapshot>) {
         .load()
         .expect("the test config loads");
 
-    (root, Arc::new(snapshot))
+    (root, snapshot)
 }
 
 /// A test `ServerState` plus the temp dir its config paths point into.
@@ -195,17 +214,20 @@ fn test_state(logic: LogicEngine) -> TestState {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
-    let (root, config) = test_snapshot();
-
-    let state = Arc::new(ServerState::new(ServerStateParts {
+    let (root, snapshot) = test_snapshot();
+    let startup = crate::Startup {
         logic,
-        config,
+        snapshot,
         ui_state: json!({}),
-        mpd_engine: MpdEngine::new(tx),
-        shutdown: crate::ShutdownSignal::default(),
-        media,
+    };
+
+    let state = Arc::new(ServerState::new(
+        startup,
         actor,
-    }));
+        media,
+        MpdEngine::new(tx),
+        crate::ShutdownSignal::default(),
+    ));
 
     TestState { state, root }
 }
@@ -261,6 +283,45 @@ fn client_authority_dials_a_reachable_address() {
     }
 }
 
+/// A queue frame takes its six track fields from the typed lookup meta, so the
+/// bridge no longer probes raw JSON.
+///
+/// The failure this catches is a field left at a wire default because the
+/// bridge looked for the wrong key.
+#[test]
+fn mpd_queue_item_reads_the_typed_meta() {
+    let item = PlayableLookupItem {
+        media_type: ALBUM.to_string(),
+        media_id: "a".to_string(),
+        node_index: 2,
+        node_path: vec![("track".to_string(), 2)],
+        path: "a/03.flac".to_string(),
+        meta: PlayableMeta {
+            title: Some("Song".to_string()),
+            artist: Some("Band".to_string()),
+            track_no: 3,
+            disc_no: 2,
+            duration: "3:45".to_string(),
+            duration_ms: 225_000,
+        },
+    };
+    let song = RawQueueSong {
+        id: 7,
+        file: "a/03.flac".to_string(),
+        title: None,
+        artist: None,
+    };
+
+    let value = crate::mpd_bridge::queue_item(&song, Some(&item));
+
+    assert_eq!(value["title"], json!("Song"));
+    assert_eq!(value["artist"], json!("Band"));
+    assert_eq!(value["track_no"], json!(3));
+    assert_eq!(value["disc_no"], json!(2));
+    assert_eq!(value["duration"], json!("3:45"));
+    assert_eq!(value["duration_ms"], json!(225_000));
+}
+
 /// One file playable under several media types reports the `album` owner to
 /// MPD until `datamile-mpv` replaces the bridge.
 #[test]
@@ -287,7 +348,7 @@ fn mpd_bridge_prefers_the_album_owner() {
             ),
             vec![playable("vinyl", "a", "a/01.flac")],
             Vec::new(),
-            json!({}),
+            EvaluatedEntity::default(),
         )
         .expect("vinyl ingests");
 
@@ -362,7 +423,7 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
 async fn init_payload_groups_media_by_type() {
     let state = test_state(engine_with(&[
         (ALBUM, "Dune", album_eval()),
-        (BOOK, "Dune", json!({ "libraries": { "books": true } })),
+        (BOOK, "Dune", books_eval()),
     ]));
 
     let payload: Value =
@@ -386,7 +447,7 @@ async fn init_payload_sorts_media_keys() {
     let state = test_state(engine_with(&[
         (ALBUM, "b", album_eval()),
         (ALBUM, "a", album_eval()),
-        (BOOK, "c", json!({ "libraries": { "books": true } })),
+        (BOOK, "c", books_eval()),
     ]));
 
     let init: Value =
@@ -479,7 +540,7 @@ async fn websocket_omitted_media_type_on_an_ambiguous_shelf_is_empty() {
 async fn websocket_requests_are_scoped_by_media_type() {
     let state = test_state(engine_with(&[
         (ALBUM, "Dune", album_eval()),
-        (BOOK, "Dune", json!({ "libraries": { "books": true } })),
+        (BOOK, "Dune", books_eval()),
     ]));
 
     let album_view = request(
@@ -522,6 +583,60 @@ async fn websocket_requests_are_scoped_by_media_type() {
     assert_eq!(shelf["ids"], json!(["Dune"]));
 }
 
+/// A view filter and the reverse flag reach the query, so the sidebar narrows
+/// and flips order through the same frame.
+///
+/// This catches a handler that drops the filter or the direction on its way to
+/// the engine.
+#[tokio::test]
+async fn websocket_view_applies_the_filter_and_reverse_flag() {
+    let state = test_state(engine_with(&[
+        (ALBUM, "A", album_eval()),
+        (
+            ALBUM,
+            "B",
+            EvaluatedEntity {
+                libraries: BTreeSet::from(["all".to_string()]),
+                groupers: HashMap::from([(
+                    "genre".to_string(),
+                    vec!["Jazz".to_string()],
+                )]),
+                orders: HashMap::from([(
+                    "alpha".to_string(),
+                    SortKey::String("z".to_string()),
+                )]),
+                ..EvaluatedEntity::default()
+            },
+        ),
+    ]));
+
+    let view = request(
+        &state,
+        json!({
+            "type": "VIEW_REQUEST",
+            "media_type": "album",
+            "library": "all",
+            "sort": "alpha",
+            "filter": { "key": "genre", "val": "Jazz" }
+        }),
+    )
+    .await;
+    assert_eq!(view["ids"], json!(["B"]));
+
+    let reversed = request(
+        &state,
+        json!({
+            "type": "VIEW_REQUEST",
+            "media_type": "album",
+            "library": "all",
+            "sort": "alpha",
+            "reverse": true
+        }),
+    )
+    .await;
+    assert_eq!(reversed["ids"], json!(["B", "A"]));
+}
+
 /// A view frame parses into its own payload, including the filter pair. This
 /// catches a `type` tag mapped to the wrong payload, or a field that silently
 /// stays `None` because its wire name drifted.
@@ -543,10 +658,7 @@ fn a_view_request_parses_into_a_typed_payload() {
     assert_eq!(view.library_filter.as_deref(), Some("owned"));
     assert_eq!(view.sort.as_deref(), Some("alpha"));
     assert_eq!(view.reverse.order(), SortOrder::Reverse);
-
-    let filter = view.filter.expect("a filter");
-    assert_eq!(filter.key.as_deref(), Some("genre"));
-    assert_eq!(filter.val.as_deref(), Some("Rock"));
+    assert_eq!(view.grouper_filter(), Some(("genre", "Rock")));
 }
 
 /// A shelf frame keeps `order: null` as no order, so the shelf's own order

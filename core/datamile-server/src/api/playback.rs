@@ -31,7 +31,7 @@ fn parse_usize(params: &HashMap<String, String>, key: &str) -> Option<usize> {
 }
 
 async fn send_play(state: &Arc<ServerState>, command: MpdCommand) -> Response {
-    state.send_mpd(command).await;
+    state.mpd.send(command).await;
     Json(json!({"status": "ok"})).into_response()
 }
 

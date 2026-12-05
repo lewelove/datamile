@@ -93,7 +93,7 @@ async fn ensure_master_image(
     }
 
     // A prewarm worker or a parallel request may already render this address.
-    let guard = match state.claim_image(master_qoi.clone()) {
+    let guard = match state.images.claim(master_qoi.clone()) {
         Some(ImageClaim::Claimed(guard)) => guard,
         Some(ImageClaim::InFlight(mut rx)) => {
             let _ = rx.wait_for(|done| *done).await;
@@ -373,7 +373,7 @@ async fn process_cache_candidate(
     m_dim: u32,
     params: (u32, FilterType, u8, ImageWireFormat),
 ) {
-    let Some(ImageClaim::Claimed(guard)) = state.claim_image(target_path.clone()) else {
+    let Some(ImageClaim::Claimed(guard)) = state.images.claim(target_path.clone()) else {
         return;
     };
 

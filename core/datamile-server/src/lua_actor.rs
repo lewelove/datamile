@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_lock::{EntityKey, EntityLock};
+use datamile_logic::EvaluatedEntity;
 use datamile_media::{
     ActionCtx, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm, WatchOutcome,
 };
-use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 /// How many commands may wait while the actor serves one.
@@ -35,7 +35,7 @@ enum Command {
     EvaluateLogic {
         media_type: String,
         entity: Box<EntityLock>,
-        reply: oneshot::Sender<Result<Value>>,
+        reply: oneshot::Sender<Result<EvaluatedEntity>>,
     },
     ResolveWatch {
         paths: Vec<PathBuf>,
@@ -52,6 +52,9 @@ enum Command {
 }
 
 /// A handle to the VM thread.
+///
+/// Every method blocks the calling thread until the VM thread answers, so call
+/// them from `spawn_blocking` and never straight from an async task.
 #[derive(Clone)]
 pub struct LuaActor {
     tx: mpsc::Sender<Command>,
@@ -84,7 +87,11 @@ impl LuaActor {
     }
 
     /// Evaluates the logic hooks for one entity on the VM.
-    pub fn evaluate_logic(&self, media_type: &str, entity: &EntityLock) -> Result<Value> {
+    pub fn evaluate_logic(
+        &self,
+        media_type: &str,
+        entity: &EntityLock,
+    ) -> Result<EvaluatedEntity> {
         self.call(|reply| Command::EvaluateLogic {
             media_type: media_type.to_string(),
             entity: Box::new(entity.clone()),
@@ -93,6 +100,8 @@ impl LuaActor {
     }
 
     /// Resolves one batch of filesystem events against the caller's index.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
     pub fn resolve_watch(
         &self,
         paths: &[PathBuf],
@@ -110,6 +119,8 @@ impl LuaActor {
     }
 
     /// Runs one action for every target on the one VM, in order.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
     pub fn execute_actions(
         &self,
         name: &str,

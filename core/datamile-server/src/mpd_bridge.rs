@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use datamile_logic::PlayableLookupItem;
 use datamile_mpd::{RawMpdStatus, RawQueueSong};
-use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::state::ServerState;
@@ -16,38 +15,7 @@ pub(crate) fn album_owner(owners: &[PlayableLookupItem]) -> Option<&PlayableLook
     owners.iter().find(|item| item.media_type == MPD_MEDIA_TYPE)
 }
 
-fn meta_str(meta: Option<&Value>, keys: &[&str]) -> Option<String> {
-    let meta = meta?;
-    for key in keys {
-        match meta.get(*key) {
-            Some(Value::String(s)) if !s.is_empty() => return Some(s.clone()),
-            Some(Value::Number(n)) => return Some(n.to_string()),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn meta_u64(meta: Option<&Value>, keys: &[&str], fallback: u64) -> u64 {
-    let Some(meta) = meta else {
-        return fallback;
-    };
-    for key in keys {
-        if let Some(value) = meta.get(*key) {
-            if let Some(n) = value.as_u64() {
-                return n;
-            }
-            if let Some(s) = value.as_str()
-                && let Ok(n) = s.parse()
-            {
-                return n;
-            }
-        }
-    }
-    fallback
-}
-
-fn queue_item(
+pub(crate) fn queue_item(
     song: &RawQueueSong,
     item: Option<&PlayableLookupItem>,
 ) -> serde_json::Value {
@@ -67,19 +35,19 @@ fn queue_item(
         });
     };
 
-    let meta = Some(&item.meta);
+    let meta = &item.meta;
     serde_json::json!({
         "id": song.id,
         "file": song.file,
-        "title": song.title.clone().or_else(|| meta_str(meta, &["title"])),
-        "artist": song.artist.clone().or_else(|| meta_str(meta, &["artist", "albumartist"])),
+        "title": song.title.clone().or_else(|| meta.title.clone()),
+        "artist": song.artist.clone().or_else(|| meta.artist.clone()),
         "media_type": item.media_type,
         "media_id": item.media_id,
         "node_index": item.node_index,
-        "track_no": meta_u64(meta, &["track_no", "tracknumber"], 0),
-        "disc_no": meta_u64(meta, &["disc_no", "discnumber"], 1),
-        "duration": meta_str(meta, &["duration"]).unwrap_or_default(),
-        "duration_ms": meta_u64(meta, &["duration_ms", "duration_milliseconds"], 0),
+        "track_no": meta.track_no,
+        "disc_no": meta.disc_no,
+        "duration": meta.duration,
+        "duration_ms": meta.duration_ms,
     })
 }
 
@@ -133,7 +101,7 @@ pub(crate) fn start_status_bridge(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = state.wait_for_shutdown() => break,
+                () = state.shutdown.wait() => break,
                 raw = rx.recv() => {
                     let Ok(raw) = raw else {
                         break;

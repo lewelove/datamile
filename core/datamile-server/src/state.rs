@@ -1,36 +1,41 @@
 //! The daemon's shared state and the domain operations that own its locks.
 //!
-//! Every field is private. A handler asks for the value it needs: the config
-//! snapshot, the entity index, the UI state or the MPD queue. The locking
-//! discipline stays in this file, so a caller can never hold two locks in an
+//! The handles that already own their internals (`mpd`, `shutdown`, `images`,
+//! `actor`, `events`, `media`, `update_queue`) are visible inside the crate, so
+//! a handler calls them direct instead of through a forwarder. Every raw lock
+//! (`RwLock`, `Mutex`) stays private: the domain operations below are the only
+//! way to read the values behind them, so a caller cannot hold two locks in an
 //! order this type does not expect.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 use datamile_lock::EntityKey;
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, LogicEngine, LogicManifest, PlayableLookupItem,
-    SortOrder, single_media,
+    CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
+    PlayableLookupItem, SortOrder, ViewParams, single_media,
 };
 use datamile_media::{
-    ActionCtx, ActionMap, ConfigSnapshot, ForceMode, MediaEngine, PassOutcome,
-    UpdateScope, UpdateSink, WatchOutcome,
+    ActionMap, ConfigSnapshot, ForceMode, MediaEngine, PassOutcome, UpdateScope,
+    UpdateSink,
 };
-use datamile_mpd::{MpdCommand, MpdEngine};
+use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{RwLock, broadcast, watch};
 
-use crate::AllowList;
+use crate::api::websocket::{
+    DEFAULT_LIBRARY, DEFAULT_SORT, GroupRequest, ShelfRequest, ViewRequest,
+};
 use crate::lua_actor::LuaActor;
 use crate::update::{
-    PendingUpdate, PerTypeUpdates, Refused, UpdateOutcome, UpdateRequest, UpdateState,
-    run_scope_update, scope_for_request,
+    PerTypeUpdates, Refused, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
+    scope_for_request,
 };
+use crate::{AllowList, Startup};
 
 pub enum ImageClaim {
     Claimed(ImageTaskGuard),
@@ -130,63 +135,6 @@ impl ShutdownSignal {
     }
 }
 
-/// The values startup builds before the first request.
-///
-/// Grouping them keeps [`ServerState::new`] short and named. The server fills
-/// the rest itself, so a caller cannot leave half of the state unset.
-pub(crate) struct ServerStateParts {
-    pub(crate) logic: LogicEngine,
-    pub(crate) config: Arc<ConfigSnapshot>,
-    pub(crate) ui_state: Value,
-    pub(crate) mpd_engine: MpdEngine,
-    pub(crate) shutdown: ShutdownSignal,
-    pub(crate) media: Arc<MediaEngine>,
-    pub(crate) actor: LuaActor,
-}
-
-/// One library view request: which media, which library, how filtered and
-/// sorted.
-pub(crate) struct ViewQuery<'a> {
-    pub(crate) media_type: Option<&'a str>,
-    pub(crate) library: &'a str,
-    pub(crate) library_filter: Option<&'a str>,
-    pub(crate) sort: &'a str,
-    /// The grouper key and value; both are present or the filter is absent.
-    pub(crate) filter: Option<(&'a str, &'a str)>,
-    pub(crate) direction: SortOrder,
-}
-
-/// The media type and ids a view or shelf request resolved to.
-pub(crate) struct ViewData {
-    /// `None` when the request named no media type and the unit declares
-    /// several: serving one of them would be a guess.
-    pub(crate) media_type: Option<String>,
-    pub(crate) ids: Vec<String>,
-}
-
-/// One shelf request: which shelf, and how the client wants it ordered.
-pub(crate) struct ShelfQuery<'a> {
-    pub(crate) media_type: Option<&'a str>,
-    pub(crate) shelf: &'a str,
-    /// The order key the client picked; `None` keeps the shelf's own order.
-    pub(crate) order: Option<&'a str>,
-    pub(crate) direction: SortOrder,
-}
-
-/// One sidebar grouping request.
-pub(crate) struct GroupQuery<'a> {
-    pub(crate) media_type: Option<&'a str>,
-    pub(crate) library: &'a str,
-    pub(crate) library_filter: Option<&'a str>,
-    pub(crate) key: &'a str,
-}
-
-/// The media type and grouped buckets a group request resolved to.
-pub(crate) struct GroupData {
-    pub(crate) media_type: Option<String>,
-    pub(crate) result: Vec<Value>,
-}
-
 /// Everything the first `/ws` frame carries, read from one consistent index.
 pub(crate) struct InitSnapshot {
     pub(crate) media: BTreeMap<String, BTreeMap<String, Box<RawValue>>>,
@@ -214,49 +162,65 @@ pub struct ServerState {
     /// never sees half of the old config next to half of the new one.
     config: RwLock<Arc<ConfigSnapshot>>,
     ui: RwLock<Value>,
-    /// One broadcast channel for every `/ws` client.
-    events: broadcast::Sender<String>,
     /// The `Host`/`Origin` allowlist the guard and the CORS policy read.
     allow: std::sync::RwLock<AllowList>,
-    mpd: MpdEngine,
-    image_tasks: Arc<ImageTaskRegistry>,
     /// Last file reported by MPD, used to resolve `playing` action targets.
     playing: RwLock<String>,
     /// Why the last config reload failed, if it did. `/api/identity` reports it
     /// so a CLI refuses to delegate to a daemon with a stale config.
     last_reload_error: RwLock<Option<String>>,
-    shutdown_signal: ShutdownSignal,
+    /// One broadcast channel for every `/ws` client.
+    pub(crate) events: broadcast::Sender<String>,
+    /// The MPD command sink. Its actor owns the connection and reconnects.
+    pub(crate) mpd: MpdEngine,
+    /// One in-flight image task per path.
+    pub(crate) images: Arc<ImageTaskRegistry>,
+    /// The stop signal the serve loop, the watcher and the MPD bridge share.
+    pub(crate) shutdown: ShutdownSignal,
     /// The concrete media engine. The server owns every broadcast and every
     /// state write around it.
-    media: Arc<MediaEngine>,
+    pub(crate) media: Arc<MediaEngine>,
     /// The one thread that owns the Lua VM.
-    actor: LuaActor,
+    pub(crate) actor: LuaActor,
     /// One pass at a time; a request that arrives during a pass waits here.
-    update_queue: Mutex<UpdateState>,
+    pub(crate) update_queue: UpdateQueue,
 }
 
 impl ServerState {
-    pub(crate) fn new(parts: ServerStateParts) -> Self {
+    /// Builds the state from the startup result and the three runtime handles.
+    pub(crate) fn new(
+        startup: Startup,
+        actor: LuaActor,
+        media: Arc<MediaEngine>,
+        mpd: MpdEngine,
+        shutdown: ShutdownSignal,
+    ) -> Self {
+        let Startup {
+            logic,
+            snapshot,
+            ui_state,
+        } = startup;
+        let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
-            &parts.config.server.host,
-            &parts.config.server.allowed_origins,
+            &config.server.host,
+            &config.server.allowed_origins,
         ));
         let (events, _) = broadcast::channel(1024);
 
         Self {
-            logic: Arc::new(RwLock::new(parts.logic)),
-            config: RwLock::new(parts.config),
-            ui: RwLock::new(parts.ui_state),
-            events,
+            logic: Arc::new(RwLock::new(logic)),
+            config: RwLock::new(config),
+            ui: RwLock::new(ui_state),
             allow,
-            mpd: parts.mpd_engine,
-            image_tasks: Arc::new(ImageTaskRegistry::default()),
             playing: RwLock::new(String::new()),
             last_reload_error: RwLock::new(None),
-            shutdown_signal: parts.shutdown,
-            media: parts.media,
-            actor: parts.actor,
-            update_queue: Mutex::new(UpdateState::default()),
+            events,
+            mpd,
+            images: Arc::new(ImageTaskRegistry::default()),
+            shutdown,
+            media,
+            actor,
+            update_queue: UpdateQueue::default(),
         }
     }
 
@@ -383,35 +347,10 @@ impl ServerState {
         Ok(())
     }
 
-    /// A subscription to the `/ws` broadcast stream.
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<String> {
-        self.events.subscribe()
-    }
-
     /// Sends one event to every connected `/ws` client.
     pub(crate) fn broadcast(&self, payload: &Value) {
         // A JSON value always serializes, and no subscribers is not an error.
         let _ = self.events.send(payload.to_string());
-    }
-
-    /// The stop signal the serve loop and the watcher wait on.
-    pub(crate) fn shutdown_signal(&self) -> ShutdownSignal {
-        self.shutdown_signal.clone()
-    }
-
-    /// Asks the serve loop and the watcher to stop.
-    pub(crate) fn request_shutdown(&self) {
-        self.shutdown_signal.request();
-    }
-
-    /// Resolves once the daemon was asked to stop, now or earlier.
-    pub(crate) async fn wait_for_shutdown(&self) {
-        self.shutdown_signal.wait().await;
-    }
-
-    /// Sends one command to the MPD actor.
-    pub(crate) async fn send_mpd(&self, command: MpdCommand) {
-        self.mpd.send(command).await;
     }
 
     /// The file MPD reported last, as `GET /api/playback/current` returns it.
@@ -422,11 +361,6 @@ impl ServerState {
     /// Remembers the file MPD is playing.
     pub(crate) async fn set_playing_file(&self, file: String) {
         *self.playing.write().await = file;
-    }
-
-    /// Claims the one image task for `path`, or waits for the owner.
-    pub(crate) fn claim_image(&self, path: PathBuf) -> Option<ImageClaim> {
-        self.image_tasks.claim(path)
     }
 
     /// The indexed item count of every media type.
@@ -555,94 +489,93 @@ impl ServerState {
     }
 
     /// One library view, resolved and sorted.
-    pub(crate) async fn view(&self, query: ViewQuery<'_>) -> ViewData {
+    ///
+    /// Returns the media type the request resolved to, and the matching ids.
+    pub(crate) async fn view(
+        &self,
+        request: &ViewRequest,
+    ) -> (Option<String>, Vec<String>) {
         let logic = self.logic.read().await;
+        let library = request.library.as_deref().unwrap_or(DEFAULT_LIBRARY);
         let Some(media_type) =
-            library_media_type(&logic, query.media_type, query.library)
+            library_media_type(&logic, request.media_type.as_deref(), library)
         else {
-            return ViewData {
-                media_type: None,
-                ids: Vec::new(),
-            };
+            return (None, Vec::new());
         };
 
-        let (filter_key, filter_value) = match query.filter {
-            Some((key, value)) => (Some(key), Some(value)),
-            None => (None, None),
-        };
-        let ids = logic.request_view(
-            &media_type,
-            query.library,
-            query.library_filter,
-            query.sort,
-            filter_key,
-            filter_value,
-            query.direction,
-        );
+        let ids = logic.request_view(ViewParams {
+            media_type: &media_type,
+            library,
+            library_filter: request.library_filter.as_deref(),
+            sort: request.sort.as_deref().unwrap_or(DEFAULT_SORT),
+            filter: request.grouper_filter(),
+            order: request.reverse.order(),
+        });
 
-        ViewData {
-            media_type: Some(media_type),
-            ids,
-        }
+        (Some(media_type), ids)
     }
 
     /// One shelf, resolved and ordered.
-    pub(crate) async fn shelf(&self, query: ShelfQuery<'_>) -> ViewData {
+    ///
+    /// Returns the media type the shelf resolved to, and the matching ids. An
+    /// unknown shelf, or one that spans several media types, resolves to
+    /// `None`.
+    pub(crate) async fn shelf(
+        &self,
+        request: &ShelfRequest,
+    ) -> (Option<String>, Vec<String>) {
         let logic = self.logic.read().await;
-        let resolved = query
+        let shelf_name = request.shelf.as_deref().unwrap_or("");
+        let resolved = request
             .media_type
+            .as_deref()
             .filter(|value| !value.is_empty())
             .map(ToString::to_string)
             .or_else(|| {
                 logic
                     .manifest
-                    .shelf_media(query.shelf)
+                    .shelf_media(shelf_name)
                     .map(ToString::to_string)
             });
 
         let Some(media_type) = resolved else {
-            return ViewData {
-                media_type: None,
-                ids: Vec::new(),
-            };
+            return (None, Vec::new());
         };
 
         let ids = logic.request_shelf_view(
             &media_type,
-            query.shelf,
-            query.order,
-            query.direction,
+            shelf_name,
+            request.order.as_deref(),
+            request.reverse.order(),
         );
 
-        ViewData {
-            media_type: Some(media_type),
-            ids,
-        }
+        (Some(media_type), ids)
     }
 
     /// One sidebar grouping, resolved.
-    pub(crate) async fn group(&self, query: GroupQuery<'_>) -> GroupData {
+    ///
+    /// Returns the media type the request resolved to, and the buckets of the
+    /// requested grouper.
+    pub(crate) async fn group(
+        &self,
+        request: &GroupRequest,
+    ) -> (Option<String>, Vec<GrouperBucket>) {
         let logic = self.logic.read().await;
+        let library = request.library.as_deref().unwrap_or(DEFAULT_LIBRARY);
         let Some(media_type) =
-            library_media_type(&logic, query.media_type, query.library)
+            library_media_type(&logic, request.media_type.as_deref(), library)
         else {
-            return GroupData {
-                media_type: None,
-                result: Vec::new(),
-            };
+            return (None, Vec::new());
         };
 
         let result = logic.request_group(
             &media_type,
-            query.library,
-            query.library_filter,
-            query.key,
+            library,
+            request.library_filter.as_deref(),
+            request.key.as_deref().unwrap_or(""),
         );
 
-        GroupData {
-            media_type: Some(media_type),
-            result,
-        }
+        (Some(media_type), result)
     }
 
     /// Everything the first `/ws` frame carries, read once.
@@ -691,16 +624,6 @@ impl ServerState {
         shelves_for(&*self.logic.read().await, media_type)
     }
 
-    /// Drops the state entries of roots the index refused, so the next pass
-    /// compiles them again instead of trusting them as clean.
-    pub(crate) fn drop_state_entries(
-        &self,
-        media_type: &str,
-        dirs: &[&Path],
-    ) -> Result<()> {
-        self.media.drop_state_entries(media_type, dirs)
-    }
-
     /// Every indexed entity key.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
@@ -733,20 +656,6 @@ impl ServerState {
             .collect()
     }
 
-    /// Resolves one batch of filesystem events on the Lua actor.
-    ///
-    /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn resolve_watch(
-        &self,
-        paths: &[PathBuf],
-        config_dir: &Path,
-        dependencies: &HashSet<PathBuf>,
-        indexed: &BTreeSet<EntityKey>,
-    ) -> Result<WatchOutcome> {
-        self.actor
-            .resolve_watch(paths, config_dir, dependencies, indexed)
-    }
-
     /// Rebuilds the whole entity index from the lock files on disk.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
@@ -764,17 +673,6 @@ impl ServerState {
             count: logic.entity_count(),
             manifest: logic.manifest.clone(),
         })
-    }
-
-    /// Runs one action for every target on the actor's VM, in order.
-    ///
-    /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn execute_actions(
-        &self,
-        name: &str,
-        targets: Vec<ActionCtx>,
-    ) -> Result<Vec<Result<()>>> {
-        self.actor.execute_actions(name, targets)
     }
 
     /// Writes one pass's compiled records into the index under the one write
@@ -819,33 +717,6 @@ impl ServerState {
             recursive,
             non_recursive,
         })
-    }
-
-    /// Marks a pass as running, or merges the request behind the running one.
-    ///
-    /// `Ok(None)` means the request queued and the caller must not run a pass.
-    pub(crate) fn begin_update(
-        &self,
-        pending: PendingUpdate,
-    ) -> Result<Option<PendingUpdate>> {
-        Ok(self.update_queue_guard()?.begin(pending))
-    }
-
-    /// Takes the request that queued behind the finished pass, or marks the
-    /// queue idle.
-    pub(crate) fn finish_update(&self) -> Result<Option<PendingUpdate>> {
-        Ok(self.update_queue_guard()?.finish())
-    }
-
-    /// Marks the queue idle after a failed pass and returns what queued.
-    pub(crate) fn fail_update(&self) -> Result<Option<PendingUpdate>> {
-        Ok(self.update_queue_guard()?.fail())
-    }
-
-    fn update_queue_guard(&self) -> Result<std::sync::MutexGuard<'_, UpdateState>> {
-        self.update_queue
-            .lock()
-            .map_err(|_| anyhow!("update queue lock is poisoned"))
     }
 
     /// Runs one update request in the background and broadcasts what changed.

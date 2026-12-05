@@ -1,3 +1,8 @@
+//! The `/ws` socket: the request frames it parses and the replies it sends.
+//!
+//! The request types live here beside the socket adapter that reads them. The
+//! state queries take them as they are, so a client frame has one parsed form.
+
 use std::sync::Arc;
 
 use ax_ws::WebSocket;
@@ -8,92 +13,13 @@ use datamile_mpd::MpdCommand;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::state::{GroupQuery, ServerState, ShelfQuery, ViewQuery};
+use crate::state::ServerState;
 
 /// The library a request falls back to when it names none.
-const DEFAULT_LIBRARY: &str = "library";
+pub(crate) const DEFAULT_LIBRARY: &str = "library";
+
 /// The sort key a view falls back to when it names none.
-const DEFAULT_SORT: &str = "default";
-
-/// One inbound `/ws` frame, tagged by its `type` field.
-///
-/// A frame that matches no variant is dropped: the client asked for something
-/// this server does not serve, and guessing a reply would hide the mistake.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
-pub(crate) enum WsRequest {
-    #[serde(rename = "VIEW_REQUEST")]
-    View(ViewRequest),
-    #[serde(rename = "SHELF_REQUEST")]
-    Shelf(ShelfRequest),
-    #[serde(rename = "GROUP_REQUEST")]
-    Group(GroupRequest),
-}
-
-/// The wire's `reverse` flag, read once into the sort type the engine takes.
-#[derive(Debug, Default, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct SortDirection(bool);
-
-impl SortDirection {
-    pub(crate) const fn order(&self) -> SortOrder {
-        if self.0 {
-            SortOrder::Reverse
-        } else {
-            SortOrder::Forward
-        }
-    }
-}
-
-/// The library view a client asks for.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ViewRequest {
-    pub(crate) media_type: Option<String>,
-    pub(crate) library: Option<String>,
-    pub(crate) library_filter: Option<String>,
-    pub(crate) sort: Option<String>,
-    #[serde(default)]
-    pub(crate) reverse: SortDirection,
-    pub(crate) filter: Option<Filter>,
-}
-
-impl ViewRequest {
-    fn library(&self) -> &str {
-        self.library.as_deref().unwrap_or(DEFAULT_LIBRARY)
-    }
-}
-
-/// The one grouper value a view filters on.
-#[derive(Debug, Deserialize)]
-pub(crate) struct Filter {
-    pub(crate) key: Option<String>,
-    pub(crate) val: Option<String>,
-}
-
-/// The shelf a client asks for.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ShelfRequest {
-    pub(crate) media_type: Option<String>,
-    pub(crate) shelf: Option<String>,
-    pub(crate) order: Option<String>,
-    #[serde(default)]
-    pub(crate) reverse: SortDirection,
-}
-
-/// The sidebar grouping a client asks for.
-#[derive(Debug, Deserialize)]
-pub(crate) struct GroupRequest {
-    pub(crate) media_type: Option<String>,
-    pub(crate) library: Option<String>,
-    pub(crate) library_filter: Option<String>,
-    pub(crate) key: Option<String>,
-}
-
-impl GroupRequest {
-    fn library(&self) -> &str {
-        self.library.as_deref().unwrap_or(DEFAULT_LIBRARY)
-    }
-}
+pub(crate) const DEFAULT_SORT: &str = "default";
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
@@ -125,65 +51,24 @@ async fn send_json(socket: &mut WebSocket, payload: Value) {
 /// The response to one parsed client request.
 pub(crate) async fn request_response(state: &ServerState, request: WsRequest) -> Value {
     match request {
-        WsRequest::View(request) => view_response(state, &request).await,
-        WsRequest::Shelf(request) => shelf_response(state, &request).await,
-        WsRequest::Group(request) => group_response(state, &request).await,
+        WsRequest::View(request) => {
+            let (media_type, ids) = state.view(&request).await;
+            json!({ "type": "VIEW_DATA", "media_type": media_type, "ids": ids })
+        }
+        WsRequest::Shelf(request) => {
+            let (media_type, ids) = state.shelf(&request).await;
+            json!({ "type": "SHELF_DATA", "media_type": media_type, "ids": ids })
+        }
+        WsRequest::Group(request) => {
+            let (media_type, result) = state.group(&request).await;
+            json!({
+                "type": "GROUP_RESULT",
+                "media_type": media_type,
+                "key": request.key.as_deref().unwrap_or(""),
+                "result": result
+            })
+        }
     }
-}
-
-async fn view_response(state: &ServerState, request: &ViewRequest) -> Value {
-    let filter =
-        request
-            .filter
-            .as_ref()
-            .and_then(|filter| match (&filter.key, &filter.val) {
-                (Some(key), Some(value)) => Some((key.as_str(), value.as_str())),
-                _ => None,
-            });
-    let data = state
-        .view(ViewQuery {
-            media_type: request.media_type.as_deref(),
-            library: request.library(),
-            library_filter: request.library_filter.as_deref(),
-            sort: request.sort.as_deref().unwrap_or(DEFAULT_SORT),
-            filter,
-            direction: request.reverse.order(),
-        })
-        .await;
-
-    json!({ "type": "VIEW_DATA", "media_type": data.media_type, "ids": data.ids })
-}
-
-async fn shelf_response(state: &ServerState, request: &ShelfRequest) -> Value {
-    let data = state
-        .shelf(ShelfQuery {
-            media_type: request.media_type.as_deref(),
-            shelf: request.shelf.as_deref().unwrap_or(""),
-            order: request.order.as_deref(),
-            direction: request.reverse.order(),
-        })
-        .await;
-
-    json!({ "type": "SHELF_DATA", "media_type": data.media_type, "ids": data.ids })
-}
-
-async fn group_response(state: &ServerState, request: &GroupRequest) -> Value {
-    let key = request.key.as_deref().unwrap_or("");
-    let data = state
-        .group(GroupQuery {
-            media_type: request.media_type.as_deref(),
-            library: request.library(),
-            library_filter: request.library_filter.as_deref(),
-            key,
-        })
-        .await;
-
-    json!({
-        "type": "GROUP_RESULT",
-        "media_type": data.media_type,
-        "key": key,
-        "result": data.result
-    })
 }
 
 async fn process_client_msg(text: &str, socket: &mut WebSocket, state: &ServerState) {
@@ -238,9 +123,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
         return;
     }
 
-    state.send_mpd(MpdCommand::Refresh).await;
+    state.mpd.send(MpdCommand::Refresh).await;
 
-    let mut rx = state.subscribe();
+    let mut rx = state.events.subscribe();
     loop {
         tokio::select! {
             Some(msg) = socket.recv() => {
@@ -255,4 +140,87 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
             }
         }
     }
+}
+
+/// One inbound `/ws` frame, tagged by its `type` field.
+///
+/// A frame that matches no variant is dropped: the client asked for something
+/// this server does not serve, and guessing a reply would hide the mistake.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+pub(crate) enum WsRequest {
+    #[serde(rename = "VIEW_REQUEST")]
+    View(ViewRequest),
+    #[serde(rename = "SHELF_REQUEST")]
+    Shelf(ShelfRequest),
+    #[serde(rename = "GROUP_REQUEST")]
+    Group(GroupRequest),
+}
+
+/// The wire's `reverse` flag, read once into the sort type the engine takes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SortDirection(bool);
+
+impl SortDirection {
+    pub(crate) const fn order(&self) -> SortOrder {
+        if self.0 {
+            SortOrder::Reverse
+        } else {
+            SortOrder::Forward
+        }
+    }
+}
+
+/// The library view a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ViewRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) library: Option<String>,
+    pub(crate) library_filter: Option<String>,
+    pub(crate) sort: Option<String>,
+    #[serde(default)]
+    pub(crate) reverse: SortDirection,
+    filter: Option<Filter>,
+}
+
+impl ViewRequest {
+    /// The grouper key and value the view filters on.
+    ///
+    /// A filter with only one half counts as absent: a key with no value would
+    /// match nothing and hide the client's mistake.
+    pub(crate) fn grouper_filter(&self) -> Option<(&str, &str)> {
+        let filter = self.filter.as_ref()?;
+
+        match (filter.key.as_deref(), filter.val.as_deref()) {
+            (Some(key), Some(value)) => Some((key, value)),
+            _ => None,
+        }
+    }
+}
+
+/// The one grouper value a view filters on.
+#[derive(Debug, Deserialize)]
+struct Filter {
+    key: Option<String>,
+    val: Option<String>,
+}
+
+/// The shelf a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ShelfRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) shelf: Option<String>,
+    pub(crate) order: Option<String>,
+    #[serde(default)]
+    pub(crate) reverse: SortDirection,
+}
+
+/// The sidebar grouping a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct GroupRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) library: Option<String>,
+    pub(crate) library_filter: Option<String>,
+    pub(crate) key: Option<String>,
 }

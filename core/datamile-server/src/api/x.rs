@@ -406,10 +406,11 @@ async fn execute_runs(
     // each target.
     let state = Arc::clone(state);
     let action = name.to_string();
-    let results =
-        tokio::task::spawn_blocking(move || state.execute_actions(&action, targets))
-            .await
-            .context("action task panicked");
+    let results = tokio::task::spawn_blocking(move || {
+        state.actor.execute_actions(&action, targets)
+    })
+    .await
+    .context("action task panicked");
 
     let results = results.flatten();
 

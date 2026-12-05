@@ -7,11 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use datamile_lock::EntityKey;
-use datamile_logic::LogicEngine;
+use datamile_logic::{EvaluatedEntity, LogicEngine};
 use datamile_media::{
     ForceMode, LogSink, ParsedEntity, PassOutcome, PassResult, RootChange, UpdateEvent,
     UpdateScope, UpdateSink,
@@ -169,7 +169,7 @@ impl UpdateSink for CompositeSink {
 
 /// The queue state: whether a pass runs now and which request waits behind it.
 #[derive(Default)]
-pub(crate) struct UpdateState {
+struct UpdateState {
     is_running: bool,
     pending: Option<PendingUpdate>,
 }
@@ -178,7 +178,7 @@ impl UpdateState {
     /// Starts the pass, or merges `pending` into the one already waiting.
     ///
     /// `None` means the request queued, so the caller must not run a pass.
-    pub(crate) fn begin(&mut self, pending: PendingUpdate) -> Option<PendingUpdate> {
+    fn begin(&mut self, pending: PendingUpdate) -> Option<PendingUpdate> {
         if !self.is_running {
             self.is_running = true;
             return Some(pending);
@@ -195,7 +195,7 @@ impl UpdateState {
 
     /// Takes the request that queued behind the finished pass, or marks the
     /// queue idle.
-    pub(crate) fn finish(&mut self) -> Option<PendingUpdate> {
+    fn finish(&mut self) -> Option<PendingUpdate> {
         if let Some(pending) = self.pending.take() {
             return Some(pending);
         }
@@ -205,9 +205,44 @@ impl UpdateState {
     }
 
     /// Marks the queue idle after a failed pass and returns what queued.
-    pub(crate) fn fail(&mut self) -> Option<PendingUpdate> {
+    fn fail(&mut self) -> Option<PendingUpdate> {
         self.is_running = false;
         self.pending.take()
+    }
+}
+
+/// The one pass slot, with its lock inside.
+///
+/// The update pass in this module is the only caller. The mutex and its poison
+/// rule stay here, the same way `ImageTaskRegistry` owns its task map.
+#[derive(Default)]
+pub(crate) struct UpdateQueue(Mutex<UpdateState>);
+
+impl UpdateQueue {
+    /// Starts the pass, or merges the request into the one already waiting.
+    ///
+    /// `Ok(None)` means the request queued, so the caller must not run a pass.
+    pub(crate) fn begin(&self, pending: PendingUpdate) -> Result<Option<PendingUpdate>> {
+        Ok(self.state()?.begin(pending))
+    }
+
+    /// Takes the request that queued behind the finished pass, or marks the
+    /// queue idle.
+    pub(crate) fn finish(&self) -> Result<Option<PendingUpdate>> {
+        Ok(self.state()?.finish())
+    }
+
+    /// Marks the queue idle after a failed pass and returns what queued.
+    pub(crate) fn fail(&self) -> Result<Option<PendingUpdate>> {
+        Ok(self.state()?.fail())
+    }
+
+    /// One place for the poison rule: a panicked pass left the slot unclear,
+    /// so the caller reports it instead of guessing.
+    fn state(&self) -> Result<MutexGuard<'_, UpdateState>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow!("update queue lock is poisoned"))
     }
 }
 
@@ -281,7 +316,7 @@ pub(crate) fn index_entity(
         .evaluate_logic(&media_type, &parsed.lock.entity)
         .unwrap_or_else(|error| {
             log::error!("Logic evaluation failed for {media_type}: {error}");
-            serde_json::json!({})
+            EvaluatedEntity::default()
         });
 
     let error = logic
@@ -314,7 +349,7 @@ pub(crate) async fn run_scope_update(
         event_txs,
     };
 
-    let Some(mut pending) = state.begin_update(pending)? else {
+    let Some(mut pending) = state.update_queue.begin(pending)? else {
         return Ok(UpdateOutcome::default());
     };
 
@@ -327,7 +362,7 @@ pub(crate) async fn run_scope_update(
                 // every later update would sit in `pending` forever. A queued
                 // request still gets its `Failed` and `Finished` lines, so an
                 // HTTP stream ends instead of hanging.
-                match state.fail_update() {
+                match state.update_queue.fail() {
                     Ok(Some(queued)) => fail_queued(queued, &e),
                     Ok(None) => {}
                     Err(lock) => log::error!("{lock}"),
@@ -338,7 +373,7 @@ pub(crate) async fn run_scope_update(
         combined.result = outcome.result;
         combined.updates.extend(outcome.updates);
 
-        let Some(next) = state.finish_update()? else {
+        let Some(next) = state.update_queue.finish()? else {
             break;
         };
         pending = next;
@@ -428,7 +463,7 @@ pub(crate) fn ingest_outcome(
     logic: &mut LogicEngine,
     actor: &LuaActor,
     outcome: &PassOutcome,
-    parsed: Vec<ParsedEntity>,
+    parsed: impl Iterator<Item = ParsedEntity>,
 ) -> (PerTypeUpdates, Vec<Refused>) {
     let mut per_type = PerTypeUpdates::new();
     let mut refused = Vec::new();
@@ -545,7 +580,7 @@ fn report_refused(
     }
     let mut drop_errors: BTreeMap<&str, String> = BTreeMap::new();
     for (media_type, dirs) in to_drop {
-        if let Err(e) = state.drop_state_entries(media_type, &dirs) {
+        if let Err(e) = state.media.drop_state_entries(media_type, &dirs) {
             drop_errors.insert(media_type, e.to_string());
         }
     }

@@ -31,8 +31,8 @@ pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
 use lua_actor::LuaActor;
 use serde_json::json;
+use state::ServerState;
 pub use state::ShutdownSignal;
-use state::{ServerState, ServerStateParts};
 pub use update::UpdateRequest;
 
 /// The `host:port` every client dials for a daemon bound to `host`.
@@ -101,10 +101,15 @@ pub struct Server {
 }
 
 /// What the blocking startup task hands back to the async side.
-struct Startup {
-    logic: LogicEngine,
-    snapshot: ConfigSnapshot,
-    ui_state: serde_json::Value,
+///
+/// It carries the state that must exist before the first request: the
+/// compiled index, the config snapshot and the UI state read from disk.
+/// [`ServerState::new`] turns the snapshot into the shared value it swaps on a
+/// reload.
+pub(crate) struct Startup {
+    pub(crate) logic: LogicEngine,
+    pub(crate) snapshot: ConfigSnapshot,
+    pub(crate) ui_state: serde_json::Value,
 }
 
 impl Server {
@@ -116,11 +121,7 @@ impl Server {
 
         let loader = Arc::clone(&media);
         let startup_actor = actor.clone();
-        let Startup {
-            logic: logic_engine,
-            snapshot,
-            ui_state,
-        } = tokio::task::spawn_blocking(move || {
+        let startup = tokio::task::spawn_blocking(move || {
             let snapshot = startup_actor
                 .reload()
                 .context("Failed to load application configuration")?;
@@ -145,9 +146,12 @@ impl Server {
         .await
         .context("config load task panicked")??;
         let shutdown = ShutdownSignal::default();
-        let mpd_enabled = snapshot.state.mpd().enabled;
+        let mpd_enabled = startup.snapshot.state.mpd().enabled;
         let (mpd_engine, mpd_status_tx) = if mpd_enabled {
-            datamile_mpd::start_actor(snapshot.state.mpd().addr(), shutdown.subscribe())
+            datamile_mpd::start_actor(
+                startup.snapshot.state.mpd().addr(),
+                shutdown.subscribe(),
+            )
         } else {
             // A disabled MPD still needs a command sink; the receiver is
             // dropped, so every command is a no-op.
@@ -156,15 +160,13 @@ impl Server {
             (datamile_mpd::MpdEngine::new(tx), status_tx)
         };
 
-        let state = Arc::new(ServerState::new(ServerStateParts {
-            logic: logic_engine,
-            config: Arc::new(snapshot),
-            ui_state,
+        let state = Arc::new(ServerState::new(
+            startup,
+            actor,
+            Arc::clone(&media),
             mpd_engine,
             shutdown,
-            media: Arc::clone(&media),
-            actor,
-        }));
+        ));
 
         if mpd_enabled {
             mpd_bridge::start_status_bridge(&mpd_status_tx, Arc::clone(&state));
@@ -215,7 +217,7 @@ impl Server {
         let app = secured_router(Arc::clone(&self.state));
         log::info!("Datamile Server listening on http://{addr}");
 
-        serve(listener, app, self.state.shutdown_signal()).await?;
+        serve(listener, app, self.state.shutdown.clone()).await?;
         log::info!("Datamile Server stopped");
 
         Ok(())
@@ -224,7 +226,7 @@ impl Server {
     /// The stop signal, so a caller can request and await a clean stop.
     #[must_use]
     pub fn shutdown(&self) -> ShutdownSignal {
-        self.state.shutdown_signal()
+        self.state.shutdown.clone()
     }
 }
 

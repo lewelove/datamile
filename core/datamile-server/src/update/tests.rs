@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use datamile_media::{UpdateEvent, UpdateScope, UpdateSink};
 
-use super::{StreamSink, UpdateRequest, scope_for_request};
+use super::{PendingUpdate, StreamSink, UpdateQueue, UpdateRequest, scope_for_request};
 
 fn added() -> UpdateEvent {
     UpdateEvent::Added {
@@ -12,6 +12,63 @@ fn added() -> UpdateEvent {
         id: "Artist - A".to_string(),
         dir: PathBuf::from("/music/A"),
     }
+}
+
+fn pending() -> PendingUpdate {
+    PendingUpdate {
+        scope: UpdateScope::All { media_type: None },
+        force: false,
+        jobs: None,
+        event_txs: Vec::new(),
+    }
+}
+
+/// A request that arrives during a pass waits, and `finish` hands it back so
+/// the caller runs it next instead of dropping it.
+///
+/// The failure this catches is a queue that forgets the waiter, which loses an
+/// update the client already asked for.
+#[test]
+fn update_queue_hands_back_the_request_that_waited() {
+    let queue = UpdateQueue::default();
+
+    assert!(
+        queue.begin(pending()).expect("lock").is_some(),
+        "the first request runs"
+    );
+    assert!(
+        queue.begin(pending()).expect("lock").is_none(),
+        "the second request waits"
+    );
+
+    assert!(
+        queue.finish().expect("lock").is_some(),
+        "the queued request runs next"
+    );
+    assert!(queue.finish().expect("lock").is_none(), "the queue is idle");
+}
+
+/// A failed pass marks the queue idle and still returns the waiter, so the
+/// next request is not stuck behind a pass that already died.
+///
+/// The failure this catches is a queue left marked as running, which makes
+/// every later update wait forever.
+#[test]
+fn update_queue_fail_drains_the_waiter_and_stays_idle() {
+    let queue = UpdateQueue::default();
+
+    assert!(queue.begin(pending()).expect("lock").is_some());
+    assert!(queue.begin(pending()).expect("lock").is_none());
+
+    assert!(
+        queue.fail().expect("lock").is_some(),
+        "the failed pass returns the waiter"
+    );
+    assert!(
+        queue.begin(pending()).expect("lock").is_some(),
+        "the queue accepts a new pass"
+    );
+    assert!(queue.fail().expect("lock").is_none(), "nothing waited");
 }
 
 /// A client stream carries one JSON event per line and ends when its queue is

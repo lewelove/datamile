@@ -64,7 +64,7 @@ async fn run_loop(
 ) {
     loop {
         tokio::select! {
-            () = state.wait_for_shutdown() => break,
+            () = state.shutdown.wait() => break,
             maybe = rx.recv() => {
                 let Some(mut paths) = maybe else {
                     break;
@@ -106,7 +106,12 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
     let paths = paths.to_vec();
     let resolved = tokio::task::spawn_blocking(move || {
         let indexed = state_for_resolve.indexed_keys_blocking();
-        state_for_resolve.resolve_watch(&paths, &config_dir, &dependencies, &indexed)
+        state_for_resolve.actor.resolve_watch(
+            &paths,
+            &config_dir,
+            &dependencies,
+            &indexed,
+        )
     })
     .await;
 
@@ -153,7 +158,7 @@ async fn reload_config(server: &Arc<ServerState>) {
 
     if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
         log::error!("{message}");
-        server.request_shutdown();
+        server.shutdown.request();
     }
 }
 

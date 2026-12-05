@@ -12,6 +12,7 @@ use datamile_logic::SortOrder;
 use datamile_mpd::MpdCommand;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 use crate::state::ServerState;
 
@@ -40,6 +41,19 @@ pub(crate) async fn init_payload(state: &ServerState) -> String {
         "ui_state": init.ui_state
     })
     .to_string()
+}
+
+/// Subscribes a new socket before it asks MPD for a status.
+///
+/// A status that arrives during the refresh must reach the new socket. If the
+/// socket subscribed after the send, it would miss that status and show an
+/// empty queue until the next MPD event.
+pub(crate) async fn subscribe_and_refresh(
+    state: &ServerState,
+) -> broadcast::Receiver<String> {
+    let events = state.events.subscribe();
+    state.mpd.send(MpdCommand::Refresh).await;
+    events
 }
 
 async fn send_json(socket: &mut WebSocket, payload: Value) {
@@ -123,9 +137,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
         return;
     }
 
-    state.mpd.send(MpdCommand::Refresh).await;
-
-    let mut rx = state.events.subscribe();
+    let mut rx = subscribe_and_refresh(&state).await;
     loop {
         tokio::select! {
             Some(msg) = socket.recv() => {

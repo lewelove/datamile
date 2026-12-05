@@ -359,7 +359,14 @@ impl ServerState {
     }
 
     /// Remembers the file MPD is playing.
+    ///
+    /// An empty report means MPD stopped, so it keeps the last file instead of
+    /// erasing it.
     pub(crate) async fn set_playing_file(&self, file: String) {
+        if file.is_empty() {
+            return;
+        }
+
         *self.playing.write().await = file;
     }
 

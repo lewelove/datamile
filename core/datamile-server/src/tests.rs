@@ -12,7 +12,7 @@ use datamile_logic::{
     PlayableMeta, SortKey, SortOrder,
 };
 use datamile_media::{ConfigSnapshot, MediaEngine};
-use datamile_mpd::{MpdEngine, RawQueueSong};
+use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -212,6 +212,13 @@ impl std::ops::Deref for TestState {
 
 fn test_state(logic: LogicEngine) -> TestState {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    test_state_with_mpd(logic, tx)
+}
+
+fn test_state_with_mpd(
+    logic: LogicEngine,
+    tx: tokio::sync::mpsc::Sender<MpdCommand>,
+) -> TestState {
     let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
     let (root, snapshot) = test_snapshot();
@@ -230,6 +237,52 @@ fn test_state(logic: LogicEngine) -> TestState {
     ));
 
     TestState { state, root }
+}
+
+/// A stop report must not erase the file MPD played last.
+///
+/// `/api/playback/current` and the `playing` action target read this value. An
+/// empty status file means "stopped", not "forget the track".
+#[tokio::test]
+async fn an_empty_status_file_keeps_the_last_played_file() {
+    let state = test_state(engine_with(&[]));
+    state
+        .set_playing_file("Artist/Album/01.flac".to_string())
+        .await;
+    state.set_playing_file(String::new()).await;
+
+    assert_eq!(state.playing_file().await, "Artist/Album/01.flac");
+}
+
+/// A new socket must subscribe before it asks MPD to refresh.
+///
+/// The refresh answer is the only status a fresh client gets. If the answer
+/// arrives between the send and the subscribe, the client misses it and shows
+/// an empty queue until the next MPD event.
+#[tokio::test]
+async fn a_new_socket_subscribes_before_it_refreshes_mpd() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    tx.send(MpdCommand::Refresh).await.unwrap();
+    let state = test_state_with_mpd(engine_with(&[]), tx);
+    let status = json!({"type": "MPD_STATUS", "state": "stop"});
+
+    let broadcasting = {
+        let state = Arc::clone(&state.state);
+        tokio::spawn(async move {
+            // Send while the refresh still waits for buffer space, so the
+            // order of the subscribe and the send decides the outcome.
+            state.broadcast(&status);
+            rx.recv().await;
+        })
+    };
+
+    let mut events = crate::api::websocket::subscribe_and_refresh(&state).await;
+    broadcasting.await.expect("broadcast task");
+
+    assert!(
+        events.try_recv().is_ok(),
+        "the status sent during the refresh was missed"
+    );
 }
 
 /// Parses one raw `/ws` frame exactly the way `handle_socket` does.

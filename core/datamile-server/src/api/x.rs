@@ -9,7 +9,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use datamile_lock::{LockFile, lock_path};
-use datamile_logic::LogicEngine;
 use datamile_media::{ActionCtx, ActionEntry, ActionPresentation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,8 +17,10 @@ use crate::state::ServerState;
 
 const UPDATE_HINT: &str = "run 'datamile update'";
 
-#[derive(Clone, Debug, Deserialize)]
-pub(crate) struct XRequest {
+/// The body of `POST /api/x`: which action to run, on which targets, and
+/// whether this process runs it or only resolves it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct XRequest {
     pub name: String,
     #[serde(default)]
     pub dirs: Vec<String>,
@@ -35,8 +36,9 @@ const fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct XRun {
+/// One resolved target of an `XRequest`.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct XRun {
     pub media: Option<String>,
     pub dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,8 +77,9 @@ impl XRun {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct XResponse {
+/// The answer to an `XRequest`: one run per requested target, in order.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct XResponse {
     pub runs: Vec<XRun>,
 }
 
@@ -96,13 +99,10 @@ pub(crate) async fn run(
     };
 
     let name = request.name.replace('-', "_");
-    let (action, media_types) = {
-        let config = state.config.read().await;
-        (
-            config.actions.get(&name).cloned(),
-            config.media_types.clone(),
-        )
-    };
+    let config = state.config_snapshot().await;
+    let action = config.actions.get(&name).cloned();
+    let media_types = config.state.media_types().to_vec();
+    drop(config);
 
     let Some(action) = action else {
         return error_response(
@@ -189,15 +189,12 @@ async fn resolve_in_background(
     action: &ActionEntry,
     request: &XRequest,
 ) -> Vec<XRun> {
-    let logic = Arc::clone(&state.logic);
+    let state = Arc::clone(state);
     let action = action.clone();
     let request = request.clone();
 
     let resolved = tokio::task::spawn_blocking(move || {
-        let mut runs = {
-            let logic = logic.blocking_read();
-            resolve_targets(&logic, &action, &request)
-        };
+        let mut runs = resolve_targets(&state, &action, &request);
 
         for run in &mut runs {
             attach_lock(run);
@@ -230,21 +227,31 @@ const fn json_error_status(rejection: &JsonRejection) -> StatusCode {
 /// media type or else the media type the action leaves to the resolver. A
 /// failing dir becomes a run with an `error` and does not stop the rest.
 fn resolve_targets(
-    logic: &LogicEngine,
+    state: &ServerState,
     action: &ActionEntry,
     request: &XRequest,
 ) -> Vec<XRun> {
-    let mut runs = Vec::new();
+    // Canonicalize first so the whole batch reads the index under one lock.
+    let resolved: Vec<Option<PathBuf>> = request
+        .dirs
+        .iter()
+        .map(|raw| std::fs::canonicalize(raw).ok())
+        .collect();
+    let dirs: Vec<PathBuf> = resolved.iter().flatten().cloned().collect();
+    let mut indexed = state.indexed_types_for(&dirs).into_iter();
 
-    for raw in &request.dirs {
-        let Ok(dir) = std::fs::canonicalize(raw) else {
+    let mut runs = Vec::new();
+    for (raw, dir) in request.dirs.iter().zip(resolved) {
+        let Some(dir) = dir else {
             runs.push(dir_error(raw, request.media.as_deref()));
             continue;
         };
 
+        // The batch holds one index list per canonical dir, in this order.
+        let types = indexed.next().expect("one index list per canonical dir");
         match &request.media {
-            Some(media_type) => runs.push(entity_run(logic, &dir, media_type)),
-            None => runs.push(resolve_default_media(logic, action, &dir)),
+            Some(media_type) => runs.push(entity_run(&dir, media_type, &types)),
+            None => runs.push(resolve_default_media(action, &dir, &types)),
         }
     }
 
@@ -264,14 +271,12 @@ fn dir_error(raw: &str, media: Option<&str>) -> XRun {
 /// Resolves the media type a request leaves to the resolver. One indexed type
 /// wins, several are ambiguous, and a generic action falls back to a targetless
 /// run when the dir holds none.
-fn resolve_default_media(logic: &LogicEngine, action: &ActionEntry, dir: &Path) -> XRun {
-    let indexed = indexed_types(logic, dir);
-
+fn resolve_default_media(action: &ActionEntry, dir: &Path, indexed: &[String]) -> XRun {
     let Some(declared) = &action.media else {
-        return match indexed.as_slice() {
+        return match indexed {
             [] => XRun::targetless(),
-            [only] => entity_run(logic, dir, only),
-            _ => ambiguous(dir, &indexed),
+            [only] => entity_run(dir, only, indexed),
+            _ => ambiguous(dir, indexed),
         };
     };
 
@@ -285,8 +290,8 @@ fn resolve_default_media(logic: &LogicEngine, action: &ActionEntry, dir: &Path) 
         [] if indexed.is_empty() => no_indexed(dir),
         // An indexed type outside the scope is a mismatch, not an ambiguity: no
         // `--media` can fix it, so name what the action allows instead.
-        [] => no_matching(dir, &indexed, &scope_label(declared)),
-        [only] => entity_run(logic, dir, only),
+        [] => no_matching(dir, indexed, &scope_label(declared)),
+        [only] => entity_run(dir, only, indexed),
         _ => ambiguous(dir, &matches),
     }
 }
@@ -296,17 +301,8 @@ fn scope_label(scope: &BTreeMap<String, ActionPresentation>) -> String {
     scope.keys().cloned().collect::<Vec<_>>().join(", ")
 }
 
-fn indexed_types(logic: &LogicEngine, dir: &Path) -> Vec<String> {
-    logic
-        .media_types()
-        .into_iter()
-        .filter(|(media_type, _)| logic.entity_id_by_path(media_type, dir).is_some())
-        .map(|(media_type, _)| media_type)
-        .collect()
-}
-
-fn entity_run(logic: &LogicEngine, dir: &Path, media_type: &str) -> XRun {
-    if logic.entity_id_by_path(media_type, dir).is_some() {
+fn entity_run(dir: &Path, media_type: &str, indexed: &[String]) -> XRun {
+    if indexed.iter().any(|indexed| indexed == media_type) {
         return XRun::target(dir.to_path_buf(), media_type.to_string());
     }
 
@@ -384,38 +380,56 @@ async fn execute_runs(
     options: &[String],
     runs: &mut [XRun],
 ) {
-    for run in runs {
+    let mut indices = Vec::new();
+    let mut targets = Vec::new();
+
+    for (index, run) in runs.iter_mut().enumerate() {
         if run.error.is_some() {
             continue;
         }
 
-        let ctx = ActionCtx {
+        indices.push(index);
+        targets.push(ActionCtx {
             // `execute: true` omits the lock from the response.
             lock: run.lock.take(),
             media: run.media.clone(),
             options: options.to_vec(),
             isatty: false,
-        };
+        });
+    }
 
-        if let Err(error) = execute(state, name, &ctx).await {
+    if targets.is_empty() {
+        return;
+    }
+
+    // One batch on the actor's VM, so `init.lua` is not evaluated again for
+    // each target.
+    let state = Arc::clone(state);
+    let action = name.to_string();
+    let results =
+        tokio::task::spawn_blocking(move || state.execute_actions(&action, targets))
+            .await
+            .context("action task panicked");
+
+    let results = results.flatten();
+
+    let results = match results {
+        Ok(results) => results,
+        Err(error) => {
             log::error!("Action '{name}' failed: {error}");
-            run.error = Some(error.to_string());
+            for index in indices {
+                runs[index].error = Some(error.to_string());
+            }
+            return;
+        }
+    };
+
+    for (index, result) in indices.into_iter().zip(results) {
+        if let Err(error) = result {
+            log::error!("Action '{name}' failed: {error}");
+            runs[index].error = Some(error.to_string());
         }
     }
-}
-
-async fn execute(
-    state: &Arc<ServerState>,
-    name: &str,
-    ctx: &ActionCtx,
-) -> anyhow::Result<()> {
-    let media = Arc::clone(&state.media);
-    let name = name.to_string();
-    let ctx = ctx.clone();
-
-    tokio::task::spawn_blocking(move || media.execute_action(&name, &ctx))
-        .await
-        .context("action task panicked")?
 }
 
 /// A browser always sends `Origin` or `Sec-Fetch-Site`; `datamile x` sends

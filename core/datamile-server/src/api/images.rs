@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 
@@ -94,7 +93,7 @@ async fn ensure_master_image(
     }
 
     // A prewarm worker or a parallel request may already render this address.
-    let guard = match state.image_tasks.claim(master_qoi.clone()) {
+    let guard = match state.claim_image(master_qoi.clone()) {
         Some(ImageClaim::Claimed(guard)) => guard,
         Some(ImageClaim::InFlight(mut rx)) => {
             let _ = rx.wait_for(|done| *done).await;
@@ -116,12 +115,7 @@ async fn ensure_master_image(
         return Ok(master_qoi);
     }
 
-    let lookup_item = {
-        let logic = state.logic.read().await;
-        logic.image_lookup.get(address).cloned()
-    };
-
-    let Some(lookup) = lookup_item else {
+    let Some(lookup) = state.image_lookup(address).await else {
         return Err(not_found);
     };
 
@@ -292,10 +286,7 @@ pub(crate) async fn image(
         Err((status, msg)) => return error_response(status, msg),
     };
 
-    let cache_root = {
-        let guard = state.config.read().await;
-        guard.cache_root.clone()
-    };
+    let cache_root = state.config_snapshot().await.state.cache_root.clone();
 
     let master_qoi = match ensure_master_image(&state, &cache_root, address).await {
         Ok(path) => path,
@@ -375,42 +366,6 @@ pub(crate) async fn image(
         .into_response()
 }
 
-fn collect_matching_addresses(
-    logic: &datamile_logic::LogicEngine,
-    names: Option<&[String]>,
-    addresses: Option<&[String]>,
-) -> Vec<String> {
-    let mut matched = HashSet::new();
-
-    // An empty list means "no filter", not "match nothing".
-    let addr_filter: Option<HashSet<&str>> = addresses
-        .filter(|arr| !arr.is_empty())
-        .map(|arr| arr.iter().map(String::as_str).collect());
-    let name_filter: Option<HashSet<&str>> = names
-        .filter(|arr| !arr.is_empty())
-        .map(|arr| arr.iter().map(String::as_str).collect());
-
-    for record in logic.all_entities() {
-        for (ns, addr) in &record.image_namespaces {
-            if let Some(ref nf) = name_filter
-                && !nf.contains(ns.as_str())
-            {
-                continue;
-            }
-
-            if let Some(ref af) = addr_filter
-                && !af.contains(addr.as_str())
-            {
-                continue;
-            }
-
-            matched.insert(addr.clone());
-        }
-    }
-
-    matched.into_iter().collect()
-}
-
 async fn process_cache_candidate(
     state: &Arc<ServerState>,
     master_qoi: PathBuf,
@@ -418,8 +373,7 @@ async fn process_cache_candidate(
     m_dim: u32,
     params: (u32, FilterType, u8, ImageWireFormat),
 ) {
-    let Some(ImageClaim::Claimed(guard)) = state.image_tasks.claim(target_path.clone())
-    else {
+    let Some(ImageClaim::Claimed(guard)) = state.claim_image(target_path.clone()) else {
         return;
     };
 
@@ -451,22 +405,20 @@ async fn run_cache_images_batch(
     filter: FilterType,
     quality: u8,
 ) {
-    let target_addresses = {
-        let logic = state.logic.read().await;
-        collect_matching_addresses(&logic, names.as_deref(), addresses.as_deref())
-    };
+    let target_addresses = state
+        .image_addresses(names.as_deref(), addresses.as_deref())
+        .await;
 
     if target_addresses.is_empty() {
         return;
     }
 
     let (cache_root, concurrency) = {
-        let guard = state.config.read().await;
-        let c = guard.compiler_jobs.unwrap_or_else(|| {
+        let config = state.config_snapshot().await;
+        let jobs = config.state.compiler_jobs().unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(4, std::num::NonZero::get)
         });
-        let c = c.max(1);
-        (guard.cache_root.clone(), c)
+        (config.state.cache_root.clone(), jobs.max(1))
     };
 
     let semaphore = Arc::new(Semaphore::new(concurrency));

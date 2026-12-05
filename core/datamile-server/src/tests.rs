@@ -3,17 +3,21 @@
 //! Everything that drives HTTP, actions, images or hot reload against a real
 //! daemon lives in `core/datamile-tests/`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datamile_logic::{EntityRecord, LogicEngine, LogicManifest, PlayableLookupItem};
-use datamile_media::{ActionEntry, ActionMap, ActionPresentation, MediaEngine};
+use datamile_logic::{
+    EntityRecord, LogicEngine, LogicManifest, PlayableLookupItem, SortOrder,
+};
+use datamile_media::{ConfigSnapshot, MediaEngine};
 use datamile_mpd::MpdEngine;
+use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::state::{ImageClaim, ImageTaskRegistry, ServerConfig, ServerState};
+use crate::api::websocket::{WsRequest, request_response};
+use crate::state::{ImageClaim, ImageTaskRegistry, ServerState, ServerStateParts};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -134,79 +138,86 @@ fn engine_with(entries: &[(&str, &str, Value)]) -> LogicEngine {
     engine
 }
 
-/// One generic action and one scoped to `album`.
-fn action_map() -> ActionMap {
-    let album = BTreeMap::from([(
-        ALBUM.to_string(),
-        ActionPresentation {
-            label: "Open Album".to_string(),
-            description: None,
-        },
-    )]);
+/// A minimal `init.lua`. The snapshot it loads carries the storage paths and
+/// one generic action; each test builds the manifest it needs separately.
+const TEST_CONFIG: &str = "
+ d.config({
+     storage = { cache = \"../cache\", state = \"../state\" },
+     server = { host = \"127.0.0.1\", port = 0 },
+     mpd = { enabled = false },
+ })
+ d.action(\"open_folder\", {
+     label = \"Open folder\",
+     run = function(_ctx) end,
+ })
+";
 
-    BTreeMap::from([
-        (
-            "open_folder".to_string(),
-            ActionEntry {
-                label: "Open folder".to_string(),
-                description: None,
-                media: None,
-            },
-        ),
-        (
-            "open_album".to_string(),
-            ActionEntry {
-                label: "Open album".to_string(),
-                description: None,
-                media: Some(album),
-            },
-        ),
-    ])
+/// A real config snapshot and the temp dir its paths point into.
+///
+/// `ConfigSnapshot` is built only by the media engine, so the tests load a
+/// small `init.lua` instead of hand-building the type.
+fn test_snapshot() -> (tempfile::TempDir, Arc<ConfigSnapshot>) {
+    let root = tempfile::TempDir::new().expect("temp dir");
+    let config_dir = root.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    std::fs::create_dir_all(root.path().join("cache")).expect("cache dir");
+    std::fs::create_dir_all(root.path().join("state")).expect("state dir");
+
+    let config_path = config_dir.join("init.lua");
+    std::fs::write(&config_path, TEST_CONFIG).expect("write test config");
+
+    let (snapshot, _vm) = MediaEngine::new(config_path)
+        .load()
+        .expect("the test config loads");
+
+    (root, Arc::new(snapshot))
 }
 
-fn test_config() -> ServerConfig {
-    ServerConfig {
-        watch_roots: Vec::new(),
-        mpd: datamile_mpd::MpdConfig::default(),
-        cache_root: PathBuf::from("/cache"),
-        state_root: PathBuf::from("/state"),
-        resolved_dependencies: Vec::new(),
-        interfaces: HashMap::new(),
-        actions: action_map(),
-        media_types: vec![ALBUM.to_string(), BOOK.to_string()],
-        config_dir: PathBuf::from("/config"),
-        config_path: PathBuf::from("/config/init.lua"),
-        compiler_jobs: None,
-        host: "127.0.0.1".to_string(),
-        allowed_origins: Vec::new(),
-        port: crate::default_port(0),
+/// A test `ServerState` plus the temp dir its config paths point into.
+///
+/// `Deref` lets the tests pass it where a `&ServerState` is expected. The media
+/// engine is a dummy: these tests only read the logic index and the config.
+struct TestState {
+    state: Arc<ServerState>,
+    #[allow(dead_code, reason = "the temp dir keeps the config paths alive")]
+    root: tempfile::TempDir,
+}
+
+impl std::ops::Deref for TestState {
+    type Target = ServerState;
+
+    fn deref(&self) -> &ServerState {
+        &self.state
     }
 }
 
-/// A `ServerState` with a dummy engine. These tests never call into the media
-/// engine; they only read the logic index and the config.
-fn test_state(logic: LogicEngine) -> Arc<ServerState> {
+fn test_state(logic: LogicEngine) -> TestState {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let (broadcast_tx, _) = tokio::sync::broadcast::channel(1);
-    let config = test_config();
-    let allow = std::sync::RwLock::new(crate::AllowList::from_config(
-        &config.host,
-        &config.allowed_origins,
-    ));
+    let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
+    let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
+    let (root, config) = test_snapshot();
 
-    Arc::new(ServerState {
-        logic: Arc::new(tokio::sync::RwLock::new(logic)),
-        ui_state: tokio::sync::RwLock::new(json!({})),
-        tx: broadcast_tx,
-        config: tokio::sync::RwLock::new(config),
-        allow,
+    let state = Arc::new(ServerState::new(ServerStateParts {
+        logic,
+        config,
+        ui_state: json!({}),
         mpd_engine: MpdEngine::new(tx),
-        image_tasks: Arc::new(ImageTaskRegistry::default()),
-        now_playing: tokio::sync::RwLock::new("Artist/Album/01.flac".to_string()),
-        reload_error: tokio::sync::RwLock::new(None),
         shutdown: crate::ShutdownSignal::default(),
-        media: Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua"))),
-    })
+        media,
+        actor,
+    }));
+
+    TestState { state, root }
+}
+
+/// Parses one raw `/ws` frame exactly the way `handle_socket` does.
+fn ws_request(message: Value) -> WsRequest {
+    serde_json::from_value(message).expect("a valid ws request")
+}
+
+/// The response one parsed client message produces.
+async fn request(state: &ServerState, message: Value) -> Value {
+    request_response(state, ws_request(message)).await
 }
 
 /// One owner renders a path; the next waiter is told when the owner finishes.
@@ -280,7 +291,11 @@ fn mpd_bridge_prefers_the_album_owner() {
         )
         .expect("vinyl ingests");
 
-    let item = crate::mpd_bridge::track_meta(&engine, "/a/01.flac").expect("track");
+    let owners = engine
+        .playable_lookup
+        .get("a/01.flac")
+        .expect("both media types own the file");
+    let item = crate::mpd_bridge::album_owner(owners).expect("track");
 
     assert_eq!(item.media_type, ALBUM);
 }
@@ -359,8 +374,8 @@ async fn init_payload_groups_media_by_type() {
     assert_eq!(payload["media"][BOOK]["Dune"]["id"], json!("Dune"));
     assert_eq!(payload["shelves"]["recent"], json!(["Dune"]));
     assert_eq!(
-        payload["actions"]["open_album"]["media"][ALBUM]["label"],
-        json!("Open Album")
+        payload["actions"]["open_folder"]["label"],
+        json!("Open folder")
     );
 }
 
@@ -407,17 +422,13 @@ async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
 async fn websocket_resolves_an_omitted_media_type_from_a_single_media_unit() {
     let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
 
-    let view = crate::api::websocket::view_response(
-        &state,
-        &json!({ "type": "VIEW_REQUEST", "library": "all" }),
-    )
-    .await;
+    let view = request(&state, json!({ "type": "VIEW_REQUEST", "library": "all" })).await;
     assert_eq!(view["media_type"], json!(ALBUM));
     assert_eq!(view["ids"], json!(["Dune"]));
 
-    let shelf = crate::api::websocket::shelf_response(
+    let shelf = request(
         &state,
-        &json!({ "type": "SHELF_REQUEST", "shelf": "recent" }),
+        json!({ "type": "SHELF_REQUEST", "shelf": "recent" }),
     )
     .await;
     assert_eq!(shelf["media_type"], json!(ALBUM));
@@ -431,17 +442,17 @@ async fn websocket_omitted_media_type_on_an_ambiguous_library_is_empty() {
     let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
 
     for library in ["shared", "missing"] {
-        let view = crate::api::websocket::view_response(
+        let view = request(
             &state,
-            &json!({ "type": "VIEW_REQUEST", "library": library }),
+            json!({ "type": "VIEW_REQUEST", "library": library }),
         )
         .await;
         assert_eq!(view["media_type"], Value::Null, "library {library}");
         assert_eq!(view["ids"], json!([]), "library {library}");
 
-        let group = crate::api::websocket::group_response(
+        let group = request(
             &state,
-            &json!({ "type": "GROUP_REQUEST", "library": library, "key": "genre" }),
+            json!({ "type": "GROUP_REQUEST", "library": library, "key": "genre" }),
         )
         .await;
         assert_eq!(group["media_type"], Value::Null, "library {library}");
@@ -455,11 +466,8 @@ async fn websocket_omitted_media_type_on_an_ambiguous_shelf_is_empty() {
     let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
 
     for shelf in ["both", "missing"] {
-        let response = crate::api::websocket::shelf_response(
-            &state,
-            &json!({ "type": "SHELF_REQUEST", "shelf": shelf }),
-        )
-        .await;
+        let response =
+            request(&state, json!({ "type": "SHELF_REQUEST", "shelf": shelf })).await;
         assert_eq!(response["media_type"], Value::Null, "shelf {shelf}");
         assert_eq!(response["ids"], json!([]), "shelf {shelf}");
     }
@@ -474,25 +482,25 @@ async fn websocket_requests_are_scoped_by_media_type() {
         (BOOK, "Dune", json!({ "libraries": { "books": true } })),
     ]));
 
-    let album_view = crate::api::websocket::view_response(
+    let album_view = request(
         &state,
-        &json!({ "type": "VIEW_REQUEST", "media_type": "album", "library": "all" }),
+        json!({ "type": "VIEW_REQUEST", "media_type": "album", "library": "all" }),
     )
     .await;
     assert_eq!(album_view["media_type"], json!(ALBUM));
     assert_eq!(album_view["ids"], json!(["Dune"]));
 
-    let book_view = crate::api::websocket::view_response(
+    let book_view = request(
         &state,
-        &json!({ "type": "VIEW_REQUEST", "media_type": "book", "library": "books" }),
+        json!({ "type": "VIEW_REQUEST", "media_type": "book", "library": "books" }),
     )
     .await;
     assert_eq!(book_view["media_type"], json!(BOOK));
     assert_eq!(book_view["ids"], json!(["Dune"]));
 
-    let group = crate::api::websocket::group_response(
+    let group = request(
         &state,
-        &json!({
+        json!({
             "type": "GROUP_REQUEST",
             "media_type": "album",
             "library": "all",
@@ -505,11 +513,206 @@ async fn websocket_requests_are_scoped_by_media_type() {
     assert_eq!(group["result"][0]["children"], json!([]));
     assert!(group["result"][0].get("sublabel").is_none());
 
-    let shelf = crate::api::websocket::shelf_response(
+    let shelf = request(
         &state,
-        &json!({ "type": "SHELF_REQUEST", "media_type": "album", "shelf": "recent" }),
+        json!({ "type": "SHELF_REQUEST", "media_type": "album", "shelf": "recent" }),
     )
     .await;
     assert_eq!(shelf["media_type"], json!(ALBUM));
     assert_eq!(shelf["ids"], json!(["Dune"]));
+}
+
+/// A view frame parses into its own payload, including the filter pair. This
+/// catches a `type` tag mapped to the wrong payload, or a field that silently
+/// stays `None` because its wire name drifted.
+#[test]
+fn a_view_request_parses_into_a_typed_payload() {
+    let WsRequest::View(view) = ws_request(json!({
+        "type": "VIEW_REQUEST",
+        "media_type": "album",
+        "library": "all",
+        "library_filter": "owned",
+        "sort": "alpha",
+        "reverse": true,
+        "filter": { "key": "genre", "val": "Rock" }
+    })) else {
+        panic!("a VIEW_REQUEST must parse into a view request");
+    };
+    assert_eq!(view.media_type.as_deref(), Some(ALBUM));
+    assert_eq!(view.library.as_deref(), Some("all"));
+    assert_eq!(view.library_filter.as_deref(), Some("owned"));
+    assert_eq!(view.sort.as_deref(), Some("alpha"));
+    assert_eq!(view.reverse.order(), SortOrder::Reverse);
+
+    let filter = view.filter.expect("a filter");
+    assert_eq!(filter.key.as_deref(), Some("genre"));
+    assert_eq!(filter.val.as_deref(), Some("Rock"));
+}
+
+/// A shelf frame keeps `order: null` as no order, so the shelf's own order
+/// applies. This catches a missing order read as the empty string.
+#[test]
+fn a_shelf_request_parses_into_a_typed_payload() {
+    let WsRequest::Shelf(shelf) = ws_request(json!({
+        "type": "SHELF_REQUEST",
+        "media_type": "album",
+        "shelf": "recent",
+        "order": null,
+        "reverse": false
+    })) else {
+        panic!("a SHELF_REQUEST must parse into a shelf request");
+    };
+    assert_eq!(shelf.media_type.as_deref(), Some(ALBUM));
+    assert_eq!(shelf.shelf.as_deref(), Some("recent"));
+    assert!(shelf.order.is_none());
+    assert_eq!(shelf.reverse.order(), SortOrder::Forward);
+}
+
+/// A group frame parses into its own payload, with a null library filter. This
+/// catches a null filter read as a filter on the string "null".
+#[test]
+fn a_group_request_parses_into_a_typed_payload() {
+    let WsRequest::Group(group) = ws_request(json!({
+        "type": "GROUP_REQUEST",
+        "media_type": "album",
+        "library": "all",
+        "library_filter": null,
+        "key": "genre"
+    })) else {
+        panic!("a GROUP_REQUEST must parse into a group request");
+    };
+    assert_eq!(group.media_type.as_deref(), Some(ALBUM));
+    assert_eq!(group.library.as_deref(), Some("all"));
+    assert!(group.library_filter.is_none());
+    assert_eq!(group.key.as_deref(), Some("genre"));
+}
+
+/// A frame this server does not serve is dropped, not answered: an unknown
+/// `type`, a missing `type`, and a payload field of the wrong type all fail to
+/// parse. This catches a parser that falls back to a guess.
+#[test]
+fn ws_requests_reject_unknown_or_malformed_frames() {
+    for message in [
+        json!({ "type": "UNKNOWN_REQUEST" }),
+        json!({ "library": "all" }),
+        json!({ "type": "VIEW_REQUEST", "reverse": "yes" }),
+        json!({ "type": "SHELF_REQUEST", "shelf": 7 }),
+    ] {
+        assert!(
+            serde_json::from_value::<WsRequest>(message.clone()).is_err(),
+            "{message} must not parse"
+        );
+    }
+}
+
+/// A directory that leaves the needed set is unwatched, and a directory that
+/// needs both modes is registered recursively. This catches a watcher that
+/// only ever adds watches and leaks one `inotify` watch per removed root.
+#[test]
+fn watch_plan_unwatches_removed_dirs_and_prefers_recursive() {
+    let active = HashMap::from([
+        (PathBuf::from("/config"), RecursiveMode::Recursive),
+        (PathBuf::from("/library"), RecursiveMode::Recursive),
+        (PathBuf::from("/external"), RecursiveMode::NonRecursive),
+    ]);
+    let needed = HashMap::from([
+        (PathBuf::from("/config"), RecursiveMode::Recursive),
+        (PathBuf::from("/external"), RecursiveMode::Recursive),
+    ]);
+
+    let plan = crate::watcher::plan_watches(&active, &needed);
+
+    assert_eq!(plan.unregister, vec![PathBuf::from("/library")]);
+    assert_eq!(
+        plan.register,
+        vec![(PathBuf::from("/external"), RecursiveMode::Recursive)]
+    );
+}
+
+/// A sync that drops a directory really removes its `inotify` watch, not just
+/// the bookkeeping entry. A second `unwatch` of that path then reports the
+/// watch is already gone, which only holds when the first call removed it.
+#[test]
+fn watch_sync_unwatches_a_removed_directory() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let mut watcher = notify::recommended_watcher(|_event| {}).expect("watcher");
+    let mut watched_dirs = crate::watcher::WatchedDirs::new();
+
+    let needed = HashMap::from([(dir.path().to_path_buf(), RecursiveMode::Recursive)]);
+    crate::watcher::apply_watch_set(&mut watcher, &mut watched_dirs, &needed);
+    assert!(watched_dirs.contains_key(dir.path()));
+
+    let nothing = HashMap::new();
+    crate::watcher::apply_watch_set(&mut watcher, &mut watched_dirs, &nothing);
+    assert!(watched_dirs.is_empty());
+
+    let already_gone = watcher.unwatch(dir.path());
+    assert!(
+        matches!(
+            already_gone,
+            Err(notify::Error {
+                kind: notify::ErrorKind::WatchNotFound,
+                ..
+            })
+        ),
+        "{already_gone:?}"
+    );
+}
+
+/// A directory that drops from recursive to non-recursive loses the watches it
+/// made for its subdirectories. Re-watching alone would only add to the old
+/// mask and keep them, so this catches a reload that leaks one watch per
+/// subdirectory of every demoted root.
+#[test]
+fn watch_sync_drops_child_watches_when_a_dir_becomes_non_recursive() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let child = dir.path().join("child");
+    std::fs::create_dir(&child).expect("child dir");
+    let mut watcher = notify::recommended_watcher(|_event| {}).expect("watcher");
+    let mut watched_dirs = crate::watcher::WatchedDirs::new();
+
+    let recursive = HashMap::from([(dir.path().to_path_buf(), RecursiveMode::Recursive)]);
+    crate::watcher::apply_watch_set(&mut watcher, &mut watched_dirs, &recursive);
+
+    let non_recursive =
+        HashMap::from([(dir.path().to_path_buf(), RecursiveMode::NonRecursive)]);
+    crate::watcher::apply_watch_set(&mut watcher, &mut watched_dirs, &non_recursive);
+
+    assert_eq!(
+        watched_dirs.get(dir.path()),
+        Some(&RecursiveMode::NonRecursive)
+    );
+    assert!(
+        matches!(
+            watcher.unwatch(&child),
+            Err(notify::Error {
+                kind: notify::ErrorKind::WatchNotFound,
+                ..
+            })
+        ),
+        "the child watch must go when the parent becomes non-recursive"
+    );
+    assert!(
+        watcher.unwatch(dir.path()).is_ok(),
+        "the parent itself stays watched"
+    );
+}
+
+/// A watch set that already matches needs no `inotify` call, so an idle sync
+/// costs nothing.
+#[test]
+fn watch_plan_is_empty_when_nothing_changed() {
+    let active = HashMap::from([(PathBuf::from("/config"), RecursiveMode::Recursive)]);
+    let plan = crate::watcher::plan_watches(&active, &active);
+
+    assert_eq!(
+        plan.register,
+        Vec::<(PathBuf, RecursiveMode)>::new(),
+        "a matching set must not register anything"
+    );
+    assert_eq!(
+        plan.unregister,
+        Vec::<PathBuf>::new(),
+        "a matching set must not unwatch anything"
+    );
 }

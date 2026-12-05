@@ -5,7 +5,7 @@
 //! reload the config or run the scope and broadcast the result. It stops when
 //! the shutdown signal fires, so a test server leaves no `inotify` watch behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,11 +13,10 @@ use std::time::Duration;
 
 use datamile_media::WatchOutcome;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::state::ServerState;
-use crate::{ServerConfig, default_port};
+use crate::{ForceMode, default_port};
 
 fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     RecommendedWatcher::new(
@@ -35,13 +34,18 @@ fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     .expect("Failed to create inotify watcher")
 }
 
+/// The directories watched right now, each with the mode it was registered
+/// with. `notify` keeps one watch per path, so a path that moves between
+/// recursive and non-recursive must be registered again to change its mode.
+pub(crate) type WatchedDirs = HashMap<PathBuf, RecursiveMode>;
+
 /// Starts the watcher. The first `sync_watches` completes before this returns,
 /// so an edit made right after startup is never missed.
 pub(crate) async fn start(state: Arc<ServerState>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
     let Some((fs_watcher, watched_dirs)) =
-        sync_watches(setup_watcher(tx), HashSet::new(), &state).await
+        sync_watches(setup_watcher(tx), WatchedDirs::new(), &state).await
     else {
         log::error!("Failed to register the initial watches; hot reload is off");
         return;
@@ -55,12 +59,12 @@ pub(crate) async fn start(state: Arc<ServerState>) {
 async fn run_loop(
     mut rx: UnboundedReceiver<Vec<PathBuf>>,
     mut watcher: RecommendedWatcher,
-    mut watched_dirs: HashSet<PathBuf>,
+    mut watched_dirs: WatchedDirs,
     state: Arc<ServerState>,
 ) {
     loop {
         tokio::select! {
-            () = state.shutdown.wait() => break,
+            () = state.wait_for_shutdown() => break,
             maybe = rx.recv() => {
                 let Some(mut paths) = maybe else {
                     break;
@@ -92,26 +96,17 @@ async fn run_loop(
 }
 
 async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
-    let (config_dir, dependencies) = {
-        let guard = state.config.read().await;
-        (
-            guard.config_dir.clone(),
-            guard
-                .resolved_dependencies
-                .iter()
-                .cloned()
-                .collect::<HashSet<_>>(),
-        )
-    };
+    let config = state.config_snapshot().await;
+    let config_dir = config.state.config_dir().to_path_buf();
+    let dependencies: HashSet<PathBuf> = config.dependencies.iter().cloned().collect();
 
-    // The resolution opens a Lua VM and reads state files, so it runs off the
-    // async executor. The logic guard is taken inside that blocking task.
-    let media = Arc::clone(&state.media);
-    let logic = Arc::clone(&state.logic);
+    // The resolution reads state files and asks the Lua actor, so it runs off
+    // the async executor. The index guard is taken inside that blocking task.
+    let state_for_resolve = Arc::clone(state);
     let paths = paths.to_vec();
     let resolved = tokio::task::spawn_blocking(move || {
-        let logic = logic.blocking_read();
-        media.resolve_watch(&paths, &config_dir, &dependencies, &logic)
+        let indexed = state_for_resolve.indexed_keys_blocking();
+        state_for_resolve.resolve_watch(&paths, &config_dir, &dependencies, &indexed)
     })
     .await;
 
@@ -119,16 +114,14 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
         Ok(Ok(WatchOutcome::Ignore)) => {}
         Ok(Ok(WatchOutcome::ReloadConfig)) => reload_config(state).await,
         Ok(Ok(WatchOutcome::RunUpdate(scope))) => {
-            let result = state
-                .media
-                .update_scope(
-                    Arc::clone(&state.logic),
-                    scope,
-                    datamile_media::ForceMode::Preserve,
-                    None,
-                    Vec::new(),
-                )
-                .await;
+            let result = crate::update::run_scope_update(
+                state,
+                scope,
+                ForceMode::Preserve,
+                None,
+                Vec::new(),
+            )
+            .await;
             match result {
                 Ok(outcome) => state.broadcast_update(outcome),
                 Err(e) => log::error!("Watcher update failed: {e}"),
@@ -143,58 +136,24 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
 async fn reload_config(server: &Arc<ServerState>) {
     log::info!("Filesystem change: reloading config and logic...");
 
-    // The reload opens a Lua VM, runs discovery and touches the filesystem, so
-    // it runs on a blocking thread. The async side takes the logic write lock
-    // only inside that task and never across an await.
-    let media = Arc::clone(&server.media);
-    let logic = Arc::clone(&server.logic);
-    let reloaded = tokio::task::spawn_blocking(move || {
-        let mut logic = logic.blocking_write();
-        media.reload(&mut logic)
-    })
-    .await;
+    let (old_host, old_port) = server.bind_address().await;
 
-    let outcome = match reloaded {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(e)) => {
-            log::error!("Failed to reload config: {e:?}");
-            *server.reload_error.write().await = Some(format!("{e:?}"));
-            return;
-        }
-        Err(e) => {
-            log::error!("Config reload task failed: {e}");
-            *server.reload_error.write().await = Some(e.to_string());
+    // The reload evaluates the config on the actor thread and re-evaluates the
+    // logic hooks for every indexed entity. `reload_config` moves that work to
+    // a blocking thread and swaps the config only after it succeeds.
+    let snapshot = match server.reload_config().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log::error!("Failed to reload config: {error:?}");
             return;
         }
     };
 
-    let manifest = server.logic.read().await.manifest.clone();
-    let actions = outcome.actions.clone();
-
-    let (old_host, old_port) = {
-        let config = server.config.read().await;
-        (config.host.clone(), config.port)
-    };
-    let new_host = outcome.host.clone();
-    let new_port = outcome.port;
-    let config = ServerConfig::from(outcome);
-
-    server.reload_allow(&config.host, &config.allowed_origins);
-    *server.config.write().await = config;
-    *server.reload_error.write().await = None;
-
-    let _ = server.tx.send(
-        json!({
-            "type": "LOGIC_UPDATE",
-            "manifest": manifest,
-            "actions": actions
-        })
-        .to_string(),
-    );
+    let (new_host, new_port) = (snapshot.server.host.clone(), snapshot.server.port);
 
     if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
         log::error!("{message}");
-        server.shutdown.request();
+        server.request_shutdown();
     }
 }
 
@@ -227,16 +186,77 @@ pub(crate) fn bind_change(
     })
 }
 
-fn apply_watch_set(
-    watcher: &mut RecommendedWatcher,
-    watched_dirs: &mut HashSet<PathBuf>,
-    dirs: HashSet<PathBuf>,
-    mode: RecursiveMode,
-) {
-    for dir in dirs {
-        if dir.exists() && watched_dirs.insert(dir.clone()) {
-            let _ = watcher.watch(&dir, mode);
+/// The watch calls that bring `active` in line with `needed`.
+pub(crate) struct WatchPlan {
+    /// Directories that are new or changed mode, with the mode to register.
+    pub(crate) register: Vec<(PathBuf, RecursiveMode)>,
+    /// Directories that are no longer needed at all.
+    pub(crate) unregister: Vec<PathBuf>,
+}
+
+/// Compares the active watch set with the needed one.
+///
+/// A path that needs both modes is registered recursively, because a recursive
+/// watch already covers the directory itself.
+pub(crate) fn plan_watches(active: &WatchedDirs, needed: &WatchedDirs) -> WatchPlan {
+    let mut register = Vec::new();
+    let mut unregister = Vec::new();
+
+    for (dir, mode) in needed {
+        if active.get(dir) != Some(mode) {
+            register.push((dir.clone(), *mode));
         }
+    }
+
+    for dir in active.keys() {
+        if !needed.contains_key(dir) {
+            unregister.push(dir.clone());
+        }
+    }
+
+    WatchPlan {
+        register,
+        unregister,
+    }
+}
+
+/// Makes the watch set match `needed`, dropping watches a reload no longer
+/// wants so a long-running daemon does not leak one per removed root.
+pub(crate) fn apply_watch_set(
+    watcher: &mut RecommendedWatcher,
+    watched_dirs: &mut WatchedDirs,
+    needed: &WatchedDirs,
+) {
+    let plan = plan_watches(watched_dirs, needed);
+
+    for dir in plan.unregister {
+        // A directory that vanished already lost its watch, so the error only
+        // says there is nothing left to remove. The entry still goes away, or
+        // the next sync would try to remove it forever.
+        if let Err(error) = watcher.unwatch(&dir) {
+            log::debug!("Could not unwatch {}: {error}", dir.display());
+        }
+        watched_dirs.remove(&dir);
+    }
+
+    for (dir, mode) in plan.register {
+        // A re-watch only adds to the existing mask and keeps the child
+        // watches it already made, so a directory that drops from recursive to
+        // non-recursive must lose its old watch first. Otherwise every
+        // subdirectory stays watched for the life of the daemon.
+        let changed_mode = watched_dirs.remove(&dir).is_some();
+        if changed_mode && let Err(error) = watcher.unwatch(&dir) {
+            log::debug!(
+                "Could not unwatch {} before changing its mode: {error}",
+                dir.display()
+            );
+        }
+
+        if let Err(error) = watcher.watch(&dir, mode) {
+            log::error!("Could not watch {}: {error}", dir.display());
+            continue;
+        }
+        watched_dirs.insert(dir, mode);
     }
 }
 
@@ -248,50 +268,52 @@ fn apply_watch_set(
 /// blocking task died, which leaves no watcher to keep.
 async fn sync_watches(
     watcher: RecommendedWatcher,
-    watched_dirs: HashSet<PathBuf>,
+    watched_dirs: WatchedDirs,
     state: &Arc<ServerState>,
-) -> Option<(RecommendedWatcher, HashSet<PathBuf>)> {
-    let (config_dir, watch_roots, dependencies) = {
-        let guard = state.config.read().await;
-        (
-            guard.config_dir.clone(),
-            guard.watch_roots.clone(),
-            guard.resolved_dependencies.clone(),
-        )
-    };
-    let media = Arc::clone(&state.media);
+) -> Option<(RecommendedWatcher, WatchedDirs)> {
+    let config = state.config_snapshot().await;
+    let config_dir = config.state.config_dir().to_path_buf();
+    let watch_roots = config.watch_roots.clone();
+    let dependencies = config.dependencies.clone();
+    let state_for_sync = Arc::clone(state);
 
     let synced = tokio::task::spawn_blocking(move || {
-        let (extra_recursive, extra_non_recursive) = match media.extra_watch_dirs() {
+        let extra = match state_for_sync.extra_watch_dirs() {
             Ok(dirs) => dirs,
             Err(e) => {
                 log::error!("Failed to read the external watch dirs: {e}");
-                (Vec::new(), Vec::new())
+                crate::state::WatchDirs {
+                    recursive: Vec::new(),
+                    non_recursive: Vec::new(),
+                }
             }
         };
 
-        let mut needed_recursive: HashSet<PathBuf> = HashSet::from([config_dir]);
-        needed_recursive.extend(watch_roots);
-        needed_recursive.extend(extra_recursive);
+        // A directory that does not exist yet cannot be watched, so it is
+        // left out and picked up by the sync that runs after it appears.
+        let mut needed = WatchedDirs::new();
 
-        let mut needed_non_recursive: HashSet<PathBuf> =
-            crate::dependency_dirs(&dependencies).into_iter().collect();
-        needed_non_recursive.extend(extra_non_recursive);
+        // The config dir and every media root are recursive. A recursive watch
+        // covers the directory itself, so it wins over a non-recursive one.
+        let recursive_roots = [config_dir].into_iter().chain(watch_roots);
+        for dir in recursive_roots.chain(extra.recursive) {
+            if dir.exists() {
+                needed.insert(dir, RecursiveMode::Recursive);
+            }
+        }
+
+        let dependency_dirs = crate::dependency_dirs(&dependencies)
+            .into_iter()
+            .chain(extra.non_recursive);
+        for dir in dependency_dirs {
+            if dir.exists() {
+                needed.entry(dir).or_insert(RecursiveMode::NonRecursive);
+            }
+        }
 
         let mut watcher = watcher;
         let mut watched_dirs = watched_dirs;
-        apply_watch_set(
-            &mut watcher,
-            &mut watched_dirs,
-            needed_recursive,
-            RecursiveMode::Recursive,
-        );
-        apply_watch_set(
-            &mut watcher,
-            &mut watched_dirs,
-            needed_non_recursive,
-            RecursiveMode::NonRecursive,
-        );
+        apply_watch_set(&mut watcher, &mut watched_dirs, &needed);
 
         (watcher, watched_dirs)
     })

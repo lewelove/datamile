@@ -1,7 +1,9 @@
 mod api;
 mod instance;
+mod lua_actor;
 pub(crate) mod mpd_bridge;
 mod state;
+mod update;
 mod watcher;
 
 #[cfg(test)]
@@ -13,42 +15,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+pub use api::x::{XRequest, XResponse, XRun};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use datamile_lock::EntityKey;
-use datamile_logic::{LogicEngine, LogicManifest};
+use datamile_logic::LogicEngine;
 pub use datamile_media::{
-    ActionCtx, ActionEntry, ActionMap, MediaEngine, ReloadOutcome, UpdateRequest,
+    ActionCtx, ActionEntry, ActionMap, ConfigSnapshot, ForceMode, MediaEngine,
     UpdateScope, default_port,
 };
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
+use lua_actor::LuaActor;
 use serde_json::json;
-pub use state::{ImageTaskRegistry, ServerConfig, ServerState, ShutdownSignal};
-
-impl From<ReloadOutcome> for ServerConfig {
-    fn from(outcome: ReloadOutcome) -> Self {
-        Self {
-            watch_roots: outcome.watch_roots,
-            mpd: outcome.mpd,
-            cache_root: outcome.cache_root,
-            state_root: outcome.state_root,
-            resolved_dependencies: outcome.resolved_dependencies,
-            interfaces: outcome.interfaces,
-            actions: outcome.actions,
-            media_types: outcome.media_types,
-            config_dir: outcome.config_dir,
-            config_path: outcome.config_path,
-            compiler_jobs: outcome.compiler_jobs,
-            host: outcome.host,
-            allowed_origins: outcome.allowed_origins,
-            port: outcome.port,
-        }
-    }
-}
+pub use state::ShutdownSignal;
+use state::{ServerState, ServerStateParts};
+pub use update::UpdateRequest;
 
 /// The `host:port` every client dials for a daemon bound to `host`.
 ///
@@ -68,7 +53,7 @@ pub fn client_authority(host: &str, port: u16) -> String {
         Err(_) => format!("{host}:{port}"),
     }
 }
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::broadcast;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 fn create_directories(cache_root: &Path, state_root: &Path) {
@@ -77,34 +62,31 @@ fn create_directories(cache_root: &Path, state_root: &Path) {
     std::fs::create_dir_all(state_root).ok();
 }
 
+/// The UI state the web app saved last time.
+///
+/// A missing or broken file is `{}`. The web app owns the UI defaults, so the
+/// server never invents a layout the interface did not ask for.
 fn load_state(state_root: &Path) -> serde_json::Value {
     let state_file = state_root.join("state.json");
-    if state_file.exists() {
-        let data = std::fs::read_to_string(&state_file).unwrap_or_default();
-        serde_json::from_str(&data).unwrap_or_else(|_| default_state())
-    } else {
-        default_state()
-    }
-}
 
-fn default_state() -> serde_json::Value {
-    serde_json::json!({
-        "activeTab": "home",
-        "homeSubView": "libraries",
-        "activeLibrary": "library",
-        "activeCabinet": "default",
-        "sortKey": "default",
-        "sortOrder": "default",
-        "groupKey": "genre",
-        "filter": {
-            "key": null,
-            "val": null
-        },
-        "activeShelf": null,
-        "activeShelfOrder": "original",
-        "activeShelfOrderReverse": false,
-        "sidebarWidth": 280
-    })
+    let data = match std::fs::read_to_string(&state_file) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return json!({});
+        }
+        Err(error) => {
+            log::error!("Cannot read {}: {error}", state_file.display());
+            return json!({});
+        }
+    };
+
+    match serde_json::from_str(&data) {
+        Ok(state) => state,
+        Err(error) => {
+            log::error!("Ignoring invalid {}: {error}", state_file.display());
+            json!({})
+        }
+    }
 }
 
 /// A loaded daemon, ready to serve.
@@ -121,7 +103,7 @@ pub struct Server {
 /// What the blocking startup task hands back to the async side.
 struct Startup {
     logic: LogicEngine,
-    outcome: ReloadOutcome,
+    snapshot: ConfigSnapshot,
     ui_state: serde_json::Value,
 }
 
@@ -130,37 +112,42 @@ impl Server {
     /// initial update pass.
     pub async fn load(config_path: PathBuf) -> Result<Self> {
         let media = Arc::new(MediaEngine::new(config_path));
+        let actor = LuaActor::start(Arc::clone(&media))?;
+
         let loader = Arc::clone(&media);
+        let startup_actor = actor.clone();
         let Startup {
             logic: logic_engine,
-            outcome,
+            snapshot,
             ui_state,
         } = tokio::task::spawn_blocking(move || {
-            let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-            let outcome = loader
-                .reload(&mut logic)
+            let snapshot = startup_actor
+                .reload()
                 .context("Failed to load application configuration")?;
-            create_directories(&outcome.cache_root, &outcome.state_root);
-            loader.scan_library(&mut logic)?;
-            let ui_state = load_state(&outcome.state_root);
+            create_directories(&snapshot.state.cache_root, &snapshot.state_root);
+
+            let mut logic = LogicEngine::new(
+                snapshot.state.config_path.clone(),
+                snapshot.manifest.clone(),
+            );
+            for parsed in loader.scan_locks()? {
+                crate::update::index_entity(&mut logic, &startup_actor, parsed);
+            }
+            logic.build_cache();
+            let ui_state = load_state(&snapshot.state_root);
 
             Ok::<_, anyhow::Error>(Startup {
                 logic,
-                outcome,
+                snapshot,
                 ui_state,
             })
         })
         .await
         .context("config load task panicked")??;
-        let config = ServerConfig::from(outcome);
-
-        let logic = Arc::new(RwLock::new(logic_engine));
-        let (tx, _) = broadcast::channel(1024);
-
         let shutdown = ShutdownSignal::default();
-        let mpd_enabled = config.mpd.enabled;
+        let mpd_enabled = snapshot.state.mpd().enabled;
         let (mpd_engine, mpd_status_tx) = if mpd_enabled {
-            datamile_mpd::start_actor(config.mpd.addr(), shutdown.subscribe())
+            datamile_mpd::start_actor(snapshot.state.mpd().addr(), shutdown.subscribe())
         } else {
             // A disabled MPD still needs a command sink; the receiver is
             // dropped, so every command is a no-op.
@@ -169,24 +156,15 @@ impl Server {
             (datamile_mpd::MpdEngine::new(tx), status_tx)
         };
 
-        let allow = std::sync::RwLock::new(AllowList::from_config(
-            &config.host,
-            &config.allowed_origins,
-        ));
-
-        let state = Arc::new(ServerState {
-            logic: Arc::clone(&logic),
-            ui_state: RwLock::new(ui_state),
-            tx: tx.clone(),
-            config: RwLock::new(config),
-            allow,
+        let state = Arc::new(ServerState::new(ServerStateParts {
+            logic: logic_engine,
+            config: Arc::new(snapshot),
+            ui_state,
             mpd_engine,
-            image_tasks: Arc::new(ImageTaskRegistry::default()),
-            now_playing: RwLock::new(String::new()),
-            reload_error: RwLock::new(None),
-            shutdown: shutdown.clone(),
+            shutdown,
             media: Arc::clone(&media),
-        });
+            actor,
+        }));
 
         if mpd_enabled {
             mpd_bridge::start_status_bridge(&mpd_status_tx, Arc::clone(&state));
@@ -196,9 +174,14 @@ impl Server {
         // dependencies, so the watcher starts after it. The watcher then does
         // its first `sync_watches` before `load` returns, which is before the
         // listener accepts anything.
-        match media
-            .update(Arc::clone(&logic), UpdateRequest::preserve(), Vec::new())
-            .await
+        match update::run_scope_update(
+            &state,
+            UpdateScope::All { media_type: None },
+            ForceMode::Preserve,
+            None,
+            Vec::new(),
+        )
+        .await
         {
             Ok(outcome) => state.broadcast_update(outcome),
             Err(e) => log::error!("Startup auto-update error: {e}"),
@@ -211,10 +194,7 @@ impl Server {
 
     /// Binds `server.host:server.port` and serves until shutdown.
     pub async fn run(self) -> Result<()> {
-        let (host, port) = {
-            let config = self.state.config.read().await;
-            (config.host.clone(), config.port)
-        };
+        let (host, port) = self.state.bind_address().await;
         let host: IpAddr = host
             .parse()
             .with_context(|| format!("server.host '{host}' is not an IP address"))?;
@@ -235,7 +215,7 @@ impl Server {
         let app = secured_router(Arc::clone(&self.state));
         log::info!("Datamile Server listening on http://{addr}");
 
-        serve(listener, app, self.state.shutdown.clone()).await?;
+        serve(listener, app, self.state.shutdown_signal()).await?;
         log::info!("Datamile Server stopped");
 
         Ok(())
@@ -244,7 +224,7 @@ impl Server {
     /// The stop signal, so a caller can request and await a clean stop.
     #[must_use]
     pub fn shutdown(&self) -> ShutdownSignal {
-        self.state.shutdown.clone()
+        self.state.shutdown_signal()
     }
 }
 
@@ -276,15 +256,7 @@ pub(crate) fn secured_router(state: Arc<ServerState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate({
             let state = Arc::clone(&state);
-            move |origin, _parts| {
-                // A tower-http predicate cannot report an error, so a poisoned
-                // list must stop the process instead of guessing an answer.
-                state
-                    .allow
-                    .read()
-                    .expect("allowlist lock poisoned")
-                    .origin_allowed(origin)
-            }
+            move |origin, _parts| state.origin_allowed(origin)
         }))
         .allow_methods(Any)
         .allow_headers([header::CONTENT_TYPE]);
@@ -312,7 +284,7 @@ enum AllowEntry {
 /// Everything a `Host` or `Origin` header may name. `ServerState` holds one
 /// behind a lock so a config reload can replace it in place.
 #[derive(Clone, Default)]
-pub struct AllowList {
+pub(crate) struct AllowList {
     bound: Option<IpAddr>,
     extra: Vec<AllowEntry>,
 }
@@ -467,13 +439,10 @@ async fn guard(
     request: Request,
     next: Next,
 ) -> Response {
-    let denied = {
-        let allow = state.allow.read().expect("allowlist lock poisoned");
-        if is_mutating_api(request.method(), request.uri().path()) {
-            check_request(&allow, request.headers()).err()
-        } else {
-            None
-        }
+    let denied = if is_mutating_api(request.method(), request.uri().path()) {
+        state.request_denied(request.headers())
+    } else {
+        None
     };
 
     if let Some(error) = denied {
@@ -488,7 +457,10 @@ fn is_mutating_api(method: &Method, path: &str) -> bool {
         && path.starts_with("/api/")
 }
 
-fn check_request(allow: &AllowList, headers: &HeaderMap) -> Result<(), String> {
+pub(crate) fn check_request(
+    allow: &AllowList,
+    headers: &HeaderMap,
+) -> Result<(), String> {
     let Some(host) = headers.get(header::HOST) else {
         return Err("missing Host header".to_string());
     };

@@ -1,15 +1,99 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ax_ws::WebSocket;
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
-use datamile_logic::{SortOrder, single_media};
+use datamile_logic::SortOrder;
 use datamile_mpd::MpdCommand;
-use serde_json::value::RawValue;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::state::ServerState;
+use crate::state::{GroupQuery, ServerState, ShelfQuery, ViewQuery};
+
+/// The library a request falls back to when it names none.
+const DEFAULT_LIBRARY: &str = "library";
+/// The sort key a view falls back to when it names none.
+const DEFAULT_SORT: &str = "default";
+
+/// One inbound `/ws` frame, tagged by its `type` field.
+///
+/// A frame that matches no variant is dropped: the client asked for something
+/// this server does not serve, and guessing a reply would hide the mistake.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+pub(crate) enum WsRequest {
+    #[serde(rename = "VIEW_REQUEST")]
+    View(ViewRequest),
+    #[serde(rename = "SHELF_REQUEST")]
+    Shelf(ShelfRequest),
+    #[serde(rename = "GROUP_REQUEST")]
+    Group(GroupRequest),
+}
+
+/// The wire's `reverse` flag, read once into the sort type the engine takes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SortDirection(bool);
+
+impl SortDirection {
+    pub(crate) const fn order(&self) -> SortOrder {
+        if self.0 {
+            SortOrder::Reverse
+        } else {
+            SortOrder::Forward
+        }
+    }
+}
+
+/// The library view a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ViewRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) library: Option<String>,
+    pub(crate) library_filter: Option<String>,
+    pub(crate) sort: Option<String>,
+    #[serde(default)]
+    pub(crate) reverse: SortDirection,
+    pub(crate) filter: Option<Filter>,
+}
+
+impl ViewRequest {
+    fn library(&self) -> &str {
+        self.library.as_deref().unwrap_or(DEFAULT_LIBRARY)
+    }
+}
+
+/// The one grouper value a view filters on.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Filter {
+    pub(crate) key: Option<String>,
+    pub(crate) val: Option<String>,
+}
+
+/// The shelf a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ShelfRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) shelf: Option<String>,
+    pub(crate) order: Option<String>,
+    #[serde(default)]
+    pub(crate) reverse: SortDirection,
+}
+
+/// The sidebar grouping a client asks for.
+#[derive(Debug, Deserialize)]
+pub(crate) struct GroupRequest {
+    pub(crate) media_type: Option<String>,
+    pub(crate) library: Option<String>,
+    pub(crate) library_filter: Option<String>,
+    pub(crate) key: Option<String>,
+}
+
+impl GroupRequest {
+    fn library(&self) -> &str {
+        self.library.as_deref().unwrap_or(DEFAULT_LIBRARY)
+    }
+}
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
@@ -19,42 +103,15 @@ pub(crate) async fn ws_handler(
 }
 
 pub(crate) async fn init_payload(state: &ServerState) -> String {
-    let (media, manifest, shelves) = {
-        let logic = state.logic.read().await;
-
-        let mut media: BTreeMap<String, BTreeMap<String, Box<RawValue>>> =
-            BTreeMap::new();
-        for record in logic.all_entities() {
-            media
-                .entry(record.media_type.clone())
-                .or_default()
-                .insert(record.id.clone(), record.dict_raw.clone());
-        }
-
-        // Inserted in manifest order so shelves keep the order the user declared.
-        let mut shelves = serde_json::Map::new();
-        for (key, def) in &logic.manifest.shelves {
-            let ids = if let Some(media_type) = single_media(&def.media) {
-                logic.request_shelf_view(media_type, key, None, SortOrder::Forward)
-            } else {
-                Vec::new()
-            };
-            shelves.insert(key.clone(), ids.into());
-        }
-
-        (media, logic.manifest.clone(), shelves)
-    };
-
-    let actions = state.config.read().await.actions.clone();
-    let ui_data = state.ui_state.read().await.clone();
+    let init = state.init_snapshot().await;
 
     json!({
         "type": "INIT",
-        "media": media,
-        "manifest": manifest,
-        "actions": actions,
-        "shelves": shelves,
-        "ui_state": ui_data
+        "media": init.media,
+        "manifest": init.manifest,
+        "actions": init.actions,
+        "shelves": init.shelves,
+        "ui_state": init.ui_state
     })
     .to_string()
 }
@@ -65,154 +122,76 @@ async fn send_json(socket: &mut WebSocket, payload: Value) {
         .await;
 }
 
-fn requested_media_type(req: &Value) -> Option<String> {
-    req.get("media_type")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-/// The media type a request targets: the request's own field, else the single
-/// media type the library declares.
-///
-/// An unknown library or one that declares several media types resolves to
-/// `None`: serving one of them would be a guess.
-async fn resolve_library_media(req: &Value, state: &ServerState) -> Option<String> {
-    if let Some(media_type) = requested_media_type(req) {
-        return Some(media_type);
+/// The response to one parsed client request.
+pub(crate) async fn request_response(state: &ServerState, request: WsRequest) -> Value {
+    match request {
+        WsRequest::View(request) => view_response(state, &request).await,
+        WsRequest::Shelf(request) => shelf_response(state, &request).await,
+        WsRequest::Group(request) => group_response(state, &request).await,
     }
-
-    let library = req
-        .get("library")
-        .and_then(Value::as_str)
-        .unwrap_or("library");
-    let logic = state.logic.read().await;
-
-    logic
-        .manifest
-        .library_media(library)
-        .map(ToString::to_string)
 }
 
-pub(crate) async fn view_response(state: &ServerState, req: &Value) -> Value {
-    let Some(media_type) = resolve_library_media(req, state).await else {
-        return json!({
-            "type": "VIEW_DATA",
-            "media_type": Value::Null,
-            "ids": Vec::<String>::new()
-        });
-    };
-    let library = req
-        .get("library")
-        .and_then(Value::as_str)
-        .unwrap_or("library");
-    let library_filter = req.get("library_filter").and_then(Value::as_str);
-    let sort = req.get("sort").and_then(Value::as_str).unwrap_or("default");
-    let reverse = req.get("reverse").and_then(Value::as_bool).unwrap_or(false);
-    let filter_key = req
-        .get("filter")
-        .and_then(|v| v.get("key"))
-        .and_then(Value::as_str);
-    let filter_val = req
-        .get("filter")
-        .and_then(|v| v.get("val"))
-        .and_then(Value::as_str);
+async fn view_response(state: &ServerState, request: &ViewRequest) -> Value {
+    let filter =
+        request
+            .filter
+            .as_ref()
+            .and_then(|filter| match (&filter.key, &filter.val) {
+                (Some(key), Some(value)) => Some((key.as_str(), value.as_str())),
+                _ => None,
+            });
+    let data = state
+        .view(ViewQuery {
+            media_type: request.media_type.as_deref(),
+            library: request.library(),
+            library_filter: request.library_filter.as_deref(),
+            sort: request.sort.as_deref().unwrap_or(DEFAULT_SORT),
+            filter,
+            direction: request.reverse.order(),
+        })
+        .await;
 
-    let order = if reverse {
-        SortOrder::Reverse
-    } else {
-        SortOrder::Forward
-    };
-
-    let ids = state.logic.read().await.request_view(
-        &media_type,
-        library,
-        library_filter,
-        sort,
-        filter_key,
-        filter_val,
-        order,
-    );
-
-    json!({ "type": "VIEW_DATA", "media_type": media_type, "ids": ids })
+    json!({ "type": "VIEW_DATA", "media_type": data.media_type, "ids": data.ids })
 }
 
-pub(crate) async fn shelf_response(state: &ServerState, req: &Value) -> Value {
-    let shelf = req.get("shelf").and_then(Value::as_str).unwrap_or("");
-    let order = req.get("order").and_then(Value::as_str);
-    let reverse = req.get("reverse").and_then(Value::as_bool).unwrap_or(false);
+async fn shelf_response(state: &ServerState, request: &ShelfRequest) -> Value {
+    let data = state
+        .shelf(ShelfQuery {
+            media_type: request.media_type.as_deref(),
+            shelf: request.shelf.as_deref().unwrap_or(""),
+            order: request.order.as_deref(),
+            direction: request.reverse.order(),
+        })
+        .await;
 
-    let sort_order = if reverse {
-        SortOrder::Reverse
-    } else {
-        SortOrder::Forward
-    };
-
-    let (media_type, ids) = {
-        let logic = state.logic.read().await;
-        let resolved = requested_media_type(req)
-            .or_else(|| logic.manifest.shelf_media(shelf).map(ToString::to_string));
-
-        match resolved {
-            Some(media_type) => {
-                let ids = logic.request_shelf_view(&media_type, shelf, order, sort_order);
-                (Some(media_type), ids)
-            }
-            None => (None, Vec::new()),
-        }
-    };
-
-    json!({ "type": "SHELF_DATA", "media_type": media_type, "ids": ids })
+    json!({ "type": "SHELF_DATA", "media_type": data.media_type, "ids": data.ids })
 }
 
-pub(crate) async fn group_response(state: &ServerState, req: &Value) -> Value {
-    let library = req
-        .get("library")
-        .and_then(Value::as_str)
-        .unwrap_or("library");
-    let library_filter = req.get("library_filter").and_then(Value::as_str);
-    let key = req.get("key").and_then(Value::as_str).unwrap_or("");
-
-    let Some(media_type) = resolve_library_media(req, state).await else {
-        return json!({
-            "type": "GROUP_RESULT",
-            "media_type": Value::Null,
-            "key": key,
-            "result": Vec::<Value>::new()
-        });
-    };
-
-    let result =
-        state
-            .logic
-            .read()
-            .await
-            .request_group(&media_type, library, library_filter, key);
+async fn group_response(state: &ServerState, request: &GroupRequest) -> Value {
+    let key = request.key.as_deref().unwrap_or("");
+    let data = state
+        .group(GroupQuery {
+            media_type: request.media_type.as_deref(),
+            library: request.library(),
+            library_filter: request.library_filter.as_deref(),
+            key,
+        })
+        .await;
 
     json!({
         "type": "GROUP_RESULT",
-        "media_type": media_type,
+        "media_type": data.media_type,
         "key": key,
-        "result": result
+        "result": data.result
     })
 }
 
 async fn process_client_msg(text: &str, socket: &mut WebSocket, state: &ServerState) {
-    let Ok(req) = serde_json::from_str::<Value>(text) else {
+    let Ok(request) = serde_json::from_str::<WsRequest>(text) else {
         return;
     };
-    let Some(req_type) = req.get("type").and_then(Value::as_str) else {
-        return;
-    };
-    let response = match req_type {
-        "VIEW_REQUEST" => Some(view_response(state, &req).await),
-        "SHELF_REQUEST" => Some(shelf_response(state, &req).await),
-        "GROUP_REQUEST" => Some(group_response(state, &req).await),
-        _ => None,
-    };
-    if let Some(response) = response {
-        send_json(socket, response).await;
-    }
+
+    send_json(socket, request_response(state, request).await).await;
 }
 
 async fn handle_inbound_msg(
@@ -259,9 +238,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
         return;
     }
 
-    state.mpd_engine.send(MpdCommand::Refresh).await;
+    state.send_mpd(MpdCommand::Refresh).await;
 
-    let mut rx = state.tx.subscribe();
+    let mut rx = state.subscribe();
     loop {
         tokio::select! {
             Some(msg) = socket.recv() => {

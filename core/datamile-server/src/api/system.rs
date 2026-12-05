@@ -4,10 +4,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use datamile_media::UpdateRequest;
 use serde_json::json;
 
 use crate::state::ServerState;
+use crate::{Identity, UpdateRequest, VERSION};
 
 /// `POST /api/update`: one serialized event per line, consumed only by the CLI.
 pub(crate) async fn trigger_update(
@@ -39,14 +39,15 @@ pub(crate) async fn trigger_update(
 pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response {
     // Already canonical: the config load resolved it once, so this handler does
     // no filesystem work.
-    let config_path = state.config.read().await.config_path.clone();
-    let reload_error = state.reload_error.read().await.clone();
+    let config = state.config_snapshot().await;
+    let config_path = config.state.config_path.clone();
+    let reload_error = state.reload_error().await;
 
-    Json(json!({
-        "config_path": config_path.to_string_lossy(),
-        "version": crate::VERSION,
-        "reload_error": reload_error,
-    }))
+    Json(Identity {
+        config_path: config_path.to_string_lossy().into_owned(),
+        version: VERSION.to_string(),
+        reload_error,
+    })
     .into_response()
 }
 
@@ -54,47 +55,37 @@ pub(crate) async fn update_state(
     State(state): State<Arc<ServerState>>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    let content = {
-        let mut ui = state.ui_state.write().await;
-        if let Some(obj) = payload.as_object()
-            && let Some(ui_obj) = ui.as_object_mut()
-        {
-            for (k, v) in obj {
-                ui_obj.insert(k.clone(), v.clone());
-            }
-        }
-        serde_json::to_string_pretty(&*ui).ok()
+    let Some(payload) = payload.as_object() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "state must be a JSON object"})),
+        )
+            .into_response();
     };
 
-    if let Some(data) = content {
-        let state_file = {
-            let guard = state.config.read().await;
-            guard.state_root.join("state.json")
-        };
-        let _ = tokio::fs::write(state_file, data).await;
+    match state.save_ui_state(payload).await {
+        Ok(()) => Json(json!({"status": "saved"})).into_response(),
+        Err(error) => {
+            log::error!("Failed to save the UI state: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+                .into_response()
+        }
     }
-
-    Json(json!({"status": "saved"})).into_response()
 }
 
 pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Response {
     log::info!("Rebuilding library database...");
     let start_time = std::time::Instant::now();
 
-    let logic_arc = Arc::clone(&state.logic);
-    let media = Arc::clone(&state.media);
-
-    let scanned = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(usize, datamile_logic::LogicManifest)> {
-            let mut logic = logic_arc.blocking_write();
-            media.scan_library(&mut logic)?;
-            Ok((logic.entity_count(), logic.manifest.clone()))
-        },
-    )
-    .await;
+    let state_for_scan = Arc::clone(&state);
+    let scanned =
+        tokio::task::spawn_blocking(move || state_for_scan.rebuild_index()).await;
 
     let (count, manifest) = match scanned {
-        Ok(Ok(pair)) => pair,
+        Ok(Ok(rescan)) => (rescan.count, rescan.manifest),
         Ok(Err(e)) => {
             log::error!("Failed to rescan the library: {e}");
             return (
@@ -117,15 +108,12 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     log::info!("Updated {count} media items.");
     log::info!("Rebuilt Logic Engine in {elapsed}ms.");
 
-    let actions = state.config.read().await.actions.clone();
-    let _ = state.tx.send(
-        json!({
-            "type": "LOGIC_UPDATE",
-            "manifest": manifest,
-            "actions": actions
-        })
-        .to_string(),
-    );
+    let actions = state.config_snapshot().await.actions.clone();
+    state.broadcast(&json!({
+        "type": "LOGIC_UPDATE",
+        "manifest": manifest,
+        "actions": actions
+    }));
 
     Json(json!({"status": "ok"})).into_response()
 }

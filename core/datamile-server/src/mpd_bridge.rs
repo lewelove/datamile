@@ -12,16 +12,7 @@ const MPD_MEDIA_TYPE: &str = "album";
 
 /// The bridge only understands albums, so a file playable under several media
 /// types resolves to its album owner.
-pub(crate) fn track_meta<'a>(
-    logic: &'a datamile_logic::LogicEngine,
-    file: &str,
-) -> Option<&'a PlayableLookupItem> {
-    let clean = file.trim_start_matches('/');
-    let owners = logic
-        .playable_lookup
-        .get(clean)
-        .or_else(|| logic.playable_lookup.get(file))?;
-
+pub(crate) fn album_owner(owners: &[PlayableLookupItem]) -> Option<&PlayableLookupItem> {
     owners.iter().find(|item| item.media_type == MPD_MEDIA_TYPE)
 }
 
@@ -94,23 +85,26 @@ fn queue_item(
 
 /// Adds Datamile identifiers to a raw MPD snapshot and publishes it on `/ws`.
 async fn publish(raw: &RawMpdStatus, state: &ServerState) {
-    let (media_type, media_id, node_index, queue) = {
-        let logic = state.logic.read().await;
-        let current = track_meta(&logic, &raw.file);
+    let files: Vec<&str> = std::iter::once(raw.file.as_str())
+        .chain(raw.queue.iter().map(|song| song.file.as_str()))
+        .collect();
+    let mut owners = state.playable_owners(&files).await.into_iter();
 
-        let queue: Vec<serde_json::Value> = raw
-            .queue
-            .iter()
-            .map(|song| queue_item(song, track_meta(&logic, &song.file)))
-            .collect();
+    // The playing file is the first entry, so it always has an owners list.
+    let current_owners = owners
+        .next()
+        .expect("the playing file comes before the queue");
+    let current = album_owner(&current_owners);
+    let queue: Vec<serde_json::Value> = raw
+        .queue
+        .iter()
+        .zip(owners)
+        .map(|(song, owners)| queue_item(song, album_owner(&owners)))
+        .collect();
 
-        let media_type = current.map(|m| m.media_type.clone());
-        let media_id = current.map(|m| m.media_id.clone());
-        let node_index = current.map(|m| m.node_index);
-        drop(logic);
-
-        (media_type, media_id, node_index, queue)
-    };
+    let media_type = current.map(|m| m.media_type.clone());
+    let media_id = current.map(|m| m.media_id.clone());
+    let node_index = current.map(|m| m.node_index);
 
     let payload = serde_json::json!({
         "type": "MPD_STATUS",
@@ -124,11 +118,10 @@ async fn publish(raw: &RawMpdStatus, state: &ServerState) {
         "title": raw.title,
         "artist": raw.artist,
         "queue": queue
-    })
-    .to_string();
+    });
 
-    *state.now_playing.write().await = raw.file.clone();
-    let _ = state.tx.send(payload);
+    state.set_playing_file(raw.file.clone()).await;
+    state.broadcast(&payload);
 }
 
 pub(crate) fn start_status_bridge(
@@ -140,7 +133,7 @@ pub(crate) fn start_status_bridge(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = state.shutdown.wait() => break,
+                () = state.wait_for_shutdown() => break,
                 raw = rx.recv() => {
                     let Ok(raw) = raw else {
                         break;

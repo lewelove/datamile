@@ -30,22 +30,8 @@ fn parse_usize(params: &HashMap<String, String>, key: &str) -> Option<usize> {
     params.get(key).and_then(|value| value.parse().ok())
 }
 
-/// The slice of playable URIs one entity owns, taken from the entity index.
-fn playback_uris(
-    logic: &datamile_logic::LogicEngine,
-    media_type: &str,
-    id: &str,
-    slice: PlaybackSlice,
-) -> Vec<String> {
-    let Some(record) = logic.entity_record(media_type, id) else {
-        return Vec::new();
-    };
-
-    slice.apply(&record.playable_uris).to_vec()
-}
-
 async fn send_play(state: &Arc<ServerState>, command: MpdCommand) -> Response {
-    state.mpd_engine.send(command).await;
+    state.send_mpd(command).await;
     Json(json!({"status": "ok"})).into_response()
 }
 
@@ -64,10 +50,8 @@ pub(crate) async fn play_media(
     };
     let offset = parse_usize(&params, "offset").unwrap_or(0);
 
-    let tracks = {
-        let logic = state.logic.read().await;
-        playback_uris(&logic, &media_type, &id, slice)
-    };
+    let uris = state.playable_uris(&media_type, &id).await;
+    let tracks = slice.apply(&uris).to_vec();
 
     send_play(&state, MpdCommand::Play { tracks, offset }).await
 }
@@ -86,17 +70,15 @@ pub(crate) async fn queue_media(
         count: parse_usize(&params, "count"),
     };
 
-    let tracks = {
-        let logic = state.logic.read().await;
-        playback_uris(&logic, &media_type, &id, slice)
-    };
+    let uris = state.playable_uris(&media_type, &id).await;
+    let tracks = slice.apply(&uris).to_vec();
 
     send_play(&state, MpdCommand::Queue { tracks }).await
 }
 
 /// The file MPD is playing right now, so CLI callers need no MPD client.
 pub(crate) async fn current_playback(State(state): State<Arc<ServerState>>) -> Response {
-    let file = state.now_playing.read().await.clone();
+    let file = state.playing_file().await;
     Json(json!({ "file": file })).into_response()
 }
 

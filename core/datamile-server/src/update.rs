@@ -1,0 +1,579 @@
+//! The daemon update queue: the wire request, the coalescing queue, the ingest
+//! into the entity index and the per-type payload the server broadcasts.
+//!
+//! The media engine runs one synchronous pass and returns records. Everything
+//! that needs the entity index, an async stream or a WebSocket payload lives
+//! here.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use datamile_lock::EntityKey;
+use datamile_logic::LogicEngine;
+use datamile_media::{
+    ForceMode, LogSink, ParsedEntity, PassOutcome, PassResult, RootChange, UpdateEvent,
+    UpdateScope, UpdateSink,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use tokio::sync::mpsc::Sender;
+
+use crate::lua_actor::LuaActor;
+use crate::state::ServerState;
+
+#[cfg(test)]
+mod tests;
+
+/// One update request, as the HTTP API and the CLI send it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateRequest {
+    pub path: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    /// Exact entity keys to recompile. Non-empty means `path` and `media_type`
+    /// are ignored, so forcing one entity never recompiles its sibling media
+    /// types in the same directory.
+    #[serde(default)]
+    pub entities: Vec<EntityKey>,
+    #[serde(default)]
+    pub force: bool,
+    pub jobs: Option<usize>,
+}
+
+impl UpdateRequest {
+    /// A pass that keeps existing state instead of forcing a recompile.
+    #[must_use]
+    pub fn preserve() -> Self {
+        Self::default()
+    }
+}
+
+/// Builds a request that forces one entity to recompile.
+#[must_use]
+pub fn force_entity_request(key: EntityKey) -> UpdateRequest {
+    UpdateRequest {
+        entities: vec![key],
+        force: true,
+        ..UpdateRequest::preserve()
+    }
+}
+
+/// The scope a request asks for: explicit entity keys win, then a path, then
+/// everything. Entity dirs are canonicalized so they compare equal to the
+/// index keys.
+pub(crate) fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
+    if !request.entities.is_empty() {
+        let entities = request
+            .entities
+            .iter()
+            .map(|key| EntityKey {
+                media_type: key.media_type.clone(),
+                dir: canonical_or_self(&key.dir),
+            })
+            .collect();
+
+        return UpdateScope::Entities(entities);
+    }
+
+    request
+        .path
+        .as_deref()
+        .map(datamile_fs::expand_path)
+        .map_or_else(
+            || UpdateScope::All {
+                media_type: request.media_type.clone(),
+            },
+            |path| UpdateScope::Paths {
+                paths: HashSet::from([canonical_or_self(&path)]),
+                media_type: request.media_type.clone(),
+            },
+        )
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// What one caller must broadcast after a pass.
+#[derive(Default)]
+pub(crate) struct UpdateOutcome {
+    pub(crate) result: PassResult,
+    pub(crate) updates: Vec<MediaUpdate>,
+}
+
+/// One media type's changed entities, ready for the `MEDIA_UPDATED` payload.
+pub(crate) struct MediaUpdate {
+    pub(crate) media_type: String,
+    pub(crate) updated: HashMap<String, Box<RawValue>>,
+    pub(crate) removed: Vec<String>,
+    pub(crate) shelves: HashMap<String, Vec<String>>,
+}
+
+/// Forwards serialized events to one HTTP client. The queue is bounded: a
+/// client that cannot keep up is unregistered and its stream ends.
+pub(crate) struct StreamSink {
+    tx: Mutex<Option<Sender<String>>>,
+}
+
+impl StreamSink {
+    #[must_use]
+    pub(crate) const fn new(tx: Sender<String>) -> Self {
+        Self {
+            tx: Mutex::new(Some(tx)),
+        }
+    }
+}
+
+impl UpdateSink for StreamSink {
+    fn event(&self, event: &UpdateEvent) {
+        let Ok(mut guard) = self.tx.lock() else {
+            return;
+        };
+        let Some(tx) = guard.as_ref() else {
+            return;
+        };
+
+        let Ok(line) = serde_json::to_string(event) else {
+            return;
+        };
+
+        if tx.try_send(line).is_err() {
+            // Full or closed: unregister so the stream ends instead of lying.
+            *guard = None;
+        }
+    }
+}
+
+/// A sink made of sinks: one event reaches the journal and every attached
+/// client without the pass knowing how many consumers there are.
+pub(crate) struct CompositeSink {
+    sinks: Vec<Arc<dyn UpdateSink>>,
+}
+
+impl CompositeSink {
+    #[must_use]
+    pub(crate) fn new(sinks: Vec<Arc<dyn UpdateSink>>) -> Self {
+        Self { sinks }
+    }
+}
+
+impl UpdateSink for CompositeSink {
+    fn event(&self, event: &UpdateEvent) {
+        for sink in &self.sinks {
+            sink.event(event);
+        }
+    }
+}
+
+/// The queue state: whether a pass runs now and which request waits behind it.
+#[derive(Default)]
+pub(crate) struct UpdateState {
+    is_running: bool,
+    pending: Option<PendingUpdate>,
+}
+
+impl UpdateState {
+    /// Starts the pass, or merges `pending` into the one already waiting.
+    ///
+    /// `None` means the request queued, so the caller must not run a pass.
+    pub(crate) fn begin(&mut self, pending: PendingUpdate) -> Option<PendingUpdate> {
+        if !self.is_running {
+            self.is_running = true;
+            return Some(pending);
+        }
+
+        if let Some(queued) = self.pending.as_mut() {
+            queued.merge(pending);
+        } else {
+            self.pending = Some(pending);
+        }
+
+        None
+    }
+
+    /// Takes the request that queued behind the finished pass, or marks the
+    /// queue idle.
+    pub(crate) fn finish(&mut self) -> Option<PendingUpdate> {
+        if let Some(pending) = self.pending.take() {
+            return Some(pending);
+        }
+
+        self.is_running = false;
+        None
+    }
+
+    /// Marks the queue idle after a failed pass and returns what queued.
+    pub(crate) fn fail(&mut self) -> Option<PendingUpdate> {
+        self.is_running = false;
+        self.pending.take()
+    }
+}
+
+pub(crate) struct PendingUpdate {
+    scope: UpdateScope,
+    force: bool,
+    jobs: Option<usize>,
+    /// One serialized event stream per attached client.
+    event_txs: Vec<Sender<String>>,
+}
+
+impl PendingUpdate {
+    /// Folds a request that arrived during the pass into this one.
+    fn merge(&mut self, next: Self) {
+        self.scope.merge(next.scope);
+        self.force |= next.force;
+        self.jobs = next.jobs.or(self.jobs);
+        self.event_txs.extend(next.event_txs);
+    }
+}
+
+/// One media type's changed entities: the refreshed dictionaries and the ids
+/// that left the index.
+#[derive(Default)]
+pub(crate) struct TypeChanges {
+    updated: HashMap<String, Box<RawValue>>,
+    removed: Vec<String>,
+}
+
+/// Every media type's changes for one pass.
+pub(crate) type PerTypeUpdates = HashMap<String, TypeChanges>;
+
+/// One entity that compiled but never entered the entity index.
+pub(crate) struct Refused {
+    key: EntityKey,
+    /// The bucket the pass already counted it in.
+    was: RootChange,
+    error: String,
+}
+
+/// What indexing one parsed entity produced.
+pub(crate) struct Indexed {
+    key: EntityKey,
+    id: String,
+    media_type: String,
+    pub(crate) error: Option<anyhow::Error>,
+}
+
+/// The index key of one parsed entity.
+fn parsed_key(parsed: &ParsedEntity) -> EntityKey {
+    EntityKey {
+        media_type: parsed.entity.media_type.clone(),
+        dir: parsed.entity.path.clone(),
+    }
+}
+
+/// Evaluates one entity's logic hooks on the actor's VM and upserts it.
+///
+/// A failing hook leaves the entity unfiltered instead of dropping it. A
+/// failing upsert is logged and returned, so the caller can report it.
+pub(crate) fn index_entity(
+    logic: &mut LogicEngine,
+    actor: &LuaActor,
+    parsed: ParsedEntity,
+) -> Indexed {
+    let key = parsed_key(&parsed);
+    let id = parsed.entity.id.clone();
+    let media_type = parsed.entity.media_type.clone();
+
+    let eval = actor
+        .evaluate_logic(&media_type, &parsed.lock.entity)
+        .unwrap_or_else(|error| {
+            log::error!("Logic evaluation failed for {media_type}: {error}");
+            serde_json::json!({})
+        });
+
+    let error = logic
+        .upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)
+        .err();
+    if let Some(error) = &error {
+        log::error!("Failed to index {}: {error}", key.dir.display());
+    }
+
+    Indexed {
+        key,
+        id,
+        media_type,
+        error,
+    }
+}
+
+/// Runs one scope through the single serialized queue.
+pub(crate) async fn run_scope_update(
+    state: &Arc<ServerState>,
+    scope: UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    event_txs: Vec<Sender<String>>,
+) -> Result<UpdateOutcome> {
+    let pending = PendingUpdate {
+        scope,
+        force: force == ForceMode::Force,
+        jobs,
+        event_txs,
+    };
+
+    let Some(mut pending) = state.begin_update(pending)? else {
+        return Ok(UpdateOutcome::default());
+    };
+
+    let mut combined = UpdateOutcome::default();
+    loop {
+        let outcome = match run_update_pass(state, pending).await {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                // A failed pass must not leave the queue marked as running, or
+                // every later update would sit in `pending` forever. A queued
+                // request still gets its `Failed` and `Finished` lines, so an
+                // HTTP stream ends instead of hanging.
+                match state.fail_update() {
+                    Ok(Some(queued)) => fail_queued(queued, &e),
+                    Ok(None) => {}
+                    Err(lock) => log::error!("{lock}"),
+                }
+                return Err(e);
+            }
+        };
+        combined.result = outcome.result;
+        combined.updates.extend(outcome.updates);
+
+        let Some(next) = state.finish_update()? else {
+            break;
+        };
+        pending = next;
+    }
+
+    Ok(combined)
+}
+
+/// Runs one pass and ingests its records.
+async fn run_update_pass(
+    state: &Arc<ServerState>,
+    pending: PendingUpdate,
+) -> Result<UpdateOutcome> {
+    let PendingUpdate {
+        scope,
+        force,
+        jobs,
+        event_txs,
+    } = pending;
+
+    // The journal always runs; each attached client adds one bounded stream.
+    // The pass and the ingest both report through it, so it outlives the pass.
+    let sinks: Arc<CompositeSink> = Arc::new(CompositeSink::new(
+        std::iter::once(Arc::new(LogSink) as Arc<dyn UpdateSink>)
+            .chain(
+                event_txs
+                    .into_iter()
+                    .map(|tx| Arc::new(StreamSink::new(tx)) as Arc<dyn UpdateSink>),
+            )
+            .collect(),
+    ));
+
+    // Discovery runs on the actor's VM. The compile pool keeps its own
+    // per-worker VMs, so a slow compile never blocks an action.
+    let state_for_pass = Arc::clone(state);
+    let pass_sinks = Arc::clone(&sinks);
+    let outcome = tokio::task::spawn_blocking(move || {
+        state_for_pass.discover_and_compile(
+            &scope,
+            ForceMode::from(force),
+            jobs,
+            &*pass_sinks,
+        )
+    })
+    .await??;
+
+    let state_for_ingest = Arc::clone(state);
+    let (per_type, outcome, refused) = tokio::task::spawn_blocking(move || {
+        match state_for_ingest.ingest(&outcome) {
+            Ok((per_type, refused)) => (per_type, outcome, refused),
+            // A broken ingest is every compiled entity's failure, so the retry
+            // rule drops all of their state entries.
+            Err(e) => {
+                let refused = refuse_all(&outcome, &e.to_string());
+                (PerTypeUpdates::new(), outcome, refused)
+            }
+        }
+    })
+    .await?;
+
+    let mut result = outcome.result;
+    report_refused(state, &refused, &*sinks, &mut result);
+
+    let mut updates = Vec::new();
+    for (media_type, changes) in per_type {
+        if changes.updated.is_empty() && changes.removed.is_empty() {
+            continue;
+        }
+        let shelves = state.shelves(&media_type).await;
+        updates.push(MediaUpdate {
+            media_type,
+            updated: changes.updated,
+            removed: changes.removed,
+            shelves,
+        });
+    }
+
+    sinks.event(&finished_event(&result));
+
+    Ok(UpdateOutcome { result, updates })
+}
+
+/// Ingests the compiled locks and returns every entity the index refused with
+/// the reason. A refused entity never reaches the index, so the caller must
+/// report it and make the next pass compile it again.
+pub(crate) fn ingest_outcome(
+    logic: &mut LogicEngine,
+    actor: &LuaActor,
+    outcome: &PassOutcome,
+    parsed: Vec<ParsedEntity>,
+) -> (PerTypeUpdates, Vec<Refused>) {
+    let mut per_type = PerTypeUpdates::new();
+    let mut refused = Vec::new();
+
+    for key in &outcome.removed {
+        if let Some(id) = logic.remove_entity_by_type_and_path(&key.media_type, &key.dir)
+        {
+            per_type
+                .entry(key.media_type.clone())
+                .or_default()
+                .removed
+                .push(id);
+        }
+    }
+
+    for parsed in parsed {
+        let was = outcome.classification(&parsed_key(&parsed));
+        let Indexed {
+            key,
+            id,
+            media_type,
+            error,
+        } = index_entity(logic, actor, parsed);
+
+        if let Some(error) = error {
+            refused.push(Refused {
+                key,
+                was,
+                error: error.to_string(),
+            });
+            continue;
+        }
+
+        // The index always takes the fresh data; only a changed lock is worth
+        // telling clients about.
+        if !outcome.changed.contains(&key) {
+            continue;
+        }
+
+        let entry = per_type.entry(media_type.clone()).or_default();
+        if let Some(dict) = logic.entity_dict(&media_type, &id) {
+            entry.updated.insert(id, dict.to_owned());
+        }
+    }
+
+    logic.build_cache();
+
+    (per_type, refused)
+}
+
+/// Ends every stream that queued behind the failed pass. Without this, a
+/// second `POST /api/update` would wait forever for a `Finished` line.
+fn fail_queued(pending: PendingUpdate, error: &anyhow::Error) {
+    let sinks: Vec<Arc<dyn UpdateSink>> = pending
+        .event_txs
+        .into_iter()
+        .map(|tx| Arc::new(StreamSink::new(tx)) as Arc<dyn UpdateSink>)
+        .collect();
+    let sink = CompositeSink::new(sinks);
+
+    sink.event(&UpdateEvent::Failed {
+        media_type: "-".to_string(),
+        dir: None,
+        error: error.to_string(),
+    });
+    let result = PassResult {
+        failed: 1,
+        ..PassResult::default()
+    };
+    sink.event(&finished_event(&result));
+}
+
+/// The line that closes a stream and gives the CLI its exit status.
+fn finished_event(result: &PassResult) -> UpdateEvent {
+    UpdateEvent::Finished {
+        discovered: result.discovered,
+        added: result.added,
+        updated: result.updated,
+        unchanged: result.unchanged,
+        removed: result.removed,
+        failed: result.failed,
+    }
+}
+
+/// When the whole ingest fails, every compiled entity is refused for the same
+/// reason.
+fn refuse_all(outcome: &PassOutcome, error: &str) -> Vec<Refused> {
+    outcome
+        .compiled_keys()
+        .map(|key| Refused {
+            was: outcome.classification(&key),
+            key,
+            error: error.to_string(),
+        })
+        .collect()
+}
+
+/// Reports every entity the index refused, moves its count out of the bucket
+/// the compile put it in, and drops its state entry so the next pass compiles it
+/// again instead of trusting it as clean.
+fn report_refused(
+    state: &Arc<ServerState>,
+    refused: &[Refused],
+    sink: &dyn UpdateSink,
+    result: &mut PassResult,
+) {
+    // One state write per media type, as the record step does.
+    let mut to_drop: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
+    for refused in refused {
+        to_drop
+            .entry(refused.key.media_type.as_str())
+            .or_default()
+            .push(refused.key.dir.as_path());
+    }
+    let mut drop_errors: BTreeMap<&str, String> = BTreeMap::new();
+    for (media_type, dirs) in to_drop {
+        if let Err(e) = state.drop_state_entries(media_type, &dirs) {
+            drop_errors.insert(media_type, e.to_string());
+        }
+    }
+
+    for refused in refused {
+        // A kept state entry would be trusted as clean, so a failed drop must
+        // stay visible on the same line.
+        let kept = drop_errors.get(refused.key.media_type.as_str());
+        sink.event(&UpdateEvent::Failed {
+            media_type: refused.key.media_type.clone(),
+            dir: Some(refused.key.dir.clone()),
+            error: kept.map_or_else(
+                || refused.error.clone(),
+                |e| format!("{}; its state entry is still there: {e}", refused.error),
+            ),
+        });
+        result.failed += 1;
+
+        // The compile already counted and announced it, so the stream shows an
+        // `Added` line before this `Failed` one.
+        // shortcut: outcome events fire during compile, before ingest. Upgrade
+        // when the pass emits them after the record step instead.
+        match refused.was {
+            RootChange::Added => result.added = result.added.saturating_sub(1),
+            RootChange::Updated => result.updated = result.updated.saturating_sub(1),
+            RootChange::Unchanged => {
+                result.unchanged = result.unchanged.saturating_sub(1);
+            }
+        }
+    }
+}

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -9,7 +8,6 @@ use datamile_lock::LockFile;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::EntityKey;
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
@@ -23,10 +21,7 @@ pub(crate) struct ListQuery {
 }
 
 pub(crate) async fn list_types(State(state): State<Arc<ServerState>>) -> Response {
-    let types: BTreeMap<String, usize> = {
-        let logic = state.logic.read().await;
-        logic.media_types().into_iter().collect()
-    };
+    let types = state.media_type_counts().await;
 
     Json(json!({ "types": types })).into_response()
 }
@@ -36,13 +31,12 @@ pub(crate) async fn list_media(
     Query(query): Query<ListQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let logic = state.logic.read().await;
+    let records = state
+        .media_records(&media_type, query.q.as_deref().unwrap_or(""))
+        .await;
 
-    let ids = logic.find_ids(&media_type, query.q.as_deref().unwrap_or(""));
-
-    let items: Vec<serde_json::Value> = ids
+    let items: Vec<serde_json::Value> = records
         .into_iter()
-        .filter_map(|id| logic.entity_record(&media_type, &id))
         .map(|record| {
             json!({
                 "type": record.media_type,
@@ -52,7 +46,6 @@ pub(crate) async fn list_media(
         })
         .collect();
 
-    drop(logic);
     Json(items).into_response()
 }
 
@@ -61,10 +54,7 @@ pub(crate) async fn media_by_id(
     Query(query): Query<DepthQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let raw = {
-        let logic = state.logic.read().await;
-        logic.entity_json(&media_type, &id)
-    };
+    let raw = state.entity_json(&media_type, &id).await;
 
     let Some(raw) = raw else {
         return StatusCode::NOT_FOUND.into_response();
@@ -95,21 +85,13 @@ pub(crate) async fn update_media(
     Path((media_type, id)): Path<(String, String)>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let key = {
-        let logic = state.logic.read().await;
-        logic
-            .entity_record(&media_type, &id)
-            .map(|record| EntityKey {
-                media_type: record.media_type.clone(),
-                dir: record.path.clone(),
-            })
-    };
+    let key = state.entity_key(&media_type, &id).await;
 
     let Some(key) = key else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    state.spawn_update(datamile_media::force_entity_request(key), Vec::new());
+    state.spawn_update(crate::update::force_entity_request(key), Vec::new());
 
     Json(json!({"status": "ok"})).into_response()
 }

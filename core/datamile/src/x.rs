@@ -105,7 +105,7 @@ fn run_locally(
         };
 
         if let Err(error) = engine.execute_action(name, &ctx) {
-            eprintln!("error: {error}");
+            eprintln!("error: {error:#}");
             failed = true;
         }
     }

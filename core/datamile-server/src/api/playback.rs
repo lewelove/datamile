@@ -1,23 +1,29 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use datamile_mpd::MpdCommand;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::state::ServerState;
 
-/// A `start`/`count` window over one entity's playable URIs.
-#[derive(Debug, Clone, Copy, Default)]
-struct PlaybackSlice {
+/// The slice and offset a playback request may carry.
+///
+/// A value that is not a number fails the request with `400` before the
+/// handler runs, so a client that asks for a track window never gets the whole
+/// album by accident.
+#[derive(Deserialize)]
+pub(crate) struct PlaybackQuery {
     start: Option<usize>,
     count: Option<usize>,
+    offset: Option<usize>,
 }
 
-impl PlaybackSlice {
-    fn apply<'a>(&self, uris: &'a [String]) -> &'a [String] {
+impl PlaybackQuery {
+    /// The `start`/`count` window, clamped to the list that exists.
+    fn slice<'a>(&self, uris: &'a [String]) -> &'a [String] {
         let start = self.start.unwrap_or(0).min(uris.len());
         let end = self.count.map_or(uris.len(), |count| {
             start.saturating_add(count).min(uris.len())
@@ -26,52 +32,30 @@ impl PlaybackSlice {
     }
 }
 
-fn parse_usize(params: &HashMap<String, String>, key: &str) -> Option<usize> {
-    params.get(key).and_then(|value| value.parse().ok())
-}
-
 async fn send_play(state: &Arc<ServerState>, command: MpdCommand) -> Response {
     state.mpd.send(command).await;
     Json(json!({"status": "ok"})).into_response()
 }
 
-#[allow(
-    clippy::implicit_hasher,
-    reason = "axum's Query extractor hands back the default hasher"
-)]
 pub(crate) async fn play_media(
     Path((media_type, id)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(query): Query<PlaybackQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let slice = PlaybackSlice {
-        start: parse_usize(&params, "start"),
-        count: parse_usize(&params, "count"),
-    };
-    let offset = parse_usize(&params, "offset").unwrap_or(0);
-
     let uris = state.playable_uris(&media_type, &id).await;
-    let tracks = slice.apply(&uris).to_vec();
+    let tracks = query.slice(&uris).to_vec();
+    let offset = query.offset.unwrap_or(0);
 
     send_play(&state, MpdCommand::Play { tracks, offset }).await
 }
 
-#[allow(
-    clippy::implicit_hasher,
-    reason = "axum's Query extractor hands back the default hasher"
-)]
 pub(crate) async fn queue_media(
     Path((media_type, id)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(query): Query<PlaybackQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let slice = PlaybackSlice {
-        start: parse_usize(&params, "start"),
-        count: parse_usize(&params, "count"),
-    };
-
     let uris = state.playable_uris(&media_type, &id).await;
-    let tracks = slice.apply(&uris).to_vec();
+    let tracks = query.slice(&uris).to_vec();
 
     send_play(&state, MpdCommand::Queue { tracks }).await
 }

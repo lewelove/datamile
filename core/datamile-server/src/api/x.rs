@@ -417,9 +417,9 @@ async fn execute_runs(
     let results = match results {
         Ok(results) => results,
         Err(error) => {
-            log::error!("Action '{name}' failed: {error}");
+            log::error!("Action '{name}' failed: {error:#}");
             for index in indices {
-                runs[index].error = Some(error.to_string());
+                runs[index].error = Some(format!("{error:#}"));
             }
             return;
         }
@@ -427,8 +427,8 @@ async fn execute_runs(
 
     for (index, result) in indices.into_iter().zip(results) {
         if let Err(error) = result {
-            log::error!("Action '{name}' failed: {error}");
-            runs[index].error = Some(error.to_string());
+            log::error!("Action '{name}' failed: {error:#}");
+            runs[index].error = Some(format!("{error:#}"));
         }
     }
 }

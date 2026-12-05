@@ -158,8 +158,8 @@ impl MediaVm {
             .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))?;
 
         let lua_ctx = self.encode(ctx)?;
-        run_fn.call::<()>(lua_ctx).map_err(|e| {
-            anyhow::anyhow!("Error executing {} '{name}': {e}", label.to_lowercase())
+        run_fn.call::<()>(lua_ctx).with_context(|| {
+            format!("Error executing {} '{name}'", label.to_lowercase())
         })?;
 
         Ok(())

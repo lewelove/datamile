@@ -80,11 +80,10 @@ impl EngineState {
         canon_path: &Path,
     ) -> mlua::Result<()> {
         if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
-            return Err(anyhow::anyhow!(
+            return Err(mlua::Error::runtime(format!(
                 "compile cannot read lock file '{}'; a lock is never an input",
                 canon_path.display()
-            )
-            .into());
+            )));
         }
 
         if canon_path.is_file() {
@@ -139,7 +138,7 @@ pub(crate) fn installed_state_mut(lua: &Lua) -> mlua::AppDataRefMut<'_, EngineSt
 }
 
 fn missing_state() -> mlua::Error {
-    anyhow::anyhow!("EngineState is not initialized").into()
+    mlua::Error::runtime("EngineState is not initialized")
 }
 
 /// Records an already canonical `path` as a hot-reload dependency of `lua`'s

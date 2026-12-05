@@ -195,9 +195,9 @@ fn reject_non_finite_tag_table(tags: &mlua::Table) -> mlua::Result<()> {
 
 fn reject_non_finite_tag_value(name: &str, value: &mlua::Value) -> mlua::Result<()> {
     match value {
-        mlua::Value::Number(number) if !number.is_finite() => {
-            Err(anyhow::anyhow!("tag '{name}': numbers must be finite").into())
-        }
+        mlua::Value::Number(number) if !number.is_finite() => Err(mlua::Error::runtime(
+            format!("tag '{name}': numbers must be finite"),
+        )),
         mlua::Value::Table(list) => {
             for item in list.sequence_values::<mlua::Value>() {
                 reject_non_finite_tag_value(name, &item?)?;
@@ -348,14 +348,6 @@ struct ParsedImage {
     sources: Vec<String>,
 }
 
-/// Builds one image validation error from its message.
-///
-/// The caller writes the `image '{namespace}':` prefix, so a spec error always
-/// names the image the config declared.
-fn image_error(message: String) -> mlua::Error {
-    anyhow::anyhow!(message).into()
-}
-
 /// Reads and removes one entity's `images` tree from Lua.
 ///
 /// The `images` key is cleared at every level, so the typed decode never sees
@@ -365,7 +357,7 @@ fn take_images(entity: &mlua::Table) -> mlua::Result<ImageTree> {
         mlua::Value::Nil => BTreeMap::new(),
         mlua::Value::Table(table) => parse_image_namespaces(&table)?,
         other => {
-            return Err(image_error(format!(
+            return Err(mlua::Error::runtime(format!(
                 "'images' must be a table, got {}",
                 other.type_name()
             )));
@@ -413,7 +405,9 @@ fn parse_image_specs(
     namespace: &str,
 ) -> mlua::Result<Vec<ParsedImage>> {
     let mlua::Value::Table(table) = value else {
-        return Err(image_error(format!("image '{namespace}': expected table")));
+        return Err(mlua::Error::runtime(format!(
+            "image '{namespace}': expected table"
+        )));
     };
 
     if !is_sequence(&table)? {
@@ -423,7 +417,9 @@ fn parse_image_specs(
     let mut specs = Vec::new();
     for item in table.sequence_values::<mlua::Value>() {
         let mlua::Value::Table(spec) = item? else {
-            return Err(image_error(format!("image '{namespace}': expected table")));
+            return Err(mlua::Error::runtime(format!(
+                "image '{namespace}': expected table"
+            )));
         };
         specs.push(parse_image_spec(&spec, namespace)?);
     }
@@ -448,10 +444,10 @@ fn parse_image_spec(table: &mlua::Table, namespace: &str) -> mlua::Result<Parsed
 
     if let Some(key) = unknown.first() {
         return match key.as_str() {
-            "fit" | "filter" => Err(image_error(format!(
+            "fit" | "filter" => Err(mlua::Error::runtime(format!(
                 "image '{namespace}': top-level '{key}' must be moved inside 'edit'"
             ))),
-            other => Err(image_error(format!(
+            other => Err(mlua::Error::runtime(format!(
                 "image '{namespace}': unknown key '{other}'"
             ))),
         };
@@ -473,7 +469,7 @@ fn parse_image_spec(table: &mlua::Table, namespace: &str) -> mlua::Result<Parsed
 /// source, present resizes it.
 fn parse_edit(value: mlua::Value, namespace: &str) -> mlua::Result<ImageSpec> {
     let mlua::Value::Table(table) = value else {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'edit' must be a table"
         )));
     };
@@ -492,18 +488,18 @@ fn parse_edit(value: mlua::Value, namespace: &str) -> mlua::Result<ImageSpec> {
     }
 
     if fit.is_none() && filter.is_none() && unknown.is_empty() {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'edit' must not be empty"
         )));
     }
     if let Some(key) = unknown.first() {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': unknown key '{key}' in 'edit'"
         )));
     }
 
     let Some(fit) = fit else {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
         )));
     };
@@ -513,10 +509,12 @@ fn parse_edit(value: mlua::Value, namespace: &str) -> mlua::Result<ImageSpec> {
         None => FilterType::CatmullRom,
         Some(value) => match string_value(&value)? {
             Some(filter) => parse_filter(&filter).ok_or_else(|| {
-                image_error(format!("image '{namespace}': missing or unknown filter"))
+                mlua::Error::runtime(format!(
+                    "image '{namespace}': missing or unknown filter"
+                ))
             })?,
             None => {
-                return Err(image_error(format!(
+                return Err(mlua::Error::runtime(format!(
                     "image '{namespace}': missing or unknown filter"
                 )));
             }
@@ -534,12 +532,12 @@ fn parse_edit(value: mlua::Value, namespace: &str) -> mlua::Result<ImageSpec> {
 /// Reads one `fit` value: a Lua sequence of exactly `[mode, w, h]`.
 fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32, u32)> {
     let mlua::Value::Table(table) = value else {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
         )));
     };
     if !is_sequence(&table)? {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
         )));
     }
@@ -549,7 +547,7 @@ fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32,
         items.push(item?);
     }
     if items.len() != 3 {
-        return Err(image_error(format!(
+        return Err(mlua::Error::runtime(format!(
             "image '{namespace}': 'fit' must contain exactly 3 elements"
         )));
     }
@@ -557,14 +555,18 @@ fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32,
     let mode = string_value(&items[0])?
         .as_deref()
         .and_then(parse_fit_mode)
-        .ok_or_else(|| image_error(format!("image '{namespace}': unknown fit mode")))?;
+        .ok_or_else(|| {
+            mlua::Error::runtime(format!("image '{namespace}': unknown fit mode"))
+        })?;
 
     let dimension = |value: &mlua::Value, axis: &str| -> mlua::Result<u32> {
         let number = integer_value(value).and_then(|number| u32::try_from(number).ok());
         number
             .filter(|n| (1..=MAX_IMAGE_DIMENSION).contains(n))
             .ok_or_else(|| {
-                image_error(format!("image '{namespace}': invalid {axis} dimension"))
+                mlua::Error::runtime(format!(
+                    "image '{namespace}': invalid {axis} dimension"
+                ))
             })
     };
 
@@ -578,7 +580,7 @@ fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32,
 /// Reads `sources`: a path, a list of paths, or an empty list.
 fn parse_sources(value: mlua::Value, namespace: &str) -> mlua::Result<Vec<String>> {
     let invalid = || {
-        image_error(format!(
+        mlua::Error::runtime(format!(
             "image '{namespace}': 'sources' must be a string or list of strings"
         ))
     };

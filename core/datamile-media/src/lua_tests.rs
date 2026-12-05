@@ -940,11 +940,12 @@ fn execute_actions_runs_the_whole_batch_on_one_vm() {
 
     assert_eq!(results.len(), targets.len(), "one result per target");
     assert!(results[0].is_ok(), "{:?}", results[0]);
-    let error = results[1]
-        .as_ref()
-        .expect_err("the second target raises")
-        .to_string();
-    assert!(error.contains("seen 2"), "the batch shares one VM: {error}");
+    let error = results[1].as_ref().expect_err("the second target raises");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("Error executing action 'count'") && message.contains("seen 2"),
+        "the batch shares one VM: {message}"
+    );
     assert!(
         results[2].is_ok(),
         "a failing target must not stop the batch"

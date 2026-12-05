@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use datamile_logic::{LogicManifest, SortSection};
+use datamile_logic::{EvaluatedEntity, LogicManifest, SortKey, SortSection};
 use datamile_lua_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
@@ -196,7 +196,7 @@ impl MediaVm {
         &self,
         media_type: &str,
         entity: &E,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<EvaluatedEntity> {
         let eval_fn: mlua::Function = self
             .lua
             .globals()
@@ -208,26 +208,14 @@ impl MediaVm {
             .call((media_type, lua_entity))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        // Pull sort keys out before the JSON conversion: a sparse Lua tuple
-        // (`{ nil, id }`) has no JSON array shape on its own, so converting it
-        // here keeps the `null` slots in place and fails on bad shapes early.
-        let orders = take_sort_section(&res, SortSection::Orders)?;
-        let shelf_sorts = take_sort_section(&res, SortSection::ShelfSorts)?;
-
-        let mut result: serde_json::Value = self.decode(mlua::Value::Table(res))?;
-        let object = result
-            .as_object_mut()
-            .ok_or_else(|| anyhow::anyhow!("Logic result is not a table"))?;
-        object.insert(
-            SortSection::Orders.field().to_string(),
-            serde_json::Value::Object(orders),
-        );
-        object.insert(
-            SortSection::ShelfSorts.field().to_string(),
-            serde_json::Value::Object(shelf_sorts),
-        );
-
-        Ok(result)
+        Ok(EvaluatedEntity {
+            libraries: true_names(&res, "libraries")?,
+            filters: true_names(&res, "filters")?,
+            shelves: true_names(&res, "shelves")?,
+            groupers: grouper_names(&res)?,
+            orders: sort_section(&res, SortSection::Orders)?,
+            shelf_sorts: sort_section(&res, SortSection::ShelfSorts)?,
+        })
     }
 
     /// Runs Phase 1 discovery for one media root and returns the selected
@@ -368,26 +356,78 @@ impl MediaVm {
     }
 }
 
-/// Converts one sort section to JSON through the shared sort module and removes
-/// it from the Lua result.
-fn take_sort_section(
-    res: &Table,
-    section: SortSection,
-) -> Result<serde_json::Map<String, serde_json::Value>> {
-    let field = section.field();
-    let table: Table = res.get(field).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut extracted = serde_json::Map::new();
+/// One logic section, when the Lua result carries it.
+///
+/// The logic script always writes all six sections, but a caller that swaps the
+/// script must not lose an entity because a section is absent.
+fn optional_table(res: &Table, field: &str) -> Result<Option<Table>> {
+    match res
+        .get::<mlua::Value>(field)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+    {
+        mlua::Value::Table(table) => Ok(Some(table)),
+        mlua::Value::Nil => Ok(None),
+        other => Err(anyhow::anyhow!(
+            "{field} must be a table, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+/// The names a boolean section turned on.
+///
+/// A hook that returns `false` or `nil` for a unit keeps it out of the set, so
+/// the caches only ever read names that matched.
+fn true_names(res: &Table, field: &str) -> Result<BTreeSet<String>> {
+    let Some(table) = optional_table(res, field)? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut names = BTreeSet::new();
+
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (name, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        if matches!(value, mlua::Value::Boolean(true)) {
+            names.insert(name);
+        }
+    }
+
+    Ok(names)
+}
+
+/// The bucket names every grouper returned.
+///
+/// The Lua hook already renders each value as text and wraps a scalar in a
+/// list, so this reads one list of strings per grouper.
+fn grouper_names(res: &Table) -> Result<HashMap<String, Vec<String>>> {
+    let Some(table) = optional_table(res, "groupers")? else {
+        return Ok(HashMap::new());
+    };
+    let mut groupers = HashMap::new();
+
+    for pair in table.pairs::<String, Table>() {
+        let (name, list) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut names = Vec::new();
+        for item in list.sequence_values::<String>() {
+            names.push(item.map_err(|e| anyhow::anyhow!("{e}"))?);
+        }
+        groupers.insert(name, names);
+    }
+
+    Ok(groupers)
+}
+
+/// The sort keys one section declared, keyed by unit name.
+fn sort_section(res: &Table, section: SortSection) -> Result<HashMap<String, SortKey>> {
+    let Some(table) = optional_table(res, section.field())? else {
+        return Ok(HashMap::new());
+    };
+    let mut extracted = HashMap::new();
 
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
         let owner = format!("{} '{key}'", section.unit());
-        let sort_key = crate::lua_sort::lua_to_sort_key(&value, &owner)?;
-        let json = serde_json::to_value(sort_key)?;
-        extracted.insert(key, json);
+        extracted.insert(key, crate::lua_sort::lua_to_sort_key(&value, &owner)?);
     }
-
-    res.set(field, mlua::Value::Nil)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     Ok(extracted)
 }

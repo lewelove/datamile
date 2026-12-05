@@ -306,6 +306,38 @@ impl Tags {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The tag's single scalar as text, or `None` when it is absent, a list or
+    /// a boolean.
+    ///
+    /// A list and a boolean have no one text, so a caller that needs one value
+    /// gets none instead of a guess. Numbers render the way they do on the
+    /// wire: `7` becomes `"7"` and `2.5` stays `"2.5"`.
+    #[must_use]
+    pub fn text(&self, name: &str) -> Option<String> {
+        match self.0.get(name)? {
+            TagValue::Scalar(TagScalar::String(text)) => Some(text.clone()),
+            TagValue::Scalar(TagScalar::Int(number)) => Some(number.to_string()),
+            TagValue::Scalar(TagScalar::Float(number)) => Some(number.to_string()),
+            TagValue::Scalar(TagScalar::Bool(_)) | TagValue::List(_) => None,
+        }
+    }
+
+    /// The tag's whole non-negative number, or `None` when it is absent or not
+    /// one.
+    ///
+    /// A numeric string counts, so a hand-written lock still reads. A float, a
+    /// boolean and a list do not: rounding one would change the track number a
+    /// client sees.
+    #[must_use]
+    pub fn number(&self, name: &str) -> Option<u64> {
+        match self.0.get(name)? {
+            TagValue::Scalar(TagScalar::Int(number)) => u64::try_from(*number).ok(),
+            TagValue::Scalar(TagScalar::String(text)) => text.parse().ok(),
+            TagValue::Scalar(TagScalar::Float(_) | TagScalar::Bool(_))
+            | TagValue::List(_) => None,
+        }
+    }
 }
 
 impl Serialize for Tags {

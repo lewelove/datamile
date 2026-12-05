@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use datamile_lock::EntityKey;
 use datamile_logic::LogicManifest;
 
+use crate::compiler::CompiledRoot;
 use crate::config::{ActionMap, InterfaceDef, ServerConfig, default_port};
 use crate::deps::{MediaShared, UpdateScope};
 use crate::ingest::ParsedEntity;
@@ -126,67 +127,48 @@ impl MediaEngine {
         self.current_state()?.context("Media state is not loaded")
     }
 
-    /// Parses every lock file on disk for the loaded config.
+    /// Parses every lock file on disk for the loaded config, one at a time.
     ///
     /// This is the rebuild path: it reads what the compilers already wrote and
-    /// returns pure records, so the caller can replace its index from scratch.
-    /// A missing or unreadable lock is skipped: a lock is never an input.
-    pub fn scan_locks(&self) -> Result<Vec<ParsedEntity>> {
+    /// yields pure records, so the caller can replace its index from scratch
+    /// without holding every parsed lock at once. A missing or unreadable lock
+    /// is skipped: a lock is never an input.
+    pub fn scan_locks(&self) -> Result<impl Iterator<Item = ParsedEntity>> {
         let state = self.state()?;
         let music_directory = state.mpd_base();
-        let mut parsed = Vec::new();
 
-        for root in &state.roots {
-            let lock_path = datamile_lock::lock_path(&root.dir, &root.media_type);
-            let Ok(lock_json) = std::fs::read_to_string(&lock_path) else {
-                continue;
-            };
-            let Some(schema) = state.root_schema(&root.media_type) else {
-                continue;
-            };
-
-            let Some(entity) = crate::ingest::parse_lock(
-                &root.media_type,
-                Arc::from(lock_json),
-                schema,
-                music_directory.as_deref(),
-            )
-            .ok()
-            .flatten() else {
-                continue;
-            };
-
-            parsed.push(entity);
-        }
-
-        Ok(parsed)
+        Ok(ScanLocks {
+            state,
+            music_directory,
+            index: 0,
+        })
     }
 
-    /// Parses every lock the pass compiled into index records.
+    /// Parses every lock the pass compiled into index records, one at a time.
     ///
     /// The records come in compile order, one per compiled root. Nothing here
     /// touches an entity index, so the caller owns it and decides what to do
     /// with each record.
-    pub fn ingest(&self, outcome: &PassOutcome) -> Result<Vec<ParsedEntity>> {
+    pub fn ingest<'a>(
+        &self,
+        outcome: &'a PassOutcome,
+    ) -> Result<impl Iterator<Item = ParsedEntity> + 'a> {
         let state = self.state()?;
         let music_directory = state.mpd_base();
-        let mut parsed = Vec::with_capacity(outcome.compiled.len());
 
+        // A missing schema fails before the first record, so the index never
+        // takes half a pass and then stops.
         for compiled in &outcome.compiled {
             let media_type = compiled.media_type();
-            let schema = state
-                .root_schema(media_type)
-                .with_context(|| format!("no schema for '{media_type}'"))?;
-
-            parsed.push(crate::ingest::from_lock(
-                compiled.lock.clone(),
-                Arc::clone(&compiled.lock_json),
-                schema,
-                music_directory.as_deref(),
-            )?);
+            if state.root_schema(media_type).is_none() {
+                return Err(anyhow::anyhow!("no schema for '{media_type}'"));
+            }
         }
 
-        Ok(parsed)
+        Ok(outcome.compiled.iter().map(move |compiled| {
+            parse_compiled(&state, music_directory.as_deref(), compiled)
+                .expect("the schema was checked before the iterator was built")
+        }))
     }
 
     /// Drops the state entries of roots the index refused.
@@ -274,4 +256,73 @@ impl MediaEngine {
             .map(|guard| guard.clone())
             .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))
     }
+}
+
+/// One lock file at a time, read as the caller walks the roots.
+///
+/// The state is owned, so the iterator outlives the borrow of the engine and
+/// only one parsed lock exists after each step.
+struct ScanLocks {
+    state: MediaState,
+    music_directory: Option<PathBuf>,
+    index: usize,
+}
+
+impl Iterator for ScanLocks {
+    type Item = ParsedEntity;
+
+    fn next(&mut self) -> Option<ParsedEntity> {
+        loop {
+            let root = self.state.roots.get(self.index)?;
+            self.index += 1;
+
+            let lock_path = datamile_lock::lock_path(&root.dir, &root.media_type);
+            let lock_json = match std::fs::read_to_string(&lock_path) {
+                Ok(json) => json,
+                // A root that was never compiled has no lock yet.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    log::warn!("cannot read {}: {error}", lock_path.display());
+                    continue;
+                }
+            };
+            let Some(schema) = self.state.root_schema(&root.media_type) else {
+                continue;
+            };
+
+            match crate::ingest::parse_lock(
+                &root.media_type,
+                Arc::from(lock_json),
+                schema,
+                self.music_directory.as_deref(),
+            ) {
+                Ok(Some(entity)) => return Some(entity),
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("skipping {}: {error}", lock_path.display());
+                }
+            }
+        }
+    }
+}
+
+/// Turns one compiled root into an index record.
+///
+/// The caller checked every schema before it built the iterator, so the lookup
+/// here only fetches the schema it already knows is present.
+fn parse_compiled(
+    state: &MediaState,
+    music_directory: Option<&Path>,
+    compiled: &CompiledRoot,
+) -> Result<ParsedEntity> {
+    let schema = state
+        .root_schema(compiled.media_type())
+        .with_context(|| format!("no schema for '{}'", compiled.media_type()))?;
+
+    Ok(crate::ingest::from_lock(
+        compiled.lock.clone(),
+        Arc::clone(&compiled.lock_json),
+        schema,
+        music_directory,
+    ))
 }

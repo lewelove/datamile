@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use datamile_logic::value_to_sort_key;
+use datamile_logic::SortKey;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -569,12 +569,12 @@ fn evaluate_logic_accepts_any_entity_table() {
         .evaluate_logic("album", &json!({ "n": 3 }))
         .expect("evaluate logic");
 
-    assert_eq!(res["filters"]["odd"], json!(true));
-    assert_eq!(res["groupers"]["parity"], json!(["odd"]));
-    assert_eq!(res["orders"]["n"], json!(3));
-    assert_eq!(res["libraries"]["small"], json!(true));
-    assert_eq!(res["shelves"]["three"], json!(true));
-    assert_eq!(res["shelf_sorts"]["three"], json!(3));
+    assert!(res.filters.contains("odd"));
+    assert_eq!(res.groupers["parity"], vec!["odd".to_string()]);
+    assert_eq!(res.orders["n"], SortKey::Number(3));
+    assert!(res.libraries.contains("small"));
+    assert!(res.shelves.contains("three"));
+    assert_eq!(res.shelf_sorts["three"], SortKey::Number(3));
 }
 
 /// An extension loaded before `init.lua` can declare units the config sees.
@@ -629,16 +629,16 @@ fn logic_is_scoped_by_media_type() {
     let album = engine
         .evaluate_logic("album", &json!({}))
         .expect("album logic");
-    assert_eq!(album["libraries"]["albums"], json!(true));
-    assert_eq!(album["libraries"]["books"], json!(null));
-    assert_eq!(album["filters"]["legacy"], json!(true));
+    assert!(album.libraries.contains("albums"));
+    assert!(!album.libraries.contains("books"));
+    assert!(album.filters.contains("legacy"));
 
     let book = engine
         .evaluate_logic("book", &json!({}))
         .expect("book logic");
-    assert_eq!(book["libraries"]["books"], json!(true));
-    assert_eq!(book["libraries"]["albums"], json!(null));
-    assert_eq!(book["filters"]["legacy"], json!(null));
+    assert!(book.libraries.contains("books"));
+    assert!(!book.libraries.contains("albums"));
+    assert!(!book.filters.contains("legacy"));
 }
 
 /// The `mpd` block is part of the domain config, not an opaque extra.
@@ -678,9 +678,18 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
         .evaluate_logic("album", &json!({ "id": "a" }))
         .expect("evaluate logic");
 
-    assert_eq!(res["orders"]["sparse"], json!([null, "a"]));
-    assert_eq!(res["orders"]["middle"], json!([1, null, 3]));
-    assert_eq!(res["shelf_sorts"]["sparse"], json!([null, "a"]));
+    assert_eq!(
+        res.orders["sparse"],
+        SortKey::Tuple(vec![SortKey::Null, SortKey::String("a".to_string())])
+    );
+    assert_eq!(
+        res.orders["middle"],
+        SortKey::Tuple(vec![SortKey::Number(1), SortKey::Null, SortKey::Number(3)])
+    );
+    assert_eq!(
+        res.shelf_sorts["sparse"],
+        SortKey::Tuple(vec![SortKey::Null, SortKey::String("a".to_string())])
+    );
 }
 
 /// Keys produced by Lua keep their kind, and the serialized form keeps the
@@ -704,11 +713,11 @@ fn evaluate_logic_serializes_ordered_lua_keys() {
     let res = engine
         .evaluate_logic("album", &json!({}))
         .expect("evaluate logic");
-    let orders = &res["orders"];
+    let orders = &res.orders;
 
-    assert_eq!(orders["float"], json!(1.5));
-    assert_eq!(orders["flag"], json!(true));
-    assert_eq!(orders["natural"], json!("track 10"));
+    assert_eq!(orders["float"], SortKey::Float(1.5));
+    assert_eq!(orders["flag"], SortKey::Bool(true));
+    assert_eq!(orders["natural"], SortKey::String("track 10".to_string()));
 
     let ordered = [
         "flag", "number", "float", "natural", "prefix", "longer", "empty",
@@ -716,7 +725,7 @@ fn evaluate_logic_serializes_ordered_lua_keys() {
     for pair in ordered.windows(2) {
         let (left, right) = (pair[0], pair[1]);
         assert!(
-            value_to_sort_key(&orders[left]) < value_to_sort_key(&orders[right]),
+            orders[left] < orders[right],
             "{left} must sort before {right}"
         );
     }
@@ -781,8 +790,8 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
         .evaluate_logic("album", &json!({}))
         .expect("evaluate logic");
 
-    assert_eq!(res["orders"]["empty"], json!(null));
-    assert!(res["orders"].get("missing").is_none());
+    assert_eq!(res.orders["empty"], SortKey::Null);
+    assert!(!res.orders.contains_key("missing"));
 }
 
 /// Every logic unit must declare media. A missing scope is a config error, not

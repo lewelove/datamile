@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -7,11 +8,11 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::engine::{
-    CachedImageLookup, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert,
-    LogicEngine, PlayableLookupItem,
+    CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
+    ImageUpsert, LogicEngine, PlayableLookupItem, PlayableMeta,
 };
 use crate::text::tag_text;
-use crate::{LogicManifest, SortKey, SortOrder, value_to_sort_key};
+use crate::{LogicManifest, SortKey, SortOrder, ViewParams};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -51,15 +52,27 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
     }
 }
 
-fn eval(library: &str, filter: &str, shelf: &str, genre: &str, title: &str) -> Value {
-    json!({
-        "libraries": { library: true },
-        "filters": { filter: true },
-        "shelves": { shelf: true },
-        "groupers": { "genre": [genre] },
-        "orders": { "alpha": title },
-        "shelf_sorts": { shelf: title }
-    })
+fn eval(
+    library: &str,
+    filter: &str,
+    shelf: &str,
+    genre: &str,
+    title: &str,
+) -> EvaluatedEntity {
+    EvaluatedEntity {
+        libraries: BTreeSet::from([library.to_string()]),
+        filters: BTreeSet::from([filter.to_string()]),
+        shelves: BTreeSet::from([shelf.to_string()]),
+        groupers: HashMap::from([("genre".to_string(), vec![genre.to_string()])]),
+        orders: HashMap::from([(
+            "alpha".to_string(),
+            SortKey::String(title.to_string()),
+        )]),
+        shelf_sorts: HashMap::from([(
+            shelf.to_string(),
+            SortKey::String(title.to_string()),
+        )]),
+    }
 }
 
 fn playable(media_id: &str, index: usize, uri: &str) -> PlayableLookupItem {
@@ -78,7 +91,30 @@ fn playable_for(
         node_index: index,
         node_path: vec![("track".to_string(), index)],
         path: uri.to_string(),
-        meta: json!({ "title": "Track" }),
+        meta: PlayableMeta {
+            title: Some("Track".to_string()),
+            artist: None,
+            track_no: 0,
+            disc_no: 1,
+            duration: String::new(),
+            duration_ms: 0,
+        },
+    }
+}
+
+/// The default view request for one media type, library and sort key.
+fn view_params<'a>(
+    media_type: &'a str,
+    library: &'a str,
+    sort: &'a str,
+) -> ViewParams<'a> {
+    ViewParams {
+        media_type,
+        library,
+        library_filter: None,
+        sort,
+        filter: None,
+        order: SortOrder::Forward,
     }
 }
 
@@ -171,7 +207,7 @@ fn reload_manifest_evaluates_the_inner_entity() {
 
     assert_eq!(
         engine
-            .request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward)
+            .request_view(view_params(ALBUM, "all", "alpha"))
             .len(),
         2,
         "the library view must survive a reload"
@@ -219,17 +255,21 @@ fn tags_without_a_text_form_are_none() {
 fn order_ties_break_by_entity_id_across_uid_churn() {
     let expected = vec!["a".to_string(), "b".to_string(), "c".to_string()];
 
-    for key in [json!(null), json!(1)] {
+    for key in [SortKey::Null, SortKey::Number(1)] {
         let (before, after) = tied_order_views(&key);
 
-        assert_eq!(before, expected, "key {key} before churn");
-        assert_eq!(after, expected, "key {key} after churn");
+        assert_eq!(before, expected, "key {key:?} before churn");
+        assert_eq!(after, expected, "key {key:?} after churn");
     }
 }
 
-fn tied_order_views(key: &Value) -> (Vec<String>, Vec<String>) {
+fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
-    let payload = json!({ "libraries": { "all": true }, "orders": { "alpha": key } });
+    let payload = EvaluatedEntity {
+        libraries: BTreeSet::from(["all".to_string()]),
+        orders: HashMap::from([("alpha".to_string(), key.clone())]),
+        ..EvaluatedEntity::default()
+    };
 
     for id in ["b", "c", "a"] {
         engine
@@ -243,8 +283,7 @@ fn tied_order_views(key: &Value) -> (Vec<String>, Vec<String>) {
     }
     engine.build_cache();
 
-    let before =
-        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward);
+    let before = engine.request_view(view_params(ALBUM, "all", "alpha"));
 
     engine.remove_entity_by_id(ALBUM, "a");
     engine
@@ -252,8 +291,7 @@ fn tied_order_views(key: &Value) -> (Vec<String>, Vec<String>) {
         .expect("entity re-ingests");
     engine.build_cache();
 
-    let after =
-        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward);
+    let after = engine.request_view(view_params(ALBUM, "all", "alpha"));
 
     (before, after)
 }
@@ -263,20 +301,28 @@ fn tied_order_views(key: &Value) -> (Vec<String>, Vec<String>) {
 fn order_places_null_keys_last() {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
 
-    for (id, key) in [("a", json!(null)), ("b", json!("x"))] {
+    for (id, key) in [
+        ("a", SortKey::Null),
+        ("b", SortKey::String("x".to_string())),
+    ] {
+        let payload = EvaluatedEntity {
+            libraries: BTreeSet::from(["all".to_string()]),
+            orders: HashMap::from([("alpha".to_string(), key)]),
+            ..EvaluatedEntity::default()
+        };
         engine
             .upsert_entity(
                 record(ALBUM, id, &format!("/library/{id}")),
                 vec![],
                 vec![],
-                json!({ "libraries": { "all": true }, "orders": { "alpha": key } }),
+                payload,
             )
             .expect("entity ingests");
     }
     engine.build_cache();
 
     assert_eq!(
-        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward),
+        engine.request_view(view_params(ALBUM, "all", "alpha")),
         vec!["b".to_string(), "a".to_string()]
     );
 }
@@ -285,8 +331,13 @@ fn order_places_null_keys_last() {
 /// `reverse` simply flips the sorted list.
 #[test]
 fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
-    for key in [json!(null), json!(1)] {
+    for key in [SortKey::Null, SortKey::Number(1)] {
         let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+        let payload = EvaluatedEntity {
+            shelves: BTreeSet::from(["recent".to_string()]),
+            shelf_sorts: HashMap::from([("recent".to_string(), key.clone())]),
+            ..EvaluatedEntity::default()
+        };
 
         for id in ["b", "c", "a"] {
             engine
@@ -294,10 +345,7 @@ fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
                     record(ALBUM, id, &format!("/library/{id}")),
                     vec![],
                     vec![],
-                    json!({
-                        "shelves": { "recent": true },
-                        "shelf_sorts": { "recent": key.clone() }
-                    }),
+                    payload.clone(),
                 )
                 .expect("entity ingests");
         }
@@ -306,12 +354,12 @@ fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
         assert_eq!(
             engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
             vec!["a".to_string(), "b".to_string(), "c".to_string()],
-            "key {key} forward"
+            "key {key:?} forward"
         );
         assert_eq!(
             engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Reverse),
             vec!["c".to_string(), "b".to_string(), "a".to_string()],
-            "key {key} reverse"
+            "key {key:?} reverse"
         );
     }
 }
@@ -340,35 +388,28 @@ fn request_view_filters_sorts_and_reverses() {
     let engine = engine_with_two_entities();
 
     assert_eq!(
-        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Forward),
+        engine.request_view(view_params(ALBUM, "all", "alpha")),
         vec!["b".to_string(), "a".to_string()]
     );
     assert_eq!(
-        engine.request_view(ALBUM, "all", None, "alpha", None, None, SortOrder::Reverse),
+        engine.request_view(ViewParams {
+            order: SortOrder::Reverse,
+            ..view_params(ALBUM, "all", "alpha")
+        }),
         vec!["a".to_string(), "b".to_string()]
     );
     assert_eq!(
-        engine.request_view(
-            ALBUM,
-            "all",
-            None,
-            "alpha",
-            Some("search"),
-            Some("a"),
-            SortOrder::Forward
-        ),
+        engine.request_view(ViewParams {
+            filter: Some(("search", "a")),
+            ..view_params(ALBUM, "all", "alpha")
+        }),
         vec!["a".to_string()]
     );
     assert_eq!(
-        engine.request_view(
-            ALBUM,
-            "all",
-            None,
-            "alpha",
-            Some("genre"),
-            Some("Jazz"),
-            SortOrder::Forward
-        ),
+        engine.request_view(ViewParams {
+            filter: Some(("genre", "Jazz")),
+            ..view_params(ALBUM, "all", "alpha")
+        }),
         vec!["b".to_string()]
     );
 }
@@ -385,15 +426,10 @@ fn search_uses_indexed_texts() {
     }
 
     assert_eq!(
-        engine.request_view(
-            ALBUM,
-            "all",
-            None,
-            "alpha",
-            Some("search"),
-            Some("artist"),
-            SortOrder::Forward
-        ),
+        engine.request_view(ViewParams {
+            filter: Some(("search", "artist")),
+            ..view_params(ALBUM, "all", "alpha")
+        }),
         vec!["a".to_string()]
     );
 }
@@ -426,11 +462,10 @@ fn request_group_is_flat_and_sorted() {
     let result = engine.request_group(ALBUM, "all", None, "genre");
 
     assert_eq!(result.len(), 2);
-    assert_eq!(result[0]["value"], json!("Jazz"));
-    assert_eq!(result[0]["label"], json!("Jazz"));
-    assert_eq!(result[0]["count"], json!(1));
-    assert_eq!(result[0]["children"], json!([]));
-    assert!(result[0].get("sublabel").is_none());
+    assert_eq!(result[0].value, "Jazz");
+    assert_eq!(result[0].label, "Jazz");
+    assert_eq!(result[0].count, 1);
+    assert_eq!(result[0].children, Vec::new());
 
     let mut reversed_manifest = manifest();
     reversed_manifest
@@ -443,7 +478,7 @@ fn request_group_is_flat_and_sorted() {
     reversed.build_cache();
 
     let reversed_result = reversed.request_group(ALBUM, "all", None, "genre");
-    assert_eq!(reversed_result[0]["value"], json!("Rock"));
+    assert_eq!(reversed_result[0].value, "Rock");
 }
 
 /// Removing by type and path also drops the playable and image lookups.
@@ -482,7 +517,10 @@ fn removal_by_type_and_path_keeps_the_sibling_media_type() {
             record(BOOK, "shared", "/library/shared"),
             Vec::new(),
             Vec::new(),
-            json!({ "libraries": { "all": true } }),
+            EvaluatedEntity {
+                libraries: BTreeSet::from(["all".to_string()]),
+                ..EvaluatedEntity::default()
+            },
         )
         .expect("book ingests");
 
@@ -514,7 +552,7 @@ fn playable_lookup_keeps_every_owning_media_type() {
             record("vinyl", "shared", "/library/shared"),
             vec![playable_for("vinyl", "shared", 0, uri)],
             Vec::new(),
-            json!({}),
+            EvaluatedEntity::default(),
         )
         .expect("vinyl ingests");
 
@@ -574,7 +612,7 @@ fn image_lookup_shares_one_address_between_owners() {
             record_with_image(BOOK, "a", "/library/a", address),
             Vec::new(),
             vec![image(address, "/library/a/other.jpg")],
-            json!({}),
+            EvaluatedEntity::default(),
         )
         .expect("second owner ingests");
 
@@ -654,7 +692,10 @@ fn media_types_are_partitioned() {
             record(BOOK, "Dune", "/books/Dune"),
             Vec::new(),
             Vec::new(),
-            json!({ "libraries": { "all": true } }),
+            EvaluatedEntity {
+                libraries: BTreeSet::from(["all".to_string()]),
+                ..EvaluatedEntity::default()
+            },
         )
         .expect("book ingests");
     engine.build_cache();
@@ -673,7 +714,7 @@ fn media_types_are_partitioned() {
         Some("Dune")
     );
     assert_eq!(
-        engine.request_view(BOOK, "all", None, "alpha", None, None, SortOrder::Forward),
+        engine.request_view(view_params(BOOK, "all", "alpha")),
         Vec::<String>::new()
     );
 
@@ -692,27 +733,23 @@ fn libraries_do_not_leak_across_types() {
             record(BOOK, "b1", "/books/b1"),
             Vec::new(),
             Vec::new(),
-            json!({ "libraries": { "all": true }, "filters": { "owned": true } }),
+            EvaluatedEntity {
+                libraries: BTreeSet::from(["all".to_string()]),
+                filters: BTreeSet::from(["owned".to_string()]),
+                ..EvaluatedEntity::default()
+            },
         )
         .expect("book ingests");
     engine.build_cache();
 
     assert!(
         engine
-            .request_view(BOOK, "all", None, "alpha", None, None, SortOrder::Forward)
+            .request_view(view_params(BOOK, "all", "alpha"))
             .is_empty(),
         "an album library must not match a book"
     );
     assert_eq!(
-        engine.request_view(
-            BOOK,
-            "library",
-            None,
-            "alpha",
-            None,
-            None,
-            SortOrder::Forward
-        ),
+        engine.request_view(view_params(BOOK, "library", "alpha")),
         vec!["b1".to_string()],
         "the fallback library only contains the requested type"
     );
@@ -727,7 +764,7 @@ fn find_ids_is_scoped() {
             record(BOOK, "a", "/books/a"),
             Vec::new(),
             Vec::new(),
-            json!({}),
+            EvaluatedEntity::default(),
         )
         .expect("book ingests");
 
@@ -781,27 +818,17 @@ fn multi_media_units_index_under_every_declared_type() {
     engine.build_cache();
 
     assert_eq!(
-        engine.request_view(
-            ALBUM,
-            "shared",
-            Some("owned"),
-            "alpha",
-            None,
-            None,
-            SortOrder::Forward
-        ),
+        engine.request_view(ViewParams {
+            library_filter: Some("owned"),
+            ..view_params(ALBUM, "shared", "alpha")
+        }),
         vec!["a".to_string()]
     );
     assert_eq!(
-        engine.request_view(
-            BOOK,
-            "shared",
-            Some("owned"),
-            "alpha",
-            None,
-            None,
-            SortOrder::Forward
-        ),
+        engine.request_view(ViewParams {
+            library_filter: Some("owned"),
+            ..view_params(BOOK, "shared", "alpha")
+        }),
         vec!["b".to_string()]
     );
     assert_eq!(
@@ -920,33 +947,36 @@ fn validate_targets_rejects_a_cross_media_target() {
 /// `Null` always lands last.
 #[test]
 fn sort_keys_order_by_kind_and_value() {
-    assert!(value_to_sort_key(&json!(2)) < value_to_sort_key(&json!(10)));
-    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!(1.5)));
-    assert!(value_to_sort_key(&json!(1.5)) < value_to_sort_key(&json!(2)));
-    assert!(value_to_sort_key(&json!(false)) < value_to_sort_key(&json!(true)));
-    assert!(value_to_sort_key(&json!("track 2")) < value_to_sort_key(&json!("track 10")));
-    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!("a")));
-    assert!(value_to_sort_key(&json!("a")) < value_to_sort_key(&json!(["a"])));
-    assert!(value_to_sort_key(&json!([1])) < value_to_sort_key(&json!([1, 1])));
-    assert!(value_to_sort_key(&json!([1, 2])) < value_to_sort_key(&json!([2])));
+    assert!(SortKey::Number(2) < SortKey::Number(10));
+    assert!(SortKey::Number(1) < SortKey::Float(1.5));
+    assert!(SortKey::Float(1.5) < SortKey::Number(2));
+    assert!(SortKey::Bool(false) < SortKey::Bool(true));
+    assert!(
+        SortKey::String("track 2".to_string()) < SortKey::String("track 10".to_string())
+    );
+    assert!(SortKey::Number(1) < SortKey::String("a".to_string()));
+    assert!(
+        SortKey::String("a".to_string())
+            < SortKey::Tuple(vec![SortKey::String("a".to_string())])
+    );
+    assert!(
+        SortKey::Tuple(vec![SortKey::Number(1)])
+            < SortKey::Tuple(vec![SortKey::Number(1), SortKey::Number(1)])
+    );
+    assert!(
+        SortKey::Tuple(vec![SortKey::Number(1), SortKey::Number(2)])
+            < SortKey::Tuple(vec![SortKey::Number(2)])
+    );
 
     for present in [
-        json!(false),
-        json!(0),
-        json!(""),
-        json!([]),
-        json!([null, 1]),
+        SortKey::Bool(false),
+        SortKey::Number(0),
+        SortKey::String(String::new()),
+        SortKey::Tuple(Vec::new()),
+        SortKey::Tuple(vec![SortKey::Null, SortKey::Number(1)]),
     ] {
-        assert!(
-            value_to_sort_key(&present) < value_to_sort_key(&json!(null)),
-            "{present} must sort before null"
-        );
+        assert!(present < SortKey::Null, "{present:?} must sort before null");
     }
-
-    assert_eq!(
-        value_to_sort_key(&json!(["a", 2])),
-        SortKey::Tuple(vec![SortKey::String("a".to_string()), SortKey::Number(2)])
-    );
 }
 
 /// A Lua `0/0` arrives as NaN and still gets a place in the order instead of

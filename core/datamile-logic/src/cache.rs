@@ -1,15 +1,8 @@
 use roaring::RoaringBitmap;
-use serde_json::Value;
 
 use crate::engine::{LogicEngine, TypeIndex};
-use crate::{
-    LogicManifest, SortKey, SortOrder, SortSection, applies_to, value_to_sort_key,
-};
-
-fn value_to_display_string(val: &Value) -> String {
-    val.as_str()
-        .map_or_else(|| val.to_string(), ToString::to_string)
-}
+use crate::query::GrouperBucket;
+use crate::{LogicManifest, SortKey, SortOrder, SortSection, applies_to};
 
 /// One flat grouper bucket: the value is both the key and the label.
 struct FlatBucket {
@@ -34,7 +27,7 @@ impl LogicEngine {
         index: &TypeIndex,
         grouper_id: &str,
         view_mask: &RoaringBitmap,
-    ) -> Vec<Value> {
+    ) -> Vec<GrouperBucket> {
         let order = if self
             .manifest
             .groupers
@@ -76,13 +69,11 @@ impl LogicEngine {
 
         buckets
             .into_iter()
-            .map(|bucket| {
-                serde_json::json!({
-                    "value": bucket.value,
-                    "label": bucket.value,
-                    "count": bucket.count,
-                    "children": []
-                })
+            .map(|bucket| GrouperBucket {
+                label: bucket.value.clone(),
+                value: bucket.value,
+                count: bucket.count,
+                children: Vec::new(),
             })
             .collect()
     }
@@ -95,60 +86,45 @@ fn populate_eval_caches(index: &mut TypeIndex, manifest: &LogicManifest) {
     index.shelves_cache.clear();
 
     for (&uid, eval_res) in &index.evaluated_logic {
-        if let Some(libs) = eval_res.get("libraries").and_then(Value::as_object) {
-            for (lib_id, is_match) in libs {
-                if !is_match.as_bool().unwrap_or(false) {
-                    continue;
-                }
-                if manifest
-                    .libraries
-                    .get(lib_id)
-                    .is_some_and(|def| applies_to(&def.media, &media_type))
-                {
-                    index
-                        .libraries_cache
-                        .entry(lib_id.clone())
-                        .or_default()
-                        .insert(uid);
-                }
+        for lib_id in &eval_res.libraries {
+            if manifest
+                .libraries
+                .get(lib_id)
+                .is_some_and(|def| applies_to(&def.media, &media_type))
+            {
+                index
+                    .libraries_cache
+                    .entry(lib_id.clone())
+                    .or_default()
+                    .insert(uid);
             }
         }
 
-        if let Some(filters) = eval_res.get("filters").and_then(Value::as_object) {
-            for (filter_id, is_match) in filters {
-                if !is_match.as_bool().unwrap_or(false) {
-                    continue;
-                }
-                if manifest
-                    .filters
-                    .get(filter_id)
-                    .is_some_and(|def| applies_to(&def.media, &media_type))
-                {
-                    index
-                        .filters_cache
-                        .entry(filter_id.clone())
-                        .or_default()
-                        .insert(uid);
-                }
+        for filter_id in &eval_res.filters {
+            if manifest
+                .filters
+                .get(filter_id)
+                .is_some_and(|def| applies_to(&def.media, &media_type))
+            {
+                index
+                    .filters_cache
+                    .entry(filter_id.clone())
+                    .or_default()
+                    .insert(uid);
             }
         }
 
-        if let Some(shelves) = eval_res.get("shelves").and_then(Value::as_object) {
-            for (shelf_id, is_match) in shelves {
-                if !is_match.as_bool().unwrap_or(false) {
-                    continue;
-                }
-                if manifest
-                    .shelves
-                    .get(shelf_id)
-                    .is_some_and(|def| applies_to(&def.media, &media_type))
-                {
-                    index
-                        .shelves_cache
-                        .entry(shelf_id.clone())
-                        .or_default()
-                        .push(uid);
-                }
+        for shelf_id in &eval_res.shelves {
+            if manifest
+                .shelves
+                .get(shelf_id)
+                .is_some_and(|def| applies_to(&def.media, &media_type))
+            {
+                index
+                    .shelves_cache
+                    .entry(shelf_id.clone())
+                    .or_default()
+                    .push(uid);
             }
         }
     }
@@ -158,23 +134,12 @@ fn populate_groupers_cache(index: &mut TypeIndex) {
     index.groupers_cache.clear();
 
     for (&uid, eval_res) in &index.evaluated_logic {
-        let Some(groupers) = eval_res.get("groupers").and_then(Value::as_object) else {
-            continue;
-        };
-
-        for (grouper_id, val) in groupers {
+        for (grouper_id, names) in &eval_res.groupers {
             let entry = index.groupers_cache.entry(grouper_id.clone()).or_default();
-            if let Some(arr) = val.as_array() {
-                for item in arr {
-                    let group_name = value_to_display_string(item);
-                    if !group_name.is_empty() {
-                        entry.entry(group_name).or_default().insert(uid);
-                    }
-                }
-            } else {
-                let group_name = value_to_display_string(val);
-                if !group_name.is_empty() {
-                    entry.entry(group_name).or_default().insert(uid);
+
+            for name in names {
+                if !name.is_empty() {
+                    entry.entry(name.clone()).or_default().insert(uid);
                 }
             }
         }
@@ -246,13 +211,16 @@ fn populate_orders_cache(index: &mut TypeIndex, manifest: &LogicManifest) {
 }
 
 fn sort_key_for(index: &TypeIndex, uid: u32, section: SortSection, key: &str) -> SortKey {
-    let raw_key = index
-        .evaluated_logic
-        .get(&uid)
-        .and_then(|eval| eval.get(section.field()))
-        .and_then(|sorts| sorts.get(key));
+    let Some(eval) = index.evaluated_logic.get(&uid) else {
+        return SortKey::Null;
+    };
 
-    raw_key.map_or(SortKey::Null, value_to_sort_key)
+    let raw_key = match section {
+        SortSection::Orders => eval.orders.get(key),
+        SortSection::ShelfSorts => eval.shelf_sorts.get(key),
+    };
+
+    raw_key.cloned().unwrap_or(SortKey::Null)
 }
 
 /// Ascending sort key first; equal keys break by natural entity id.

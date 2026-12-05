@@ -15,8 +15,6 @@ use datamile_lock::{
     Images, Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
 };
 use serde::Deserialize;
-use serde::de::{self, Deserializer};
-use serde_json::Value;
 
 use crate::lua_sort::lua_to_sort_key;
 use crate::lua_vm::MediaVm;
@@ -273,18 +271,19 @@ fn compile_root_impl(
     let lua_value: mlua::Value = compile_fn
         .call((media_type, root_canon.to_string_lossy()))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if let mlua::Value::Table(root) = &lua_value {
+    let image_tree = if let mlua::Value::Table(root) = &lua_value {
         apply_node_sorts(root).map_err(|e| anyhow::anyhow!("{e}"))?;
         reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
-    let value: Value = engine
+        take_images(root)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+            .context("Compiled root is not a valid lock entity")?
+    } else {
+        ImageTree::default()
+    };
+    // One typed deserialization straight from the Lua table: no JSON tree in
+    // between. The image specs were removed and validated just above.
+    let raw: RawEntity = engine
         .decode(lua_value)
-        .context("Compiled root is not representable as JSON")?;
-
-    // One typed deserialization, no tree mutation: the raw image specs come out
-    // typed and are rendered below into the entries the lock carries.
-    let raw: RawEntity = serde_json::from_value(value)
-        .map_err(|error| clean_deserialize_error(&error))
         .context("Compiled root is not a valid lock entity")?;
 
     if raw.id.is_empty() {
@@ -298,11 +297,14 @@ fn compile_root_impl(
         .collect();
     external_deps.sort();
 
-    let entity = raw.into_lock(&mut RenderCtx {
-        root: &root_canon,
-        cache_root,
-        deps: &mut external_deps,
-    })?;
+    let entity = raw.into_lock(
+        &mut RenderCtx {
+            root: &root_canon,
+            cache_root,
+            deps: &mut external_deps,
+        },
+        image_tree,
+    )?;
     let lock = LockFile {
         media_type: media_type.to_string(),
         entity,
@@ -335,147 +337,319 @@ fn compile_root_impl(
     })
 }
 
-/// Drops the `at line L column C` suffix `serde_json::from_value` adds.
+/// The image specs and child image trees a hook returned, keyed like the lock.
 ///
-/// The positions describe a JSON tree the caller never wrote, so they point at
-/// nothing a config author can fix. The message itself stays intact.
-fn clean_deserialize_error(error: &serde_json::Error) -> anyhow::Error {
-    let message = error.to_string();
-    let without_position = message
-        .rsplit_once(" at line ")
-        .map_or(message.as_str(), |(head, _)| head);
-
-    anyhow::anyhow!("{without_position}")
+/// The Lua table is read before `engine.decode`, because the typed lock shape
+/// has no place for a spec. Each node's `images` entry is removed from the Lua
+/// table, so the decode sees only the fields the lock owns.
+#[derive(Default)]
+struct ImageTree {
+    images: BTreeMap<String, Vec<ParsedImage>>,
+    nodes: BTreeMap<String, Vec<ImageTree>>,
 }
 
-fn parse_fit(
-    fields: &serde_json::Map<String, Value>,
-    namespace: &str,
-) -> Result<(FitMode, u32, u32)> {
-    let fit = fields
-        .get("fit")
-        .and_then(Value::as_array)
-        .context(format!(
-            "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
-        ))?;
-    if fit.len() != 3 {
-        bail!("image '{namespace}': 'fit' must contain exactly 3 elements");
-    }
-
-    let mode = fit[0]
-        .as_str()
-        .and_then(parse_fit_mode)
-        .context(format!("image '{namespace}': unknown fit mode"))?;
-
-    let dimension = |value: &Value, axis: &str| -> Result<u32> {
-        value
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| (1..=MAX_IMAGE_DIMENSION).contains(n))
-            .context(format!("image '{namespace}': invalid {axis} dimension"))
-    };
-
-    Ok((
-        mode,
-        dimension(&fit[1], "width")?,
-        dimension(&fit[2], "height")?,
-    ))
-}
-
-fn parse_sources(sources: Option<&Value>, namespace: &str) -> Result<Vec<String>> {
-    let invalid = || {
-        anyhow::anyhow!(
-            "image '{namespace}': 'sources' must be a string or list of strings"
-        )
-    };
-
-    match sources {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::String(path)) if path.is_empty() => Ok(Vec::new()),
-        Some(Value::String(path)) => Ok(vec![path.clone()]),
-        // Lua `{}` (and `{ nil }`) reaches serde as an empty object.
-        Some(Value::Object(map)) if map.is_empty() => Ok(Vec::new()),
-        Some(Value::Array(items)) => {
-            let mut sources = Vec::with_capacity(items.len());
-            for item in items {
-                let path = item.as_str().ok_or_else(invalid)?;
-                if !path.is_empty() {
-                    sources.push(path.to_string());
-                }
-            }
-            Ok(sources)
-        }
-        Some(_) => Err(invalid()),
-    }
-}
-
-/// `edit` is a presence switch: absent copies the source, present resizes it.
-fn parse_edit(edit: Option<&Value>, namespace: &str) -> Result<Option<ImageSpec>> {
-    let Some(edit) = edit.filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
-
-    let is_empty = edit.as_array().is_some_and(Vec::is_empty)
-        || edit.as_object().is_some_and(serde_json::Map::is_empty);
-    if is_empty {
-        bail!("image '{namespace}': 'edit' must not be empty");
-    }
-
-    let Some(fields) = edit.as_object() else {
-        bail!("image '{namespace}': 'edit' must be a table");
-    };
-
-    for key in fields.keys() {
-        if key != "fit" && key != "filter" {
-            bail!("image '{namespace}': unknown key '{key}' in 'edit'");
-        }
-    }
-
-    let (fit_mode, target_width, target_height) = parse_fit(fields, namespace)?;
-    let filter_type = match fields.get("filter") {
-        None => FilterType::CatmullRom,
-        Some(value) => value
-            .as_str()
-            .and_then(parse_filter)
-            .context(format!("image '{namespace}': missing or unknown filter"))?,
-    };
-
-    Ok(Some(ImageSpec {
-        fit_mode,
-        target_width,
-        target_height,
-        filter_type,
-    }))
-}
-
+/// One validated image spec, before its sources are rendered.
 struct ParsedImage {
     edit: Option<ImageSpec>,
     sources: Vec<String>,
 }
 
-/// The top-level image table holds only `edit` and `sources`; a moved
-/// `fit`/`filter` gets its own message so the fix is obvious.
-fn parse_image_spec(spec: &Value, namespace: &str) -> Result<ParsedImage> {
-    let Some(fields) = spec.as_object() else {
-        bail!("image '{namespace}': expected table");
-    };
+/// Builds one image validation error with the namespace in the text.
+fn image_error(message: String) -> mlua::Error {
+    mlua::Error::external(anyhow::anyhow!(message))
+}
 
-    for key in fields.keys() {
-        match key.as_str() {
-            "edit" | "sources" => {}
-            "fit" | "filter" => bail!(
-                "image '{namespace}': top-level '{key}' must be moved inside 'edit'"
-            ),
-            other => bail!("image '{namespace}': unknown key '{other}'"),
+/// Reads and removes one entity's `images` tree from Lua.
+///
+/// The `images` key is cleared at every level, so the typed decode never sees
+/// a spec table. Validation runs here and keeps the messages the tests pin.
+fn take_images(entity: &mlua::Table) -> mlua::Result<ImageTree> {
+    let images = match entity.get::<mlua::Value>("images")? {
+        mlua::Value::Nil => BTreeMap::new(),
+        mlua::Value::Table(table) => parse_image_namespaces(&table)?,
+        other => {
+            return Err(image_error(format!(
+                "'images' must be a table, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    entity.raw_set("images", mlua::Value::Nil)?;
+
+    let mut nodes = BTreeMap::new();
+    if let Some(node_table) = entity.get::<Option<mlua::Table>>("nodes")? {
+        for pair in node_table.pairs::<String, mlua::Table>() {
+            let (name, items) = pair?;
+            let mut children = Vec::new();
+            for item in items.sequence_values::<mlua::Table>() {
+                children.push(take_images(&item?)?);
+            }
+            nodes.insert(name, children);
         }
     }
 
-    // `edit` is validated before `sources`, so a broken edit fails even when
-    // the source list is `nil`.
-    let edit = parse_edit(fields.get("edit"), namespace)?;
-    let sources = parse_sources(fields.get("sources"), namespace)?;
+    Ok(ImageTree { images, nodes })
+}
+
+/// Reads every image namespace in name order, so two bad specs always report
+/// the same one.
+fn parse_image_namespaces(
+    table: &mlua::Table,
+) -> mlua::Result<BTreeMap<String, Vec<ParsedImage>>> {
+    let mut namespaces = Vec::new();
+    for pair in table.pairs::<String, mlua::Value>() {
+        namespaces.push(pair?);
+    }
+    namespaces.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut parsed = BTreeMap::new();
+    for (namespace, value) in namespaces {
+        parsed.insert(namespace.clone(), parse_image_specs(value, &namespace)?);
+    }
+
+    Ok(parsed)
+}
+
+/// Reads one namespace: a single spec table or a list of them.
+fn parse_image_specs(
+    value: mlua::Value,
+    namespace: &str,
+) -> mlua::Result<Vec<ParsedImage>> {
+    let mlua::Value::Table(table) = value else {
+        return Err(image_error(format!("image '{namespace}': expected table")));
+    };
+
+    if !is_sequence(&table)? {
+        return Ok(vec![parse_image_spec(&table, namespace)?]);
+    }
+
+    let mut specs = Vec::new();
+    for item in table.sequence_values::<mlua::Value>() {
+        let mlua::Value::Table(spec) = item? else {
+            return Err(image_error(format!("image '{namespace}': expected table")));
+        };
+        specs.push(parse_image_spec(&spec, namespace)?);
+    }
+
+    Ok(specs)
+}
+
+/// Reads one spec table and validates its fields.
+fn parse_image_spec(table: &mlua::Table, namespace: &str) -> mlua::Result<ParsedImage> {
+    let mut edit = None;
+    let mut sources = None;
+    let mut unknown = Vec::new();
+
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (key, value) = pair?;
+        match key.as_str() {
+            "edit" => edit = Some(value),
+            "sources" => sources = Some(value),
+            _ => unknown.push(key),
+        }
+    }
+
+    if let Some(key) = unknown.first() {
+        return match key.as_str() {
+            "fit" | "filter" => Err(image_error(format!(
+                "image '{namespace}': top-level '{key}' must be moved inside 'edit'"
+            ))),
+            other => Err(image_error(format!(
+                "image '{namespace}': unknown key '{other}'"
+            ))),
+        };
+    }
+
+    let edit = match edit {
+        Some(value) => Some(parse_edit(value, namespace)?),
+        None => None,
+    };
+    let sources = match sources {
+        Some(value) => parse_sources(value, namespace)?,
+        None => Vec::new(),
+    };
 
     Ok(ParsedImage { edit, sources })
+}
+
+/// Reads the resize table. `edit` is a presence switch: absent copies the
+/// source, present resizes it.
+fn parse_edit(value: mlua::Value, namespace: &str) -> mlua::Result<ImageSpec> {
+    let mlua::Value::Table(table) = value else {
+        return Err(image_error(format!(
+            "image '{namespace}': 'edit' must be a table"
+        )));
+    };
+
+    let mut fit = None;
+    let mut filter = None;
+    let mut unknown = Vec::new();
+
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (key, value) = pair?;
+        match key.as_str() {
+            "fit" => fit = Some(value),
+            "filter" => filter = Some(value),
+            _ => unknown.push(key),
+        }
+    }
+
+    if fit.is_none() && filter.is_none() && unknown.is_empty() {
+        return Err(image_error(format!(
+            "image '{namespace}': 'edit' must not be empty"
+        )));
+    }
+    if let Some(key) = unknown.first() {
+        return Err(image_error(format!(
+            "image '{namespace}': unknown key '{key}' in 'edit'"
+        )));
+    }
+
+    let Some(fit) = fit else {
+        return Err(image_error(format!(
+            "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
+        )));
+    };
+    let (fit_mode, target_width, target_height) = parse_fit(fit, namespace)?;
+
+    let filter_type = match filter {
+        None => FilterType::CatmullRom,
+        Some(value) => match string_value(&value)? {
+            Some(filter) => parse_filter(&filter).ok_or_else(|| {
+                image_error(format!("image '{namespace}': missing or unknown filter"))
+            })?,
+            None => {
+                return Err(image_error(format!(
+                    "image '{namespace}': missing or unknown filter"
+                )));
+            }
+        },
+    };
+
+    Ok(ImageSpec {
+        fit_mode,
+        target_width,
+        target_height,
+        filter_type,
+    })
+}
+
+/// Reads one `fit` value: a Lua sequence of exactly `[mode, w, h]`.
+fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32, u32)> {
+    let mlua::Value::Table(table) = value else {
+        return Err(image_error(format!(
+            "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
+        )));
+    };
+    if !is_sequence(&table)? {
+        return Err(image_error(format!(
+            "image '{namespace}': 'fit' must be a [mode, w, h] tuple"
+        )));
+    }
+
+    let mut items = Vec::new();
+    for item in table.sequence_values::<mlua::Value>() {
+        items.push(item?);
+    }
+    if items.len() != 3 {
+        return Err(image_error(format!(
+            "image '{namespace}': 'fit' must contain exactly 3 elements"
+        )));
+    }
+
+    let mode = string_value(&items[0])?
+        .as_deref()
+        .and_then(parse_fit_mode)
+        .ok_or_else(|| image_error(format!("image '{namespace}': unknown fit mode")))?;
+
+    let dimension = |value: &mlua::Value, axis: &str| -> mlua::Result<u32> {
+        let number = integer_value(value).and_then(|number| u32::try_from(number).ok());
+        number
+            .filter(|n| (1..=MAX_IMAGE_DIMENSION).contains(n))
+            .ok_or_else(|| {
+                image_error(format!("image '{namespace}': invalid {axis} dimension"))
+            })
+    };
+
+    Ok((
+        mode,
+        dimension(&items[1], "width")?,
+        dimension(&items[2], "height")?,
+    ))
+}
+
+/// Reads `sources`: a path, a list of paths, or an empty list.
+fn parse_sources(value: mlua::Value, namespace: &str) -> mlua::Result<Vec<String>> {
+    let invalid = || {
+        image_error(format!(
+            "image '{namespace}': 'sources' must be a string or list of strings"
+        ))
+    };
+
+    match value {
+        mlua::Value::String(text) => {
+            let path = text.to_str()?.to_string();
+            if path.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![path])
+            }
+        }
+        mlua::Value::Table(table) => {
+            if !is_sequence(&table)? {
+                return Err(invalid());
+            }
+
+            let mut sources = Vec::new();
+            for item in table.sequence_values::<mlua::Value>() {
+                let Some(path) = string_value(&item?)? else {
+                    return Err(invalid());
+                };
+                if !path.is_empty() {
+                    sources.push(path);
+                }
+            }
+            Ok(sources)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// A Lua table is a sequence when it holds only the keys `1..=#table`.
+fn is_sequence(table: &mlua::Table) -> mlua::Result<bool> {
+    let raw_len = table.raw_len();
+    let mut pair_count = 0;
+
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (key, _) = pair?;
+        pair_count += 1;
+
+        let index = match key {
+            mlua::Value::Integer(number) => usize::try_from(number).ok(),
+            _ => None,
+        };
+        if !index.is_some_and(|index| (1..=raw_len).contains(&index)) {
+            return Ok(false);
+        }
+    }
+
+    Ok(pair_count == raw_len)
+}
+
+/// Reads a Lua string, or returns `None` for any other value type.
+fn string_value(value: &mlua::Value) -> mlua::Result<Option<String>> {
+    match value {
+        mlua::Value::String(text) => Ok(Some(text.to_str()?.to_string())),
+        _ => Ok(None),
+    }
+}
+
+/// Reads a Lua whole number, or returns `None` for any other value type.
+fn integer_value(value: &mlua::Value) -> Option<i64> {
+    match value {
+        mlua::Value::Integer(number) => Some(*number),
+        _ => None,
+    }
 }
 
 /// What every image render needs: the entity dir the sources resolve against,
@@ -553,9 +727,8 @@ fn render_entries(
 
 /// The root entity as the hooks returned it, before images are rendered.
 ///
-/// Every field is already the typed lock shape except `images` and `nodes`,
-/// which still hold the spec tables a hook wrote. Deserializing once here means
-/// the compile never mutates an untyped tree.
+/// Every field is already the typed lock shape. The image specs were taken out
+/// of the Lua table before this decode, so the tree holds only lock fields.
 #[derive(Deserialize)]
 struct RawEntity {
     id: String,
@@ -565,21 +738,23 @@ struct RawEntity {
     #[serde(default)]
     objects: Objects,
     #[serde(default)]
-    images: RawImages,
-    #[serde(default)]
     nodes: BTreeMap<String, Vec<RawNode>>,
 }
 
 impl RawEntity {
     /// Renders every image and turns the raw tree into the typed lock entity.
-    fn into_lock(self, ctx: &mut RenderCtx<'_>) -> Result<datamile_lock::EntityLock> {
+    fn into_lock(
+        self,
+        ctx: &mut RenderCtx<'_>,
+        images: ImageTree,
+    ) -> Result<datamile_lock::EntityLock> {
         Ok(datamile_lock::EntityLock {
             id: self.id,
             location: self.location,
             tags: self.tags,
             objects: self.objects,
-            images: render_images(ctx, self.images)?,
-            nodes: render_nodes(ctx, self.nodes)?,
+            images: render_images(ctx, images.images)?,
+            nodes: render_nodes(ctx, self.nodes, images.nodes)?,
         })
     }
 }
@@ -588,13 +763,21 @@ impl RawEntity {
 fn render_nodes(
     ctx: &mut RenderCtx<'_>,
     nodes: BTreeMap<String, Vec<RawNode>>,
+    mut images: BTreeMap<String, Vec<ImageTree>>,
 ) -> Result<Nodes> {
     let mut rendered = BTreeMap::new();
 
     for (name, children) in nodes {
+        let child_images = images
+            .remove(&name)
+            .with_context(|| format!("node list '{name}' has no image tree"))?;
+        if child_images.len() != children.len() {
+            bail!("node list '{name}' changed between image extraction and decode");
+        }
+
         let mut converted = Vec::with_capacity(children.len());
-        for child in children {
-            converted.push(child.into_lock(ctx)?);
+        for (child, image_tree) in children.into_iter().zip(child_images) {
+            converted.push(child.into_lock(ctx, image_tree)?);
         }
         rendered.insert(name, converted);
     }
@@ -612,58 +795,29 @@ struct RawNode {
     #[serde(default)]
     objects: Objects,
     #[serde(default)]
-    images: RawImages,
-    #[serde(default)]
     nodes: BTreeMap<String, Vec<RawNode>>,
 }
 
 impl RawNode {
-    fn into_lock(self, ctx: &mut RenderCtx<'_>) -> Result<NodeLock> {
+    fn into_lock(self, ctx: &mut RenderCtx<'_>, images: ImageTree) -> Result<NodeLock> {
         Ok(NodeLock {
             location: self.location,
             tags: self.tags,
             objects: self.objects,
-            images: render_images(ctx, self.images)?,
-            nodes: render_nodes(ctx, self.nodes)?,
+            images: render_images(ctx, images.images)?,
+            nodes: render_nodes(ctx, self.nodes, images.nodes)?,
         })
     }
 }
 
-/// The `images` table a hook returned, keyed by namespace.
-///
-/// One namespace holds either a single spec table or a list of them. Both shapes
-/// arrive as the same typed list here, so the render step never sees a tree.
-#[derive(Default)]
-struct RawImages(BTreeMap<String, Vec<ParsedImage>>);
-
-impl<'de> Deserialize<'de> for RawImages {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
-        let mut parsed = BTreeMap::new();
-
-        for (namespace, spec) in raw {
-            let specs = match spec {
-                Value::Array(items) => items,
-                single => vec![single],
-            };
-
-            let mut entries = Vec::with_capacity(specs.len());
-            for one in &specs {
-                entries
-                    .push(parse_image_spec(one, &namespace).map_err(de::Error::custom)?);
-            }
-            parsed.insert(namespace, entries);
-        }
-
-        Ok(Self(parsed))
-    }
-}
-
 /// Renders every namespace and drops the ones that produced no entry.
-fn render_images(ctx: &mut RenderCtx<'_>, images: RawImages) -> Result<Images> {
+fn render_images(
+    ctx: &mut RenderCtx<'_>,
+    images: BTreeMap<String, Vec<ParsedImage>>,
+) -> Result<Images> {
     let mut rendered = BTreeMap::new();
 
-    for (namespace, specs) in images.0 {
+    for (namespace, specs) in images {
         let mut entries = Vec::new();
         for spec in &specs {
             entries.extend(render_entries(ctx, &namespace, spec)?);

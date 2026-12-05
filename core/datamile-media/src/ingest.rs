@@ -7,13 +7,13 @@ use datamile_lock::{
     EntityLock, Images, Location, LockFile, NodeLock, Nodes, Objects, Tags,
 };
 use datamile_logic::{
-    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem, tag_text,
+    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem,
+    PlayableMeta, tag_text,
 };
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::lua_vm::MediaVm;
 use crate::schema::{MediaNodeSchema, MediaRootSchema};
 
 type ImageEntries = Vec<ImageUpsert>;
@@ -25,16 +25,6 @@ pub struct ParsedEntity {
     pub lock: LockFile,
     pub playables: Vec<PlayableLookupItem>,
     pub images: ImageEntries,
-}
-
-impl ParsedEntity {
-    /// A failing logic hook leaves the entity unfiltered instead of dropping it.
-    #[must_use]
-    pub fn evaluate(&self, engine: &MediaVm) -> Value {
-        engine
-            .evaluate_logic(&self.lock.media_type, &self.lock.entity)
-            .unwrap_or_else(|_| serde_json::json!({}))
-    }
 }
 
 /// The compact per-entity payload the WebSocket init and update carry.
@@ -76,40 +66,81 @@ fn mpd_uri(root: &Path, rel: &Path, music_directory: Option<&Path>) -> String {
         .to_string()
 }
 
-fn playable_meta(node: &NodeLock) -> Value {
-    let mut meta = match serde_json::to_value(&node.tags) {
-        Ok(Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
-    };
-
-    if let Some(info) = node.objects.get("info") {
-        let duration = info.get("duration_formatted").cloned();
-        let duration_ms = info.get("duration_milliseconds").cloned();
-        meta.insert("info".to_string(), info.clone());
-        if let Some(duration) = duration {
-            meta.insert("duration".to_string(), duration);
-        }
-        if let Some(duration) = duration_ms {
-            meta.insert("duration_ms".to_string(), duration);
-        }
+/// One `info` object field as text.
+///
+/// Object normalization drops empty values before this runs, so a present field
+/// carries text. `None` means the key is absent or holds a value that is not
+/// text.
+fn info_text(info: Option<&Value>, key: &str) -> Option<String> {
+    match info?.get(key)? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
     }
-
-    Value::Object(meta)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "walk state is threaded explicitly to avoid a mutable visitor struct"
-)]
+/// One `info` object field as a whole number, matching how a tag reads.
+fn info_number(info: Option<&Value>, key: &str) -> Option<u64> {
+    match info?.get(key)? {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Copies the six fields the MPD bridge reads out of one playable node.
+///
+/// The key fallbacks match what the bridge used to probe from raw JSON:
+/// `artist` before `albumartist`, `track_no` before `tracknumber`, and
+/// `disc_no` before `discnumber`. A probed `info` duration wins over the tag,
+/// and a missing disc is disc 1, as MPD reports it.
+pub(crate) fn playable_meta(node: &NodeLock) -> PlayableMeta {
+    let info = node.objects.get("info");
+
+    PlayableMeta {
+        title: node.tags.text("title"),
+        artist: node
+            .tags
+            .text("artist")
+            .or_else(|| node.tags.text("albumartist")),
+        track_no: node
+            .tags
+            .number("track_no")
+            .or_else(|| node.tags.number("tracknumber"))
+            .unwrap_or(0),
+        disc_no: node
+            .tags
+            .number("disc_no")
+            .or_else(|| node.tags.number("discnumber"))
+            .unwrap_or(1),
+        duration: info_text(info, "duration_formatted")
+            .or_else(|| node.tags.text("duration"))
+            .unwrap_or_default(),
+        duration_ms: info_number(info, "duration_milliseconds")
+            .or_else(|| node.tags.number("duration_ms"))
+            .or_else(|| node.tags.number("duration_milliseconds"))
+            .unwrap_or(0),
+    }
+}
+
+/// The walk state that stays the same at every depth of one entity.
+///
+/// The node list and its schema change on each level, so they stay arguments.
+/// Everything else is invariant for the whole entity and travels here.
+struct WalkCtx<'a> {
+    root: &'a Path,
+    media_type: &'a str,
+    id: &'a str,
+    music_directory: Option<&'a Path>,
+    /// Schema path from the root to the node being visited.
+    path: Vec<(String, usize)>,
+    playables: Vec<PlayableLookupItem>,
+}
+
 fn walk_nodes(
     nodes: &Nodes,
     schema_nodes: &BTreeMap<String, MediaNodeSchema>,
-    root: &Path,
-    media_type: &str,
-    id: &str,
-    music_directory: Option<&Path>,
-    path_acc: &mut Vec<(String, usize)>,
-    out: &mut Vec<PlayableLookupItem>,
+    ctx: &mut WalkCtx<'_>,
 ) {
     for (node_name, items) in nodes.iter() {
         let Some(schema) = schema_nodes.get(node_name) else {
@@ -117,33 +148,24 @@ fn walk_nodes(
         };
 
         for (index, node) in items.iter().enumerate() {
-            path_acc.push((node_name.clone(), index));
+            ctx.path.push((node_name.clone(), index));
 
             if let Some(Location::File { path, .. }) = &node.location
                 && !path.as_os_str().is_empty()
             {
-                out.push(PlayableLookupItem {
-                    media_type: media_type.to_string(),
-                    media_id: id.to_string(),
+                ctx.playables.push(PlayableLookupItem {
+                    media_type: ctx.media_type.to_string(),
+                    media_id: ctx.id.to_string(),
                     node_index: index,
-                    node_path: path_acc.clone(),
-                    path: mpd_uri(root, path, music_directory),
+                    node_path: ctx.path.clone(),
+                    path: mpd_uri(ctx.root, path, ctx.music_directory),
                     meta: playable_meta(node),
                 });
             }
 
-            walk_nodes(
-                &node.nodes,
-                &schema.nodes,
-                root,
-                media_type,
-                id,
-                music_directory,
-                path_acc,
-                out,
-            );
+            walk_nodes(&node.nodes, &schema.nodes, ctx);
 
-            path_acc.pop();
+            ctx.path.pop();
         }
     }
 }
@@ -202,7 +224,7 @@ pub fn parse_lock(
         Err(error) => return Err(error.into()),
     };
 
-    Ok(Some(from_lock(lock, lock_json, schema, music_directory)?))
+    Ok(Some(from_lock(lock, lock_json, schema, music_directory)))
 }
 
 /// Turns a typed lock into the media-agnostic index records.
@@ -214,24 +236,23 @@ pub fn from_lock(
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
     music_directory: Option<&Path>,
-) -> Result<ParsedEntity> {
+) -> ParsedEntity {
     let media_type = lock.media_type.clone();
     let entity = &lock.entity;
     let id = entity.id.clone();
     // A parsed entity location is always an absolute dir.
     let root = entity.location.path().to_path_buf();
 
-    let mut playables = Vec::new();
-    walk_nodes(
-        &entity.nodes,
-        &schema.nodes,
-        &root,
-        &media_type,
-        &id,
+    let mut walk = WalkCtx {
+        root: &root,
+        media_type: &media_type,
+        id: &id,
         music_directory,
-        &mut Vec::new(),
-        &mut playables,
-    );
+        path: Vec::new(),
+        playables: Vec::new(),
+    };
+    walk_nodes(&entity.nodes, &schema.nodes, &mut walk);
+    let playables = walk.playables;
 
     let (images, image_namespaces) = parse_images(entity, &root);
 
@@ -244,7 +265,10 @@ pub fn from_lock(
         objects: &entity.objects,
         images: &entity.images,
     };
-    let dict_raw = RawValue::from_string(serde_json::to_string(&surface)?)?;
+    let dict_json = serde_json::to_string(&surface)
+        .expect("a surface of strings and parsed tags always serializes");
+    let dict_raw = RawValue::from_string(dict_json)
+        .expect("the surface serializer always writes valid JSON");
 
     let record = EntityRecord {
         media_type,
@@ -257,10 +281,10 @@ pub fn from_lock(
         image_namespaces,
     };
 
-    Ok(ParsedEntity {
+    ParsedEntity {
         entity: record,
         lock,
         playables,
         images,
-    })
+    }
 }

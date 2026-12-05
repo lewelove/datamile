@@ -1,38 +1,51 @@
 use roaring::RoaringBitmap;
-use serde_json::Value;
+use serde::Serialize;
 
 use crate::SortOrder;
 use crate::engine::{LogicEngine, TypeIndex};
 
+/// One library view request: which media, which library, how filtered and
+/// sorted.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewParams<'a> {
+    pub media_type: &'a str,
+    pub library: &'a str,
+    pub library_filter: Option<&'a str>,
+    pub sort: &'a str,
+    /// The grouper key and value a view filters on. Both are present, or the
+    /// filter is absent.
+    pub filter: Option<(&'a str, &'a str)>,
+    pub order: SortOrder,
+}
+
+/// One bucket of a sidebar grouping.
+///
+/// Buckets are flat today, so `children` is empty. The field keeps the shape
+/// the web app already reads and leaves room for nested groupers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GrouperBucket {
+    pub value: String,
+    pub label: String,
+    pub count: u64,
+    pub children: Vec<GrouperBucket>,
+}
+
 impl LogicEngine {
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the view request mirrors the WebSocket fields one to one"
-    )]
-    pub fn request_view(
-        &self,
-        media_type: &str,
-        library: &str,
-        library_filter: Option<&str>,
-        sort: &str,
-        filter_key: Option<&str>,
-        filter_val: Option<&str>,
-        order: SortOrder,
-    ) -> Vec<String> {
-        let Some(index) = self.types.get(media_type) else {
+    pub fn request_view(&self, params: ViewParams<'_>) -> Vec<String> {
+        let Some(index) = self.types.get(params.media_type) else {
             return Vec::new();
         };
 
-        let mut final_mask = view_mask(index, library);
+        let mut final_mask = view_mask(index, params.library);
 
-        if let Some(lf) = library_filter
+        if let Some(lf) = params.library_filter
             && let Some(f_mask) = index.filters_cache.get(lf)
         {
             final_mask &= f_mask;
         }
 
-        if let (Some(fk), Some(fv)) = (filter_key, filter_val) {
+        if let Some((fk, fv)) = params.filter {
             if fk == "search" {
                 let needle = fv.to_lowercase();
                 let mut searched = RoaringBitmap::new();
@@ -54,7 +67,7 @@ impl LogicEngine {
         }
 
         let fallback: Vec<u32> = index.entities.keys().copied().collect();
-        let sorted_uids = index.orders_cache.get(sort).unwrap_or(&fallback);
+        let sorted_uids = index.orders_cache.get(params.sort).unwrap_or(&fallback);
 
         let mut res: Vec<String> = sorted_uids
             .iter()
@@ -62,7 +75,7 @@ impl LogicEngine {
             .filter_map(|uid| index.entities.get(uid).map(|record| record.id.clone()))
             .collect();
 
-        if order == SortOrder::Reverse {
+        if params.order == SortOrder::Reverse {
             res.reverse();
         }
         res
@@ -119,7 +132,7 @@ impl LogicEngine {
         library: &str,
         library_filter: Option<&str>,
         grouper: &str,
-    ) -> Vec<Value> {
+    ) -> Vec<GrouperBucket> {
         let Some(index) = self.types.get(media_type) else {
             return Vec::new();
         };

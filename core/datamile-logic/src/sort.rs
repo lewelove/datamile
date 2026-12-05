@@ -8,7 +8,6 @@
 use std::cmp::Ordering;
 
 use serde::Serialize;
-use serde_json::Value as JsonValue;
 
 /// The two logic sections that carry sort keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +17,7 @@ pub enum SortSection {
 }
 
 impl SortSection {
-    /// Key inside one entity's evaluated logic JSON.
+    /// The field name in the Lua logic result.
     #[must_use]
     pub const fn field(self) -> &'static str {
         match self {
@@ -125,27 +124,4 @@ fn compare_tuples(a: &[SortKey], b: &[SortKey]) -> Ordering {
 
     // A shorter prefix sorts before its extension: `{1}` < `{1, 1}`.
     a.len().cmp(&b.len())
-}
-
-/// Converts a sort key that already crossed the Lua boundary as JSON.
-///
-/// The Lua boundary validated the shape, so this only restores the typed form.
-pub fn value_to_sort_key(value: &JsonValue) -> SortKey {
-    match value {
-        // An object never reaches here: the Lua boundary rejects it.
-        JsonValue::Null | JsonValue::Object(_) => SortKey::Null,
-        JsonValue::Bool(flag) => SortKey::Bool(*flag),
-        JsonValue::Number(number) => match number.as_i64() {
-            Some(int) => SortKey::Number(int),
-            None => SortKey::Float(
-                number
-                    .as_f64()
-                    .expect("a JSON number always has an f64 form"),
-            ),
-        },
-        JsonValue::String(text) => SortKey::String(text.clone()),
-        JsonValue::Array(items) => {
-            SortKey::Tuple(items.iter().map(value_to_sort_key).collect())
-        }
-    }
 }

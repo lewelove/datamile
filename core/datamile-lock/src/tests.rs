@@ -174,6 +174,41 @@ fn tags_accept_scalars_and_lists_and_omit_empty_values() {
     );
 }
 
+/// One scalar tag reads as text and as a whole number, so a caller never has
+/// to serialize the tag map to probe a field.
+///
+/// A list and a boolean have no single value for these reads, so they return
+/// `None`. This catches an accessor that guesses a value out of a list.
+#[test]
+fn tags_read_as_text_and_whole_numbers() {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "tags":{
+            "text":"Ambient",
+            "num":7,
+            "float":2.5,
+            "list":["a","b"],
+            "flag":true,
+            "numeric_text":"12"
+        }
+    }}"#;
+    let tags = parse(raw).expect("valid tags").entity.tags;
+
+    assert_eq!(tags.text("text"), Some("Ambient".to_string()));
+    assert_eq!(tags.text("num"), Some("7".to_string()));
+    assert_eq!(tags.text("float"), Some("2.5".to_string()));
+    assert_eq!(tags.text("list"), None);
+    assert_eq!(tags.text("flag"), None);
+    assert_eq!(tags.text("missing"), None);
+
+    assert_eq!(tags.number("num"), Some(7));
+    assert_eq!(tags.number("numeric_text"), Some(12));
+    assert_eq!(tags.number("float"), None);
+    assert_eq!(tags.number("list"), None);
+    assert_eq!(tags.number("missing"), None);
+}
+
 /// A tag is a scalar or a homogeneous scalar list; anything else is refused.
 #[test]
 fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {

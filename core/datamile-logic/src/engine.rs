@@ -1,14 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datamile_lock::{EntityKey, EntityLock, LockFile};
 use roaring::RoaringBitmap;
 use serde::Serialize;
-use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::LogicManifest;
+use crate::{LogicManifest, SortKey};
 
 /// The resize that produced an image, or `None` for an untouched copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +57,21 @@ pub struct EntityRecord {
     pub image_namespaces: Vec<(String, String)>,
 }
 
+/// The six track fields the MPD bridge reads from a playable node.
+///
+/// The rest of the node's tags stay out on purpose. One entry is kept for every
+/// track in the library, and lyrics alone can be several kilobytes each, so
+/// copying them here would cost RAM for text no client reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PlayableMeta {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub track_no: u64,
+    pub disc_no: u64,
+    pub duration: String,
+    pub duration_ms: u64,
+}
+
 /// One playable node inside an entity, keyed in the lookup by its MPD URI.
 #[derive(Clone, Debug, Serialize)]
 pub struct PlayableLookupItem {
@@ -67,8 +81,24 @@ pub struct PlayableLookupItem {
     /// Schema path from the root, e.g. `[("track", 0)]`.
     pub node_path: Vec<(String, usize)>,
     pub path: String,
-    /// Node tags plus `objects.info`, so consumers need no lock parsing.
-    pub meta: serde_json::Value,
+    /// The compact fields a consumer reads without parsing the lock.
+    pub meta: PlayableMeta,
+}
+
+/// One entity's logic hook results, already typed.
+///
+/// The caches are built from these fields, so a hook result never travels as a
+/// JSON map. A library, filter or shelf appears only when its hook returned
+/// `true`.
+#[derive(Clone, Debug, Default)]
+pub struct EvaluatedEntity {
+    pub libraries: BTreeSet<String>,
+    pub filters: BTreeSet<String>,
+    pub shelves: BTreeSet<String>,
+    /// The bucket names each grouper returned, in the order the hook gave them.
+    pub groupers: HashMap<String, Vec<String>>,
+    pub orders: HashMap<String, SortKey>,
+    pub shelf_sorts: HashMap<String, SortKey>,
 }
 
 /// Everything the engine knows about one media type. Ids, paths, bitmaps and
@@ -84,7 +114,7 @@ pub(crate) struct TypeIndex {
     pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
     pub(crate) orders_cache: HashMap<String, Vec<u32>>,
     pub(crate) shelves_cache: HashMap<String, Vec<u32>>,
-    pub(crate) evaluated_logic: HashMap<u32, Value>,
+    pub(crate) evaluated_logic: HashMap<u32, EvaluatedEntity>,
 }
 
 pub struct LogicEngine {
@@ -117,12 +147,14 @@ impl LogicEngine {
     /// `evaluate` as a typed entity, so no caller has to parse the lock again.
     /// A failing entity is simply skipped so one broken lock cannot take the
     /// whole index down.
-    pub fn reload_manifest(
+    pub fn reload_manifest<F>(
         &mut self,
         config_path: &Path,
         manifest: LogicManifest,
-        evaluate: &dyn Fn(&str, &EntityLock) -> anyhow::Result<Value>,
-    ) {
+        evaluate: &F,
+    ) where
+        F: Fn(&str, &EntityLock) -> anyhow::Result<EvaluatedEntity>,
+    {
         for (media_type, index) in &mut self.types {
             let mut new_evaluated = HashMap::new();
             for (&uid, record) in &index.entities {
@@ -311,7 +343,7 @@ impl LogicEngine {
         entity: EntityRecord,
         playable_items: Vec<PlayableLookupItem>,
         images: Vec<ImageUpsert>,
-        eval_res: Value,
+        eval_res: EvaluatedEntity,
     ) -> anyhow::Result<()> {
         let media_type = entity.media_type.clone();
         self.validate_and_cleanup_paths(&media_type, &entity.path, &entity.id)?;

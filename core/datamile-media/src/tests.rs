@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_lock::EntityKey;
+use datamile_lock::{EntityKey, NodeLock};
 use datamile_logic::LogicManifest;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -574,6 +574,67 @@ fn entity_dict_is_the_surface_projection() {
         dict.get("nodes").is_none(),
         "the surface drops the node tree"
     );
+}
+
+/// The playable lookup copies only the six fields the MPD bridge reads.
+///
+/// Lyrics and every other tag stay out. This catches a builder that clones the
+/// whole tag map again, which costs kilobytes per track for text no client
+/// reads.
+#[test]
+fn playable_meta_copies_only_the_mpd_fields() {
+    let node: NodeLock = serde_json::from_value(json!({
+        "location": { "kind": "file", "path": "01.flac", "mtime": 1, "byte_size": 2 },
+        "tags": {
+            "title": "Song",
+            "artist": "Band",
+            "albumartist": "Other Band",
+            "track_no": 4,
+            "disc_no": 2,
+            "duration": "1:00",
+            "duration_ms": 1000,
+            "lyrics": "a very long lyric line",
+            "unsynced_lyrics": "another long line"
+        },
+        "objects": {
+            "info": { "duration_formatted": "3:45", "duration_milliseconds": 225_000 }
+        }
+    }))
+    .expect("node parses");
+
+    let meta = crate::ingest::playable_meta(&node);
+
+    assert_eq!(meta.title.as_deref(), Some("Song"));
+    assert_eq!(meta.artist.as_deref(), Some("Band"));
+    assert_eq!(meta.track_no, 4);
+    assert_eq!(meta.disc_no, 2);
+    assert_eq!(meta.duration, "3:45", "the probed info duration wins");
+    assert_eq!(meta.duration_ms, 225_000, "the probed info duration wins");
+}
+
+/// A missing tag falls back to its second key, then to the documented default:
+/// no track number, disc 1, no duration.
+///
+/// This catches a builder that reads only the first spelling of a field.
+#[test]
+fn playable_meta_applies_key_fallbacks_and_defaults() {
+    let node: NodeLock = serde_json::from_value(json!({
+        "tags": {
+            "albumartist": "Band",
+            "tracknumber": "7",
+            "duration": "4:00"
+        }
+    }))
+    .expect("node parses");
+
+    let meta = crate::ingest::playable_meta(&node);
+
+    assert_eq!(meta.title, None);
+    assert_eq!(meta.artist.as_deref(), Some("Band"));
+    assert_eq!(meta.track_no, 7);
+    assert_eq!(meta.disc_no, 1);
+    assert_eq!(meta.duration, "4:00");
+    assert_eq!(meta.duration_ms, 0);
 }
 
 /// A file outside `music_directory` keeps its absolute path. Nothing here tries
@@ -1408,7 +1469,6 @@ fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, BTreeSet<EntityKey>, Media
     let indexed = engine
         .scan_locks()
         .expect("scan")
-        .into_iter()
         .map(|parsed| EntityKey {
             media_type: parsed.entity.media_type,
             dir: parsed.entity.path,
@@ -1555,7 +1615,6 @@ fn a_pass_and_its_ingest_need_no_logic_engine() {
     let mut ingested: Vec<String> = engine
         .ingest(&outcome)
         .expect("ingest")
-        .into_iter()
         .map(|parsed| parsed.entity.id)
         .collect();
     ingested.sort();
@@ -1566,9 +1625,86 @@ fn a_pass_and_its_ingest_need_no_logic_engine() {
     let mut scanned: Vec<String> = engine
         .scan_locks()
         .expect("scan")
-        .into_iter()
         .map(|parsed| parsed.entity.id)
         .collect();
     scanned.sort();
     assert_eq!(scanned, ingested, "a scan sees the locks the pass wrote");
+}
+
+/// A scan reads each lock when the caller asks for it, so a lock deleted after
+/// the iterator exists is skipped instead of being held in memory.
+#[test]
+fn scan_locks_reads_one_lock_at_a_time() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+
+    let engine = crate::MediaEngine::new(f.config.clone());
+    let (snapshot, vm) = engine.load().expect("load");
+    let discovery = snapshot.state.discover(&vm).expect("discovery");
+    engine
+        .run_discovered(
+            &snapshot.state,
+            &discovery,
+            &UpdateScope::All { media_type: None },
+            ForceMode::Force,
+            None,
+            &Recorder::default(),
+        )
+        .expect("pass");
+
+    let mut scan = engine.scan_locks().expect("scan");
+    assert!(scan.next().is_some(), "the first lock is read");
+
+    // Remove the locks after the iterator exists. A scan that collected every
+    // record up front would still yield the remaining one.
+    let state = engine.state().expect("state");
+    for root in &state.roots {
+        let path = datamile_lock::lock_path(&root.dir, &root.media_type);
+        if path.exists() {
+            std::fs::remove_file(&path).expect("remove lock");
+        }
+    }
+
+    assert!(scan.next().is_none(), "the scan sees the deleted locks");
+}
+
+/// A pass with a media type the loaded state does not know fails before the
+/// first record, so the index never takes half a pass.
+#[test]
+fn ingest_refuses_a_missing_schema_before_the_first_record() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+
+    let engine = crate::MediaEngine::new(f.config.clone());
+    let (snapshot, vm) = engine.load().expect("load");
+    let discovery = snapshot.state.discover(&vm).expect("discovery");
+    let mut outcome = engine
+        .run_discovered(
+            &snapshot.state,
+            &discovery,
+            &UpdateScope::All { media_type: None },
+            ForceMode::Force,
+            None,
+            &Recorder::default(),
+        )
+        .expect("pass");
+
+    // Pretend the pass compiled a root for a media type the state never
+    // declared.
+    let compiled = outcome.compiled.remove(0);
+    let mut lock = compiled.lock.clone();
+    lock.media_type = "nope".to_string();
+    outcome
+        .compiled
+        .push(crate::compiler::CompiledRoot { lock, ..compiled });
+
+    let error = engine
+        .ingest(&outcome)
+        .err()
+        .expect("a missing schema must fail");
+    assert!(
+        error.to_string().contains("no schema for 'nope'"),
+        "{error}"
+    );
 }

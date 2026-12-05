@@ -1,10 +1,9 @@
+mod daemon_client;
 mod interface;
-mod update_client;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -13,14 +12,10 @@ use datamile_media::{
     ActionCtx, ForceMode, LogSink, MediaState, MediaVm, load_config_only,
     load_discovered, preview_root,
 };
-use datamile_server::{Identity, InstanceError, InstanceLock};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use datamile_server::{InstanceError, InstanceLock, UpdateRequest, XRequest};
+use serde_json::Value;
 
-use crate::update_client::{delegate, local_client};
-
-const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+use crate::daemon_client::DaemonClient;
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -199,10 +194,19 @@ impl UpdateArgs {
             )?
         } else {
             let loaded = load_config_only(&config_path)?;
-            let base_url =
-                daemon_base_url(&loaded.config.server.host, loaded.config.server.port);
-            check_daemon(&base_url, &config_path).await?;
-            delegate(&base_url, path, self.media_type, force, self.jobs, &LogSink).await?
+            let server = &loaded.config.server;
+            let client = DaemonClient::at(&server.host, server.port);
+
+            client.require_identity(&config_path).await?;
+
+            let request = UpdateRequest {
+                path: path.map(|p| p.to_string_lossy().into_owned()),
+                media_type: self.media_type,
+                force: matches!(force, ForceMode::Force),
+                jobs: self.jobs,
+                ..UpdateRequest::preserve()
+            };
+            client.delegate(request, &LogSink).await?
         };
 
         drop(lock);
@@ -230,19 +234,6 @@ struct XArgs {
     options: Vec<String>,
 }
 
-/// One resolved target returned by `POST /api/x`.
-#[derive(Deserialize)]
-struct XRun {
-    media: Option<String>,
-    lock: Option<Value>,
-    error: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct XResponse {
-    runs: Vec<XRun>,
-}
-
 impl XArgs {
     /// The daemon resolves targets because it owns the entity index; the run
     /// itself happens here so interactive actions keep the caller's terminal
@@ -256,44 +247,30 @@ impl XArgs {
         let handle = tokio::runtime::Handle::current();
 
         tokio::task::spawn_blocking(move || {
-            let name = self.name.replace('-', "_");
             let loaded = load_config_only(&config_path)?;
             let server = &loaded.config.server;
-            let base_url = daemon_base_url(&server.host, server.port);
-            let dirs = resolve_action_dirs(&self.dirs);
+            let client = DaemonClient::at(&server.host, server.port);
 
-            handle.block_on(require_daemon(&base_url, &config_path))?;
-            let runs = handle.block_on(fetch_runs(
-                &base_url,
-                &name,
-                &dirs,
-                self.media.as_deref(),
-                &self.options,
-            ))?;
+            handle.block_on(client.require_daemon(&config_path))?;
 
-            Ok(run_locally(&loaded.vm, &name, &runs, &self.options))
+            let request = XRequest {
+                name: self.name.replace('-', "_"),
+                dirs: resolve_action_dirs(&self.dirs),
+                media: self.media,
+                options: self.options,
+                execute: false,
+            };
+            let runs = handle.block_on(client.fetch_runs(&request))?;
+
+            Ok(run_locally(
+                &loaded.vm,
+                &request.name,
+                &runs,
+                &request.options,
+            ))
         })
         .await?
     }
-}
-
-/// The daemon binds `server.host`, so the CLI must call it there.
-fn daemon_base_url(host: &str, port: u16) -> String {
-    format!("http://{}", datamile_server::client_authority(host, port))
-}
-
-/// There is no offline resolver: without a live daemon the targets cannot be
-/// resolved, so refuse before reading any directory.
-///
-/// Example: `datamile x open_terminal` with no daemon running exits non-zero
-/// naming `datamile server`.
-async fn require_daemon(base_url: &str, config_path: &Path) -> Result<()> {
-    let holder = InstanceLock::holder().map_err(|e| anyhow::anyhow!("{e}"))?;
-    if holder.is_none() {
-        bail!("datamile daemon is not running; start it with 'datamile server'");
-    }
-
-    check_daemon(base_url, config_path).await
 }
 
 /// The daemon only accepts expanded absolute paths, so the CLI expands `~` and
@@ -307,37 +284,6 @@ fn resolve_action_dirs(raw_dirs: &[String]) -> Vec<String> {
     raw_dirs.iter().map(|dir| canonical_dir(dir)).collect()
 }
 
-async fn fetch_runs(
-    base_url: &str,
-    name: &str,
-    dirs: &[String],
-    media: Option<&str>,
-    options: &[String],
-) -> Result<Vec<XRun>> {
-    let response = local_client()
-        .post(format!("{base_url}/api/x"))
-        .json(&json!({
-            "name": name,
-            "dirs": dirs,
-            "media": media,
-            "options": options,
-            "execute": false,
-        }))
-        .send()
-        .await
-        .context("Failed to reach the running daemon")?;
-
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        bail!("Action request failed: {text}");
-    }
-
-    let response: XResponse = serde_json::from_str(&text)?;
-
-    Ok(response.runs)
-}
-
 /// Runs every resolved target in this process and lets the remaining targets
 /// proceed when one fails.
 ///
@@ -346,7 +292,7 @@ async fn fetch_runs(
 fn run_locally(
     engine: &MediaVm,
     name: &str,
-    runs: &[XRun],
+    runs: &[datamile_server::XRun],
     options: &[String],
 ) -> ExitCode {
     let isatty = std::io::stdin().is_terminal();
@@ -396,36 +342,6 @@ fn canonical_dir(raw: &str) -> String {
         .unwrap_or(absolute)
         .to_string_lossy()
         .into_owned()
-}
-
-/// The identity match rule: same canonical config, same version, no reload
-/// error. A mismatch is fatal; there is no local fallback.
-async fn check_daemon(base_url: &str, config_path: &Path) -> Result<()> {
-    let identity = probe(base_url).await.with_context(|| {
-        format!(
-            "The instance lock is held but nothing answered at {base_url}. The holder \
-             is another CLI, a starting daemon, or a hung daemon."
-        )
-    })?;
-
-    identity
-        .check(config_path, CLI_VERSION)
-        .map_err(|e| anyhow::anyhow!("{e}"))
-}
-
-async fn probe(base_url: &str) -> Option<Identity> {
-    let response = local_client()
-        .get(format!("{base_url}/api/identity"))
-        .timeout(PROBE_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-
-    if !response.status().is_success() {
-        return None;
-    }
-
-    response.json::<Identity>().await.ok()
 }
 
 fn init_logger(level: log::LevelFilter) {

@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use datamile_lock::EntityKey;
 use datamile_logic::LogicEngine;
+use datamile_media::AllowedOrigin;
 pub use datamile_media::{
     ActionCtx, ActionEntry, ActionMap, ConfigSnapshot, ForceMode, MediaEngine,
     UpdateScope, default_port,
@@ -271,34 +272,21 @@ pub(crate) fn secured_router(state: Arc<ServerState>) -> Router {
 /// Built-in `192.168.0.0/16` allowance: the LAN range the daemon trusts without
 /// an explicit `server.allowed_origins` entry.
 const LAN_OCTETS: (u8, u8) = (192, 168);
-const IPV4_PREFIX_MAX: u8 = 32;
-const IPV6_PREFIX_MAX: u8 = 128;
-const BITS_PER_BYTE: u8 = 8;
 const LOOPBACK_HOST: &str = "localhost";
-
-/// One parsed `server.allowed_origins` entry.
-#[derive(Clone)]
-enum AllowEntry {
-    Host(String),
-    Cidr(IpAddr, u8),
-}
 
 /// Everything a `Host` or `Origin` header may name. `ServerState` holds one
 /// behind a lock so a config reload can replace it in place.
 #[derive(Clone, Default)]
 pub(crate) struct AllowList {
     bound: Option<IpAddr>,
-    extra: Vec<AllowEntry>,
+    extra: Vec<AllowedOrigin>,
 }
 
 impl AllowList {
-    pub(crate) fn from_config(host: &str, allowed_origins: &[String]) -> Self {
+    pub(crate) fn from_config(host: &str, allowed_origins: &[AllowedOrigin]) -> Self {
         Self {
             bound: host.parse().ok(),
-            extra: allowed_origins
-                .iter()
-                .filter_map(|entry| parse_allow_entry(entry))
-                .collect(),
+            extra: allowed_origins.to_vec(),
         }
     }
 
@@ -317,19 +305,12 @@ impl AllowList {
             return ip.is_loopback()
                 || is_lan(ip)
                 || Some(ip) == self.bound
-                || self.cidr_allows(ip);
+                || self.extra.iter().any(|origin| origin.allows(ip));
         }
 
-        self.extra
-            .iter()
-            .any(|entry| matches!(entry, AllowEntry::Host(name) if name.eq_ignore_ascii_case(host)))
-    }
-
-    fn cidr_allows(&self, ip: IpAddr) -> bool {
-        self.extra.iter().any(|entry| match entry {
-            AllowEntry::Cidr(network, prefix) => cidr_contains(*network, *prefix, ip),
-            AllowEntry::Host(_) => false,
-        })
+        self.extra.iter().any(
+            |entry| matches!(entry, AllowedOrigin::Host(name) if name.eq_ignore_ascii_case(host)),
+        )
     }
 
     /// A full `Origin` value (`scheme://host[:port]`) names an allowed host.
@@ -346,29 +327,6 @@ impl AllowList {
     }
 }
 
-/// A bare address is a one-address CIDR, so literals and ranges share the
-/// matching code. An entry that parses as no address is a hostname.
-fn parse_allow_entry(entry: &str) -> Option<AllowEntry> {
-    let (address, prefix) = match entry.split_once('/') {
-        Some((address, prefix)) => (address, Some(prefix)),
-        None => (entry, None),
-    };
-    let address = address
-        .strip_prefix('[')
-        .and_then(|address| address.strip_suffix(']'))
-        .unwrap_or(address);
-    let Ok(address) = address.parse::<IpAddr>() else {
-        return (prefix.is_none()).then(|| AllowEntry::Host(entry.to_string()));
-    };
-    let prefix = match prefix {
-        Some(prefix) => prefix.parse::<u8>().ok()?,
-        None if address.is_ipv4() => IPV4_PREFIX_MAX,
-        None => IPV6_PREFIX_MAX,
-    };
-
-    Some(AllowEntry::Cidr(address, prefix))
-}
-
 const fn is_lan(ip: IpAddr) -> bool {
     let IpAddr::V4(ip) = ip else {
         return false;
@@ -376,46 +334,6 @@ const fn is_lan(ip: IpAddr) -> bool {
     let octets = ip.octets();
 
     octets[0] == LAN_OCTETS.0 && octets[1] == LAN_OCTETS.1
-}
-
-fn cidr_contains(network: IpAddr, prefix: u8, ip: IpAddr) -> bool {
-    match (network, ip) {
-        (IpAddr::V4(network), IpAddr::V4(ip)) => {
-            prefix <= IPV4_PREFIX_MAX
-                && masked(u32::from(network), prefix) == masked(u32::from(ip), prefix)
-        }
-        (IpAddr::V6(network), IpAddr::V6(ip)) => {
-            prefix <= IPV6_PREFIX_MAX
-                && masked_bytes(&network.octets(), prefix)
-                    == masked_bytes(&ip.octets(), prefix)
-        }
-        _ => false,
-    }
-}
-
-fn masked(value: u32, prefix: u8) -> u32 {
-    if prefix == 0 {
-        return 0;
-    }
-
-    value & (u32::MAX << (u32::BITS - u32::from(prefix)))
-}
-
-fn masked_bytes(value: &[u8], prefix: u8) -> Vec<u8> {
-    let mut out = value.to_vec();
-    let full = usize::from(prefix / BITS_PER_BYTE);
-    let bits = prefix % BITS_PER_BYTE;
-
-    if full < out.len() {
-        if bits == 0 {
-            out[full..].fill(0);
-        } else {
-            out[full] &= 0xFF << (BITS_PER_BYTE - bits);
-            out[full + 1..].fill(0);
-        }
-    }
-
-    out
 }
 
 /// `[::1]:8000` becomes `[::1]`; `127.0.0.1:8000` becomes `127.0.0.1`.

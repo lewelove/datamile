@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use datamile_mpd::MpdConfig;
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ pub(crate) const DEFAULT_CACHE_DIR: &str = "~/.cache/datamile";
 pub(crate) const DEFAULT_STATE_DIR: &str = "~/.local/share/datamile";
 const IPV4_PREFIX_MAX: u8 = 32;
 const IPV6_PREFIX_MAX: u8 = 128;
+const BITS_PER_BYTE: u8 = 8;
 
 /// Port used when the config leaves `server.port` at 0.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -41,25 +44,18 @@ pub struct ServerConfig {
     pub port: u16,
     /// Extra hostnames or `ip/prefix` CIDR blocks allowed to reach the daemon,
     /// on top of the built-in loopback and `192.168.0.0/16` allowlist.
-    pub allowed_origins: Vec<String>,
+    pub allowed_origins: Vec<AllowedOrigin>,
 }
 
 impl ServerConfig {
     /// `host` is bound as an address, so it must parse as one. An allowlist
-    /// entry is compared against request hosts, so each one must be a hostname
-    /// or an address the guard can parse.
+    /// entry is parsed when the config is read, so a bad one fails the load
+    /// before this runs.
     pub fn validate(&self) -> Result<(), String> {
         if self.host.parse::<IpAddr>().is_err() {
             return Err(format!("server.host '{}' is not an IP address", self.host));
         }
 
-        for entry in &self.allowed_origins {
-            if !is_host_or_cidr(entry) {
-                return Err(format!(
-                    "server.allowed_origins entry '{entry}' is not a hostname or ip/prefix CIDR"
-                ));
-            }
-        }
         Ok(())
     }
 }
@@ -74,40 +70,161 @@ impl Default for ServerConfig {
     }
 }
 
-fn is_host_or_cidr(entry: &str) -> bool {
-    if entry.is_empty() {
-        return false;
-    }
+/// One parsed `server.allowed_origins` entry.
+///
+/// A hostname is compared against a request host, and an address or CIDR block
+/// is compared against a request IP. Parsing happens once at config load, so
+/// the request guard never re-reads the text.
+///
+/// The text form prints a bare address when the prefix covers the whole
+/// address, so `10.0.0.5/32` reads back as `10.0.0.5`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum AllowedOrigin {
+    Host(String),
+    Cidr(IpAddr, u8),
+}
 
-    if let Some((address, prefix)) = entry.split_once('/') {
-        let Ok(address) = address.parse::<IpAddr>() else {
+impl AllowedOrigin {
+    /// Whether `ip` falls inside this address or CIDR block.
+    ///
+    /// A hostname matches no address. A prefix longer than the address width
+    /// matches nothing, so a hand-built value cannot mean "every address".
+    #[must_use]
+    pub fn allows(&self, ip: IpAddr) -> bool {
+        let Self::Cidr(network, prefix) = self else {
             return false;
         };
-        let max = if address.is_ipv4() {
-            IPV4_PREFIX_MAX
+
+        match (network, ip) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => {
+                *prefix <= IPV4_PREFIX_MAX
+                    && masked(u32::from(*network), *prefix)
+                        == masked(u32::from(ip), *prefix)
+            }
+            (IpAddr::V6(network), IpAddr::V6(ip)) => {
+                *prefix <= IPV6_PREFIX_MAX
+                    && masked_bytes(&network.octets(), *prefix)
+                        == masked_bytes(&ip.octets(), *prefix)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `value` with every bit below `prefix` cleared.
+fn masked(value: u32, prefix: u8) -> u32 {
+    if prefix == 0 {
+        return 0;
+    }
+
+    value & (u32::MAX << (u32::BITS - u32::from(prefix)))
+}
+
+/// `value` with every bit below `prefix` cleared, byte by byte.
+///
+/// A prefix that ends inside a byte keeps the high bits of that byte and
+/// clears the rest, so `/12` keeps the first four bits of the second byte.
+fn masked_bytes(value: &[u8], prefix: u8) -> Vec<u8> {
+    let mut out = value.to_vec();
+    let full = usize::from(prefix / BITS_PER_BYTE);
+    let bits = prefix % BITS_PER_BYTE;
+
+    if full < out.len() {
+        if bits == 0 {
+            out[full..].fill(0);
         } else {
-            IPV6_PREFIX_MAX
+            out[full] &= 0xFF << (BITS_PER_BYTE - bits);
+            out[full + 1..].fill(0);
+        }
+    }
+
+    out
+}
+
+impl FromStr for AllowedOrigin {
+    type Err = String;
+
+    fn from_str(entry: &str) -> Result<Self, Self::Err> {
+        let invalid = || {
+            format!(
+                "server.allowed_origins entry '{entry}' is not a hostname or ip/prefix CIDR"
+            )
         };
-        return prefix.parse::<u8>().is_ok_and(|prefix| prefix <= max);
-    }
 
-    if entry.parse::<IpAddr>().is_ok() {
-        return true;
-    }
+        if entry.is_empty() {
+            return Err(invalid());
+        }
 
-    // Brackets wrap an IPv6 literal (`[::1]`) and nothing else. A port never
-    // belongs here: the guard strips request ports before it compares.
-    if let Some(inner) = entry
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-    {
-        return inner.parse::<Ipv6Addr>().is_ok();
-    }
+        // Brackets wrap an IPv6 literal and nothing else. A port never belongs
+        // here: the guard strips request ports before it compares.
+        if let Some(inner) = entry
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+        {
+            let address = inner.parse::<Ipv6Addr>().map_err(|_| invalid())?;
+            return Ok(Self::Cidr(IpAddr::V6(address), IPV6_PREFIX_MAX));
+        }
 
-    !entry.is_empty()
-        && entry
+        if let Some((address, prefix)) = entry.split_once('/') {
+            let address = address.parse::<IpAddr>().map_err(|_| invalid())?;
+            let prefix = prefix.parse::<u8>().map_err(|_| invalid())?;
+
+            if prefix > prefix_max(address) {
+                return Err(invalid());
+            }
+
+            return Ok(Self::Cidr(address, prefix));
+        }
+
+        if let Ok(address) = entry.parse::<IpAddr>() {
+            return Ok(Self::Cidr(address, prefix_max(address)));
+        }
+
+        let is_hostname = entry
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+
+        if is_hostname {
+            Ok(Self::Host(entry.to_string()))
+        } else {
+            Err(invalid())
+        }
+    }
+}
+
+fn prefix_max(address: IpAddr) -> u8 {
+    if address.is_ipv4() {
+        IPV4_PREFIX_MAX
+    } else {
+        IPV6_PREFIX_MAX
+    }
+}
+
+impl TryFrom<String> for AllowedOrigin {
+    type Error = String;
+
+    fn try_from(entry: String) -> Result<Self, Self::Error> {
+        entry.parse()
+    }
+}
+
+impl From<AllowedOrigin> for String {
+    fn from(origin: AllowedOrigin) -> Self {
+        origin.to_string()
+    }
+}
+
+impl fmt::Display for AllowedOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Host(name) => formatter.write_str(name),
+            Self::Cidr(address, prefix) if *prefix == prefix_max(*address) => {
+                write!(formatter, "{address}")
+            }
+            Self::Cidr(address, prefix) => write!(formatter, "{address}/{prefix}"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

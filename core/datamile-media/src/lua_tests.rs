@@ -9,7 +9,7 @@ use datamile_logic::SortKey;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::config::{ActionCtx, ActionMap};
+use crate::config::{ActionCtx, ActionMap, AllowedOrigin};
 use crate::lua_vm::MediaVm;
 
 /// Reads a global from the isolated config environment.
@@ -533,13 +533,40 @@ fn allowed_origins_accept_hosts_and_cidrs() {
     assert_eq!(
         eval.config.server.allowed_origins,
         vec![
-            "datamile.lan",
-            "192.168.0.0/16",
-            "[::1]",
-            "10.0.0.5",
-            "fd00::1"
+            AllowedOrigin::Host("datamile.lan".to_string()),
+            AllowedOrigin::Cidr("192.168.0.0".parse().expect("ip"), 16),
+            AllowedOrigin::Cidr("::1".parse().expect("ip"), 128),
+            AllowedOrigin::Cidr("10.0.0.5".parse().expect("ip"), 32),
+            AllowedOrigin::Cidr("fd00::1".parse().expect("ip"), 128),
         ]
     );
+}
+
+/// A CIDR entry matches only addresses inside it, a bare address matches one
+/// host, and a hostname matches no address.
+///
+/// This catches a mask that ignores a partial byte, which would let
+/// `10.0.0.0/12` match `10.16.0.1`.
+#[test]
+fn allowed_origin_matches_only_its_range() {
+    let range: AllowedOrigin = "10.0.0.0/8".parse().expect("cidr");
+    assert!(range.allows("10.1.2.3".parse().expect("ip")));
+    assert!(!range.allows("11.0.0.1".parse().expect("ip")));
+
+    let partial: AllowedOrigin = "10.0.0.0/12".parse().expect("cidr");
+    assert!(partial.allows("10.15.255.255".parse().expect("ip")));
+    assert!(!partial.allows("10.16.0.1".parse().expect("ip")));
+
+    let one: AllowedOrigin = "10.0.0.5".parse().expect("address");
+    assert!(one.allows("10.0.0.5".parse().expect("ip")));
+    assert!(!one.allows("10.0.0.6".parse().expect("ip")));
+
+    let v6: AllowedOrigin = "fd00::/8".parse().expect("cidr");
+    assert!(v6.allows("fd12::1".parse().expect("ip")));
+    assert!(!v6.allows("fe80::1".parse().expect("ip")));
+
+    let host: AllowedOrigin = "box.lan".parse().expect("host");
+    assert!(!host.allows("10.0.0.5".parse().expect("ip")));
 }
 
 /// Logic hooks receive whatever entity table the caller passes, not only a

@@ -24,8 +24,8 @@ mod tests;
 
 pub use compiler::preview_root;
 pub use config::{
-    ActionCtx, ActionEntry, ActionMap, ActionPresentation, DEFAULT_PORT, DomainConfig,
-    InterfaceDef, ServerConfig, default_port,
+    ActionCtx, ActionEntry, ActionMap, ActionPresentation, AllowedOrigin, DEFAULT_PORT,
+    DomainConfig, InterfaceDef, ServerConfig, default_port,
 };
 pub use engine::{ConfigSnapshot, MediaEngine};
 pub use ingest::ParsedEntity;

@@ -209,6 +209,45 @@ fn tags_read_as_text_and_whole_numbers() {
     assert_eq!(tags.number("missing"), None);
 }
 
+/// Every tag renders as text for the search index: strings stay as written,
+/// numbers and booleans read as the wire shows them, and a list joins with
+/// `", "`.
+///
+/// Empty tags are dropped at parse time, so they never reach the index. This
+/// catches a renderer that guesses one value for a list or skips a number.
+#[test]
+fn tags_render_every_value_as_text() {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "tags":{
+            "album":"Kind of Blue",
+            "genre":["Jazz","Modal",""],
+            "live":true,
+            "rating":2.5,
+            "score":2.0,
+            "year":1959,
+            "empty":"",
+            "none":null,
+            "list":[]
+        }
+    }}"#;
+    let tags = parse(raw).expect("valid tags").entity.tags;
+
+    // Tag names sort, so the result order is stable.
+    assert_eq!(
+        tags.text_values(),
+        vec![
+            "Kind of Blue".to_string(),
+            "Jazz, Modal".to_string(),
+            "true".to_string(),
+            "2.5".to_string(),
+            "2.0".to_string(),
+            "1959".to_string(),
+        ]
+    );
+}
+
 /// A tag is a scalar or a homogeneous scalar list; anything else is refused.
 #[test]
 fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {

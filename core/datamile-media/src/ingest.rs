@@ -8,7 +8,7 @@ use datamile_lock::{
 };
 use datamile_logic::{
     EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem,
-    PlayableMeta, tag_text,
+    PlayableMeta,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -35,18 +35,6 @@ struct SurfaceEntity<'a> {
     tags: &'a Tags,
     objects: &'a Objects,
     images: &'a Images,
-}
-
-/// Every scalar/list tag value, lowercased, for generic search.
-fn search_texts(tags: &Tags) -> Vec<String> {
-    let Ok(Value::Object(tags)) = serde_json::to_value(tags) else {
-        return Vec::new();
-    };
-
-    tags.values()
-        .filter_map(|value| tag_text(Some(value)))
-        .map(|text| text.to_lowercase())
-        .collect()
 }
 
 /// An MPD URI is the playable file's absolute location with `music_directory`
@@ -276,7 +264,12 @@ pub fn from_lock(
         path: root,
         raw_json: lock_json,
         dict_raw,
-        search_texts: search_texts(&entity.tags),
+        search_texts: entity
+            .tags
+            .text_values()
+            .into_iter()
+            .map(|text| text.to_lowercase())
+            .collect(),
         playable_uris: playables.iter().map(|p| p.path.clone()).collect(),
         image_namespaces,
     };

@@ -177,6 +177,23 @@ pub(crate) enum TagValue {
 }
 
 impl TagValue {
+    /// A list joins its parts with `", "`, so a reader and a search see the
+    /// same text.
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Scalar(scalar) => Some(scalar.text()),
+            Self::List(scalars) => {
+                let joined = scalars
+                    .iter()
+                    .map(TagScalar::text)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                (!joined.is_empty()).then_some(joined)
+            }
+        }
+    }
+
     /// `None` means the value is empty and must be omitted, not rejected.
     fn try_from_value(value: Value) -> Result<Option<Self>, String> {
         match value {
@@ -225,6 +242,20 @@ pub(crate) enum TagScalar {
 }
 
 impl TagScalar {
+    fn text(&self) -> String {
+        match self {
+            Self::String(text) => text.clone(),
+            Self::Int(number) => number.to_string(),
+            Self::Float(number) => {
+                // The JSON form keeps a whole float as `"2.0"` instead of `"2"`.
+                serde_json::Number::from_f64(*number)
+                    .expect("a parsed tag float is finite")
+                    .to_string()
+            }
+            Self::Bool(flag) => flag.to_string(),
+        }
+    }
+
     /// `None` for a value that is dropped from a list: `nil` and `""`.
     fn try_from_value(value: Value) -> Result<Option<Self>, String> {
         match value {
@@ -315,12 +346,27 @@ impl Tags {
     /// wire: `7` becomes `"7"` and `2.5` stays `"2.5"`.
     #[must_use]
     pub fn text(&self, name: &str) -> Option<String> {
-        match self.0.get(name)? {
-            TagValue::Scalar(TagScalar::String(text)) => Some(text.clone()),
-            TagValue::Scalar(TagScalar::Int(number)) => Some(number.to_string()),
-            TagValue::Scalar(TagScalar::Float(number)) => Some(number.to_string()),
-            TagValue::Scalar(TagScalar::Bool(_)) | TagValue::List(_) => None,
+        let TagValue::Scalar(scalar) = self.0.get(name)? else {
+            return None;
+        };
+
+        match scalar {
+            TagScalar::Bool(_) => None,
+            TagScalar::String(_) | TagScalar::Int(_) | TagScalar::Float(_) => {
+                Some(scalar.text())
+            }
         }
+    }
+
+    /// Every tag value as display text, in tag-name order.
+    ///
+    /// The search index needs the text of all tags at once. A string stays as
+    /// written, a number or boolean is stringified, and a list joins with
+    /// `", "`: `{"Jazz", "Modal"}` becomes `"Jazz, Modal"`. Empty tags are
+    /// dropped when the lock is parsed, so no entry is blank.
+    #[must_use]
+    pub fn text_values(&self) -> Vec<String> {
+        self.0.values().filter_map(TagValue::text).collect()
     }
 
     /// The tag's whole non-negative number, or `None` when it is absent or not

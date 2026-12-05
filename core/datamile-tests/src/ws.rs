@@ -10,6 +10,29 @@ use tokio::net::TcpStream;
 
 use crate::TestServer;
 
+/// A text frame with the FIN bit set.
+const FIN_TEXT_FRAME: u8 = 0x81;
+/// Opcode of a text frame.
+const OPCODE_TEXT: u8 = 0x1;
+/// Opcode of a close frame.
+const OPCODE_CLOSE: u8 = 0x8;
+/// The low nibble of the first header byte holds the opcode.
+const OPCODE_MASK: u8 = 0x0f;
+/// The high bit of the second header byte marks a masked frame.
+const MASK_BIT: u8 = 0x80;
+/// The low seven bits of the second header byte hold a short length.
+const LENGTH_MASK: u8 = 0x7f;
+/// A length of 126 means the next two bytes hold the real length.
+const LENGTH_EXTENDED_16: u8 = 126;
+/// A length of 127 means the next eight bytes hold the real length.
+const LENGTH_EXTENDED_64: u8 = 127;
+/// A client picks the mask key; any value works, so a fixed one keeps tests
+/// stable.
+const MASK_KEY: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+/// A frame's fixed overhead: two header bytes, an eight-byte length and a
+/// four-byte mask.
+const FRAME_OVERHEAD: usize = 14;
+
 /// One upgraded `/ws` connection.
 pub struct TestSocket {
     stream: TcpStream,
@@ -61,13 +84,40 @@ impl TestSocket {
         Ok(Self { stream })
     }
 
+    /// Sends one masked text frame, the way a browser client does.
+    pub async fn send_text(&mut self, payload: &str) -> Result<()> {
+        let bytes = payload.as_bytes();
+        let mut frame = Vec::with_capacity(bytes.len() + FRAME_OVERHEAD);
+        frame.push(FIN_TEXT_FRAME);
+
+        if bytes.len() < usize::from(LENGTH_EXTENDED_16) {
+            // The branch guarantees the length fits one byte.
+            frame.push(MASK_BIT | (bytes.len() as u8));
+        } else if u16::try_from(bytes.len()).is_ok() {
+            frame.push(MASK_BIT | LENGTH_EXTENDED_16);
+            // The branch guarantees the length fits two bytes.
+            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        } else {
+            frame.push(MASK_BIT | LENGTH_EXTENDED_64);
+            frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        }
+
+        frame.extend_from_slice(&MASK_KEY);
+        for (index, byte) in bytes.iter().enumerate() {
+            frame.push(byte ^ MASK_KEY[index % MASK_KEY.len()]);
+        }
+
+        self.stream.write_all(&frame).await.context("write frame")?;
+        Ok(())
+    }
+
     /// Reads frames until one text frame arrives and returns its payload.
     pub async fn next_text(&mut self) -> Result<String> {
         loop {
             let (opcode, payload) = self.read_frame().await?;
             match opcode {
-                0x1 => return String::from_utf8(payload).context("text frame"),
-                0x8 => anyhow::bail!("the server closed the socket"),
+                OPCODE_TEXT => return String::from_utf8(payload).context("text frame"),
+                OPCODE_CLOSE => anyhow::bail!("the server closed the socket"),
                 _ => {}
             }
         }
@@ -75,20 +125,20 @@ impl TestSocket {
 
     async fn read_frame(&mut self) -> Result<(u8, Vec<u8>)> {
         let header = self.read_exact(2).await?;
-        let opcode = header[0] & 0x0f;
-        let masked = header[1] & 0x80 != 0;
-        let mut len = u64::from(header[1] & 0x7f);
+        let opcode = header[0] & OPCODE_MASK;
+        let masked = header[1] & MASK_BIT != 0;
+        let mut len = u64::from(header[1] & LENGTH_MASK);
 
-        if len == 126 {
+        if len == u64::from(LENGTH_EXTENDED_16) {
             let bytes = self.read_exact(2).await?;
             len = u64::from(u16::from_be_bytes([bytes[0], bytes[1]]));
-        } else if len == 127 {
+        } else if len == u64::from(LENGTH_EXTENDED_64) {
             let bytes = self.read_exact(8).await?;
             len = u64::from_be_bytes(bytes.try_into().expect("eight length bytes"));
         }
 
         let mask = if masked {
-            Some(self.read_exact(4).await?)
+            Some(self.read_exact(MASK_KEY.len()).await?)
         } else {
             None
         };
@@ -96,7 +146,7 @@ impl TestSocket {
         let mut payload = self.read_exact(len as usize).await?;
         if let Some(mask) = mask {
             for (index, byte) in payload.iter_mut().enumerate() {
-                *byte ^= mask[index % 4];
+                *byte ^= mask[index % mask.len()];
             }
         }
 

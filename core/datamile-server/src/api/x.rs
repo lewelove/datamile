@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use datamile_lock::{LockFile, lock_path};
 use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionCtx, ActionEntry, ActionPresentation};
+use datamile_media::{ActionCtx, ActionEntry, ActionPresentation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

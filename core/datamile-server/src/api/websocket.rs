@@ -4,14 +4,12 @@ use std::sync::Arc;
 use ax_ws::WebSocket;
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
-use datamile_logic::SortOrder;
+use datamile_logic::{SortOrder, single_media};
 use datamile_mpd::MpdCommand;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::state::ServerState;
-
-const DEFAULT_MEDIA_TYPE: &str = "album";
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
@@ -36,12 +34,12 @@ pub(crate) async fn init_payload(state: &ServerState) -> String {
         // Inserted in manifest order so shelves keep the order the user declared.
         let mut shelves = serde_json::Map::new();
         for (key, def) in &logic.manifest.shelves {
-            shelves.insert(
-                key.clone(),
-                logic
-                    .request_shelf_view(&def.media, key, None, SortOrder::Forward)
-                    .into(),
-            );
+            let ids = if let Some(media_type) = single_media(&def.media) {
+                logic.request_shelf_view(media_type, key, None, SortOrder::Forward)
+            } else {
+                Vec::new()
+            };
+            shelves.insert(key.clone(), ids.into());
         }
 
         (media, logic.manifest.clone(), shelves)
@@ -74,11 +72,14 @@ fn requested_media_type(req: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Falls back to the declaring unit's `media`, then to `album` for clients
-/// that predate the field.
-async fn resolve_library_media(req: &Value, state: &ServerState) -> String {
+/// The media type a request targets: the request's own field, else the single
+/// media type the library declares.
+///
+/// An unknown library or one that declares several media types resolves to
+/// `None`: serving one of them would be a guess.
+async fn resolve_library_media(req: &Value, state: &ServerState) -> Option<String> {
     if let Some(media_type) = requested_media_type(req) {
-        return media_type;
+        return Some(media_type);
     }
 
     let library = req
@@ -86,17 +87,21 @@ async fn resolve_library_media(req: &Value, state: &ServerState) -> String {
         .and_then(Value::as_str)
         .unwrap_or("library");
     let logic = state.logic.read().await;
+
     logic
         .manifest
-        .libraries
-        .get(library)
-        .map(|def| def.media.clone())
-        .filter(|media| !media.is_empty())
-        .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string())
+        .library_media(library)
+        .map(ToString::to_string)
 }
 
 pub(crate) async fn view_response(state: &ServerState, req: &Value) -> Value {
-    let media_type = resolve_library_media(req, state).await;
+    let Some(media_type) = resolve_library_media(req, state).await else {
+        return json!({
+            "type": "VIEW_DATA",
+            "media_type": Value::Null,
+            "ids": Vec::<String>::new()
+        });
+    };
     let library = req
         .get("library")
         .and_then(Value::as_str)
@@ -143,36 +148,39 @@ pub(crate) async fn shelf_response(state: &ServerState, req: &Value) -> Value {
         SortOrder::Forward
     };
 
-    let ids = {
+    let (media_type, ids) = {
         let logic = state.logic.read().await;
-        let media_type = requested_media_type(req).unwrap_or_else(|| {
-            logic
-                .manifest
-                .shelves
-                .get(shelf)
-                .map(|def| def.media.clone())
-                .filter(|media| !media.is_empty())
-                .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string())
-        });
+        let resolved = requested_media_type(req)
+            .or_else(|| logic.manifest.shelf_media(shelf).map(ToString::to_string));
 
-        let ids = logic.request_shelf_view(&media_type, shelf, order, sort_order);
-        drop(logic);
-        (media_type, ids)
+        match resolved {
+            Some(media_type) => {
+                let ids = logic.request_shelf_view(&media_type, shelf, order, sort_order);
+                (Some(media_type), ids)
+            }
+            None => (None, Vec::new()),
+        }
     };
-
-    let (media_type, ids) = ids;
 
     json!({ "type": "SHELF_DATA", "media_type": media_type, "ids": ids })
 }
 
 pub(crate) async fn group_response(state: &ServerState, req: &Value) -> Value {
-    let media_type = resolve_library_media(req, state).await;
     let library = req
         .get("library")
         .and_then(Value::as_str)
         .unwrap_or("library");
     let library_filter = req.get("library_filter").and_then(Value::as_str);
     let key = req.get("key").and_then(Value::as_str).unwrap_or("");
+
+    let Some(media_type) = resolve_library_media(req, state).await else {
+        return json!({
+            "type": "GROUP_RESULT",
+            "media_type": Value::Null,
+            "key": key,
+            "result": Vec::<Value>::new()
+        });
+    };
 
     let result =
         state

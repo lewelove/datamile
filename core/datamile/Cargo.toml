@@ -18,8 +18,6 @@ path = "src/main.rs"
 
 [dependencies]
 datamile-fs = { workspace = true }
-datamile-logic = { workspace = true }
-datamile-lua-domain = { workspace = true }
 datamile-server = { workspace = true }
 datamile-media = { workspace = true }
 

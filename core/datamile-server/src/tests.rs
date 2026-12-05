@@ -7,9 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datamile_logic::{EntityRecord, LogicEngine, PlayableLookupItem};
-use datamile_lua_domain::{ActionEntry, ActionMap, ActionPresentation, LogicManifest};
-use datamile_media::MediaEngine;
+use datamile_logic::{EntityRecord, LogicEngine, LogicManifest, PlayableLookupItem};
+use datamile_media::{ActionEntry, ActionMap, ActionPresentation, MediaEngine};
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -82,14 +81,26 @@ fn manifest() -> LogicManifest {
         "orders": { "alpha": { "media": "album", "label": "A-Z" } },
         "libraries": {
             "all": { "media": "album", "label": "All" },
-            "books": { "media": "book", "label": "Books" }
+            "books": { "media": "book", "label": "Books" },
+            "shared": { "media": ["album", "book"], "label": "Shared" }
         },
-        "shelves": { "recent": { "media": "album", "label": "Recent" } },
+        "shelves": {
+            "recent": { "media": "album", "label": "Recent" },
+            "both": { "media": ["album", "book"], "label": "Both" }
+        },
         "cabinets": {}
     }))
     .expect("manifest fixture");
     manifest.normalize();
     manifest
+}
+
+/// An engine with no manifest and no entities, like an empty `init.lua`.
+fn empty_engine() -> LogicEngine {
+    let mut engine =
+        LogicEngine::new(PathBuf::from("/config/init.lua"), LogicManifest::default());
+    engine.build_cache();
+    engine
 }
 
 fn album_eval() -> Value {
@@ -372,6 +383,86 @@ async fn init_payload_sorts_media_keys() {
     };
     assert_eq!(keys(&init["media"]), [ALBUM, BOOK]);
     assert_eq!(keys(&init["media"][ALBUM]), ["a", "b"]);
+}
+
+/// An empty config still produces the INIT skeleton: empty media and shelf
+/// maps, not a missing or invented one.
+#[tokio::test]
+async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
+    let state = test_state(empty_engine());
+
+    let payload: Value =
+        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
+            .expect("init payload");
+
+    assert_eq!(payload["type"], json!("INIT"));
+    assert_eq!(payload["media"], json!({}));
+    assert_eq!(payload["shelves"], json!({}));
+    assert_eq!(payload["manifest"]["libraries"], json!({}));
+}
+
+/// A request that names no media type resolves from a single-media library or
+/// shelf, so the unambiguous case keeps working.
+#[tokio::test]
+async fn websocket_resolves_an_omitted_media_type_from_a_single_media_unit() {
+    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
+
+    let view = crate::api::websocket::view_response(
+        &state,
+        &json!({ "type": "VIEW_REQUEST", "library": "all" }),
+    )
+    .await;
+    assert_eq!(view["media_type"], json!(ALBUM));
+    assert_eq!(view["ids"], json!(["Dune"]));
+
+    let shelf = crate::api::websocket::shelf_response(
+        &state,
+        &json!({ "type": "SHELF_REQUEST", "shelf": "recent" }),
+    )
+    .await;
+    assert_eq!(shelf["media_type"], json!(ALBUM));
+    assert_eq!(shelf["ids"], json!(["Dune"]));
+}
+
+/// An omitted media type on an unknown or multi-media library is not a guess:
+/// the response is empty and names no media type.
+#[tokio::test]
+async fn websocket_omitted_media_type_on_an_ambiguous_library_is_empty() {
+    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
+
+    for library in ["shared", "missing"] {
+        let view = crate::api::websocket::view_response(
+            &state,
+            &json!({ "type": "VIEW_REQUEST", "library": library }),
+        )
+        .await;
+        assert_eq!(view["media_type"], Value::Null, "library {library}");
+        assert_eq!(view["ids"], json!([]), "library {library}");
+
+        let group = crate::api::websocket::group_response(
+            &state,
+            &json!({ "type": "GROUP_REQUEST", "library": library, "key": "genre" }),
+        )
+        .await;
+        assert_eq!(group["media_type"], Value::Null, "library {library}");
+        assert_eq!(group["result"], json!([]), "library {library}");
+    }
+}
+
+/// An omitted media type on an unknown or multi-media shelf is empty too.
+#[tokio::test]
+async fn websocket_omitted_media_type_on_an_ambiguous_shelf_is_empty() {
+    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
+
+    for shelf in ["both", "missing"] {
+        let response = crate::api::websocket::shelf_response(
+            &state,
+            &json!({ "type": "SHELF_REQUEST", "shelf": shelf }),
+        )
+        .await;
+        assert_eq!(response["media_type"], Value::Null, "shelf {shelf}");
+        assert_eq!(response["ids"], json!([]), "shelf {shelf}");
+    }
 }
 
 /// View, group and shelf responses are scoped by `media_type` and omit

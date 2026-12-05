@@ -9,10 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use datamile_fs::expand_path;
-use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionCtx, DomainLuaEngine, LogicManifest};
 use datamile_media::{
-    ForceMode, LogSink, MediaEngine, MediaState, media_vm, preview_root,
+    ActionCtx, ForceMode, LogSink, MediaState, MediaVm, load_config_only,
+    load_discovered, preview_root,
 };
 use datamile_server::{Identity, InstanceError, InstanceLock};
 use serde::Deserialize;
@@ -68,7 +67,7 @@ impl Commands {
                 Ok(ExitCode::SUCCESS)
             }
             Self::Compile(cmd) => {
-                cmd.run(config_path)?;
+                cmd.run(&config_path)?;
 
                 Ok(ExitCode::SUCCESS)
             }
@@ -102,35 +101,6 @@ impl InterfaceArgs {
     }
 }
 
-/// One config, loaded once: the engine that owns the shared state, the state
-/// itself, and the VM that ran `init.lua`.
-///
-/// A command that compiles right away uses `vm`, so the config is never
-/// evaluated a second time.
-struct Loaded {
-    engine: MediaEngine,
-    state: MediaState,
-    vm: DomainLuaEngine,
-}
-
-/// Loads the config through the media engine so CLI commands see the same
-/// roots and manifest as the daemon.
-fn load_state(config_path: PathBuf) -> Result<Loaded> {
-    let engine = MediaEngine::new(config_path);
-    let mut logic = LogicEngine::new(PathBuf::new(), LogicManifest::default());
-    let (_, vm) = engine.reload_with_engine(&mut logic)?;
-
-    let state = engine
-        .shared()
-        .state
-        .read()
-        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
-        .clone()
-        .context("Media state is not loaded")?;
-
-    Ok(Loaded { engine, state, vm })
-}
-
 fn roots_under<'a>(
     state: &'a MediaState,
     path: &Path,
@@ -158,19 +128,24 @@ struct CompileArgs {
 
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
-    fn run(self, config_path: PathBuf) -> Result<()> {
-        let Loaded { state, vm, .. } = load_state(config_path)?;
+    fn run(self, config_path: &Path) -> Result<()> {
+        let loaded = load_discovered(config_path)?;
         let path = expand_path(&self.path)
             .canonicalize()
             .unwrap_or_else(|_| expand_path(&self.path));
-        let roots = roots_under(&state, &path, self.media_type.as_deref());
+        let roots = roots_under(&loaded.state, &path, self.media_type.as_deref());
 
         if roots.is_empty() {
             bail!("no media root matches {}", path.display());
         }
 
         for root in roots {
-            let lock = preview_root(&vm, &root.media_type, &root.dir, &state.cache_root)?;
+            let lock = preview_root(
+                &loaded.vm,
+                &root.media_type,
+                &root.dir,
+                &loaded.state.cache_root,
+            )?;
             if self.pretty {
                 println!("{lock}");
             } else {
@@ -214,9 +189,8 @@ impl UpdateArgs {
         };
 
         let result = if lock.is_some() {
-            let engine = load_state(config_path)?.engine;
-            datamile_media::update::run_local(
-                &engine.shared(),
+            let loaded = load_discovered(&config_path)?;
+            loaded.run_update(
                 path,
                 self.media_type.as_deref(),
                 force,
@@ -224,8 +198,9 @@ impl UpdateArgs {
                 &LogSink,
             )?
         } else {
-            let config = datamile_media::load_config_only(&config_path)?;
-            let base_url = daemon_base_url(&config.server.host, config.server.port);
+            let loaded = load_config_only(&config_path)?;
+            let base_url =
+                daemon_base_url(&loaded.config.server.host, loaded.config.server.port);
             check_daemon(&base_url, &config_path).await?;
             delegate(&base_url, path, self.media_type, force, self.jobs, &LogSink).await?
         };
@@ -282,9 +257,8 @@ impl XArgs {
 
         tokio::task::spawn_blocking(move || {
             let name = self.name.replace('-', "_");
-            let engine = media_vm()?;
-            let evaluated = engine.evaluate_config(&config_path)?;
-            let server = &evaluated.config.server;
+            let loaded = load_config_only(&config_path)?;
+            let server = &loaded.config.server;
             let base_url = daemon_base_url(&server.host, server.port);
             let dirs = resolve_action_dirs(&self.dirs);
 
@@ -297,7 +271,7 @@ impl XArgs {
                 &self.options,
             ))?;
 
-            Ok(run_locally(&engine, &name, &runs, &self.options))
+            Ok(run_locally(&loaded.vm, &name, &runs, &self.options))
         })
         .await?
     }
@@ -370,7 +344,7 @@ async fn fetch_runs(
 /// One failed target makes the whole run a failure, but only after every target
 /// had its chance to run.
 fn run_locally(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     name: &str,
     runs: &[XRun],
     options: &[String],
@@ -480,13 +454,12 @@ async fn main() -> ExitCode {
 
     // The config path is resolved once and passed down as a value. No global
     // static holds it, so every command loads exactly the path it was given.
-    let config_path =
-        match datamile_lua_domain::resolve_config_path(cli.config.as_deref())
-            .context("Failed to resolve init.lua")
-        {
-            Ok(path) => path,
-            Err(err) => return report_error(&err),
-        };
+    let config_path = match datamile_media::resolve_config_path(cli.config.as_deref())
+        .context("Failed to resolve init.lua")
+    {
+        Ok(path) => path,
+        Err(err) => return report_error(&err),
+    };
 
     match cli.command.execute(config_path).await {
         Ok(code) => code,

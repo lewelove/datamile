@@ -85,7 +85,7 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     let media = Arc::clone(&state.media);
 
     let scanned = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(usize, datamile_lua_domain::LogicManifest)> {
+        move || -> anyhow::Result<(usize, datamile_logic::LogicManifest)> {
             let mut logic = logic_arc.blocking_write();
             media.scan_library(&mut logic)?;
             Ok((logic.entity_count(), logic.manifest.clone()))

@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionMap, InterfaceDef};
-use datamile_media::{MediaEngine, UpdateOutcome, UpdateRequest};
+use datamile_media::{
+    ActionMap, InterfaceDef, MediaEngine, UpdateOutcome, UpdateRequest,
+};
 use datamile_mpd::{MpdConfig, MpdEngine};
 use serde_json::json;
 use tokio::sync::mpsc::Sender;

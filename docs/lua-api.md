@@ -10,10 +10,10 @@ In Lua, `_G.d` and `_G.datamile` are interchangeable aliases of the exact same t
 | Layer | Crate | Responsibility |
 | --- | --- | --- |
 | Runtime + Stdlib | `datamile-lua-stdlib` | Pure `d.*` stdlib (`fn`, `fmt`, `fs`, `get`, `json`, `list`, `str`, `system`, `tbl`, `toml`) with no Datamile dependency. It mounts into any `mlua::Lua` and exposes the `FsHooks`, `Memo` and `EnvHooks` host seams. See [`docs/lua-api/stdlib/`](lua-api/stdlib/README.md). |
-| Domain API | `datamile-lua-domain` | The `mlua::Lua` VM, unified dependency tracking (`require`, `dofile`, `loadfile`, `d.fs.*`) through the stdlib hooks, `d.config`, `d.interface`, `d.action`, `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, `d.cabinet`, generic `logic.lua`, `ActionMap`, Datamile config path discovery, per-entity reader memoization, and the compile-time `CompileGuard` that blocks `*.lock.json` reads. |
-| Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path/hash utilities, disk object & `FileStat` caching, `EntityKey`, master QOI + derivative image rendering. |
-| Media Engine | `datamile-media` | `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, generic `inotify` watcher feeding the serialized update pipeline, generic lock ingestion, concrete `MediaEngine`. |
-| Query Index | `datamile-logic` | Per-`media_type` `RoaringBitmap` index, `SortKey` sorting, flat grouper buckets, search, multi-owner playable & CAS image lookups. |
+| Lock Envelope | `datamile-lock` | The canonical `<media_type>.lock.json` shape (`LockFile`, `lock_path`, `EntityKey`), strict tags, normalized objects and images, atomic writes. |
+| Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path utilities, content-addressed object cache, master QOI + derivative image rendering. |
+| Media Engine | `datamile-media` | The whole Lua host (`MediaVm`, `EngineState`, `CompileGuard`, `DomainConfig`, actions and interfaces, `resolve_config_path`, `core.lua`/`config.lua`/`logic.lua`), `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, state-entry tracking (`stat`), generic `inotify` watcher feeding the serialized update pipeline, generic lock ingestion, concrete `MediaEngine`, and the config-only / discovered load entrypoints. |
+| Query Index | `datamile-logic` | Lua-free per-`media_type` `RoaringBitmap` index, `SortKey`/`SortOrder`/`SortSection`/`value_to_sort_key`, `LogicManifest` and its `*Def` structs (multi-media units), flat grouper buckets, search, multi-owner playable & CAS image lookups. |
 | Transport & Playback | `datamile-mpd`, `datamile-server` | Reconnecting MPD actor, raw status broadcast, Axum HTTP/WS server, `Host`/`Origin`/CORS enforcement, `ImageTaskRegistry`, generic debounced `notify` watcher loop. |
 
 ## 2. Configuration (`d.config`)
@@ -288,7 +288,7 @@ Literal JSON on disk (and returned verbatim by `GET /api/media/{type}/{*id}`):
    - Loads one state file per media root: `<cache>/configs/<hash(config path)>/roots/<media_type>/<hash(init)>/state.json`. Each `RootState` entry records input `files` (excluding `*.lock.json`) plus `lock_stat: Option<FileStat>` of `<dir>/<media_type>.lock.json`.
    - An entity is dirty (`root_is_dirty`) when it has no entry, `lock_stat` is `None`, the walked or external files changed/vanished, `<media_type>.lock.json` is missing on disk, or its on-disk `FileStat` differs from `lock_stat`. Removed entities are `state.keys() - discovery`. A config change never marks an entity dirty: rebuild the locks with `datamile update --force` after editing compile hooks.
 3. **Phase 2 — Parallel Compilation (`rayon`, 1 Lua VM per worker chunk):**
-   - The pass splits the dirty root entities into at most one chunk per worker thread. A chunk opens one `DomainLuaEngine` on first use and reopens it after a failed compile, so `init.lua` runs once per chunk instead of once per entity.
+   - The pass splits the dirty root entities into at most one chunk per worker thread. A chunk opens one `MediaVm` on first use and reopens it after a failed compile, so `init.lua` runs once per chunk instead of once per entity.
    - Before each entity a compile clears dependencies, per-entity memoization, and resets the isolated environment to the state `init.lua` left it in; it collects the entity's external dependencies after the entity runs. The stdlib `EnvHooks` seam keeps the config baseline as a Lua table, so a global a hook adds (under a string or any other key), overwrites or deletes never reaches the next entity. Nested tables a hook changes in place (`SHARED.x = ...`), closure upvalues captured at `init.lua` time, and a `rawset(_G, ...)` write are outside that guarantee, which is why a failed compile reopens the VM. The compile activates `CompileGuard` (`EngineState`) to forbid reading any `*.lock.json` via `d.fs`.
    - Writes `<media_type>.lock.json` atomically only when the serialized JSON differs from disk (failing only that entity on `PermissionDenied`/`EROFS` read-only paths). Records `lock_stat` in `RootState` for **every** compiled entity, written or unchanged.
 
@@ -312,7 +312,7 @@ Hot recompilation is media-agnostic and routes through one serialized pipeline (
 
 ## 8. Logic DSL (`library`, `filter`, `grouper`, `order`, `shelf`, `cabinet`)
 
-Every logic unit **must** declare its single `media = "<root_name>"` type. Media types are **never mixed** in libraries, filters, groupers, orders, shelves, or cabinets.
+Every logic unit **must** declare `media`: one media type (`media = "album"`) or a non-empty list (`media = { "album", "book" }`). The list is deduplicated. A unit applies to every media type it names; each media type keeps its own partition. `nil`, `""`, and `{}` are declaration errors.
 
 ```lua
 d.library("library", {
@@ -356,6 +356,8 @@ d.cabinet("default", {
   orders = { "alpha" },
 })
 ```
+
+Phase 0 validates the declarations: a `library` or `cabinet` may only reference a filter, grouper, order, or shelf that exists, and the target's `media` must cover every media type of the referencing unit.
 
 ### Logic Engine Behavior (`datamile-logic`)
 - **Partitioned per `media_type`:** Each registered `media` root has its own isolated namespace (`(media_type, id)`), bitmaps, orders, shelves, and groupers.
@@ -435,8 +437,10 @@ d.interface("default", {
 
 Global flags: `--config <dir>`, `-v` (log filter to debug, which is what shows `Unchanged`), `--silent` (print nothing).
 
+Config resolution accepts only `--config <dir>`, the `DATAMILE_CONFIG_PATH` directory, or `~/.config/datamile`. There is no working-directory search: an override that does not resolve is an error, never a fallback to another config.
+
 - `datamile server` — runs `datamile-server` backed by `datamile-media`, binding `server.host` and `server.port` from config. One daemon per user, enforced by a kernel lock at `~/.local/state/datamile/instance.lock` (`$HOME` only; `XDG_STATE_HOME` is ignored on purpose).
 - `datamile compile <path> [--type <media_type>] [--pretty]` — renders the lock and prints it. It never writes a lock file and takes no instance lock; rendered images still land in the content-keyed cache.
 - `datamile update [<path>] [--type <media_type>] [--force] [--jobs <n>]` — full discovery plus incremental compilation. A config change alone never makes an entity dirty, so use `--force` after editing compile hooks. A free instance lock means no daemon: the pass runs here holding the lock. A held lock means the configured port is asked; the daemon's `config_path`, version and reload state must match, or the command fails instead of writing locally. Any failure exits non-zero, including under `--silent`.
 - `datamile x <action> [--dir <entity-dir>...] [--media <media_type>] [-- <args>...]` — requires a matching running daemon (`InstanceLock` + `/api/identity`). Canonicalizes `--dir` locally (an omitted `--dir` sends `[cwd]` for every action), sends `POST /api/x` with `execute: false`, and invokes `run(ctx)` locally in the CLI process for each resolved run. `--media` takes one media type and repeats are a parse error. Exits non-zero if the daemon is offline or any run fails.
-- `datamile interface [<name>]`
+- `datamile interface [<name>]` — loads the config only (no discovery) and runs the named `d.interface` `run` function, defaulting to `default`.

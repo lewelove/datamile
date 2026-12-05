@@ -62,6 +62,7 @@ in
     openssl
     cargo-deny
     git
+    ripgrep
   ] ++ pythonActions;
 
   enterShell = ''
@@ -140,20 +141,30 @@ in
     cargo clippy --workspace --all-targets -- --deny warnings
     (cd "$ROOT/interfaces/web-app" && bun run lint && bun run format:check)
 
-    if grep -rnE --include='*.rs' '\bfn get_[a-z]' core actions; then
+    if rg -n --type rust '\bfn get_[a-z]' core actions; then
       printf '\n' >&2
       echo 'lint: drop the get_ prefix, name the getter after the value' >&2
       exit 1
     fi
 
-    # The media crate is the lower layer: it must never reach up to the
-    # server crate, and the old backend trait must stay deleted.
-    if grep -nE 'datamile-server' core/datamile-media/Cargo.toml; then
-      printf '\n' >&2
-      echo 'lint: datamile-media must not depend on datamile-server' >&2
-      exit 1
-    fi
-    if grep -rnE --include='*.rs' 'trait MediaBackend' core; then
+    # Fails when one manifest reaches a crate it must sit below.
+    guard_manifest() {
+      local manifest=$1 pattern=$2 message=$3
+      if rg -n "$pattern" "$manifest"; then
+        printf '\n' >&2
+        echo "lint: $message" >&2
+        exit 1
+      fi
+    }
+
+    guard_manifest core/datamile-media/Cargo.toml \
+      'datamile-server' 'datamile-media must not depend on datamile-server'
+    guard_manifest core/datamile-cache/Cargo.toml \
+      'datamile-lock|walkdir' 'datamile-cache must not depend on datamile-lock or walkdir'
+    guard_manifest core/datamile-logic/Cargo.toml \
+      'mlua|datamile-media' 'datamile-logic must not depend on mlua or datamile-media'
+
+    if rg -n --type rust 'trait MediaBackend' core; then
       printf '\n' >&2
       echo 'lint: trait MediaBackend is deleted; call the concrete MediaEngine' >&2
       exit 1

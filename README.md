@@ -2,8 +2,6 @@
 
 **Datamile** is a data-driven media library engine built from the first Unix Philosophy principles for archivist-minded collectors. It uses compiler architecture to manage library's metadata, and brings full Lua scriptability, plain-text data management, and Ahead-Of-Time library compilation guarantees to your album collection. Currently it focuses only on collection of music albums, being an MPD client.
 
-> This README and all documentation were written by me, the developer, with my own hands, on a physical keyboard, in my own words. Thank you for reading it.
-
 ## Quick Project Rundown
 
 **Datamile** is built around the compiler architecture and the radical separation of concerns. Here's the quick rundown:
@@ -43,15 +41,16 @@ The Goal: I want my albums to always have the `genres` and `styles` tags as arra
 The Solution: I find album master release group on Discogs, copy the `discogs.com/master/...` URL, then use a small Discogs API key based program (look into `actions/` for code reference) to fetch a JSON and save it under `{album_directory}/Info/discogs_master.json`. Then I express `genres` and `styles` key compilation logic directly in Lua:
 
 ```lua
-datamile.compile.album.tag("genres", function(ctx, m)
+-- `album` is the media root declared in the config below.
+album.tag("genres", function(ctx)
   -- Join the path with the album root from context
-  local path = ctx.paths.album_root .. "/Info/discogs_master.json"
+  local path = ctx.path .. "/Info/discogs_master.json"
   local discogs = d.fs.read_json(path) -- Read JSON directly
   return discogs.genres -- Return the array! That's it!
 end)
 
-datamile.compile.album.tag("styles", function(ctx, m)
-  local path = ctx.paths.album_root .. "/Info/discogs_master.json"
+album.tag("styles", function(ctx)
+  local path = ctx.path .. "/Info/discogs_master.json"
   local discogs = d.fs.read_json(path)
   return discogs.styles -- Same with `styles`!
 end)
@@ -198,7 +197,7 @@ Build the Rust binary, Web App, and all Actions:
 build
 ```
 
-The `build` places `datamile` executable at `{repo_path}/rust/target/release/datamile`. Alias this path in your shell of choice to `datamile` for future use.
+The `build` places `datamile` executable at `{repo_path}/target/release/datamile`. Alias this path in your shell of choice to `datamile` for future use.
 
 ### 2. Configure It
 
@@ -224,35 +223,58 @@ datamile.config({
   }
 })
 
+-- A media root declares how one media type is discovered, identified and
+-- compiled. `album` is that root; `track` is one of its nodes.
+local album = d.media.root("album", {
+  init = "~/library",
+  select = function(dir) return d.fs.roots(dir, "album.toml") end,
+  ctx = function(ctx)
+    ctx.album = (d.fs.read_toml(ctx.path .. "/album.toml") or {}).album or {}
+    ctx.files = d.fs.files(ctx.path, { ext = { "flac", "mp3" }, recursive = true, paths_only = true })
+  end,
+  id = function(ctx) return ctx.album.albumartist .. " - " .. ctx.album.album end,
+  nodes = { "track" },
+})
+
 -- Optionally you can define all tags besides standard ones
 -- you want to load from TOML manifests and be present in `album.lock.json`
 
 -- [album.lock.json].album.tags level
-datamile.compile.album.tag( "album_tag_name", true )
+album.tag( "album_tag_name", function(ctx) return ctx.album.album_tag_name end )
 
--- [album.lock.json].tracks[].tags level
-datamile.compile.track.tag( "track_tag_name", true )
+local track = d.media.node("track", {
+  select = function(ctx) return ctx.files end,
+  ctx = function(ctx) ctx.audio = d.fs.read_audio(ctx.path) end,
+})
+
+-- [album.lock.json].album.nodes.track[].tags level
+track.tag( "track_tag_name", function(ctx) return ctx.audio.tags.track_tag_name end )
 
 -- Values that are not flat (nested tables, arrays of tables) go into
 -- `objects` instead, and are written to `album.lock.json` as JSON
--- datamile.compile.album.object( "album_object_name", function(ctx, m) ... end )
--- datamile.compile.track.object( "track_object_name", function(ctx, m, i) ... end )
+-- album.object( "album_object_name", function(ctx) ... end )
+-- track.object( "track_object_name", function(ctx) ... end )
 
 -- For `datamile interface` command to run you point default interface
 -- to the `interfaces/web-app` directory from the previous step
--- and specify the run-production-build script
+-- and serve its production build
 datamile.interface( "default", {
   -- Quite handy!
-  directory = repo_dir .. "interfaces/web-app/",
-  run = repo_dir .. "interfaces/web-app/run_prod.sh"
+  run = function(ctx)
+    d.system({ "bun", "run", "preview" }, {
+      cwd = repo_dir .. "interfaces/web-app/",
+      env = { DATAMILE_SERVER_URL = ctx.server.url, DATAMILE_WS_URL = ctx.server.ws_url },
+      stdio = "inherit",
+    })
+  end
 })
 ```
 
-For the config reference check out [my datamile dotfiles](https://github.com/lewelove/nix-config/tree/main/dotfiles/.config/datamile). The config documentation is coming soon...
+For the config reference check out [my datamile dotfiles](https://github.com/lewelove/dotfiles/tree/main/.config/datamile/new/). The config documentation is coming soon...
 
 ### 3. Configure Your Library
 
-You place a folder containing album's audio files in your library root. To make it visible to the compiler you create `album.toml` file in it or run `datamile manifest` to read embedded tags and generate manifest from them. In this TOML you have two sections: `[album]` header and multiple of `[[tracks]]` for each audio file. Write all keys in standard `keyname = "Value"` format. The `[album]` header contains metadata *common* across an album (album artist, album title, genre, date, etc.), and each of `[[tracks]]` contains metadata *unique* to each track (track number, disc number, title).
+You place a folder containing album's audio files in your library root. To make it visible to the compiler you create `album.toml` file in it. In this TOML you have two sections: `[album]` header and multiple of `[[tracks]]` for each audio file. Write all keys in standard `keyname = "Value"` format. The `[album]` header contains metadata *common* across an album (album artist, album title, genre, date, etc.), and each of `[[tracks]]` contains metadata *unique* to each track (track number, disc number, title).
 
 Then you run `datamile update`. It automatically finds all new or changed `album.toml` files and compiles them with the source files into a `album.lock.json` artifacts.
 
@@ -274,14 +296,14 @@ datamile interface
 
 The `datamile` CLI tool is the central driver for managing your library's state. 
 
-- `datamile manifest` — Scan your library root for unmanaged audio directories and generate the initial `album.toml` manifest.
+- `datamile compile` — Render a lock and print it without writing it.
 - `datamile update` — The core compiler command. Reads your TOML manifests and compiles the `album.lock.json` files.
-- `datamile server` — Start the Axum backend server.
+- `datamile server` — Start the Axum backend server and MPD client.
 - `datamile interface` — Run interface defined with `datamile.interface()`.
 - `datamile x` — Run a `d.action()` against a compiled album. Requires a running `datamile server`.
 
 ## AI Disclosure & Human Design
-This software was developed in part with the assistance of LLMs, which were used as a tool for research and as a code-monkey for Rust syntax implementation. All business logic, architecture, UX — including complete creative vision — were designed and vetted with a great deal of intent and hard work by a human — myself. All text you'll read here was written by me also, as I believe this is an honest way to show you that I care.
+This software was developed in part with the assistance of LLMs, which were used as a tool for research and as a code-monkey for Rust syntax implementation. All business logic, architecture, UX — including complete creative vision — were designed and vetted with a great deal of intent and hard work by a human — myself.
 
 ## A Note From The Developer
 **I am the most active user of this software.** It means I am the test audience. What's good in this fact, is that this software is not a one-off-already-dead thing. What's bad, I need more feedback. I am building it for myself, in hopes that **you** will find it useful too. This project was born from the unstoppable love for album collecting and archival, respect for Unix Philosophy, and genuine lack of anything close to "album-as-a-compiled-data-object" in the world of media players. Since I daily-drive it on my ~1000 album collection — and don't intend to stop any time soon — I catch and fix bugs in real time. In other words, I'll try to maintain Datamile as long as I am using Linux and listening to albums, which is kinda forever. Thank you for reading this README.md and (hopefully) using this software. All feedback is always appreciated. And don't forget, ...I care because you do.

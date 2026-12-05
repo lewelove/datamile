@@ -9,7 +9,7 @@ The top-level declaration of a **Media type**, defining its **Init** directory, 
 _Avoid_: root, media manifest
 
 **Media type**:
-The canonical name of a **Media root** (e.g., `album`, `book`, `movie`).
+The canonical name of a **Media root** (e.g., `album`, `book`, `movie`). A **Library** or **Shelf** may name one or more of them, each defined by its own **Media root**.
 
 **Init**:
 The filesystem directory a **Media root** scans to discover **Entities**.
@@ -100,7 +100,7 @@ The declared set of **Libraries**, **Filters**, **Groupers**, **Orders**, **Shel
 _Avoid_: manifest (unqualified)
 
 **Library**:
-A named, media-scoped **View** configuration pairing an eligibility predicate with allowed **Filters**, **Groupers**, and **Orders**.
+A named **View** configuration, scoped to one or more **Media types**, pairing an eligibility predicate with allowed **Filters**, **Groupers**, and **Orders**.
 _Avoid_: collection, init
 
 **Filter**:
@@ -113,7 +113,7 @@ A named selector extracting bucket keys from each **Entity** for sidebar groupin
 A named sort-key selector defining how **Entities** are ordered in a **View** or **Shelf**.
 
 **Shelf**:
-A named, ordered subset of **Entities** belonging to one **Media type**.
+A named, ordered subset of **Entities**, scoped to one or more **Media types**.
 
 **Cabinet**:
 A named collection of **Shelves** and **Orders** grouped together for an **Interface**.

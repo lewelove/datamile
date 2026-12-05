@@ -1,6 +1,7 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
 import { collection } from "../../library/collection.svelte.ts";
+import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { nav } from "../../navigation.svelte.ts";
 
@@ -11,23 +12,11 @@ import TrackPanel from "./TrackPanel.svelte";
 import QueuePanel from "./QueuePanel.svelte";
 import Sidebar from "./Sidebar.svelte";
 
-let activeId = $derived(player.currentMediaId);
-let activeAlbum = $derived(activeId ? collection.dict[activeId] : null);
-let imageHash = $derived(activeAlbum?.images?.main?.[0]?.address || "");
-let fullAlbum = $derived(activeId ? collection.fullAlbumCache[activeId] : null);
-
-let palette = $derived.by(() => {
-  const background =
-    fullAlbum?.album?.objects?.colors?.background ?? activeAlbum?.objects?.colors?.background;
-
-  // Types do not survive the JSON round trip: a `background = "#112233"` typo
-  // would reach the shader, which spreads the string into per-character colors.
-  return Array.isArray(background) ? background : [];
-});
-let hasPalette = $derived(palette.length > 0);
-let foregroundColor = $derived(
-  fullAlbum?.album?.objects?.colors?.foreground || activeAlbum?.objects?.colors?.foreground || null
-);
+let activeId = $derived(nowPlaying.mediaId);
+let imageHash = $derived(nowPlaying.imageHash);
+let palette = $derived(nowPlaying.palette);
+let hasPalette = $derived(nowPlaying.hasPalette);
+let foregroundColor = $derived(nowPlaying.foreground);
 
 let isShaderOn = $derived(view.isShaderActive && hasPalette);
 let activeForeground = $derived(isShaderOn && foregroundColor ? foregroundColor : null);

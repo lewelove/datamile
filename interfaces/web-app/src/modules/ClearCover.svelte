@@ -8,12 +8,26 @@ let algo = "catmullrom";
 let srcUrl = $derived(
   hash && targetWidth > 0 ? `/api/images/${hash}.bmp?size=${targetWidth}&filter=${algo}` : ""
 );
+let loadedUrl = $state("");
+let showImage = $derived(Boolean(srcUrl) && loadedUrl === srcUrl);
 </script>
 
-<div class="clear-cover-wrapper" style:width="{width}px" style:height="{height}px">
+<div
+  class="clear-cover-wrapper"
+  class:has-image={showImage}
+  style:width="{width}px"
+  style:height="{height}px"
+>
   {#if hash && srcUrl}
     {#key hash}
-      <img src={srcUrl} class="cover-image" alt="" draggable="false" />
+      <img
+        src={srcUrl}
+        class="cover-image"
+        alt=""
+        draggable="false"
+        onload={() => (loadedUrl = srcUrl)}
+        onerror={() => (loadedUrl = "")}
+      />
     {/key}
   {:else}
     <div class="empty-cover"></div>
@@ -27,6 +41,9 @@ let srcUrl = $derived(
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.clear-cover-wrapper.has-image {
   box-shadow: var(--album-cover-shadow);
 }
 

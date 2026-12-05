@@ -1,23 +1,14 @@
 <script lang="ts">
-import { player } from "../player.svelte.ts";
 import ClearCover from "../ClearCover.svelte";
 
 let { imageHash = "", width = 0 }: { imageHash?: string; width?: number } = $props();
-
-let persistentHash = $state("");
-
-$effect(() => {
-  if (player.currentFile) {
-    persistentHash = imageHash;
-  }
-});
 </script>
 
 <div class="cover-wrapper">
   <div class="cover-panel">
     <div class="cover-absolute-wrapper">
       {#if width > 0}
-        <ClearCover hash={persistentHash} {width} height={width} />
+        <ClearCover hash={imageHash} {width} height={width} />
       {/if}
     </div>
   </div>

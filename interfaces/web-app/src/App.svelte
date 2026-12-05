@@ -6,7 +6,7 @@ import { initApp } from "./library/init.ts";
 import { nav, setTab } from "./navigation.svelte.ts";
 import { executeAction } from "./api.ts";
 import { MEDIA_ALBUM } from "./library/actions.ts";
-import { player } from "./modules/player.svelte.ts";
+import { nowPlaying } from "./library/nowPlaying.svelte.ts";
 
 import HomeView from "./modules/HomeView/HomeView.svelte";
 import QueueView from "./modules/QueueView/QueueView.svelte";
@@ -49,7 +49,7 @@ let isQueueInstant = $derived(instantTab === "queue");
 
 // The drawer only exists on the home tab; on queue the visible album is the playing one.
 let isModalVisible = $derived(!!view.focusedAlbum && isHomeActive);
-let shortcutAlbumId = $derived(isHomeActive ? view.focusedAlbum?.album?.id : player.currentMediaId);
+let shortcutAlbumId = $derived(isHomeActive ? view.focusedAlbum?.album?.id : nowPlaying.mediaId);
 let shortcutAlbumPath = $derived(
   shortcutAlbumId ? (collection.dict[shortcutAlbumId]?.path ?? null) : null
 );

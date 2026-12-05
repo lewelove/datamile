@@ -70,7 +70,7 @@ let isMultiDiscAlbum = $derived(albumMeta && Number(albumMeta.objects?.info?.tot
 
     <div
       class="v-track-row track-row"
-      class:active={track.isPlaying}
+      class:active={track.isActive}
       ondblclick={() => handleJump(track.id)}
       onkeydown={(e) => {
         if (e.key === "Enter") {

@@ -1,16 +1,18 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
+import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { setTab } from "../../navigation.svelte.ts";
 import { tick } from "svelte";
 
 let { hasPalette = false }: { hasPalette?: boolean } = $props();
 
-let activeId = $derived(player.currentMediaId);
+let activeId = $derived(nowPlaying.mediaId);
+let isRegistered = $derived(nowPlaying.album !== null);
 let isStopped = $derived(player.state === "stop");
 
 async function handleFocus() {
-  if (activeId) {
+  if (activeId && isRegistered) {
     await view.setFocus({ id: activeId }, true);
     await tick();
     await setTab("home");
@@ -24,7 +26,7 @@ async function handleFocus() {
       <button
         type="button"
         class="v-btn-icon v-sidebar-button round"
-        disabled={!activeId}
+        disabled={!isRegistered}
         onclick={handleFocus}
         title="Focus Album"
       >

@@ -1,6 +1,7 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
 import { collection } from "../../library/collection.svelte.ts";
+import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { tracksOf } from "../../library/tracks.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
@@ -18,7 +19,7 @@ let mappedTracks = $derived(
     return {
       id: item.id,
       file: item.file,
-      isPlaying: player.currentFile === item.file,
+      isActive: nowPlaying.item?.file === item.file,
       trackNo: meta ? (meta.tags?.tracknumber ?? "#") : (item.track_no ?? "#"),
       discNo: meta ? Number(meta.tags?.discnumber ?? 1) : (item.disc_no ?? 1),
       duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : (item.duration ?? ""),
@@ -53,7 +54,7 @@ let groupedQueue = $derived.by(() => {
 <PanelShell side="right">
   <div class="queue-panel">
     <div class="queue-scroll">
-      {#each groupedQueue as group, groupIdx (group.albumId || groupIdx)}
+      {#each groupedQueue as group, groupIdx (group.tracks[0]?.id ?? groupIdx)}
         {#if group.albumMeta}
           <QueueHeader
             top={group.albumMeta.tags?.album}

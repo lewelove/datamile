@@ -198,7 +198,7 @@ export interface QueueItem {
 export interface MappedQueueTrack {
   id: string | number;
   file: string;
-  isPlaying: boolean;
+  isActive: boolean;
   trackNo: string | number;
   discNo: number;
   duration: string;

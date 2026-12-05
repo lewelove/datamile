@@ -1,9 +1,10 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
+import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 
 let isPlaying = $derived(player.state === "play");
 let tickingElapsed = $state(0);
-let duration = $derived(player.duration || 0);
+let duration = $derived(nowPlaying.item?.durationSeconds || player.duration || 0);
 let progress = $derived(duration > 0 ? (tickingElapsed / duration) * 100 : 0);
 
 function formatTime(totalSeconds: number) {

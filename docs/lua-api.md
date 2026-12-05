@@ -12,9 +12,9 @@ In Lua, `_G.d` and `_G.datamile` are interchangeable aliases of the exact same t
 | Runtime + Stdlib | `datamile-lua-stdlib` | Pure `d.*` stdlib (`fn`, `fmt`, `fs`, `get`, `json`, `list`, `str`, `system`, `tbl`, `toml`) with no Datamile dependency. It mounts into any `mlua::Lua` and exposes the `FsHooks`, `Memo` and `EnvHooks` host seams. See [`docs/lua-api/stdlib/`](lua-api/stdlib/README.md). |
 | Lock Envelope | `datamile-lock` | The canonical `<media_type>.lock.json` shape (`LockFile`, `lock_path`, `EntityKey`), strict tags, normalized objects and images, atomic writes. |
 | Media Capabilities | `datamile-fs`, `datamile-cache`, `datamile-images` | Pure atomic FS/path utilities, content-addressed object cache, master QOI + derivative image rendering. |
-| Media Engine | `datamile-media` | The whole Lua host (`MediaVm`, `EngineState`, `CompileGuard`, `DomainConfig`, actions and interfaces, `resolve_config_path`, `core.lua`/`config.lua`/`logic.lua`), `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, state-entry tracking (`stat`), generic `inotify` watcher feeding the serialized update pipeline, generic lock ingestion, concrete `MediaEngine`, and the config-only / discovered load entrypoints. |
+| Media Engine | `datamile-media` | The whole Lua host (`MediaVm`, `EngineState`, `CompileGuard`, `DomainConfig`, actions and interfaces, `resolve_config_path`, `core.lua`/`config.lua`/`logic.lua`), `d.media.root` / `d.media.node` registration, Phase 0 static validation, Phase 1 discovery & verification, Phase 2 parallel tree compiler, state-entry tracking (`stat`), generic `inotify` watcher, generic lock ingestion, concrete `MediaEngine`, and the config-only / discovered load entrypoints. It is fully synchronous: it has no `tokio`, no HTTP/WebSocket transport and no `LogicEngine`. It returns typed records, and the server owns the async queue and the entity index. |
 | Query Index | `datamile-logic` | Lua-free per-`media_type` `RoaringBitmap` index, `SortKey`/`SortOrder`/`SortSection`/`value_to_sort_key`, `LogicManifest` and its `*Def` structs (multi-media units), flat grouper buckets, search, multi-owner playable & CAS image lookups. |
-| Transport & Playback | `datamile-mpd`, `datamile-server` | Reconnecting MPD actor, raw status broadcast, Axum HTTP/WS server, `Host`/`Origin`/CORS enforcement, `ImageTaskRegistry`, generic debounced `notify` watcher loop. |
+| Transport & Playback | `datamile-mpd`, `datamile-server` | Reconnecting MPD actor, raw status broadcast, Axum HTTP/WS server, `Host`/`Origin`/CORS enforcement, `ImageTaskRegistry`, generic debounced `notify` watcher loop, and the coalescing update queue. `datamile-server` also owns the one blocking Lua actor thread. That thread keeps a single `MediaVm` alive across config reload, discovery, watch resolution and action batches, so `init.lua` runs once per reload instead of once per request or event. |
 
 ## 2. Configuration (`d.config`)
 
@@ -303,12 +303,12 @@ Hot recompilation is media-agnostic and routes through one serialized pipeline (
 2. **Self-Write Suppression (`active_writes`):**
    - Any `<media_type>.lock.json` written by `datamile-media` is registered in `active_writes` as a latency optimization so self-triggered `inotify` events are skipped. Matching `lock_stat` ensures termination regardless.
 3. **Config Dependency Changes:**
-   - Any event matching `config_deps` reloads `init.lua` + `LogicManifest` + `ActionMap` + `ServerConfig`, re-evaluates all indexed entities against the new manifest, and broadcasts `LOGIC_UPDATE { manifest, actions }`. It never recompiles locks: most config edits (actions, interfaces, logic) do not change compiled output, and the rest are rebuilt by `datamile update --force`. A reload that changes `server.port` or `server.host` logs it and exits so the next start binds the new address. A new `server.allowed_origins` takes effect at once: the request guard and the CORS policy read one allowlist that the reload replaces in place. A failed reload is remembered and reported by `GET /api/identity`.
+   - Any event matching `config_deps` reloads `init.lua` and swaps one `ConfigSnapshot` (server config, storage paths, `ActionMap`, `InterfaceDef` map, `LogicManifest`, watch roots and dependencies). The Lua actor replaces its one `MediaVm`, every indexed entity is re-evaluated against the new manifest, and the server broadcasts `LOGIC_UPDATE { manifest, actions }`. It never recompiles locks: most config edits (actions, interfaces, logic) do not change compiled output, and the rest are rebuilt by `datamile update --force`. A reload that changes `server.port` or `server.host` logs it and exits so the next start binds the new address. A new `server.allowed_origins` takes effect at once: the request guard and the CORS policy read one allowlist that the reload replaces in place. A failed reload is remembered and reported by `GET /api/identity`.
 4. **Media & External Dependency Events → the serialized update pipeline:**
-   - The watcher does not compile or write locks/state on its own, and holds no `logic`, `state_writer`, or `update_lock` locks across submits. Instead, it resolves affected targets and submits them into the serialized update pipeline:
+   - The watcher does not compile or write locks/state on its own, and holds no entity-index lock across submits. Instead, it resolves affected targets and submits them into the serialized update pipeline:
      - External dependency hits read `ExternalIndex` directly into a `BTreeSet<EntityKey>`.
      - Watch-root events resolve affected `(media_type, init)` pairs via `known_root_ancestor` and `select_roots` into `EntityKey`s (or scoped `Paths` when an ancestor directory disappears).
-   - the serialized update pipeline acquires locks in fixed order (`update_lock` -> `state_writer` inside `run_pass` -> `logic.write()`), compiles dirty targets, records `lock_stat` and `files` for every compiled entity, updates `LogicEngine` and `ExternalIndex`, and broadcasts `MEDIA_UPDATED` only for entities whose lock changed or that were added/removed.
+   - The serialized update pipeline runs discovery on the actor's long-lived VM, compiles dirty targets on the Rayon pool, and writes the entity index under the one index write lock that `ServerState` owns. It records `lock_stat` and `files` for every compiled entity, updates `LogicEngine` and `ExternalIndex`, and broadcasts `MEDIA_UPDATED` only for entities whose lock changed or that were added/removed. One queue in `ServerState` makes sure only one pass runs at a time, and folds a request that arrives during a pass into the next one.
 
 ## 8. Logic DSL (`library`, `filter`, `grouper`, `order`, `shelf`, `cabinet`)
 
@@ -408,7 +408,7 @@ d.interface("default", {
 
 ### 10.1 WebSocket (`/ws`)
 **Server → Client:**
-- `INIT`: `{ type = "INIT", media = { "<type>": { "<id>": SurfaceItem } }, manifest, actions: ActionMap, shelves, ui_state }`
+- `INIT`: `{ type = "INIT", media = { "<type>": { "<id>": SurfaceItem } }, manifest, actions: ActionMap, shelves, ui_state }`. A fresh state directory has no `state.json`, so `ui_state` is `{}` and the web app applies its own layout defaults.
 - `MEDIA_UPDATED`: `{ type = "MEDIA_UPDATED", media_type, updated: { "<id>": SurfaceItem }, removed: ["<id>"], shelves }`
 - `LOGIC_UPDATE`: `{ type = "LOGIC_UPDATE", manifest, actions: ActionMap }`
 - `VIEW_DATA`: `{ type = "VIEW_DATA", media_type, ids: ["<id>"] }`
@@ -431,7 +431,7 @@ d.interface("default", {
 - `POST /api/playback/{jump/{index},next,prev,stop,clear,toggle-pause}`
 - `POST /api/x` → Unified action endpoint (`{ name, dirs?, media?, options?, execute? }`, `execute` defaults to `true`; `media` is one optional media type; returns `{ runs: [{ media, dir, lock?, error? }] }`). Enforces `application/json`, `Host`, and `Origin`/`CorsLayer` policy; `execute: false` returns resolved lock targets for CLI execution and rejects browser `Origin`/`Sec-Fetch-Site` headers. A scoped action rejects any requested `media` outside its declared scope with `400 Bad Request` before resolving targets. Each dir resolves in this order: the explicit `media` wins; else exactly one indexed media type at that dir wins and fills `media` and `lock`; else several indexed types are an error that names `--media`; else a generic action runs targetless and a scoped action reports the dir as unindexed or outside its scope. No dirs at all is one targetless run for a generic action and `400 Bad Request` for a scoped one.
 - `GET /api/images/{file}?size=&filter=&quality=` & `POST /api/images/cache`
-- `POST /api/state`, `POST /api/update` (`{ path?, media_type?, entities?, force, jobs? }`, NDJSON event stream), `GET /api/identity`, `POST /api/reset`
+- `POST /api/state` (merges one JSON object into `state.json`; a non-object body is `400 Bad Request`), `POST /api/update` (`{ path?, media_type?, entities?, force, jobs? }`, NDJSON event stream), `GET /api/identity`, `POST /api/reset`
 
 ## 11. CLI Contract (`datamile`)
 

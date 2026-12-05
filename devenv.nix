@@ -159,6 +159,8 @@ in
 
     guard_manifest core/datamile-media/Cargo.toml \
       'datamile-server' 'datamile-media must not depend on datamile-server'
+    guard_manifest core/datamile-media/Cargo.toml \
+      '\btokio\b' 'datamile-media must not depend on tokio; the server owns async work'
     guard_manifest core/datamile-cache/Cargo.toml \
       'datamile-lock|walkdir' 'datamile-cache must not depend on datamile-lock or walkdir'
     guard_manifest core/datamile-logic/Cargo.toml \
@@ -167,6 +169,19 @@ in
     if rg -n --type rust 'trait MediaBackend' core; then
       printf '\n' >&2
       echo 'lint: trait MediaBackend is deleted; call the concrete MediaEngine' >&2
+      exit 1
+    fi
+
+    if rg -n --type rust 'LogicEngine' core/datamile-media; then
+      printf '\n' >&2
+      echo 'lint: datamile-media must not know LogicEngine; pass typed records' >&2
+      exit 1
+    fi
+
+    # A public lock field lets a handler lock shared state in its own order.
+    if rg -U -n --type rust '^\s*pub\s+(r#)?\w+\s*:(?:.*\b(RwLock|Mutex)\b|\s*\n\s*[^\n]*\b(RwLock|Mutex)\b)' core; then
+      printf '\n' >&2
+      echo 'lint: keep locks private; expose a domain method on the owner' >&2
       exit 1
     fi
   '';

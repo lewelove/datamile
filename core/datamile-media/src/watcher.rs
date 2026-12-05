@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use datamile_lock::EntityKey;
-use datamile_logic::LogicEngine;
 
 use crate::deps::{MediaShared, UpdateScope};
 use crate::engine::MediaEngine;
-use crate::state::{MediaState, open_engine};
+use crate::lua_vm::MediaVm;
+use crate::state::MediaState;
 use crate::update::canonical_or_self;
 
 /// What one batch of filesystem events asks the caller to do.
@@ -27,14 +27,19 @@ pub enum WatchOutcome {
     RunUpdate(UpdateScope),
 }
 
-/// Resolves one batch of paths against the loaded media state and the current
+/// Resolves one batch of paths against the loaded media state and the caller's
 /// entity index.
+///
+/// `indexed` holds the entity keys the caller's index currently has and `vm`
+/// is the VM that already evaluated `init.lua`, so this module never reads the
+/// daemon's entity index and never opens a second VM.
 pub fn resolve_watch(
     engine: &MediaEngine,
     paths: &[PathBuf],
     config_dir: &Path,
     dependencies: &HashSet<PathBuf>,
-    logic: &LogicEngine,
+    indexed: &BTreeSet<EntityKey>,
+    vm: &MediaVm,
 ) -> Result<WatchOutcome> {
     let shared = engine.shared();
     let relevant = drain_active_writes(&shared, paths);
@@ -61,12 +66,7 @@ pub fn resolve_watch(
         return Ok(WatchOutcome::Ignore);
     };
 
-    let Ok(engine) = open_engine(&state) else {
-        log::error!("Failed to open the media engine for hot reload");
-        return Ok(WatchOutcome::Ignore);
-    };
-
-    Ok(resolve_targets(&shared, &state, &engine, logic, &relevant)?
+    Ok(resolve_targets(&shared, &state, vm, indexed, &relevant)?
         .map_or(WatchOutcome::Ignore, WatchOutcome::RunUpdate))
 }
 
@@ -76,8 +76,8 @@ pub fn resolve_watch(
 pub(crate) fn resolve_targets(
     shared: &MediaShared,
     state: &MediaState,
-    engine: &crate::lua_vm::MediaVm,
-    logic: &LogicEngine,
+    vm: &MediaVm,
+    indexed: &BTreeSet<EntityKey>,
     paths: &[PathBuf],
 ) -> Result<Option<UpdateScope>> {
     let mut entities: BTreeSet<EntityKey> = BTreeSet::new();
@@ -88,8 +88,8 @@ pub(crate) fn resolve_targets(
         collect_external_dependencies(shared, &canon, &mut entities)?;
         collect_media_changes(
             state,
-            engine,
-            logic,
+            vm,
+            indexed,
             &canon,
             path,
             &mut entities,
@@ -160,8 +160,8 @@ fn collect_external_dependencies(
 
 fn collect_media_changes(
     state: &MediaState,
-    engine: &crate::lua_vm::MediaVm,
-    logic: &LogicEngine,
+    vm: &MediaVm,
+    indexed: &BTreeSet<EntityKey>,
     canon: &Path,
     raw: &Path,
     entities: &mut BTreeSet<EntityKey>,
@@ -172,27 +172,27 @@ fn collect_media_changes(
             continue;
         }
 
-        if let Some(known) = known_root_ancestor(logic, &media_type, canon) {
-            handle_known_root(engine, &media_type, &known, entities, vanished);
+        if let Some(known) = known_root_ancestor(indexed, &media_type, canon) {
+            handle_known_root(vm, &media_type, &known, entities, vanished);
             continue;
         }
 
         // A deleted path may itself be the ancestor of indexed roots.
         let deleted = !canon.exists();
-        for record in logic
-            .all_entities()
-            .filter(|record| record.media_type == media_type)
-        {
-            if deleted && record.path.starts_with(canon) {
+        for key in indexed.iter().filter(|key| key.media_type == media_type) {
+            if deleted && key.dir.starts_with(canon) {
                 vanished.insert(canon.to_path_buf());
             }
         }
 
         let scan_dir = nearest_existing_dir(canon, &init);
-        match select_roots(engine, &media_type, &scan_dir) {
+        match select_roots(vm, &media_type, &scan_dir) {
             Ok(found) => {
                 for dir in found {
-                    if logic.entity_id_by_path(&media_type, &dir).is_none() {
+                    if !indexed.contains(&EntityKey {
+                        media_type: media_type.clone(),
+                        dir: dir.clone(),
+                    }) {
                         entities.insert(EntityKey {
                             media_type: media_type.clone(),
                             dir,
@@ -209,7 +209,7 @@ fn collect_media_changes(
 }
 
 fn handle_known_root(
-    engine: &crate::lua_vm::MediaVm,
+    vm: &MediaVm,
     media_type: &str,
     known: &Path,
     entities: &mut BTreeSet<EntityKey>,
@@ -220,7 +220,7 @@ fn handle_known_root(
         return;
     }
 
-    match select_roots(engine, media_type, known) {
+    match select_roots(vm, media_type, known) {
         Ok(roots) if roots.iter().any(|root| root == known) => {
             entities.insert(EntityKey {
                 media_type: media_type.to_string(),
@@ -242,7 +242,7 @@ fn handle_known_root(
 }
 
 fn known_root_ancestor(
-    logic: &LogicEngine,
+    indexed: &BTreeSet<EntityKey>,
     media_type: &str,
     path: &Path,
 ) -> Option<PathBuf> {
@@ -253,19 +253,19 @@ fn known_root_ancestor(
     };
 
     loop {
-        if logic.entity_id_by_path(media_type, &current).is_some() {
+        let key = EntityKey {
+            media_type: media_type.to_string(),
+            dir: current.clone(),
+        };
+        if indexed.contains(&key) {
             return Some(current);
         }
         current = current.parent()?.to_path_buf();
     }
 }
 
-fn select_roots(
-    engine: &crate::lua_vm::MediaVm,
-    media_type: &str,
-    dir: &Path,
-) -> Result<Vec<PathBuf>> {
-    let raw = engine.select_media_roots(media_type, dir)?;
+fn select_roots(vm: &MediaVm, media_type: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+    let raw = vm.select_media_roots(media_type, dir)?;
 
     let mut roots = Vec::new();
     for entry in raw {

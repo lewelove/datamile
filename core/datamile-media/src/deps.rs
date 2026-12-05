@@ -192,20 +192,6 @@ fn collapsed_to_type(media_type: &str, keys: &BTreeSet<EntityKey>) -> UpdateScop
     }
 }
 
-#[derive(Default)]
-pub(crate) struct UpdateState {
-    pub(crate) is_running: bool,
-    pub(crate) pending: Option<PendingUpdate>,
-}
-
-pub(crate) struct PendingUpdate {
-    pub(crate) scope: UpdateScope,
-    pub(crate) force: bool,
-    pub(crate) jobs: Option<usize>,
-    /// One serialized event stream per attached client.
-    pub(crate) event_txs: Vec<tokio::sync::mpsc::Sender<String>>,
-}
-
 /// Shared engine state handed to the update and watcher pipelines.
 pub struct MediaShared {
     pub(crate) state: RwLock<Option<MediaState>>,
@@ -214,7 +200,6 @@ pub struct MediaShared {
     /// One writer per state file: the pass and the watcher both submit through
     /// here instead of loading, mutating and saving on their own.
     state_writer: Mutex<()>,
-    pub(crate) update_lock: Mutex<UpdateState>,
 }
 
 impl Default for MediaShared {
@@ -224,7 +209,6 @@ impl Default for MediaShared {
             external_index: RwLock::new(ExternalIndex::new()),
             active_writes: SelfWrites::default(),
             state_writer: Mutex::new(()),
-            update_lock: Mutex::new(UpdateState::default()),
         }
     }
 }

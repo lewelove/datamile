@@ -23,7 +23,7 @@ pub struct ParsedEntity {
     pub entity: EntityRecord,
     /// The lock the record was built from, so callers need no second parse.
     pub lock: LockFile,
-    pub(crate) playables: Vec<PlayableLookupItem>,
+    pub playables: Vec<PlayableLookupItem>,
     pub images: ImageEntries,
 }
 

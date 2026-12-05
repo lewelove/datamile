@@ -1,14 +1,13 @@
-//! The typed event stream: rendering, serialization and the bounded per-client
-//! queue. Plus the scope and external-index rules the pass builds on.
+//! The typed event stream: rendering and serialization. Plus the scope and
+//! external-index rules the pass builds on.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use datamile_lock::EntityKey;
 
-use super::{StreamSink, UpdateEvent, UpdateSink, scope_for_request};
+use super::UpdateEvent;
 use crate::deps::{ExternalIndex, UpdateScope, index_entity, unindex_entity};
-use crate::update::UpdateRequest;
 
 fn added() -> UpdateEvent {
     UpdateEvent::Added {
@@ -63,36 +62,6 @@ fn events_render_as_one_line_each() {
             .to_string()
             .starts_with("Finished: 2 discovered")
     );
-}
-
-/// A client stream carries one JSON event per line and ends when its queue is
-/// full, so a slow client is unregistered instead of blocking the pass.
-#[tokio::test]
-async fn stream_sink_unregisters_a_full_queue() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(1);
-    let sink = StreamSink::new(tx);
-
-    sink.event(&added());
-    sink.event(&added());
-    sink.event(&added());
-
-    assert!(rx.recv().await.is_some(), "the first event fits");
-    assert!(rx.recv().await.is_none(), "the stream ends after the drop");
-}
-
-/// Each event reaches the client as one JSON object on its own line.
-#[tokio::test]
-async fn stream_sink_sends_one_json_object_per_event() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
-    let sink = StreamSink::new(tx);
-
-    sink.event(&added());
-
-    let line = rx.recv().await.expect("one line");
-    assert!(!line.contains('\n'), "a line must not wrap: {line}");
-    let value: serde_json::Value = serde_json::from_str(&line).expect("json object");
-    assert_eq!(value["event"], serde_json::json!("added"));
-    assert_eq!(value["id"], serde_json::json!("Artist - A"));
 }
 
 // ---------------------------------------------------------- update scope ----
@@ -203,24 +172,6 @@ fn update_scope_merge_follows_the_matrix() {
         merged.merge(incoming.clone());
         assert_eq!(merged, expected, "{existing:?} + {incoming:?}");
     }
-}
-
-/// Explicit entity keys win over the path, so forcing one entity never
-/// recompiles its sibling media types in the same directory.
-#[test]
-fn request_entities_take_precedence_over_path_and_media_type() {
-    let request = UpdateRequest {
-        path: Some("/media/A".to_string()),
-        media_type: Some("movie".to_string()),
-        entities: vec![key("album", "/media/A")],
-        force: true,
-        jobs: None,
-    };
-
-    assert_eq!(
-        scope_for_request(&request),
-        scoped(&[("album", "/media/A")])
-    );
 }
 
 /// One external file read by two entities keeps both owners; dropping one owner

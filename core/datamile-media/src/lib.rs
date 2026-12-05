@@ -27,15 +27,16 @@ pub use config::{
     ActionCtx, ActionEntry, ActionMap, ActionPresentation, DEFAULT_PORT, DomainConfig,
     InterfaceDef, ServerConfig, default_port,
 };
-pub use engine::{MediaEngine, ReloadOutcome, force_entity_request};
+pub use engine::{ConfigSnapshot, MediaEngine};
+pub use ingest::ParsedEntity;
 pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
 pub use lua_vm::MediaVm;
 pub use resolve::resolve_config_path;
-pub use schema::DiscoveredRoot;
+pub use schema::{DiscoveredRoot, Discovery};
 pub use stat::{FileStat, RootState, RootStates, load_state, save_state};
 pub use state::MediaState;
 pub use update::{
-    ForceMode, LogSink, MediaUpdate, PassResult, UpdateEvent, UpdateOutcome,
-    UpdateRequest, UpdateScope, UpdateSink,
+    ForceMode, LogSink, PassOutcome, PassResult, RootChange, UpdateEvent, UpdateScope,
+    UpdateSink,
 };
 pub use watcher::WatchOutcome;

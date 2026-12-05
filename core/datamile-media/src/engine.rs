@@ -1,49 +1,46 @@
-//! The concrete media engine: one `init.lua`, its discovered roots, the hot
-//! reload watcher state and the serialized update pipeline.
+//! The concrete media engine: one `init.lua`, its discovered roots and the
+//! synchronous update pipeline.
 //!
 //! The engine owns every media decision. It knows nothing about HTTP, Axum,
-//! WebSocket payloads or the server's `ServerState`. Callers hand it a
-//! `LogicEngine` to fill, a scope to update and a sink for update events; the
-//! engine returns typed outcomes instead of broadcasting anything.
+//! WebSocket payloads or the daemon's entity index. A caller supplies the VM
+//! that evaluated `init.lua`, the scope to update and a sink for update events;
+//! the engine returns typed outcomes instead of broadcasting anything.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_lock::EntityKey;
-use datamile_logic::LogicEngine;
-use datamile_mpd::MpdConfig;
-use tokio::sync::RwLock;
-use tokio::sync::mpsc::Sender;
+use datamile_logic::LogicManifest;
 
-use crate::config::{ActionCtx, ActionMap, InterfaceDef, default_port};
+use crate::config::{ActionMap, InterfaceDef, ServerConfig, default_port};
 use crate::deps::{MediaShared, UpdateScope};
+use crate::ingest::ParsedEntity;
 use crate::load::{DiscoveredStandalone, load_discovered};
 use crate::lua_vm::MediaVm;
-use crate::state::{MediaState, open_engine};
-use crate::update::{UpdateOutcome, UpdateRequest, scope_for_request};
+use crate::schema::Discovery;
+use crate::state::MediaState;
+use crate::update::{ForceMode, PassOutcome, UpdateSink};
 use crate::watcher::{WatchOutcome, resolve_watch};
 
-/// Everything a config reload hands back to the caller that owns the daemon
-/// state. The fields are the server-facing part of the loaded config.
-pub struct ReloadOutcome {
-    /// Every registered `d.media.root` `init` directory, watched recursively.
-    pub watch_roots: Vec<PathBuf>,
-    pub mpd: MpdConfig,
-    pub cache_root: PathBuf,
+/// Everything one config load resolves, in one place.
+///
+/// The daemon reads its paths, actions, schema and roots from here instead of
+/// keeping a parallel copy of the same fields.
+pub struct ConfigSnapshot {
+    /// The `d.config` server block, with `port` already resolved.
+    pub server: ServerConfig,
     pub state_root: PathBuf,
-    pub resolved_dependencies: Vec<PathBuf>,
+    /// Every file the config read, plus `init.lua` itself, watched for changes.
+    pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionMap,
-    /// Every media type declared by `d.media`, in declaration order.
-    pub media_types: Vec<String>,
-    pub config_dir: PathBuf,
-    pub config_path: PathBuf,
-    pub compiler_jobs: Option<usize>,
-    pub host: String,
-    pub allowed_origins: Vec<String>,
-    pub port: u16,
+    pub manifest: LogicManifest,
+    /// Every registered `d.media.root` init directory, watched recursively.
+    pub watch_roots: Vec<PathBuf>,
+    /// The schema and the roots discovery found.
+    pub state: MediaState,
 }
 
 /// The schema-driven media engine.
@@ -68,93 +65,30 @@ impl MediaEngine {
         Arc::clone(&self.shared)
     }
 
-    /// Rebuilds the entity index from the compiled locks on disk.
-    pub fn scan_library(&self, logic: &mut LogicEngine) -> Result<()> {
-        let state = self
-            .current_state()?
-            .context("Media state is not loaded; cannot scan")?;
-        let engine = open_engine(&state)
-            .context("Failed to open the media engine for scanning")?;
-
-        logic.clear();
-
-        for root in &state.roots {
-            let lock_path = datamile_lock::lock_path(&root.dir, &root.media_type);
-            let Ok(lock_json) = std::fs::read_to_string(&lock_path) else {
-                continue;
-            };
-            let Some(schema) = state.root_schema(&root.media_type) else {
-                continue;
-            };
-
-            let music_directory = state.mpd_base();
-            let Some(parsed) = crate::ingest::parse_lock(
-                &root.media_type,
-                Arc::from(lock_json),
-                schema,
-                music_directory.as_deref(),
-            )
-            .ok()
-            .flatten() else {
-                continue;
-            };
-
-            let eval = parsed.evaluate(&engine);
-
-            if let Err(e) =
-                logic.upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)
-            {
-                log::error!("Failed to index {}: {e}", root.dir.display());
-            }
-        }
-
-        logic.build_cache();
-
-        Ok(())
-    }
-
     /// Re-reads the config, re-runs discovery and swaps the media state.
     ///
-    /// A hot reload re-reads the path this engine was built with. It never
-    /// re-runs path discovery, so the daemon keeps loading one config.
-    pub fn reload(&self, logic: &mut LogicEngine) -> Result<ReloadOutcome> {
-        self.reload_with_engine(logic).map(|(outcome, _)| outcome)
-    }
-
-    /// [`Self::reload`], plus the VM that already evaluated `init.lua`.
-    ///
-    /// A CLI that compiles in this process needs both: the discovered roots and
-    /// the VM that produced them. Opening a second VM would run `init.lua`
-    /// twice for the same result.
-    pub fn reload_with_engine(
-        &self,
-        logic: &mut LogicEngine,
-    ) -> Result<(ReloadOutcome, MediaVm)> {
+    /// The returned VM already evaluated `init.lua`. The caller keeps it for
+    /// logic evaluation, discovery and actions, so the config runs once.
+    pub fn load(&self) -> Result<(ConfigSnapshot, MediaVm)> {
         let config_path = self.config_path.clone();
-        let config_dir = config_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
 
         let DiscoveredStandalone {
             vm,
             evaluated,
-            state,
+            mut state,
             state_root,
             dependencies,
         } = load_discovered(&config_path)?;
         let actions = vm.resolve_actions(&evaluated.actions)?;
 
         let watch_roots = state.init_dirs();
-        let media_types = state.media.roots_order.clone();
-        let mpd = state.mpd.clone();
-        let cache_root = state.cache_root.clone();
-        let compiler_jobs = state.compiler_jobs;
         let host = evaluated.config.server.host.clone();
         let port = default_port(evaluated.config.server.port);
+
         // `GET /api/identity` reports this path and every CLI compares it, so
-        // the one canonical form is decided here, not on each request.
-        let identity_path = match config_path.canonicalize() {
+        // the one canonical form is decided here, not on each request. The
+        // loaded state carries it, so nothing keeps a second copy.
+        state.config_path = match config_path.canonicalize() {
             Ok(path) => path,
             Err(error) => {
                 log::warn!(
@@ -165,42 +99,103 @@ impl MediaEngine {
             }
         };
 
-        let evaluate = |media_type: &str, entity: &datamile_lock::EntityLock| {
-            vm.evaluate_logic(media_type, entity)
-        };
-        logic.reload_manifest(&config_path, evaluated.manifest.clone(), &evaluate);
-
         // No persisted dependency graph: the reverse index is rebuilt from the
         // state files, which already hold the external entries.
         self.shared.install(&state)?;
 
-        Ok((
-            ReloadOutcome {
-                watch_roots,
-                mpd,
-                cache_root,
-                state_root,
-                resolved_dependencies: dependencies,
-                interfaces: evaluated.interfaces,
-                actions,
-                media_types,
-                config_dir,
-                config_path: identity_path,
-                compiler_jobs,
+        let snapshot = ConfigSnapshot {
+            server: ServerConfig {
                 host,
-                allowed_origins: evaluated.config.server.allowed_origins,
                 port,
+                allowed_origins: evaluated.config.server.allowed_origins,
             },
-            vm,
-        ))
+            state_root,
+            dependencies,
+            interfaces: evaluated.interfaces,
+            actions,
+            manifest: evaluated.manifest,
+            watch_roots,
+            state,
+        };
+
+        Ok((snapshot, vm))
     }
 
-    /// Runs one action against the loaded config. The caller owns the terminal
-    /// and working directory, so this only evaluates Lua.
-    pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
-        let state = self.current_state()?.context("Media state is not loaded")?;
-        let engine = open_engine(&state)?;
-        engine.execute_action(name, ctx)
+    /// The state the last load installed.
+    pub fn state(&self) -> Result<MediaState> {
+        self.current_state()?.context("Media state is not loaded")
+    }
+
+    /// Parses every lock file on disk for the loaded config.
+    ///
+    /// This is the rebuild path: it reads what the compilers already wrote and
+    /// returns pure records, so the caller can replace its index from scratch.
+    /// A missing or unreadable lock is skipped: a lock is never an input.
+    pub fn scan_locks(&self) -> Result<Vec<ParsedEntity>> {
+        let state = self.state()?;
+        let music_directory = state.mpd_base();
+        let mut parsed = Vec::new();
+
+        for root in &state.roots {
+            let lock_path = datamile_lock::lock_path(&root.dir, &root.media_type);
+            let Ok(lock_json) = std::fs::read_to_string(&lock_path) else {
+                continue;
+            };
+            let Some(schema) = state.root_schema(&root.media_type) else {
+                continue;
+            };
+
+            let Some(entity) = crate::ingest::parse_lock(
+                &root.media_type,
+                Arc::from(lock_json),
+                schema,
+                music_directory.as_deref(),
+            )
+            .ok()
+            .flatten() else {
+                continue;
+            };
+
+            parsed.push(entity);
+        }
+
+        Ok(parsed)
+    }
+
+    /// Parses every lock the pass compiled into index records.
+    ///
+    /// The records come in compile order, one per compiled root. Nothing here
+    /// touches an entity index, so the caller owns it and decides what to do
+    /// with each record.
+    pub fn ingest(&self, outcome: &PassOutcome) -> Result<Vec<ParsedEntity>> {
+        let state = self.state()?;
+        let music_directory = state.mpd_base();
+        let mut parsed = Vec::with_capacity(outcome.compiled.len());
+
+        for compiled in &outcome.compiled {
+            let media_type = compiled.media_type();
+            let schema = state
+                .root_schema(media_type)
+                .with_context(|| format!("no schema for '{media_type}'"))?;
+
+            parsed.push(crate::ingest::from_lock(
+                compiled.lock.clone(),
+                Arc::clone(&compiled.lock_json),
+                schema,
+                music_directory.as_deref(),
+            )?);
+        }
+
+        Ok(parsed)
+    }
+
+    /// Drops the state entries of roots the index refused.
+    ///
+    /// A kept entry would be trusted as clean, so the next pass must compile
+    /// the root again.
+    pub fn drop_state_entries(&self, media_type: &str, dirs: &[&Path]) -> Result<()> {
+        let state = self.state()?;
+        self.shared.remove_roots(&state, media_type, dirs)
     }
 
     /// Extra watch targets beyond the config dir and the media roots:
@@ -231,53 +226,45 @@ impl MediaEngine {
 
     /// Resolves one batch of filesystem events into a typed outcome. The caller
     /// decides how to reload the config or run the update.
+    ///
+    /// `indexed` is the caller's entity index and `vm` its long-lived VM, so
+    /// this never reads an entity index and never opens a second VM.
     pub fn resolve_watch(
         &self,
         paths: &[PathBuf],
         config_dir: &Path,
-        dependencies: &std::collections::HashSet<PathBuf>,
-        logic: &LogicEngine,
+        dependencies: &HashSet<PathBuf>,
+        indexed: &BTreeSet<EntityKey>,
+        vm: &MediaVm,
     ) -> Result<WatchOutcome> {
-        resolve_watch(self, paths, config_dir, dependencies, logic)
+        resolve_watch(self, paths, config_dir, dependencies, indexed, vm)
     }
 
-    /// Runs the scope a request asks for and returns what the caller must
+    /// Runs one synchronous pass over an already discovered root set.
+    ///
+    /// `state` is the snapshot discovery ran against, so the roots and the
+    /// schemas they compile with always come from the same load. The pass
+    /// compiles roots and records their state, but touches no entity index and
+    /// sends no payload. The caller ingests the records and decides what to
     /// broadcast.
-    pub async fn update(
+    pub fn run_discovered(
         &self,
-        logic: Arc<RwLock<LogicEngine>>,
-        request: UpdateRequest,
-        event_txs: Vec<Sender<String>>,
-    ) -> Result<UpdateOutcome> {
-        let force = crate::update::ForceMode::from(request.force);
-        self.update_scope(
-            logic,
-            scope_for_request(&request),
-            force,
-            request.jobs,
-            event_txs,
-        )
-        .await
-    }
-
-    /// Runs one already-resolved scope through the single serialized pipeline.
-    pub async fn update_scope(
-        &self,
-        logic: Arc<RwLock<LogicEngine>>,
-        scope: UpdateScope,
-        force: crate::update::ForceMode,
+        state: &MediaState,
+        discovery: &Discovery,
+        scope: &UpdateScope,
+        force: ForceMode,
         jobs: Option<usize>,
-        event_txs: Vec<Sender<String>>,
-    ) -> Result<UpdateOutcome> {
-        crate::update::run_scope_update(
-            Arc::clone(&self.shared),
-            logic,
+        sink: &dyn UpdateSink,
+    ) -> Result<PassOutcome> {
+        crate::update::run_discovered(
+            &self.shared,
+            state,
+            discovery,
             scope,
             force,
             jobs,
-            event_txs,
+            sink,
         )
-        .await
     }
 
     fn current_state(&self) -> Result<Option<MediaState>> {
@@ -286,15 +273,5 @@ impl MediaEngine {
             .read()
             .map(|guard| guard.clone())
             .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))
-    }
-}
-
-/// Builds a request that forces one entity to recompile.
-#[must_use]
-pub fn force_entity_request(key: EntityKey) -> UpdateRequest {
-    UpdateRequest {
-        entities: vec![key],
-        force: true,
-        ..UpdateRequest::default()
     }
 }

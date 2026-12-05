@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datamile_lock::EntityKey;
-use datamile_logic::{LogicEngine, LogicManifest};
+use datamile_logic::LogicManifest;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -26,11 +26,11 @@ use crate::config::ActionDeclarations;
 use crate::deps::{MediaShared, UpdateScope};
 use crate::lua_vm::{EvaluatedDomainData, MediaVm};
 use crate::schema::{
-    MediaManifest, discover_roots, read_media_manifest, validate_media_schema,
+    Discovery, MediaManifest, discover_roots, read_media_manifest, validate_media_schema,
 };
 use crate::stat::{FileStat, load_state, walk_files};
-use crate::state::{MediaState, state_path};
-use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_pass};
+use crate::state::{MediaState, open_engine, state_path};
+use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_discovered};
 
 fn engine_and_data(config_path: &Path) -> (MediaVm, EvaluatedDomainData) {
     let engine = MediaVm::new().expect("engine");
@@ -990,7 +990,21 @@ impl UpdateSink for Recorder {
     }
 }
 
-/// One pass at the `run_pass` seam. It leaves `Finished` out: only a caller
+/// The state the shared slot holds, plus one VM and the discovery it found.
+fn discover_on(shared: &Arc<MediaShared>) -> (MediaState, Discovery) {
+    let state = shared
+        .state
+        .read()
+        .expect("state")
+        .clone()
+        .expect("loaded state");
+    let vm = open_engine(&state).expect("vm");
+    let discovery = state.discover(&vm).expect("discovery");
+
+    (state, discovery)
+}
+
+/// One pass over a fresh discovery. It leaves `Finished` out: only a caller
 /// that knows the whole update emits it, which is why these tests assert on
 /// the per-root events and not on the closing line.
 fn pass(
@@ -999,7 +1013,11 @@ fn pass(
     force: ForceMode,
 ) -> (PassResult, Vec<UpdateEvent>) {
     let recorder = Recorder::default();
-    let outcome = run_pass(shared, scope, force, None, &recorder).expect("pass");
+    let (state, discovery) = discover_on(shared);
+    let outcome =
+        run_discovered(shared, &state, &discovery, scope, force, None, &recorder)
+            .expect("pass");
+
     (
         outcome.result,
         recorder.events.into_inner().expect("events"),
@@ -1030,8 +1048,11 @@ fn one_worker_does_not_leak_a_hook_global_between_entities() {
 
     let shared = shared_for(&f);
     let recorder = Recorder::default();
-    run_pass(
+    let (state, discovery) = discover_on(&shared);
+    run_discovered(
         &shared,
+        &state,
+        &discovery,
         &UpdateScope::All { media_type: None },
         ForceMode::Force,
         Some(1),
@@ -1070,8 +1091,11 @@ fn a_failed_entity_gets_a_fresh_vm_for_the_next_one() {
 
     let shared = shared_for(&f);
     let recorder = Recorder::default();
-    let outcome = run_pass(
+    let (state, discovery) = discover_on(&shared);
+    let outcome = run_discovered(
         &shared,
+        &state,
+        &discovery,
         &UpdateScope::All { media_type: None },
         ForceMode::Force,
         Some(1),
@@ -1364,14 +1388,34 @@ fn schema_accepts_function_and_omitted_node_sort() {
     validate_schema_alone(&media).expect("function sort is valid");
 }
 
-/// Builds an engine with the fixture loaded and its entity index scanned.
-fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, LogicEngine) {
+/// Builds an engine with the fixture loaded, one pass compiled and its entity
+/// keys read back, the way the daemon boots.
+fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, BTreeSet<EntityKey>, MediaVm) {
     let engine = crate::MediaEngine::new(f.config.clone());
-    let mut logic = LogicEngine::new(f.config.clone(), LogicManifest::default());
-    engine.reload(&mut logic).expect("reload");
-    engine.scan_library(&mut logic).expect("scan");
+    let (snapshot, vm) = engine.load().expect("load");
+    let discovery = snapshot.state.discover(&vm).expect("discovery");
+    engine
+        .run_discovered(
+            &snapshot.state,
+            &discovery,
+            &UpdateScope::All { media_type: None },
+            ForceMode::Force,
+            None,
+            &Recorder::default(),
+        )
+        .expect("pass");
 
-    (engine, logic)
+    let indexed = engine
+        .scan_locks()
+        .expect("scan")
+        .into_iter()
+        .map(|parsed| EntityKey {
+            media_type: parsed.entity.media_type,
+            dir: parsed.entity.path,
+        })
+        .collect();
+
+    (engine, indexed, vm)
 }
 
 /// A pass that changes nothing rewrites the state file with identical bytes.
@@ -1404,7 +1448,7 @@ fn state_file_is_byte_stable_across_passes() {
 fn self_written_lock_event_is_ignored() {
     let f = fixture();
     make_album(&f.lib, "A", &["01.flac"]);
-    let (engine, logic) = loaded_engine(&f);
+    let (engine, indexed, vm) = loaded_engine(&f);
 
     let lock = lock_path(&f.lib, "A");
     engine.shared().active_writes.record(&lock);
@@ -1414,19 +1458,21 @@ fn self_written_lock_event_is_ignored() {
             std::slice::from_ref(&lock),
             f.config.parent().expect("dir"),
             &HashSet::new(),
-            &logic,
+            &indexed,
+            &vm,
         )
         .expect("resolve");
 
     assert_eq!(outcome, crate::WatchOutcome::Ignore);
 }
 
-/// A track edit inside a known root resolves to exactly that one entity key.
+/// A track edit inside a known root resolves to exactly that one entity key,
+/// using only the caller's key set and VM.
 #[test]
 fn watcher_resolves_a_track_edit_to_one_entity_key() {
     let f = fixture();
     make_album(&f.lib, "A", &["01.flac"]);
-    let (engine, logic) = loaded_engine(&f);
+    let (engine, indexed, vm) = loaded_engine(&f);
 
     let track = f.lib.join("A/01.flac");
     let outcome = engine
@@ -1434,7 +1480,8 @@ fn watcher_resolves_a_track_edit_to_one_entity_key() {
             std::slice::from_ref(&track),
             f.config.parent().expect("dir"),
             &HashSet::new(),
-            &logic,
+            &indexed,
+            &vm,
         )
         .expect("resolve");
 
@@ -1447,4 +1494,81 @@ fn watcher_resolves_a_track_edit_to_one_entity_key() {
         outcome,
         crate::WatchOutcome::RunUpdate(UpdateScope::Entities(BTreeSet::from([expected])))
     );
+}
+
+/// A deleted root resolves from the key set alone: the path no longer exists,
+/// so only the indexed key can say what vanished. The caller gets a paths scope
+/// that carries the removed dir.
+#[test]
+fn watcher_resolves_a_deleted_root_from_the_key_set() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let (engine, indexed, vm) = loaded_engine(&f);
+
+    let album = f.lib.join("A").canonicalize().expect("canonical");
+    std::fs::remove_dir_all(&album).expect("remove the album");
+
+    let outcome = engine
+        .resolve_watch(
+            std::slice::from_ref(&album),
+            f.config.parent().expect("dir"),
+            &HashSet::new(),
+            &indexed,
+            &vm,
+        )
+        .expect("resolve");
+
+    assert_eq!(
+        outcome,
+        crate::WatchOutcome::RunUpdate(UpdateScope::Paths {
+            paths: HashSet::from([album]),
+            media_type: None,
+        })
+    );
+}
+
+/// One synchronous pass returns its records, and ingest turns them into index
+/// records without an entity index. This is the seam the daemon uses to own the
+/// entity index itself.
+#[test]
+fn a_pass_and_its_ingest_need_no_logic_engine() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+
+    // Load only: the pass below is the first one, so both roots are new.
+    let engine = crate::MediaEngine::new(f.config.clone());
+    let (snapshot, vm) = engine.load().expect("load");
+    let discovery = snapshot.state.discover(&vm).expect("discovery");
+    let recorder = Recorder::default();
+
+    let outcome = engine
+        .run_discovered(
+            &snapshot.state,
+            &discovery,
+            &UpdateScope::All { media_type: None },
+            ForceMode::Force,
+            None,
+            &recorder,
+        )
+        .expect("pass");
+    let mut ingested: Vec<String> = engine
+        .ingest(&outcome)
+        .expect("ingest")
+        .into_iter()
+        .map(|parsed| parsed.entity.id)
+        .collect();
+    ingested.sort();
+
+    assert_eq!(ingested, ["Artist - A", "Artist - B"]);
+    assert_eq!(outcome.result.added, 2);
+
+    let mut scanned: Vec<String> = engine
+        .scan_locks()
+        .expect("scan")
+        .into_iter()
+        .map(|parsed| parsed.entity.id)
+        .collect();
+    scanned.sort();
+    assert_eq!(scanned, ingested, "a scan sees the locks the pass wrote");
 }

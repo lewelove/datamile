@@ -2,7 +2,7 @@
 //!
 //! Both evaluate `init.lua` on one [`MediaVm`]. The difference is how far they
 //! go: config-only stops at the config, discovered also runs Phase 0 and
-//! Phase 1. Neither builds a `LogicEngine`, because a CLI that compiles or
+//! Phase 1. Neither builds an entity index, because a CLI that compiles or
 //! runs an action never queries the entity index.
 
 use std::collections::HashMap;

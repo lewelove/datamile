@@ -169,6 +169,20 @@ impl LogicEngine {
             .flat_map(|index| index.entities.values())
     }
 
+    /// Every indexed entity as its key.
+    ///
+    /// A watcher compares changed paths against these keys instead of holding
+    /// the whole index, so this is the only shape it needs.
+    #[must_use]
+    pub fn entity_keys(&self) -> std::collections::BTreeSet<EntityKey> {
+        self.all_entities()
+            .map(|record| EntityKey {
+                media_type: record.media_type.clone(),
+                dir: record.path.clone(),
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn entity_count(&self) -> usize {
         self.types.values().map(|index| index.entities.len()).sum()

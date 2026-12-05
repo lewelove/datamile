@@ -128,6 +128,19 @@ impl MediaVm {
         self.run_registered("actions", "Action", name, ctx)
     }
 
+    /// Runs one action for every target, in order, on this VM.
+    ///
+    /// One VM runs the whole batch, so `init.lua` is evaluated once for the
+    /// batch instead of once per target. A failing target does not stop the
+    /// rest: the caller gets one result per target, in the same order.
+    #[must_use]
+    pub fn execute_actions(&self, name: &str, targets: &[ActionCtx]) -> Vec<Result<()>> {
+        targets
+            .iter()
+            .map(|ctx| self.execute_action(name, ctx))
+            .collect()
+    }
+
     /// Runs one registered interface or action by name.
     fn run_registered<T: serde::Serialize>(
         &self,
@@ -179,7 +192,7 @@ impl MediaVm {
     ///
     /// The payload is serialized straight into Lua, so a caller holding typed
     /// data never builds an intermediate JSON tree.
-    pub(crate) fn evaluate_logic<E: serde::Serialize>(
+    pub fn evaluate_logic<E: serde::Serialize>(
         &self,
         media_type: &str,
         entity: &E,

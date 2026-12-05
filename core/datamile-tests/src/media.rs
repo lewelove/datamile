@@ -6,7 +6,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use datamile_logic::{LogicEngine, LogicManifest};
 use datamile_media::{ConfigOnly, MediaEngine};
 use serde_json::Value;
 
@@ -76,8 +75,7 @@ pub fn preview_lock_on(
 /// pass it to `datamile_media::update::run_local`.
 pub fn media_engine(env: &TestEnv) -> Result<MediaEngine> {
     let engine = MediaEngine::new(env.config_path());
-    let mut logic = LogicEngine::new(env.config_path(), LogicManifest::default());
-    engine.reload(&mut logic).context("reload init.lua")?;
+    engine.load().context("load init.lua")?;
     Ok(engine)
 }
 

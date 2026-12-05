@@ -1,23 +1,21 @@
 //! The update pass: the wire type, the sinks, the result types, the composition,
 //! the local path and the state-file load.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use datamile_lock::EntityKey;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use crate::compiler::CompiledRoot;
 use crate::deps::MediaShared;
-use crate::schema::{Discovery, discover_roots};
+use crate::schema::Discovery;
 use crate::stat::{RootStates, load_state};
-use crate::state::{MediaState, open_engine, state_path};
+use crate::state::{MediaState, state_path};
 
 mod compile;
-mod daemon;
 mod plan;
 mod record;
 
@@ -25,52 +23,10 @@ mod record;
 mod tests;
 
 use compile::{Compiled, Outcome, compile_roots, outcome_of};
-pub(crate) use daemon::{run_scope_update, scope_for_request};
 use plan::{Planned, plan_work};
 use record::{Recorded, record_state};
 
 pub use crate::deps::UpdateScope;
-
-/// One update request, as the HTTP API and the CLI send it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct UpdateRequest {
-    pub path: Option<String>,
-    #[serde(default)]
-    pub media_type: Option<String>,
-    /// Exact entity keys to recompile. Non-empty means `path` and `media_type`
-    /// are ignored, so forcing one entity never recompiles its sibling media
-    /// types in the same directory.
-    #[serde(default)]
-    pub entities: Vec<EntityKey>,
-    #[serde(default)]
-    pub force: bool,
-    pub jobs: Option<usize>,
-}
-
-impl UpdateRequest {
-    /// A pass that keeps existing state instead of forcing a recompile.
-    #[must_use]
-    pub fn preserve() -> Self {
-        Self::default()
-    }
-}
-
-/// What one caller must broadcast after a pass. The media engine never sends
-/// WebSocket payloads itself.
-#[derive(Debug, Clone, Default)]
-pub struct UpdateOutcome {
-    pub result: PassResult,
-    pub updates: Vec<MediaUpdate>,
-}
-
-/// One media type's changed entities, ready for the `MEDIA_UPDATED` payload.
-#[derive(Debug, Clone)]
-pub struct MediaUpdate {
-    pub media_type: String,
-    pub updated: HashMap<String, Box<RawValue>>,
-    pub removed: Vec<String>,
-    pub shelves: HashMap<String, Vec<String>>,
-}
 
 /// One typed line of a pass. Rendered through `Display` and delivered to the
 /// daemon log, the CLI and the HTTP response.
@@ -183,62 +139,6 @@ impl UpdateSink for LogSink {
     }
 }
 
-/// Forwards serialized events to one HTTP client. The queue is bounded: a
-/// client that cannot keep up is unregistered and its stream ends.
-pub(crate) struct StreamSink {
-    tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
-}
-
-impl StreamSink {
-    #[must_use]
-    pub(crate) const fn new(tx: tokio::sync::mpsc::Sender<String>) -> Self {
-        Self {
-            tx: Mutex::new(Some(tx)),
-        }
-    }
-}
-
-impl UpdateSink for StreamSink {
-    fn event(&self, event: &UpdateEvent) {
-        let Ok(mut guard) = self.tx.lock() else {
-            return;
-        };
-        let Some(tx) = guard.as_ref() else {
-            return;
-        };
-
-        let Ok(line) = serde_json::to_string(event) else {
-            return;
-        };
-
-        if tx.try_send(line).is_err() {
-            // Full or closed: unregister so the stream ends instead of lying.
-            *guard = None;
-        }
-    }
-}
-
-/// A sink made of sinks: one event reaches the journal and every attached
-/// client without the pass knowing how many consumers there are.
-pub(crate) struct CompositeSink {
-    sinks: Vec<Arc<dyn UpdateSink>>,
-}
-
-impl CompositeSink {
-    #[must_use]
-    pub(crate) const fn new(sinks: Vec<Arc<dyn UpdateSink>>) -> Self {
-        Self { sinks }
-    }
-}
-
-impl UpdateSink for CompositeSink {
-    fn event(&self, event: &UpdateEvent) {
-        for sink in &self.sinks {
-            sink.event(event);
-        }
-    }
-}
-
 /// Whether a pass must recompile everything or only dirty roots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForceMode {
@@ -271,16 +171,51 @@ impl PassResult {
     }
 }
 
-pub(crate) struct PassOutcome {
-    pub(crate) result: PassResult,
+/// What one pass produced: the counts, the roots it compiled and the keys that
+/// changed or left the index.
+///
+/// The pass touches no entity index and no client payload. The caller ingests
+/// [`crate::ParsedEntity`] records and decides what to broadcast.
+pub struct PassOutcome {
+    pub result: PassResult,
     pub(crate) compiled: Vec<CompiledRoot>,
     /// Entities whose lock bytes changed or that are new. Only these are
     /// broadcast, so a re-verified root stays quiet for clients.
-    pub(crate) changed: BTreeSet<EntityKey>,
-    pub(crate) removed: Vec<EntityKey>,
+    pub changed: BTreeSet<EntityKey>,
+    pub removed: Vec<EntityKey>,
     /// Root entities that had a state entry before this pass, which is what
     /// tells an added entity from an updated one.
     pub(crate) known: HashSet<EntityKey>,
+}
+
+/// How one pass classified a compiled root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootChange {
+    Added,
+    Updated,
+    Unchanged,
+}
+
+impl PassOutcome {
+    /// The keys of every root this pass compiled, in compile order.
+    pub fn compiled_keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
+        self.compiled.iter().map(CompiledRoot::key)
+    }
+
+    /// How this pass classified one compiled entity.
+    ///
+    /// A key the index already knew is updated only when its lock bytes
+    /// changed, so a re-verified root stays unchanged.
+    #[must_use]
+    pub fn classification(&self, key: &EntityKey) -> RootChange {
+        if !self.known.contains(key) {
+            RootChange::Added
+        } else if self.changed.contains(key) {
+            RootChange::Updated
+        } else {
+            RootChange::Unchanged
+        }
+    }
 }
 
 /// One media root's state, loaded before anything is compiled.
@@ -365,22 +300,6 @@ fn loaded_state(shared: &Arc<MediaShared>) -> Result<MediaState> {
         .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
         .clone()
         .context("Media state is not loaded")
-}
-
-/// One pass for the daemon: it rediscovers the roots, so a directory pasted into
-/// the library shows up without a config reload.
-pub(crate) fn run_pass(
-    shared: &Arc<MediaShared>,
-    scope: &UpdateScope,
-    force: ForceMode,
-    jobs: Option<usize>,
-    sink: &dyn UpdateSink,
-) -> Result<PassOutcome> {
-    let state = loaded_state(shared)?;
-    let engine = open_engine(&state)?;
-    let discovery = discover_roots(&engine, &state.media, &state.config_dir)?;
-
-    run_discovered(shared, &state, &discovery, scope, force, jobs, sink)
 }
 
 /// One compile and state update pass over an already discovered root set. It

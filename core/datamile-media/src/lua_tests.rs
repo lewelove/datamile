@@ -870,3 +870,47 @@ fn compile_guard_hides_locks_until_it_drops() {
     let text: String = engine.lua.load(&read).eval().expect("read after the guard");
     assert_eq!(text, "{}");
 }
+
+/// One VM runs a whole batch of action targets: the global the first run sets
+/// is still there for the second, and a failing target does not stop the rest.
+/// A fresh VM per target would reset the counter and turn the second run into a
+/// silent success.
+#[test]
+fn execute_actions_runs_the_whole_batch_on_one_vm() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.action("count", {
+            run = function(ctx)
+                local seen = (_G.BATCH_SEEN or 0) + 1
+                _G.BATCH_SEEN = seen
+                if ctx.media == "second" then
+                    error("seen " .. seen)
+                end
+            end
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let target = |media: &str| ActionCtx {
+        lock: None,
+        media: Some(media.to_string()),
+        options: Vec::new(),
+        isatty: false,
+    };
+    let targets = [target("first"), target("second"), target("third")];
+
+    let results = engine.execute_actions("count", &targets);
+
+    assert_eq!(results.len(), targets.len(), "one result per target");
+    assert!(results[0].is_ok(), "{:?}", results[0]);
+    let error = results[1]
+        .as_ref()
+        .expect_err("the second target raises")
+        .to_string();
+    assert!(error.contains("seen 2"), "the batch shares one VM: {error}");
+    assert!(
+        results[2].is_ok(),
+        "a failing target must not stop the batch"
+    );
+}

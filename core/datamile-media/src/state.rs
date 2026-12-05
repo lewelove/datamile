@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use datamile_mpd::MpdConfig;
 
 use crate::lua_vm::MediaVm;
-use crate::schema::{DiscoveredRoot, MediaManifest, MediaRootSchema};
+use crate::schema::{DiscoveredRoot, Discovery, MediaManifest, MediaRootSchema};
 use crate::stat::calculate_path_hash;
 
 pub(crate) const MEDIA_LUA: &str = include_str!("media.lua");
@@ -23,6 +23,39 @@ pub struct MediaState {
 }
 
 impl MediaState {
+    /// Runs `select` for every declared media root on a caller-supplied VM.
+    ///
+    /// The VM already evaluated `init.lua`, so one VM serves discovery,
+    /// logic evaluation and actions without a second config load.
+    pub fn discover(&self, vm: &MediaVm) -> Result<Discovery> {
+        crate::schema::discover_roots(vm, &self.media, &self.config_dir)
+    }
+
+    /// The directory holding `init.lua`; relative storage paths resolve
+    /// against it.
+    #[must_use]
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// Every media type the config declares, in declaration order.
+    #[must_use]
+    pub fn media_types(&self) -> &[String] {
+        &self.media.roots_order
+    }
+
+    /// `mpd`, with its environment overrides already applied.
+    #[must_use]
+    pub fn mpd(&self) -> &MpdConfig {
+        &self.mpd
+    }
+
+    /// `compiler.jobs`; `None` means the available parallelism.
+    #[must_use]
+    pub fn compiler_jobs(&self) -> Option<usize> {
+        self.compiler_jobs
+    }
+
     #[must_use]
     pub(crate) fn root_schema(&self, media_type: &str) -> Option<&MediaRootSchema> {
         self.media.roots.get(media_type)

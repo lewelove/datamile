@@ -825,9 +825,9 @@ fn watch_sync_unwatches_a_removed_directory() {
 }
 
 /// A directory that drops from recursive to non-recursive loses the watches it
-/// made for its subdirectories. Re-watching alone would only add to the old
-/// mask and keep them, so this catches a reload that leaks one watch per
-/// subdirectory of every demoted root.
+/// made for its subdirectories. notify replaces the watch it holds, so this
+/// catches a reload that leaks one watch per subdirectory of every demoted
+/// root.
 #[test]
 fn watch_sync_drops_child_watches_when_a_dir_becomes_non_recursive() {
     let dir = tempfile::TempDir::new().expect("temp dir");

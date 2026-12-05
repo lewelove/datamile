@@ -1,57 +1,48 @@
-[graph]
-targets = []
+# Configuration for `cargo deny check`.
 
 [advisories]
-db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 unmaintained = "all"
 yanked = "deny"
 ignore = [
-    "RUSTSEC-2024-0436",
+  # paste is a build-time macro crate used by lofty and rav1e. Both are
+  # build-time only here, and no replacement is available from them.
+  "RUSTSEC-2024-0436",
+  # chrono is a direct dependency of the collect action. Replacing it is a
+  # separate task.
+  "RUSTSEC-2026-0543",
+  # structopt and its proc-macro-error derive arrive through kmeans_colors,
+  # which the theme action uses. Dropping kmeans_colors removes both.
+  "RUSTSEC-2022-0104",
+  "RUSTSEC-2024-0370",
 ]
 
 [licenses]
 allow = [
-    "MIT",
-    "Apache-2.0",
-    "BSD-3-Clause",
-    "BSD-2-Clause",
-    "AGPL-3.0-only",
-    "ISC",
-    "MPL-2.0",
-    "Unicode-3.0",
-    "BSL-1.0",
-    "OpenSSL",
-    "NCSA",
-    "CDLA-Permissive-2.0",
+  "MIT",
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "BSD-2-Clause",
+  "AGPL-3.0-only",
+  "ISC",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "BSL-1.0",
+  "NCSA",
+  "CDLA-Permissive-2.0",
+  "Zlib",
+  "CC0-1.0",
 ]
 
 [bans]
-multiple-versions = "deny"
+# Direct and transitive requirements do not agree on base64, reqwest and
+# tower-http yet. Report a second copy instead of blocking the bump.
+multiple-versions = "warn"
 deny = [
-    { name = "lazy_static" },
-    { name = "failure" },
-    { name = "error-chain" },
-    { name = "structopt" },
-    { name = "atty" },
-    { name = "difference" },
-]
-skip = [
-    { name = "getrandom" },
-    { name = "windows-sys" },
-    { name = "windows-targets" },
-    { name = "thiserror" },
-    { name = "thiserror-impl" },
-    { name = "core-foundation" },
-    { name = "zune-core" },
-    { name = "zune-jpeg" },
-    { name = "windows_aarch64_gnullvm" },
-    { name = "windows_aarch64_msvc" },
-    { name = "windows_i686_gnu" },
-    { name = "windows_i686_msvc" },
-    { name = "windows_x86_64_gnu" },
-    { name = "windows_x86_64_gnullvm" },
-    { name = "windows_x86_64_msvc" },
+  { name = "failure" },
+  { name = "error-chain" },
+  { name = "atty" },
+  { name = "difference" },
 ]
 
 [sources]

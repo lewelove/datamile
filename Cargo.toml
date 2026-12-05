@@ -60,41 +60,41 @@ datamile-server = { path = "core/datamile-server" }
 datamile-media = { path = "core/datamile-media" }
 libactions = { path = "actions/rust/libactions" }
 
-alphanumeric-sort = "1.5.5"
-anyhow = "1.0.103"
-axum = { version = "0.8.8", features = ["ws"] }
-base64 = "0.22.1"
-blake3 = "1.8.5"
+alphanumeric-sort = "1.5.8"
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
+blake3 = "1.8.9"
 chrono = "0.4.45"
-clap = { version = "4.4", features = ["derive"] }
-dirs = "6.0.0"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
 discogs-rs = "0.1.0"
 dotenv-ng-core = "1.0.0"
-fast_image_resize = "6.0.0"
-futures = "0.3.31"
-image = "0.25.9"
-indexmap = { version = "2.13.0", features = ["serde"] }
-libc = "0.2.189"
+fast_image_resize = "6.2.0"
+futures = "0.3.34"
+image = "0.25.10"
+indexmap = { version = "2.14.2", features = ["serde"] }
+libc = "0.2.191"
 kmeans_colors = "0.7.1"
-lofty = "0.25.2"
-log = "0.4.29"
-mlua = { version = "0.12.0", features = ["anyhow", "luajit", "serialize", "vendored"] }
+lofty = "0.25.5"
+log = "0.4.35"
+mlua = { version = "0.12.3", features = ["anyhow", "luajit", "serialize", "vendored"] }
 mpd_client = "1.4.1"
-notify = "8.2.0"
-palette = "0.7.6"
+notify = "9.0.0"
+palette = "0.7.7"
 qoi = "0.4.1"
-rand = "0.10.0"
-rayon = "1.10.0"
-regex = "1.13.0"
-reqwest = { version = "0.13.4", features = ["json"] }
-roaring = "0.11.4"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.150", features = ["preserve_order"] }
-simple_logger = "5.1.0"
-tempfile = "3.17.1"
-thiserror = "2.0.18"
-tokio = { version = "1.52.3", features = ["full"] }
-toml = { version = "1.0.1", features = ["preserve_order"] }
-tower-http = { version = "0.6.8", features = ["cors", "fs", "trace"] }
-walkdir = "2.4"
-xxhash-rust = { version = "0.8.15", features = ["xxh64"] }
+rand = "0.10.4"
+rayon = "1.12.0"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", features = ["json"] }
+roaring = "0.12.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+simple_logger = "5.2.0"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+toml = { version = "1.2.3", features = ["preserve_order"] }
+tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
+walkdir = "2.5.1"
+xxhash-rust = { version = "0.8.21", features = ["xxh64"] }

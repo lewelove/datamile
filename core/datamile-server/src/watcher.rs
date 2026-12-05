@@ -245,18 +245,9 @@ pub(crate) fn apply_watch_set(
     }
 
     for (dir, mode) in plan.register {
-        // A re-watch only adds to the existing mask and keeps the child
-        // watches it already made, so a directory that drops from recursive to
-        // non-recursive must lose its old watch first. Otherwise every
-        // subdirectory stays watched for the life of the daemon.
-        let changed_mode = watched_dirs.remove(&dir).is_some();
-        if changed_mode && let Err(error) = watcher.unwatch(&dir) {
-            log::debug!(
-                "Could not unwatch {} before changing its mode: {error}",
-                dir.display()
-            );
-        }
-
+        // notify replaces the watch it holds for a path, so a directory that
+        // drops from recursive to non-recursive also loses the child watches
+        // it made. A separate unwatch call is not needed.
         if let Err(error) = watcher.watch(&dir, mode) {
             log::error!("Could not watch {}: {error}", dir.display());
             continue;

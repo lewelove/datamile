@@ -18,10 +18,23 @@ mod tests;
 /// Cache entry key: the stdlib `d.fs` reader name for audio files.
 const AUDIO_READER_KEY: &str = "read_audio";
 
+/// One probed tag value: one string, or the distinct strings seen for a
+/// repeated tag.
+///
+/// The untagged form serializes to the same JSON as the old value tree, so
+/// object cache files and the Lua conversion keep their shape: a single value
+/// stays a string, and a repeated key becomes an array of strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum AudioTagValue {
+    One(String),
+    Many(Vec<String>),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct AudioMetadata {
     path: PathBuf,
-    tags: HashMap<String, serde_json::Value>,
+    tags: HashMap<String, AudioTagValue>,
     physics: AudioPhysics,
 }
 
@@ -126,9 +139,38 @@ fn extract_physics(
     }
 }
 
+/// Adds one probed value, promoting a repeated key to a list of distinct
+/// values.
+///
+/// A tag file may repeat a key, for example one `genre` item per genre. The
+/// first value stays a plain string, so a single tag reads the same as before.
+fn insert_tag(tags: &mut HashMap<String, AudioTagValue>, key: String, value: &str) {
+    match tags.get_mut(&key) {
+        Some(AudioTagValue::One(existing)) => {
+            if existing == value {
+                return;
+            }
+
+            // Take the old string, then replace the whole entry. The take must
+            // come first: `insert` needs the borrow to end, and a cloned string
+            // would copy text the map is about to drop.
+            let previous = std::mem::take(existing);
+            tags.insert(key, AudioTagValue::Many(vec![previous, value.to_string()]));
+        }
+        Some(AudioTagValue::Many(values)) => {
+            if !values.iter().any(|seen| seen == value) {
+                values.push(value.to_string());
+            }
+        }
+        None => {
+            tags.insert(key, AudioTagValue::One(value.to_string()));
+        }
+    }
+}
+
 fn extract_tags(
     tagged_file: &lofty::file::TaggedFile,
-    tags: &mut HashMap<String, serde_json::Value>,
+    tags: &mut HashMap<String, AudioTagValue>,
 ) {
     let Some(tag) = tagged_file
         .primary_tag()
@@ -160,27 +202,6 @@ fn extract_tags(
             continue;
         }
 
-        match tags.get_mut(&key) {
-            Some(serde_json::Value::String(existing_str)) => {
-                if existing_str != value {
-                    let prev = existing_str.clone();
-                    tags.insert(
-                        key,
-                        serde_json::Value::Array(vec![
-                            serde_json::Value::String(prev),
-                            serde_json::Value::String(value.to_string()),
-                        ]),
-                    );
-                }
-            }
-            Some(serde_json::Value::Array(arr)) => {
-                if !arr.iter().any(|v| v.as_str() == Some(value)) {
-                    arr.push(serde_json::Value::String(value.to_string()));
-                }
-            }
-            _ => {
-                tags.insert(key, serde_json::Value::String(value.to_string()));
-            }
-        }
+        insert_tag(tags, key, value);
     }
 }

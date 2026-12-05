@@ -342,11 +342,13 @@ impl TestServer {
 
     /// Requests a clean stop and waits for the serve loop to return.
     ///
-    /// The client is replaced first. Its connection pool keeps HTTP keep-alive
-    /// sockets open, and graceful shutdown waits for them to close.
+    /// The stop request goes out first, so the server stops taking work as
+    /// soon as the test asks. The client is replaced next: its connection pool
+    /// keeps HTTP keep-alive sockets open, and graceful shutdown waits for
+    /// them to close.
     pub async fn shutdown(&mut self) -> Result<()> {
-        self.client = Client::builder().no_proxy().build().context("client")?;
         self.shutdown.request();
+        self.client = Client::builder().no_proxy().build().context("client")?;
         if let Some(task) = self.task.take() {
             task.await.context("serve task panicked")??;
         }

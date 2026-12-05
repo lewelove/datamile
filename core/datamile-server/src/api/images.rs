@@ -12,9 +12,9 @@ use datamile_images::{
     parse_wire_format, read_master_dimension, render_derivative_from_master,
     write_master_at_size, write_master_qoi,
 };
+use futures::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::Semaphore;
 
 use crate::state::{ImageClaim, ServerState};
 
@@ -81,7 +81,7 @@ async fn exists(path: &StdPath) -> Result<bool, (StatusCode, &'static str)> {
 }
 
 async fn ensure_master_image(
-    state: &Arc<ServerState>,
+    state: &ServerState,
     cache_root: &StdPath,
     address: &str,
 ) -> Result<PathBuf, (StatusCode, &'static str)> {
@@ -169,9 +169,10 @@ async fn ensure_master_image(
     }
 }
 
+/// Splits `target` into the image address and the format extension.
 fn parse_target_request(
     target: &str,
-) -> Result<(&str, ImageWireFormat), (StatusCode, &'static str)> {
+) -> Result<(&str, &str), (StatusCode, &'static str)> {
     let Some((address, ext)) = target.rsplit_once('.') else {
         return Err((StatusCode::BAD_REQUEST, "Missing format extension"));
     };
@@ -180,11 +181,7 @@ fn parse_target_request(
         return Err((StatusCode::BAD_REQUEST, "Invalid address"));
     }
 
-    let Some(wire_format) = parse_wire_format(ext) else {
-        return Err((StatusCode::BAD_REQUEST, "Unsupported image format"));
-    };
-
-    Ok((address, wire_format))
+    Ok((address, ext))
 }
 
 async fn master_dimension(
@@ -207,14 +204,49 @@ async fn master_dimension(
         })
 }
 
-fn resolve_image_params(
-    m_dim: u32,
-    query: &ImageQuery,
+/// Smallest and largest JPEG quality the image routes accept.
+const JPEG_QUALITY_RANGE: std::ops::RangeInclusive<u8> = 1..=100;
+
+const DEFAULT_JPEG_QUALITY: u8 = 100;
+
+/// One image request after the shared parameter check.
+///
+/// Both image routes build this through [`validate_image_request`], so the
+/// format, `size`, `filter` and `quality` bounds cannot drift between them.
+#[derive(Clone, Copy)]
+struct ImageRequest {
     wire_format: ImageWireFormat,
-) -> Result<(u32, FilterType, u8), (StatusCode, &'static str)> {
-    let resolved_size = match query.size {
-        None => m_dim,
-        Some(s) if (1..=MAX_IMAGE_DIMENSION).contains(&s) => s,
+    size: Option<u32>,
+    filter: FilterType,
+    quality: u8,
+}
+
+impl ImageRequest {
+    /// The requested edge size, or the master edge when the request leaves it out.
+    fn resolved_size(&self, master_dimension: u32) -> u32 {
+        self.size.unwrap_or(master_dimension)
+    }
+}
+
+/// Checks the raw request values once for both image routes.
+///
+/// The format must be a known extension, `size` must be in `1..=4096`, the
+/// filter must be a known name, and JPEG quality must be in `1..=100`. A
+/// missing value takes the same default on both routes, so the same input
+/// always passes or fails the same way.
+fn validate_image_request(
+    format: &str,
+    size: Option<u32>,
+    filter: Option<&str>,
+    quality: Option<u8>,
+) -> Result<ImageRequest, (StatusCode, &'static str)> {
+    let Some(wire_format) = parse_wire_format(format) else {
+        return Err((StatusCode::BAD_REQUEST, "Unsupported image format"));
+    };
+
+    let size = match size {
+        None => None,
+        Some(size) if (1..=MAX_IMAGE_DIMENSION).contains(&size) => Some(size),
         Some(_) => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -223,22 +255,18 @@ fn resolve_image_params(
         }
     };
 
-    let filter_type = if resolved_size == m_dim {
-        FilterType::CatmullRom
-    } else {
-        match query.filter.as_deref() {
-            None => FilterType::CatmullRom,
-            Some(f_str) => match parse_filter(f_str) {
-                Some(f) => f,
-                None => return Err((StatusCode::BAD_REQUEST, "Unknown filter")),
-            },
-        }
+    let filter = match filter {
+        None => FilterType::CatmullRom,
+        Some(text) => match parse_filter(text) {
+            Some(filter) => filter,
+            None => return Err((StatusCode::BAD_REQUEST, "Unknown filter")),
+        },
     };
 
     let quality = match wire_format {
-        ImageWireFormat::Jpg => match query.quality {
-            None => 100,
-            Some(q) if (1..=100).contains(&q) => q,
+        ImageWireFormat::Jpg => match quality {
+            None => DEFAULT_JPEG_QUALITY,
+            Some(quality) if JPEG_QUALITY_RANGE.contains(&quality) => quality,
             Some(_) => {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -246,28 +274,55 @@ fn resolve_image_params(
                 ));
             }
         },
-        _ => 100,
+        _ => DEFAULT_JPEG_QUALITY,
     };
 
-    Ok((resolved_size, filter_type, quality))
+    Ok(ImageRequest {
+        wire_format,
+        size,
+        filter,
+        quality,
+    })
+}
+
+/// Cache name and full path of the derivative one request asks for.
+///
+/// The serve route and the prewarm route both build the path here, so a
+/// prewarmed file is always the file the serve route reads back.
+fn derivative_location(
+    cache_root: &StdPath,
+    address: &str,
+    master_dimension: u32,
+    request: ImageRequest,
+) -> (String, PathBuf) {
+    let size = request.resolved_size(master_dimension);
+    let filename = derivative_filename(
+        size,
+        master_dimension,
+        request.filter,
+        request.quality,
+        request.wire_format,
+    );
+    let path = master_dir(cache_root, address).join(&filename);
+
+    (filename, path)
 }
 
 async fn render_in_memory(
     master_qoi: PathBuf,
-    resolved_size: u32,
-    m_dim: u32,
-    filter: FilterType,
-    wire_format: ImageWireFormat,
-    quality: u8,
+    master_dimension: u32,
+    request: ImageRequest,
 ) -> Result<Vec<u8>, StatusCode> {
+    let size = request.resolved_size(master_dimension);
+
     tokio::task::spawn_blocking(move || {
         render_derivative_from_master(
             &master_qoi,
-            resolved_size,
-            m_dim,
-            filter,
-            wire_format,
-            quality,
+            size,
+            master_dimension,
+            request.filter,
+            request.wire_format,
+            request.quality,
         )
     })
     .await
@@ -281,8 +336,19 @@ pub(crate) async fn image(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Response {
-    let (address, wire_format) = match parse_target_request(&target) {
+    let (address, format) = match parse_target_request(&target) {
         Ok(res) => res,
+        Err((status, msg)) => return error_response(status, msg),
+    };
+
+    // A bad parameter must fail before any render work starts.
+    let request = match validate_image_request(
+        format,
+        query.size,
+        query.filter.as_deref(),
+        query.quality,
+    ) {
+        Ok(request) => request,
         Err((status, msg)) => return error_response(status, msg),
     };
 
@@ -298,19 +364,8 @@ pub(crate) async fn image(
         Err((status, msg)) => return error_response(status, msg),
     };
 
-    let (resolved_size, filter_type, quality) =
-        match resolve_image_params(m_dimension, &query, wire_format) {
-            Ok(params) => params,
-            Err((status, msg)) => return error_response(status, msg),
-        };
-
-    let cache_filename = derivative_filename(
-        resolved_size,
-        m_dimension,
-        filter_type,
-        quality,
-        wire_format,
-    );
+    let (cache_filename, cached_file_path) =
+        derivative_location(&cache_root, address, m_dimension, request);
     let etag = format!("\"{cache_filename}\"");
 
     if let Some(if_none_match) = headers
@@ -321,21 +376,10 @@ pub(crate) async fn image(
         return StatusCode::NOT_MODIFIED.into_response();
     }
 
-    let cached_file_path = master_dir(&cache_root, address).join(&cache_filename);
-
     let bytes = if let Ok(data) = tokio::fs::read(&cached_file_path).await {
         data
     } else {
-        match render_in_memory(
-            master_qoi,
-            resolved_size,
-            m_dimension,
-            filter_type,
-            wire_format,
-            quality,
-        )
-        .await
-        {
+        match render_in_memory(master_qoi, m_dimension, request).await {
             Ok(data) => data,
             Err(status) => return error_response(status, "Image processing error"),
         }
@@ -345,7 +389,7 @@ pub(crate) async fn image(
         [
             (
                 header::CONTENT_TYPE,
-                HeaderValue::from_static(wire_format.mime_type()),
+                HeaderValue::from_static(request.wire_format.mime_type()),
             ),
             (
                 header::CACHE_CONTROL,
@@ -366,28 +410,49 @@ pub(crate) async fn image(
         .into_response()
 }
 
-async fn process_cache_candidate(
-    state: &Arc<ServerState>,
-    master_qoi: PathBuf,
-    target_path: PathBuf,
-    m_dim: u32,
-    params: (u32, FilterType, u8, ImageWireFormat),
+/// Renders and stores one cached derivative, or gives up quietly.
+///
+/// One failing address must not stop the rest of the batch: the next request
+/// for that address renders it again.
+async fn cache_one_image(
+    state: &ServerState,
+    cache_root: &StdPath,
+    address: &str,
+    request: ImageRequest,
 ) {
+    let Ok(master_qoi) = ensure_master_image(state, cache_root, address).await else {
+        return;
+    };
+
+    let Ok(m_dimension) = master_dimension(master_qoi.clone()).await else {
+        return;
+    };
+
+    let size = request.resolved_size(m_dimension);
+    let (_, target_path) = derivative_location(cache_root, address, m_dimension, request);
+
+    // An unreadable path is reported by `exists`; drop this candidate instead
+    // of answering from a stale one.
+    match exists(&target_path).await {
+        Ok(false) => {}
+        Ok(true) | Err(_) => return,
+    }
+
     let Some(ImageClaim::Claimed(guard)) = state.images.claim(target_path.clone()) else {
         return;
     };
 
-    let (size, filter, quality, wire_format) = params;
-
+    // The guard travels with the blocking work: a dropped batch must not
+    // release the claim while the derivative is still being rendered.
     let _ = tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let encoded = render_derivative_from_master(
             &master_qoi,
             size,
-            m_dim,
-            filter,
-            wire_format,
-            quality,
+            m_dimension,
+            request.filter,
+            request.wire_format,
+            request.quality,
         )
         .ok()?;
         write_atomic(&target_path, &encoded).ok()?;
@@ -396,14 +461,16 @@ async fn process_cache_candidate(
     .await;
 }
 
+/// Prewarms the requested derivatives at a bounded concurrency.
+///
+/// The batch stops starting new addresses when the daemon shuts down. A render
+/// that is already running finishes, because dropping the stream does not stop
+/// its blocking task, and that task holds its [`ImageClaim`] until it is done.
 async fn run_cache_images_batch(
     state: Arc<ServerState>,
     names: Option<Vec<String>>,
     addresses: Option<Vec<String>>,
-    wire_format: ImageWireFormat,
-    size: u32,
-    filter: FilterType,
-    quality: u8,
+    request: ImageRequest,
 ) {
     let target_addresses = state
         .image_addresses(names.as_deref(), addresses.as_deref())
@@ -421,48 +488,21 @@ async fn run_cache_images_batch(
         (config.state.cache_root.clone(), jobs.max(1))
     };
 
-    let semaphore = Arc::new(Semaphore::new(concurrency));
+    let batch_state = &state;
+    let batch =
+        stream::iter(target_addresses).for_each_concurrent(concurrency, |address| {
+            let cache_root = cache_root.clone();
 
-    for address in target_addresses {
-        let sem_clone = Arc::clone(&semaphore);
-        let state_clone = Arc::clone(&state);
-        let cache_root = cache_root.clone();
-
-        tokio::spawn(async move {
-            let Ok(_permit) = sem_clone.acquire().await else {
-                return;
-            };
-
-            let Ok(master_qoi) =
-                ensure_master_image(&state_clone, &cache_root, &address).await
-            else {
-                return;
-            };
-
-            let Ok(m_dimension) = master_dimension(master_qoi.clone()).await else {
-                return;
-            };
-
-            let cache_filename =
-                derivative_filename(size, m_dimension, filter, quality, wire_format);
-            let target_path = master_dir(&cache_root, &address).join(&cache_filename);
-
-            // An unreadable path is reported by `exists`; drop this candidate
-            // instead of answering from a stale one.
-            match exists(&target_path).await {
-                Ok(false) => {}
-                Ok(true) | Err(_) => return,
+            async move {
+                cache_one_image(batch_state, &cache_root, &address, request).await;
             }
-
-            process_cache_candidate(
-                &state_clone,
-                master_qoi,
-                target_path,
-                m_dimension,
-                (size, filter, quality, wire_format),
-            )
-            .await;
         });
+
+    tokio::select! {
+        () = batch => {}
+        () = state.shutdown.wait() => {
+            log::info!("image prewarm stopped on shutdown");
+        }
     }
 }
 
@@ -480,47 +520,20 @@ pub(crate) async fn trigger_cache_images(
         );
     }
 
-    let Some(wire_format) = parse_wire_format(&payload.format) else {
-        return error_response(StatusCode::BAD_REQUEST, "Unsupported image format");
-    };
-
-    if payload.size == 0 || payload.size > MAX_IMAGE_DIMENSION {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "size must be an integer between 1 and 4096",
-        );
-    }
-
-    let Some(filter_type) = parse_filter(&payload.filter) else {
-        return error_response(StatusCode::BAD_REQUEST, "Unknown filter");
-    };
-
-    let quality = match wire_format {
-        ImageWireFormat::Jpg => match payload.quality {
-            None => 100,
-            Some(q) if (1..=100).contains(&q) => q,
-            Some(_) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "quality must be an integer between 1 and 100",
-                );
-            }
-        },
-        _ => 100,
+    let request = match validate_image_request(
+        &payload.format,
+        Some(payload.size),
+        Some(&payload.filter),
+        payload.quality,
+    ) {
+        Ok(request) => request,
+        Err((status, msg)) => return error_response(status, msg),
     };
 
     let state_clone = Arc::clone(&state);
     tokio::spawn(async move {
-        run_cache_images_batch(
-            state_clone,
-            payload.names,
-            payload.addresses,
-            wire_format,
-            payload.size,
-            filter_type,
-            quality,
-        )
-        .await;
+        run_cache_images_batch(state_clone, payload.names, payload.addresses, request)
+            .await;
     });
 
     StatusCode::ACCEPTED.into_response()

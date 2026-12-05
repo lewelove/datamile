@@ -18,6 +18,7 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
 - **Delete with the replacement:** When a new implementation supersedes an older mechanism, remove the obsolete functions, types, tests, and dependency declarations in the same change.
 - **No test-only public APIs:** Never keep an unused `pub` function alive solely because a unit test calls it. In-crate unit tests can verify internal (`pub(crate)` or private) logic directly; if production has no callers, remove both the symbol and its dedicated tests.
 - **Zero orphaned dependencies:** Every entry in `[dependencies]` and `[dev-dependencies]` in `Cargo.toml` must be actively used. Remove unused crate dependencies immediately when refactoring.
+- **Net subtraction on refactors:** Judge cleanup and typing refactors against `diff --stat`: reject changes that grow production code by replacing direct logic with trait machinery, micro-files, or extra internal DTO layers.
 
 ## Naming, Types & Literals
 
@@ -48,6 +49,7 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
 - **Separate unit tests from fixture and E2E tests:** Keep in-crate unit tests (`#[cfg(test)]`) fast, pure, and self-contained—no shared binary fixtures, no relative cross-crate fixture paths, and no mocking of upper-layer state. Place multi-crate integration tests, binary E2E tests, and shared fixtures in dedicated test crates that exercise real public entrypoints.
 - **Dedicated test files:** Keep Rust tests in files or modules dedicated to them (`tests.rs` or `tests/`) rather than mixing test code into production source files.
 - **Test-first bug fixes:** If a bug is found while you are working, or the prompt itself indicates that a bug is being fixed, don't write the fix right away. First write the test, observe it failing, then write the fix, and then observe the test passing.
+- **Behavior over structural mirrors:** Pure file moves, module splits, and dead-code deletions rely on existing integration/E2E suites instead of adding synthetic tests for CLI flags, derive macros, or pass-through wrappers.
 
 ## No-Go Rust Patterns
 
@@ -110,3 +112,7 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
 15. **Unbounded task fan-out (`tokio::spawn` in loops)**
     - *Avoid:* Spawning an unbounded `tokio::spawn` per item in a loop or detaching background tasks with no concurrency or shutdown bound.
     - *Use instead:* Bound concurrency (`buffer_unordered(n)` or a fixed worker pool) and tie background tasks to explicit shutdown or channel closure.
+
+16. **Trait-machinery & micro-module bloat (manual `serde::Visitor`s, single-use `Iterator`s, tiny wrapper files)**
+    - *Avoid:* Hand-writing `serde::de::Visitor` state machines to customize error strings, wrapping already-loaded slices in custom `Iterator` structs, splitting sub-30-line code into its own file, or re-wrapping already-encapsulated `pub(crate)` handles (`Sender`, actor handles, registries) in 1-line forwarding methods.
+    - *Use instead:* Use `#[derive(Deserialize)]` when standard errors suffice or match directly on `mlua::Value`/tables, use plain loops over in-memory slices, keep small commands and DTOs co-located with their caller, and expose already-safe handles as `pub(crate)` within the crate.

@@ -147,6 +147,16 @@ in
       exit 1
     fi
 
+    # A reason string does not make a complexity suppression safe. The bound
+    # stays, so the function must be split instead of hidden behind an allow.
+    # `--multiline` catches an allow split across lines. The pattern has no `#`
+    # anchor, so `#![allow(...)]` and `cfg_attr(..., allow(...))` also fail.
+    if rg -U -n --type rust 'allow\([^)]*clippy::(too_many_arguments|cognitive_complexity)' core; then
+      printf '\n' >&2
+      echo 'lint: split the function; do not allow too_many_arguments or cognitive_complexity' >&2
+      exit 1
+    fi
+
     # Fails when one manifest reaches a crate it must sit below.
     guard_manifest() {
       local manifest=$1 pattern=$2 message=$3

@@ -29,7 +29,14 @@ Write tickets locally to `specs/<feature>/tickets.md` (and `specs/<feature>/impl
 Every ticket `#X` follows `CODING_STANDARDS.md`:
 
 1. Write failing tests first (TDD) and observe them failing.
-2. Implement the slice so the entire workspace compiles with zero warnings.
-3. Run `devenv shell -- format`, `devenv shell -- lint`, and `devenv shell -- tests` until all pass.
-4. Mark `## #X: [x]` in `specs/<feature>/tickets.md`.
+2. Run `/code-review` after each ticket.
+3. Check `Scope & Acceptance Criteria` in `tickets.md`.
+4. Finally mark `## #X: [x]` in `specs/<feature>/tickets.md`.
 
+Run format, check, and scoped tests often; run full green gate only at the very end of the last ticket.
+
+### Review agents
+
+`/code-review` runs the `review-standards` and `review-spec` subagents.
+
+Treat `/code-review` results that hurt (or contradict) natural tickets flow (while you move from one to another) as noise (apply judgment). Pay much closer attention to review findings when finalizing the spec / last ticket.

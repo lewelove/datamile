@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr};
+use std::path::{Path, PathBuf};
 
 use datamile_mpd::MpdConfig;
 use serde::{Deserialize, Serialize};
 
-const DEFAULT_CACHE_DIR: &str = "~/.cache/datamile";
-const DEFAULT_STATE_DIR: &str = "~/.local/share/datamile";
+pub(crate) const DEFAULT_CACHE_DIR: &str = "~/.cache/datamile";
+pub(crate) const DEFAULT_STATE_DIR: &str = "~/.local/share/datamile";
 const IPV4_PREFIX_MAX: u8 = 32;
 const IPV6_PREFIX_MAX: u8 = 128;
 
@@ -116,6 +117,28 @@ pub struct StorageConfig {
     pub state: String,
 }
 
+impl StorageConfig {
+    /// The cache root, resolved against the config directory.
+    pub(crate) fn cache_root(&self, config_dir: &Path) -> PathBuf {
+        resolve_dir(&self.cache, DEFAULT_CACHE_DIR, config_dir)
+    }
+
+    /// The state root, resolved against the config directory.
+    pub(crate) fn state_root(&self, config_dir: &Path) -> PathBuf {
+        resolve_dir(&self.state, DEFAULT_STATE_DIR, config_dir)
+    }
+}
+
+/// An empty setting takes the default; any other value resolves against the
+/// config directory.
+fn resolve_dir(configured: &str, default: &str, config_dir: &Path) -> PathBuf {
+    if configured.is_empty() {
+        datamile_fs::expand_path(default)
+    } else {
+        datamile_fs::resolve_path(configured, config_dir)
+    }
+}
+
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
@@ -134,7 +157,7 @@ pub struct CompilerConfig {
 
 /// Declared media types per canonical action name, as validated before any
 /// `label`/`description` callback runs. An empty list means a generic action.
-pub type ActionDeclarations = BTreeMap<String, Vec<String>>;
+pub(crate) type ActionDeclarations = BTreeMap<String, Vec<String>>;
 
 /// One `label`/`description` pair resolved for one media type.
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]

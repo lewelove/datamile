@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use datamile_cache::{EntityKey, load_state};
+use datamile_lock::EntityKey;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::compiler::CompiledRoot;
 use crate::deps::MediaShared;
 use crate::schema::{Discovery, discover_roots};
+use crate::stat::{RootStates, load_state};
 use crate::state::{MediaState, open_engine, state_path};
 
 mod compile;
@@ -285,7 +286,7 @@ pub(crate) struct PassOutcome {
 /// One media root's state, loaded before anything is compiled.
 struct MediaRootPlan {
     media_type: String,
-    states: datamile_cache::RootStates,
+    states: RootStates,
 }
 
 /// What the load step produced: the plans it could build and the media roots it
@@ -404,7 +405,7 @@ pub(crate) fn run_discovered(
         removals,
         known,
         scoped,
-    } = plan_work(&plans, &discovery.roots, scope, force);
+    } = plan_work(&plans, &discovery.roots, scope, force)?;
 
     // A `--path` that matches no root entity would otherwise report a clean
     // pass and exit zero having done nothing. An entity key that vanished is a

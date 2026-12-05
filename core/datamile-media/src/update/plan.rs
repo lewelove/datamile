@@ -3,11 +3,13 @@
 
 use std::collections::HashSet;
 
-use datamile_cache::{EntityKey, root_is_dirty, walk_files};
+use anyhow::Result;
+use datamile_lock::EntityKey;
 
 use super::{ForceMode, MediaRootPlan};
 use crate::deps::UpdateScope;
 use crate::schema::DiscoveredRoot;
+use crate::stat::{root_is_dirty, walk_files};
 
 fn in_scope(root: &DiscoveredRoot, scope: &UpdateScope) -> bool {
     let covers_type = |media_type: &Option<String>| {
@@ -45,7 +47,7 @@ pub(super) fn plan_work(
     roots: &[DiscoveredRoot],
     scope: &UpdateScope,
     force: ForceMode,
-) -> Planned {
+) -> Result<Planned> {
     let mut planned = Planned {
         dirty: Vec::new(),
         removals: Vec::new(),
@@ -86,12 +88,12 @@ pub(super) fn plan_work(
             }
 
             let entry = plan.states.get(&root.dir);
-            let walked = walk_files(&root.dir);
+            let walked = walk_files(&root.dir)?;
             if root_is_dirty(&root.dir, &root.media_type, &walked, entry) {
                 planned.dirty.push(root.clone());
             }
         }
     }
 
-    planned
+    Ok(planned)
 }

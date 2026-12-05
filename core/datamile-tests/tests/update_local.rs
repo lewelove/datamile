@@ -113,7 +113,7 @@ fn pass_emits_a_started_and_a_finished_event() -> Result<()> {
 
     let file = env.state_file("album")?;
     assert!(file.exists(), "one state file per media root");
-    let states = datamile_cache::load_state(&file)?;
+    let states = datamile_media::load_state(&file)?;
     assert!(states.contains_key(&env.library().join("A").canonicalize()?));
 
     Ok(())
@@ -245,7 +245,7 @@ fn removed_root_loses_its_entry_and_keeps_its_lock() -> Result<()> {
         "locks are never deleted"
     );
 
-    let states = datamile_cache::load_state(&env.state_file("album")?)?;
+    let states = datamile_media::load_state(&env.state_file("album")?)?;
     assert!(states.is_empty(), "the entry is dropped");
 
     Ok(())
@@ -363,7 +363,7 @@ fn lock_stat_is_recorded_and_a_missing_lock_recompiles() -> Result<()> {
 
     let file = env.state_file("album")?;
     let key = env.library().join("A").canonicalize()?;
-    let entry = datamile_cache::load_state(&file)?
+    let entry = datamile_media::load_state(&file)?
         .remove(&key)
         .expect("entry");
     assert!(entry.lock_stat.is_some(), "the lock stat is recorded");
@@ -399,11 +399,11 @@ fn recompile_to_identical_bytes_refreshes_the_lock_stat() -> Result<()> {
 
     // A stale stat, as if the lock had been rewritten with the same bytes.
     let path = env.state_file("album")?;
-    let mut states = datamile_cache::load_state(&path)?;
+    let mut states = datamile_media::load_state(&path)?;
     let key = env.library().join("A").canonicalize()?;
     states.get_mut(&key).expect("entry").lock_stat =
-        Some(datamile_cache::FileStat::default());
-    datamile_cache::save_state(&states, &path)?;
+        Some(datamile_media::FileStat::default());
+    datamile_media::save_state(&states, &path)?;
 
     let (result, events) = local_pass(&engine, ForceMode::Preserve)?;
     assert_eq!(result.failed, 0);
@@ -437,7 +437,7 @@ fn read_only_entity_fails_alone_and_keeps_its_state_entry() -> Result<()> {
     local_pass(&engine, ForceMode::Force)?;
 
     let state_file = env.state_file("album")?;
-    let before = datamile_cache::load_state(&state_file)?;
+    let before = datamile_media::load_state(&state_file)?;
 
     for name in ["A", "B"] {
         env.write(
@@ -463,7 +463,7 @@ fn read_only_entity_fails_alone_and_keeps_its_state_entry() -> Result<()> {
         .expect("the read-only entity failed");
     assert!(message.contains("read-only path"), "unexpected: {message}");
 
-    let after = datamile_cache::load_state(&state_file)?;
+    let after = datamile_media::load_state(&state_file)?;
     let key = env.library().join("A").canonicalize()?;
     assert_eq!(
         after.get(&key),

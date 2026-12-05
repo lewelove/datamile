@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use datamile_lua_domain::{ActionDeclarations, DomainLuaEngine, LogicManifest};
+use datamile_logic::LogicManifest;
 use serde::Deserialize;
+
+use crate::config::ActionDeclarations;
+use crate::lua_vm::MediaVm;
 
 /// Static schema for one nested node definition.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -110,42 +113,70 @@ pub fn validate_media_schema(
         validate_nodes(name, "", &root.nodes)?;
     }
 
+    // Every logic unit must name at least one media type.
+    let require = |name: &str, kind: &str, media: &[String]| {
+        require_media(name, kind, media, manifest, MediaPresence::Required)
+    };
+
     for (name, def) in &logic.libraries {
-        require_media(name, "library", &def.media, manifest)?;
+        require(name, "library", &def.media)?;
     }
     for (name, def) in &logic.filters {
-        require_media(name, "filter", &def.media, manifest)?;
+        require(name, "filter", &def.media)?;
     }
     for (name, def) in &logic.groupers {
-        require_media(name, "grouper", &def.media, manifest)?;
+        require(name, "grouper", &def.media)?;
     }
     for (name, def) in &logic.orders {
-        require_media(name, "order", &def.media, manifest)?;
+        require(name, "order", &def.media)?;
     }
     for (name, def) in &logic.shelves {
-        require_media(name, "shelf", &def.media, manifest)?;
+        require(name, "shelf", &def.media)?;
     }
     for (name, def) in &logic.cabinets {
-        require_media(name, "cabinet", &def.media, manifest)?;
+        require(name, "cabinet", &def.media)?;
     }
 
+    // A generic action declares no media; a scoped one names at least one.
     for (name, media_types) in actions {
-        for media in media_types {
-            require_media(name, "action", media, manifest)?;
-        }
+        require_media(
+            name,
+            "action",
+            media_types,
+            manifest,
+            MediaPresence::Optional,
+        )?;
     }
+
+    logic.validate_targets()?;
 
     Ok(())
+}
+
+/// Whether a unit must declare at least one media type.
+#[derive(Clone, Copy)]
+enum MediaPresence {
+    /// Every logic unit: a unit without media would never apply.
+    Required,
+    /// An action: no media means a generic action.
+    Optional,
 }
 
 fn require_media(
     name: &str,
     kind: &str,
-    media: &str,
+    media_types: &[String],
     manifest: &MediaManifest,
+    presence: MediaPresence,
 ) -> Result<()> {
-    if !manifest.roots.contains_key(media) {
-        bail!("{kind} '{name}' declares unknown media type '{media}'");
+    if media_types.is_empty() && matches!(presence, MediaPresence::Required) {
+        bail!("{kind} '{name}' must declare at least one media type");
+    }
+
+    for media in media_types {
+        if !manifest.roots.contains_key(media) {
+            bail!("{kind} '{name}' declares unknown media type '{media}'");
+        }
     }
     Ok(())
 }
@@ -164,7 +195,7 @@ pub struct Discovery {
 /// One directory may be claimed by any number of distinct media types; only
 /// nesting inside one media type is forbidden.
 pub fn discover_roots(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     manifest: &MediaManifest,
     config_dir: &Path,
 ) -> Result<Discovery> {
@@ -198,7 +229,7 @@ pub fn discover_roots(
 }
 
 fn select_media_roots(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     media_type: &str,
     init: &str,
     config_dir: &Path,
@@ -209,17 +240,7 @@ fn select_media_roots(
             format!("media.root '{media_type}' init is not a directory: {init}")
         })?;
 
-    let select_fn: mlua::Function = engine
-        .lua
-        .globals()
-        .get("__DATAMILE_MEDIA_SELECT")
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let selected_value: mlua::Value = select_fn
-        .call((media_type, init_path.to_string_lossy()))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let selected: Vec<String> = engine
-        .from_value(selected_value)
-        .context("select must return a list of paths")?;
+    let selected = engine.select_media_roots(media_type, &init_path)?;
 
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut dirs = Vec::new();
@@ -274,7 +295,7 @@ fn reject_nesting(roots: &[DiscoveredRoot]) -> Result<()> {
 }
 
 /// Reads the data-only schema out of the Lua VM.
-pub fn read_media_manifest(engine: &DomainLuaEngine) -> Result<MediaManifest> {
+pub fn read_media_manifest(engine: &MediaVm) -> Result<MediaManifest> {
     engine
         .call_global("__DATAMILE_GET_MEDIA_MANIFEST")
         .context("Failed to read the media manifest")

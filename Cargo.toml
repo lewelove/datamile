@@ -5,7 +5,6 @@ members = [
   "core/datamile-lock",
   "core/datamile-cache",
   "core/datamile-images",
-  "core/datamile-lua-domain",
   "core/datamile-lua-stdlib",
   "core/datamile-logic",
   "core/datamile-mpd",
@@ -54,7 +53,6 @@ datamile-fs = { path = "core/datamile-fs" }
 datamile-lock = { path = "core/datamile-lock" }
 datamile-cache = { path = "core/datamile-cache" }
 datamile-images = { path = "core/datamile-images" }
-datamile-lua-domain = { path = "core/datamile-lua-domain" }
 datamile-lua-stdlib = { path = "core/datamile-lua-stdlib" }
 datamile-logic = { path = "core/datamile-logic" }
 datamile-mpd = { path = "core/datamile-mpd" }

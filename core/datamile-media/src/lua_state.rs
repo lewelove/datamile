@@ -31,7 +31,7 @@ pub(crate) struct EngineState {
 
 impl EngineState {
     #[must_use]
-    pub fn new(cache_root: PathBuf) -> Self {
+    pub(crate) fn new(cache_root: PathBuf) -> Self {
         Self {
             cache_root,
             captured_deps: HashSet::new(),
@@ -42,7 +42,7 @@ impl EngineState {
     /// Starts a compile scope. Every guard counts, so nested compiles stay
     /// guarded until the outermost one ends.
     #[must_use]
-    pub fn compile_guard(&self) -> CompileGuard {
+    pub(crate) fn compile_guard(&self) -> CompileGuard {
         self.compile_depth.fetch_add(1, Ordering::Acquire);
 
         CompileGuard {
@@ -53,17 +53,17 @@ impl EngineState {
     /// Whether a compile is running, in which case a lock file is an output and
     /// must stay out of every read and every directory walk.
     #[must_use]
-    pub fn is_compiling(&self) -> bool {
+    pub(crate) fn is_compiling(&self) -> bool {
         self.compile_depth.load(Ordering::Acquire) > 0
     }
 
     /// The cache root the object readers use.
     #[must_use]
-    pub fn cache_root(&self) -> &Path {
+    pub(crate) fn cache_root(&self) -> &Path {
         &self.cache_root
     }
 
-    pub fn set_cache_root(&mut self, cache_root: PathBuf) {
+    pub(crate) fn set_cache_root(&mut self, cache_root: PathBuf) {
         self.cache_root = cache_root;
     }
 
@@ -75,7 +75,10 @@ impl EngineState {
     /// The caller canonicalizes first, so this method does no path walking. The
     /// one `is_file` check below cannot re-enter the VM, so it may stay inside
     /// the caller's borrow.
-    pub fn record_dependency_canonical(&mut self, canon_path: &Path) -> mlua::Result<()> {
+    pub(crate) fn record_dependency_canonical(
+        &mut self,
+        canon_path: &Path,
+    ) -> mlua::Result<()> {
         if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
             return Err(mlua::Error::external(anyhow::anyhow!(
                 "compile cannot read lock file '{}'; a lock is never an input",
@@ -90,12 +93,12 @@ impl EngineState {
         Ok(())
     }
 
-    pub fn take_dependencies(&mut self) -> HashSet<PathBuf> {
+    pub(crate) fn take_dependencies(&mut self) -> HashSet<PathBuf> {
         std::mem::take(&mut self.captured_deps)
     }
 
     /// Drops every recorded dependency without returning it.
-    pub fn clear_dependencies(&mut self) {
+    pub(crate) fn clear_dependencies(&mut self) {
         self.captured_deps.clear();
     }
 }
@@ -105,7 +108,7 @@ impl EngineState {
 /// While any guard lives, every `d.fs` reader refuses a `*.lock.json` path and
 /// the directory walkers hide lock files. Being an RAII value means a compile
 /// that returns early with `?` still reopens the VM.
-pub struct CompileGuard {
+pub(crate) struct CompileGuard {
     depth: Arc<AtomicU32>,
 }
 
@@ -117,10 +120,21 @@ impl Drop for CompileGuard {
 
 /// Borrows the per-VM state to change it.
 ///
-/// `DomainLuaEngine` installs one state when it builds the VM, so a missing one
-/// is a bug, not a state a hook can reach.
+/// `MediaVm` installs one state when it builds the VM, so a missing one is a
+/// bug, not a state a hook can reach.
 fn state_mut(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, EngineState>> {
     lua.app_data_mut::<EngineState>().ok_or_else(missing_state)
+}
+
+/// The engine state of a VM this crate built.
+///
+/// [`state_mut`] returns an error because a hook runs inside Lua and must not
+/// panic. A `MediaVm` always installs its state in `with_cache_root`, so the
+/// methods on the VM itself use this one and treat a missing state as the
+/// broken invariant it is.
+pub(crate) fn installed_state_mut(lua: &Lua) -> mlua::AppDataRefMut<'_, EngineState> {
+    lua.app_data_mut::<EngineState>()
+        .expect("MediaVm always installs an EngineState")
 }
 
 fn missing_state() -> mlua::Error {
@@ -132,7 +146,7 @@ fn missing_state() -> mlua::Error {
 ///
 /// The borrow is taken and dropped inside this function, so no caller can hold
 /// it across a file read or a Lua call.
-pub fn record_dependency(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
+pub(crate) fn record_dependency(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
     let mut state = state_mut(lua)?;
 
     state.record_dependency_canonical(canon_path)
@@ -140,7 +154,7 @@ pub fn record_dependency(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
 
 /// Copies the cache root, so the caller can read files and call Lua with no
 /// borrow of the state held.
-pub fn engine_cache_root(lua: &Lua) -> mlua::Result<PathBuf> {
+pub(crate) fn engine_cache_root(lua: &Lua) -> mlua::Result<PathBuf> {
     let Some(state) = lua.app_data_ref::<EngineState>() else {
         return Err(missing_state());
     };
@@ -152,7 +166,7 @@ pub fn engine_cache_root(lua: &Lua) -> mlua::Result<PathBuf> {
 ///
 /// Call it once per VM, after [`datamile_lua_stdlib::install`]. A second call
 /// would patch the already patched `loadfile`/`dofile`/`package.loaders`.
-pub fn install_hooks(lua: &Lua) -> Result<()> {
+pub(crate) fn install_hooks(lua: &Lua) -> Result<()> {
     datamile_lua_stdlib::set_fs_hooks(
         lua,
         FsHooks {

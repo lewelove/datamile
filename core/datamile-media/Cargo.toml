@@ -15,12 +15,13 @@ datamile-fs = { workspace = true }
 datamile-images = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
-datamile-lua-domain = { workspace = true }
 datamile-lua-stdlib = { workspace = true }
 datamile-mpd = { workspace = true }
 
 anyhow = { workspace = true }
 alphanumeric-sort = { workspace = true }
+blake3 = { workspace = true }
+dirs = { workspace = true }
 log = { workspace = true }
 lofty = { workspace = true }
 mlua = { workspace = true }
@@ -28,6 +29,7 @@ rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+walkdir = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

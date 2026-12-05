@@ -9,11 +9,11 @@ use datamile_lock::{
 use datamile_logic::{
     EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem, tag_text,
 };
-use datamile_lua_domain::DomainLuaEngine;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::lua_vm::MediaVm;
 use crate::schema::{MediaNodeSchema, MediaRootSchema};
 
 type ImageEntries = Vec<ImageUpsert>;
@@ -30,7 +30,7 @@ pub struct ParsedEntity {
 impl ParsedEntity {
     /// A failing logic hook leaves the entity unfiltered instead of dropping it.
     #[must_use]
-    pub fn evaluate(&self, engine: &DomainLuaEngine) -> Value {
+    pub fn evaluate(&self, engine: &MediaVm) -> Value {
         engine
             .evaluate_logic(&self.lock.media_type, &self.lock.entity)
             .unwrap_or_else(|_| serde_json::json!({}))

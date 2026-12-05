@@ -3,12 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
 use anyhow::Result;
-use datamile_cache::{
-    EntityKey, FileStat, RootState, RootStates, load_state, root_files, save_state,
-};
 use datamile_fs::SelfWrites;
+use datamile_lock::EntityKey;
 
 use crate::compiler::CompiledRoot;
+use crate::stat::{FileStat, RootState, RootStates, load_state, root_files, save_state};
 use crate::state::MediaState;
 
 /// Reverse index `external file -> root entities that read it`, rebuilt at boot
@@ -209,7 +208,7 @@ pub(crate) struct PendingUpdate {
 
 /// Shared engine state handed to the update and watcher pipelines.
 pub struct MediaShared {
-    pub state: RwLock<Option<MediaState>>,
+    pub(crate) state: RwLock<Option<MediaState>>,
     pub(crate) external_index: RwLock<ExternalIndex>,
     pub(crate) active_writes: SelfWrites,
     /// One writer per state file: the pass and the watcher both submit through
@@ -227,6 +226,35 @@ impl Default for MediaShared {
             state_writer: Mutex::new(()),
             update_lock: Mutex::new(UpdateState::default()),
         }
+    }
+}
+
+impl MediaShared {
+    /// Installs one loaded state and rebuilds the external index from it.
+    ///
+    /// The slots have separate locks. `install` takes both before it writes, so
+    /// a reader that blocks on either lock wakes to a matched pair. The watcher
+    /// and `extra_watch_dirs` read the state first and the index second, so a
+    /// swap in between can still leave them with a mix. That costs at most one
+    /// stale watch target until the next event. One lock for both slots would
+    /// remove the window, but `record_state` holds the index lock across a
+    /// state file write, so it would also freeze every state reader for that
+    /// long.
+    pub(crate) fn install(&self, state: &MediaState) -> Result<()> {
+        let index = rebuild_external_index(state);
+        let mut external_index = self
+            .external_index
+            .write()
+            .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
+        let mut slot = self
+            .state
+            .write()
+            .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?;
+
+        *slot = Some(state.clone());
+        *external_index = index;
+
+        Ok(())
     }
 }
 
@@ -249,8 +277,7 @@ pub(crate) type StateEntries = BTreeMap<String, Vec<StateEntry>>;
 ///
 /// The file maps are built here, outside the writer lock, so the walks do not
 /// hold it.
-#[must_use]
-pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
+pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> Result<StateEntries> {
     let mut grouped = StateEntries::new();
 
     for root in compiled {
@@ -259,12 +286,12 @@ pub(crate) fn state_entries(compiled: &[CompiledRoot]) -> StateEntries {
             .or_default()
             .push(StateEntry {
                 dir: root.dir.clone(),
-                files: root_files(&root.dir, &root.dependencies),
+                files: root_files(&root.dir, &root.dependencies)?,
                 lock_stat: root.lock_stat,
             });
     }
 
-    grouped
+    Ok(grouped)
 }
 
 impl MediaShared {

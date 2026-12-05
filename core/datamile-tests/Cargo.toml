@@ -11,14 +11,11 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-datamile-cache = { workspace = true }
 datamile-images = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
-datamile-lua-domain = { workspace = true }
 datamile-media = { workspace = true }
 datamile-server = { workspace = true }
-mlua = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

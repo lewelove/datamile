@@ -1,14 +1,21 @@
--- A logic unit without `media` predates the single-root rule; during the
--- transition it is treated as an album definition.
-local function unit_media(def)
-    if def.media == nil or def.media == "" then
-        return "album"
-    end
+-- Every logic unit must declare the media types it applies to. There is no
+-- default: the shared scope helper rejects nil, "" and {}. The validated list
+-- is written back onto the registry entry, so evaluation reads one shape.
+local function unit_media(kind, name, def)
+    def.media = __DATAMILE_SCOPE_MEDIA(kind .. " '" .. name .. "'", def.media, false)
     return def.media
 end
 
+-- `evaluate_config` always reads the manifest before any entity is evaluated,
+-- so `unit_media` has already replaced every `media` with its list. This reads
+-- that one shape directly.
 local function applies(def, media_type)
-    return unit_media(def) == media_type
+    for _, declared in ipairs(def.media) do
+        if declared == media_type then
+            return true
+        end
+    end
+    return false
 end
 
 function __DATAMILE_GET_LOGIC_MANIFEST()
@@ -27,11 +34,11 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         cabinets_order = REGISTRY.cabinets_order or {}
     }
     for k, v in pairs(REGISTRY.filters or {}) do
-        manifest.filters[k] = { media = unit_media(v), label = v.label or k }
+        manifest.filters[k] = { media = unit_media("filter", k, v), label = v.label or k }
     end
     for k, v in pairs(REGISTRY.groupers or {}) do
         manifest.groupers[k] = {
-            media = unit_media(v),
+            media = unit_media("grouper", k, v),
             label = v.label or k,
             index = v.index,
             count = v.count,
@@ -40,14 +47,14 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
     end
     for k, v in pairs(REGISTRY.orders or {}) do
         manifest.orders[k] = {
-            media = unit_media(v),
+            media = unit_media("order", k, v),
             label = v.label or k,
             reverse = v.reverse or false
         }
     end
     for k, v in pairs(REGISTRY.libraries or {}) do
         manifest.libraries[k] = {
-            media = unit_media(v),
+            media = unit_media("library", k, v),
             label = v.label or k,
             filters = v.filters or {},
             groupers = v.groupers or {},
@@ -56,14 +63,14 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
     end
     for k, v in pairs(REGISTRY.shelves or {}) do
         manifest.shelves[k] = {
-            media = unit_media(v),
+            media = unit_media("shelf", k, v),
             label = v.label or k,
             reverse = v.reverse or false
         }
     end
     for k, v in pairs(REGISTRY.cabinets or {}) do
         manifest.cabinets[k] = {
-            media = unit_media(v),
+            media = unit_media("cabinet", k, v),
             label = v.label or k,
             shelves = v.shelves or {},
             orders = v.orders or {}

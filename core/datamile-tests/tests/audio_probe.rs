@@ -1,82 +1,73 @@
-//! `d.fs.read_audio` against a real tagged MPEG file.
+//! `d.fs.read_audio` against a real tagged MPEG file, driven through
+//! `preview_root`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use datamile_lua_domain::DomainLuaEngine;
-use datamile_media::lua_bridge::register_native_helpers;
+use anyhow::Result;
+use datamile_tests::{TestEnv, media};
+use serde_json::{Value, json};
 
 /// Small tagged MPEG file, copied here so no test reads another crate's tree.
 const FIXTURE_MP3: &[u8] = include_bytes!("../fixtures/audio/full_test.mp3");
 
-/// A VM whose audio cache writes under `cache_root`.
-fn test_engine(cache_root: &Path) -> DomainLuaEngine {
-    let engine =
-        DomainLuaEngine::with_cache_root(cache_root.to_path_buf()).expect("engine");
-    register_native_helpers(&engine).expect("natives");
-
-    engine
-}
-
-/// Writes the fixture under `dir` and returns its path.
-fn write_fixture(dir: &Path) -> PathBuf {
-    let path = dir.join("sample.mp3");
-    fs::write(&path, FIXTURE_MP3).expect("fixture");
-
-    path
+/// An album root holding the fixture, with the probe tags below.
+fn audio_run() -> Result<TestEnv> {
+    let env = TestEnv::blank()?;
+    env.write("library/A/album.toml", "album = \"A\"\n")?;
+    fs::write(env.path("library/A/sample.mp3"), FIXTURE_MP3)?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }} }})
+        local album = d.media.root("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function() return "a" end,
+        }})
+        local function audio(ctx)
+            return d.fs.read_audio(ctx.path .. "/sample.mp3")
+        end
+        album.tag("artist", function(ctx) return audio(ctx).tags.artist end)
+        album.tag("sample_rate", function(ctx) return audio(ctx).physics.sample_rate end)
+        album.tag("channels", function(ctx) return audio(ctx).physics.channels end)
+        album.tag("format", function(ctx) return audio(ctx).physics.format end)
+        album.tag("duration_ms", function(ctx) return audio(ctx).physics.duration_ms end)
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    Ok(env)
 }
 
 /// The reader returns the artist tag and the MPEG stream physics.
 #[test]
-fn read_audio_reports_tags_and_physics() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_fixture(dir.path());
-    let engine = test_engine(&dir.path().join("cache"));
-    let lua = &engine.lua;
-    lua.globals()
-        .set("TEST_AUDIO_PATH", path.to_string_lossy().to_string())
-        .expect("path global");
+fn read_audio_reports_tags_and_physics() -> Result<()> {
+    let env = audio_run()?;
+    let lock: Value = media::preview_lock(&env, "album", &env.library().join("A"))?;
+    let tags = &lock["album"]["tags"];
 
-    let audio: mlua::Table = lua
-        .load("return d.fs.read_audio(TEST_AUDIO_PATH)")
-        .eval()
-        .expect("read_audio");
-    let physics: mlua::Table = audio.get("physics").expect("physics");
-    let tags: mlua::Table = audio.get("tags").expect("tags");
-
-    assert_eq!(
-        physics.get::<u32>("sample_rate").expect("sample rate"),
-        48_000
+    assert_eq!(tags["artist"], json!("Foo artist"));
+    assert_eq!(tags["sample_rate"], json!(48_000));
+    assert_eq!(tags["channels"], json!(2));
+    assert_eq!(tags["format"], json!("Mpeg"));
+    assert!(
+        tags["duration_ms"].as_u64().unwrap_or(0) > 0,
+        "duration must be positive: {tags:?}"
     );
-    assert_eq!(physics.get::<u8>("channels").expect("channels"), 2);
-    assert_eq!(physics.get::<String>("format").expect("format"), "Mpeg");
-    assert!(physics.get::<u64>("duration_ms").expect("duration") > 0);
-    assert_eq!(tags.get::<String>("artist").expect("artist"), "Foo artist");
+
+    Ok(())
 }
 
-/// A second read of the same file reuses one cache blob, not one per read.
+/// Several reads of the same file in one compile reuse one cache blob.
 #[test]
-fn read_audio_caches_one_object_per_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_fixture(dir.path());
-    let cache_root = dir.path().join("cache");
-    let engine = test_engine(&cache_root);
-    let lua = &engine.lua;
-    lua.globals()
-        .set("TEST_AUDIO_PATH", path.to_string_lossy().to_string())
-        .expect("path global");
+fn read_audio_caches_one_object_per_file() -> Result<()> {
+    let env = audio_run()?;
+    media::preview_lock(&env, "album", &env.library().join("A"))?;
 
-    for _ in 0..2 {
-        // Clearing the memo forces the second read through the disk cache.
-        engine.clear_entity_memo();
-        let _: mlua::Table = lua
-            .load("return d.fs.read_audio(TEST_AUDIO_PATH)")
-            .eval()
-            .expect("read_audio");
-    }
+    assert_eq!(
+        media::object_count(env.cache())?,
+        1,
+        "expected a single object blob"
+    );
 
-    let blobs = fs::read_dir(cache_root.join("objects"))
-        .expect("objects dir")
-        .count();
-    assert_eq!(blobs, 1, "expected a single object blob");
+    Ok(())
 }

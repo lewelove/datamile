@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use datamile_cache::EntityKey;
+use datamile_lock::EntityKey;
 use datamile_logic::LogicEngine;
 use tokio::sync::RwLock;
 
@@ -117,7 +117,7 @@ fn ingest_outcome(
 fn shelves_for(logic: &LogicEngine, media_type: &str) -> HashMap<String, Vec<String>> {
     let mut shelves = HashMap::new();
     for (key, def) in &logic.manifest.shelves {
-        if def.media != media_type {
+        if !datamile_logic::applies_to(&def.media, media_type) {
             continue;
         }
         shelves.insert(

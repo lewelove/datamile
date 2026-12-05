@@ -5,19 +5,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use datamile_logic::value_to_sort_key;
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::config::{ActionCtx, ActionMap};
-use crate::engine::DomainLuaEngine;
-use crate::sort::{SortKey, value_to_sort_key};
+use crate::lua_vm::MediaVm;
 
 /// Reads a global from the isolated config environment.
 ///
 /// A global `init.lua` or a callback wrote lives there, never in the real `_G`.
 /// The chunk cannot return a value, so it hands the global to a host function
 /// that stores it in the real globals for the test.
-fn env_value<T: serde::de::DeserializeOwned>(engine: &DomainLuaEngine, name: &str) -> T {
+fn env_value<T: serde::de::DeserializeOwned>(engine: &MediaVm, name: &str) -> T {
     let capture = engine
         .lua
         .create_function(|lua, value: mlua::Value| {
@@ -39,7 +39,7 @@ fn env_value<T: serde::de::DeserializeOwned>(engine: &DomainLuaEngine, name: &st
         .globals()
         .get("__TEST_ENV_VALUE")
         .expect("captured value");
-    let result = engine.from_value(value).expect("convert the value");
+    let result = engine.decode(value).expect("convert the value");
 
     engine
         .lua
@@ -56,12 +56,12 @@ fn env_value<T: serde::de::DeserializeOwned>(engine: &DomainLuaEngine, name: &st
 }
 
 /// Writes `init.lua` into a fresh temp dir and returns a ready engine.
-fn setup(init: &str) -> (TempDir, DomainLuaEngine, PathBuf) {
+fn setup(init: &str) -> (TempDir, MediaVm, PathBuf) {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("init.lua");
     fs::write(&path, init).expect("write init.lua");
 
-    let engine = DomainLuaEngine::new().expect("engine");
+    let engine = MediaVm::new().expect("engine");
     (dir, engine, path)
 }
 
@@ -71,8 +71,7 @@ fn setup(init: &str) -> (TempDir, DomainLuaEngine, PathBuf) {
 #[test]
 fn object_readers_follow_the_reader_format() {
     let dir = TempDir::new().expect("temp dir");
-    let engine =
-        DomainLuaEngine::with_cache_root(dir.path().join("cache")).expect("engine");
+    let engine = MediaVm::with_cache_root(dir.path().join("cache")).expect("engine");
     let json_path = dir.path().join("payload.txt");
     fs::write(&json_path, r#"{"kind": "json"}"#).expect("write json");
     let toml_path = dir.path().join("more.txt");
@@ -86,11 +85,11 @@ fn object_readers_follow_the_reader_format() {
 }
 
 /// Calls one object reader on `path` and returns its value as JSON.
-fn read_object(engine: &DomainLuaEngine, reader: &str, path: &Path) -> serde_json::Value {
+fn read_object(engine: &MediaVm, reader: &str, path: &Path) -> serde_json::Value {
     let code = format!("return d.fs.{reader}('{}')", path.display());
     let value: mlua::Value = engine.lua.load(code).eval().expect("read the object");
 
-    engine.from_value(value).expect("convert the object")
+    engine.decode(value).expect("convert the object")
 }
 
 /// Every declared section and key survives the Lua round-trip.
@@ -146,6 +145,7 @@ fn config_rejects_unknown_options() {
     }
 }
 
+/// An empty config still loads with every section at its default.
 #[test]
 fn config_defaults_apply_when_nothing_is_declared() {
     let (_dir, engine, path) = setup("");
@@ -158,6 +158,7 @@ fn config_defaults_apply_when_nothing_is_declared() {
     assert_eq!(eval.config.storage.state, "~/.local/share/datamile");
 }
 
+/// An interface run function receives the context the caller passed.
 #[test]
 fn interface_runs_with_the_given_context() {
     let (_dir, engine, path) = setup(
@@ -180,6 +181,7 @@ fn interface_runs_with_the_given_context() {
     assert_eq!(seen, "ws://local");
 }
 
+/// Running an interface the config never declared fails with its name.
 #[test]
 fn undeclared_interface_is_an_error() {
     let (_dir, engine, path) = setup("");
@@ -198,7 +200,7 @@ fn undeclared_interface_is_an_error() {
 
 /// Evaluates `init.lua` and resolves the declared actions into the map clients
 /// and endpoints consume.
-fn resolved_actions(engine: &DomainLuaEngine, path: &Path) -> Result<ActionMap> {
+fn resolved_actions(engine: &MediaVm, path: &Path) -> Result<ActionMap> {
     let eval = engine.evaluate_config(path)?;
     engine.resolve_actions(&eval.actions)
 }
@@ -261,8 +263,7 @@ fn action_duplicate_canonical_names_are_refused() {
 
         let err = engine
             .evaluate_config(&path)
-            .err()
-            .expect("duplicate canonical names must fail");
+            .expect_err("duplicate canonical names must fail");
 
         // Declaration errors are raised while `init.lua` runs, so the Lua
         // message sits in the error chain rather than on the outer context.
@@ -330,8 +331,7 @@ fn action_without_a_run_function_is_refused() {
 
     let err = engine
         .evaluate_config(&path)
-        .err()
-        .expect("a missing run function must fail");
+        .expect_err("a missing run function must fail");
 
     assert!(format!("{err:#}").contains("run"), "unexpected: {err:#}");
 }
@@ -542,51 +542,21 @@ fn allowed_origins_accept_hosts_and_cidrs() {
     );
 }
 
-#[test]
-fn logic_manifest_normalizes_ordering_and_targets() {
-    let (_dir, engine, path) = setup(
-        r#"
-        datamile.filter("b", { label = "B" })
-        datamile.filter("a", { label = "A" })
-        datamile.grouper("g", { label = "G" })
-        datamile.order("z", { label = "Z" })
-        datamile.order("y", { label = "Y" })
-        datamile.library("lib", {
-            label = "Lib",
-            filters = { "a", "missing" },
-            groupers = { "g" },
-            orders = { "y" }
-        })
-        "#,
-    );
-
-    let eval = engine.evaluate_config(&path).expect("evaluate config");
-    let manifest = eval.manifest;
-
-    assert_eq!(manifest.filters_order, vec!["b", "a"]);
-    assert_eq!(manifest.orders_order, vec!["z", "y"]);
-
-    let grouper = &manifest.groupers["g"];
-    assert_eq!(grouper.index, Some(false));
-    assert_eq!(grouper.count, Some(true));
-
-    let library = &manifest.libraries["lib"];
-    assert_eq!(library.allowed_filters, vec!["a"]);
-    assert_eq!(library.allowed_groupers, vec!["g"]);
-    assert_eq!(library.allowed_orders, vec!["y"]);
-}
-
+/// Logic hooks receive whatever entity table the caller passes, not only a
+/// compiled lock.
 #[test]
 fn evaluate_logic_accepts_any_entity_table() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.filter("odd", { match = function(e) return e.n % 2 == 1 end })
+        datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })
         datamile.grouper("parity", {
+            media = "album",
             select = function(e) return e.n % 2 == 0 and "even" or "odd" end
         })
-        datamile.order("n", { sort = function(e) return e.n end })
-        datamile.library("small", { match = function(e) return e.n < 10 end })
+        datamile.order("n", { media = "album", sort = function(e) return e.n end })
+        datamile.library("small", { media = "album", match = function(e) return e.n < 10 end })
         datamile.shelf("three", {
+            media = "album",
             match = function(e) return e.n == 3 end,
             sort = function(e) return e.n end
         })
@@ -607,14 +577,16 @@ fn evaluate_logic_accepts_any_entity_table() {
     assert_eq!(res["shelf_sorts"]["three"], json!(3));
 }
 
+/// An extension loaded before `init.lua` can declare units the config sees.
 #[test]
 fn load_extension_runs_before_init_lua() {
-    let (_dir, engine, path) = setup(r#"datamile.filter("from_init", { label = "I" })"#);
+    let (_dir, engine, path) =
+        setup(r#"datamile.filter("from_init", { media = "album", label = "I" })"#);
 
     engine
         .load_extension(
             "extension.lua",
-            r#"d.filter("from_extension", { label = "E" })"#,
+            r#"d.filter("from_extension", { media = "album", label = "E" })"#,
         )
         .expect("load extension");
 
@@ -624,6 +596,7 @@ fn load_extension_runs_before_init_lua() {
     assert!(eval.manifest.filters.contains_key("from_init"));
 }
 
+/// `d` and `datamile` are two names for one table.
 #[test]
 fn d_and_datamile_are_the_same_table() {
     let (_dir, engine, _path) = setup("");
@@ -645,13 +618,13 @@ fn logic_is_scoped_by_media_type() {
         r#"
         datamile.library("albums", { media = "album", match = function() return true end })
         datamile.library("books", { media = "book", match = function() return true end })
-        datamile.filter("legacy", { match = function() return true end })
+        datamile.filter("legacy", { media = "album", match = function() return true end })
         "#,
     );
 
     let eval = engine.evaluate_config(&path).expect("evaluate config");
-    assert_eq!(eval.manifest.libraries["books"].media, "book");
-    assert_eq!(eval.manifest.filters["legacy"].media, "album");
+    assert_eq!(eval.manifest.libraries["books"].media, vec!["book"]);
+    assert_eq!(eval.manifest.filters["legacy"].media, vec!["album"]);
 
     let album = engine
         .evaluate_logic("album", &json!({}))
@@ -687,48 +660,15 @@ fn config_reads_the_mpd_block() {
     assert_eq!(eval.config.mpd.music_directory.as_deref(), Some("/music"));
 }
 
-/// Sort keys order by kind, numbers compare across integer and float, strings
-/// compare naturally, tuples lexicographically with shorter prefixes first, and
-/// `Null` always lands last.
-#[test]
-fn sort_keys_order_by_kind_and_value() {
-    assert!(value_to_sort_key(&json!(2)) < value_to_sort_key(&json!(10)));
-    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!(1.5)));
-    assert!(value_to_sort_key(&json!(false)) < value_to_sort_key(&json!(true)));
-    assert!(value_to_sort_key(&json!("track 2")) < value_to_sort_key(&json!("track 10")));
-    assert!(value_to_sort_key(&json!(1)) < value_to_sort_key(&json!("a")));
-    assert!(value_to_sort_key(&json!("a")) < value_to_sort_key(&json!(["a"])));
-    assert!(value_to_sort_key(&json!([1])) < value_to_sort_key(&json!([1, 1])));
-    assert!(value_to_sort_key(&json!([1, 2])) < value_to_sort_key(&json!([2])));
-
-    for present in [
-        json!(false),
-        json!(0),
-        json!(""),
-        json!([]),
-        json!([null, 1]),
-    ] {
-        assert!(
-            value_to_sort_key(&present) < value_to_sort_key(&json!(null)),
-            "{present} must sort before null"
-        );
-    }
-
-    assert_eq!(
-        value_to_sort_key(&json!(["a", 2])),
-        SortKey::Tuple(vec![SortKey::String("a".to_string()), SortKey::Number(2)])
-    );
-}
-
 /// A sparse Lua tuple keeps its `nil` holes as `Null` slots instead of letting
 /// JSON conversion shift later fields forward.
 #[test]
 fn evaluate_logic_preserves_sparse_sort_tuples() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("sparse", { sort = function(e) return { nil, e.id } end })
-        datamile.order("middle", { sort = function() return { 1, nil, 3 } end })
-        datamile.shelf("sparse", { sort = function(e) return { nil, e.id } end })
+        datamile.order("sparse", { media = "album", sort = function(e) return { nil, e.id } end })
+        datamile.order("middle", { media = "album", sort = function() return { 1, nil, 3 } end })
+        datamile.shelf("sparse", { media = "album", sort = function(e) return { nil, e.id } end })
         "#,
     );
 
@@ -750,13 +690,13 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
 fn evaluate_logic_serializes_ordered_lua_keys() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("number", { sort = function() return 1 end })
-        datamile.order("float", { sort = function() return 1.5 end })
-        datamile.order("flag", { sort = function() return true end })
-        datamile.order("natural", { sort = function() return "track 10" end })
-        datamile.order("prefix", { sort = function() return { 1 } end })
-        datamile.order("longer", { sort = function() return { 1, 1 } end })
-        datamile.order("empty", { sort = function() return {} end })
+        datamile.order("number", { media = "album", sort = function() return 1 end })
+        datamile.order("float", { media = "album", sort = function() return 1.5 end })
+        datamile.order("flag", { media = "album", sort = function() return true end })
+        datamile.order("natural", { media = "album", sort = function() return "track 10" end })
+        datamile.order("prefix", { media = "album", sort = function() return { 1 } end })
+        datamile.order("longer", { media = "album", sort = function() return { 1, 1 } end })
+        datamile.order("empty", { media = "album", sort = function() return {} end })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
@@ -798,7 +738,7 @@ const INVALID_SORT_KEYS: [(&str, &str); 7] = [
 fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
     for (expression, reason) in INVALID_SORT_KEYS {
         let init = format!(
-            r#"{declaration}("bad", {{ sort = function() return {expression} end }})"#
+            r#"{declaration}("bad", {{ media = "album", sort = function() return {expression} end }})"#
         );
         let (_dir, engine, path) = setup(&init);
         engine.evaluate_config(&path).expect("evaluate config");
@@ -814,11 +754,13 @@ fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
     }
 }
 
+/// An order sort key that JSON cannot represent fails and names the order.
 #[test]
 fn evaluate_logic_rejects_invalid_order_keys() {
     assert_invalid_keys_rejected("datamile.order", "order");
 }
 
+/// A shelf sort key that JSON cannot represent fails and names the shelf.
 #[test]
 fn evaluate_logic_rejects_invalid_shelf_keys() {
     assert_invalid_keys_rejected("datamile.shelf", "shelf");
@@ -829,8 +771,8 @@ fn evaluate_logic_rejects_invalid_shelf_keys() {
 fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("empty", { sort = function() return {} end })
-        datamile.order("missing", { sort = function() return nil end })
+        datamile.order("empty", { media = "album", sort = function() return {} end })
+        datamile.order("missing", { media = "album", sort = function() return nil end })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
@@ -841,4 +783,90 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
 
     assert_eq!(res["orders"]["empty"], json!(null));
     assert!(res["orders"].get("missing").is_none());
+}
+
+/// Every logic unit must declare media. A missing scope is a config error, not
+/// a silent album default.
+#[test]
+fn logic_units_require_a_media_scope() {
+    for decl in [
+        r#"datamile.filter("x", { label = "X" })"#,
+        r#"datamile.grouper("x", { label = "X" })"#,
+        r#"datamile.order("x", { label = "X" })"#,
+        r#"datamile.library("x", { label = "X" })"#,
+        r#"datamile.shelf("x", { label = "X" })"#,
+        r#"datamile.cabinet("x", { label = "X" })"#,
+    ] {
+        let (_dir, engine, path) = setup(decl);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("a unit without media must fail");
+
+        assert!(
+            format!("{err:#}").contains("'media'"),
+            "{decl}: unexpected error: {err:#}"
+        );
+    }
+}
+
+/// A blank string, an empty list or a non-string entry is as wrong as a
+/// missing scope.
+#[test]
+fn logic_units_reject_blank_media_scopes() {
+    for decl in [
+        r#"datamile.filter("x", { media = "", label = "X" })"#,
+        r#"datamile.filter("x", { media = {}, label = "X" })"#,
+        r#"datamile.filter("x", { media = { "" }, label = "X" })"#,
+        r#"datamile.filter("x", { media = 1, label = "X" })"#,
+    ] {
+        let (_dir, engine, path) = setup(decl);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("a blank scope must fail");
+
+        assert!(
+            format!("{err:#}").contains("'media'"),
+            "{decl}: unexpected error: {err:#}"
+        );
+    }
+}
+
+/// A unit may name several media types; the list is deduplicated.
+#[test]
+fn logic_units_accept_a_media_list() {
+    let (_dir, engine, path) = setup(
+        r#"datamile.filter("x", { media = { "album", "book", "album" }, label = "X" })"#,
+    );
+    let evaluated = engine.evaluate_config(&path).expect("evaluate config");
+
+    assert_eq!(evaluated.manifest.filters["x"].media, vec!["album", "book"]);
+}
+
+/// A compile guard hides lock files from every reader and drops its hold when
+/// it goes away, so a failed compile leaves the VM usable.
+#[test]
+fn compile_guard_hides_locks_until_it_drops() {
+    let dir = TempDir::new().expect("temp dir");
+    let lock = dir.path().join("album.lock.json");
+    fs::write(&lock, "{}").expect("write lock");
+    let (_config, engine, _path) = setup("");
+    let read = format!("return d.fs.read('{}')", lock.display());
+
+    let text: String = engine.lua.load(&read).eval().expect("read outside a guard");
+    assert_eq!(text, "{}");
+
+    let guard = engine.compile_guard().expect("guard");
+    let err = engine
+        .lua
+        .load(&read)
+        .eval::<String>()
+        .expect_err("a lock read must fail while compiling");
+    assert!(
+        err.to_string().contains("a lock is never an input"),
+        "unexpected: {err}"
+    );
+    drop(guard);
+
+    let text: String = engine.lua.load(&read).eval().expect("read after the guard");
+    assert_eq!(text, "{}");
 }

@@ -1,16 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use datamile_cache::calculate_path_hash;
-use datamile_lua_domain::{DomainConfig, DomainLuaEngine};
 use datamile_mpd::MpdConfig;
 
+use crate::lua_vm::MediaVm;
 use crate::schema::{DiscoveredRoot, MediaManifest, MediaRootSchema};
+use crate::stat::calculate_path_hash;
 
-pub const MEDIA_LUA: &str = include_str!("media.lua");
-pub const COMPILE_ROOT_LUA: &str = include_str!("compile_root.lua");
-
-const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
+pub(crate) const MEDIA_LUA: &str = include_str!("media.lua");
+pub(crate) const COMPILE_ROOT_LUA: &str = include_str!("compile_root.lua");
 
 /// Everything loaded from `init.lua` plus the discovered roots.
 #[derive(Clone)]
@@ -78,38 +76,13 @@ impl MediaState {
     }
 }
 
-/// A Lua VM with the media DSL installed and `init.lua` not yet evaluated.
-///
-/// The one place the media extensions and the native helpers are installed, so
-/// every caller that opens a VM gets the same language surface.
-pub fn media_vm() -> Result<DomainLuaEngine> {
-    let engine = DomainLuaEngine::new()?;
-    engine.load_extension("media.lua", MEDIA_LUA)?;
-    engine.load_extension("compile_root.lua", COMPILE_ROOT_LUA)?;
-    crate::lua_bridge::register_native_helpers(&engine)?;
-
-    Ok(engine)
-}
-
-/// Reads `init.lua` for `d.config` only: no discovery, no schema check.
-///
-/// A command that may hand its work to a running daemon needs nothing more.
-/// Discovery walks every media root, so doing it for a config the daemon
-/// already loaded costs a full library walk for nothing.
-pub fn load_config_only(config_path: &Path) -> Result<DomainConfig> {
-    let engine = media_vm()?;
-
-    Ok(engine.evaluate_config(config_path)?.config)
-}
-
-/// Opens a Lua VM with the media DSL installed and `init.lua` evaluated.
-pub fn open_engine(state: &MediaState) -> Result<DomainLuaEngine> {
-    let engine = media_vm()?;
-    engine
-        .evaluate_config(&state.config_path)
+/// Opens a Lua VM with the whole DSL installed and `init.lua` evaluated.
+pub(crate) fn open_engine(state: &MediaState) -> Result<MediaVm> {
+    let vm = MediaVm::new()?;
+    vm.evaluate_config(&state.config_path)
         .context("Failed to evaluate init.lua for the media engine")?;
 
-    Ok(engine)
+    Ok(vm)
 }
 
 /// Durable state is namespaced by config path, so two configs never share a
@@ -138,9 +111,4 @@ pub(crate) fn state_path(
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-#[must_use]
-pub(crate) fn default_cache_root() -> PathBuf {
-    datamile_fs::expand_path(DEFAULT_CACHE_ROOT)
 }

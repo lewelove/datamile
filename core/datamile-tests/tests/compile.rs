@@ -280,25 +280,12 @@ fn compile_refuses_to_read_a_lock_file() -> Result<()> {
         lib = env.library().display()
     ))?;
 
-    let engine = media::lua_engine(&env)?;
-    let root = env.library().join("A");
-    let err = datamile_media::preview_root(&engine, "album", &root, env.cache())
+    let err = media::preview_lock_json(&env, "album", &env.library().join("A"))
         .expect_err("a lock read must fail the compile");
     assert!(
         format!("{err:#}").contains("a lock is never an input"),
         "unexpected: {err:#}"
     );
-
-    // The failed compile released its guard: the same read works outside it.
-    let text: String = engine
-        .lua
-        .load(format!(
-            "return d.fs.read('{}')",
-            root.join("album.lock.json").display()
-        ))
-        .eval()
-        .expect("read after the failed compile");
-    assert_eq!(text, "{}");
 
     Ok(())
 }
@@ -352,17 +339,16 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
     Ok(())
 }
 
-/// The `read_toml` memo belongs to one compile: the next compile reads the
-/// edited manifest instead of the value the previous compile cached.
+/// The `read_toml` memo belongs to one compile: the next compile on the same
+/// host reads the edited manifest instead of the value the first one cached.
 #[test]
-fn read_toml_is_memoized_within_one_entity() -> Result<()> {
+fn read_toml_is_not_cached_across_compiles() -> Result<()> {
     let env = fixture()?;
     env.add_album("A", &["01.flac"])?;
-    let engine = media::lua_engine(&env)?;
     let root = env.library().join("A");
+    let loaded = datamile_media::load_config_only(&env.config_path())?;
 
-    let first = datamile_media::preview_root(&engine, "album", &root, env.cache())?;
-    let lock: Value = serde_json::from_str(&first)?;
+    let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
     assert_eq!(lock["album"]["tags"]["album"], json!("A"));
 
     env.write(
@@ -370,8 +356,7 @@ fn read_toml_is_memoized_within_one_entity() -> Result<()> {
         "album = \"Changed\"\nalbumartist = \"Artist\"\n",
     )?;
 
-    let again = datamile_media::preview_root(&engine, "album", &root, env.cache())?;
-    let lock: Value = serde_json::from_str(&again)?;
+    let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
     assert_eq!(lock["album"]["tags"]["album"], json!("Changed"));
 
     Ok(())

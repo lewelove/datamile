@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use datamile_images::ImageError;
-use datamile_lua_domain::{DomainLuaEngine, engine_cache_root, record_dependency};
 use datamile_lua_stdlib::read_memoized;
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
+
+use crate::lua_state::{engine_cache_root, record_dependency};
+use crate::lua_vm::MediaVm;
 
 /// The image header `d.fs.read_image` hands to Lua.
 #[derive(Serialize)]
@@ -18,7 +20,7 @@ struct ImageInfo {
 
 /// Registers the native helpers `media.lua` and `compile_root.lua` call, plus
 /// the audio and image readers injected into `d.fs`.
-pub fn register_native_helpers(engine: &DomainLuaEngine) -> Result<()> {
+pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
     let lua = &engine.lua;
     let lua_err = |e: mlua::Error| anyhow::anyhow!("{e}");
 

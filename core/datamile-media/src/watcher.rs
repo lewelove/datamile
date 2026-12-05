@@ -7,8 +7,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-use datamile_cache::EntityKey;
+use anyhow::Result;
+use datamile_lock::EntityKey;
 use datamile_logic::LogicEngine;
 
 use crate::deps::{MediaShared, UpdateScope};
@@ -76,7 +76,7 @@ pub fn resolve_watch(
 pub(crate) fn resolve_targets(
     shared: &MediaShared,
     state: &MediaState,
-    engine: &datamile_lua_domain::DomainLuaEngine,
+    engine: &crate::lua_vm::MediaVm,
     logic: &LogicEngine,
     paths: &[PathBuf],
 ) -> Result<Option<UpdateScope>> {
@@ -160,7 +160,7 @@ fn collect_external_dependencies(
 
 fn collect_media_changes(
     state: &MediaState,
-    engine: &datamile_lua_domain::DomainLuaEngine,
+    engine: &crate::lua_vm::MediaVm,
     logic: &LogicEngine,
     canon: &Path,
     raw: &Path,
@@ -209,7 +209,7 @@ fn collect_media_changes(
 }
 
 fn handle_known_root(
-    engine: &datamile_lua_domain::DomainLuaEngine,
+    engine: &crate::lua_vm::MediaVm,
     media_type: &str,
     known: &Path,
     entities: &mut BTreeSet<EntityKey>,
@@ -261,21 +261,11 @@ fn known_root_ancestor(
 }
 
 fn select_roots(
-    engine: &datamile_lua_domain::DomainLuaEngine,
+    engine: &crate::lua_vm::MediaVm,
     media_type: &str,
     dir: &Path,
 ) -> Result<Vec<PathBuf>> {
-    let select_fn: mlua::Function = engine
-        .lua
-        .globals()
-        .get("__DATAMILE_MEDIA_SELECT")
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let value: mlua::Value = select_fn
-        .call((media_type, dir.to_string_lossy()))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let raw: Vec<String> = engine
-        .from_value(value)
-        .context("select must return a list of paths")?;
+    let raw = engine.select_media_roots(media_type, dir)?;
 
     let mut roots = Vec::new();
     for entry in raw {

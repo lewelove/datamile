@@ -36,24 +36,6 @@ fn cached_master(cache: &Path, image: &Value) -> PathBuf {
     datamile_images::master_path(cache, address)
 }
 
-/// Number of cached probe files under `<cache_root>/objects/`.
-fn object_count(cache: &Path) -> Result<usize> {
-    let dir = cache.join("objects");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(entries.count())
-}
-
-/// Runs one Lua expression and returns its value as JSON.
-fn lua_json(env: &TestEnv, code: &str) -> Result<Value> {
-    let engine = media::lua_engine(env)?;
-    let value: mlua::Value = engine.lua.load(code).eval().expect("lua");
-    engine.from_value(value)
-}
-
 /// An image with no `edit` copies the source pixels and leaves the lock entry
 /// without an `edit` key.
 #[test]
@@ -242,40 +224,38 @@ fn child_node_images_compile_into_the_node() -> Result<()> {
 /// in `objects/`, which a master render of the same file then reuses.
 #[test]
 fn read_image_returns_the_header_and_reuses_the_probe_cache() -> Result<()> {
-    let env = image_run("")?;
+    let env = image_run(
+        r#"
+        album.tag("probe", function(ctx)
+            local info = d.fs.read_image(ctx.path .. "/cover.png")
+            return info and info.width .. "x" .. info.height .. " " .. info.format
+        end)
+        album.tag("alias", function(ctx)
+            return datamile.fs.read_image(ctx.path .. "/cover.png").width
+        end)
+        album.tag("photo", function(ctx)
+            local info = d.fs.read_image(ctx.path .. "/photo.jpg")
+            return info and info.width .. "x" .. info.height .. " " .. info.format
+        end)
+        "#,
+    )?;
+
+    let lock = album_lock(&env)?;
+    assert_eq!(lock["album"]["tags"]["probe"], json!("8x8 png"));
+    assert_eq!(lock["album"]["tags"]["alias"], json!(8));
+    assert_eq!(media::object_count(env.cache())?, 1, "one probe file");
+
     let cover = env.library().join("A/cover.png");
-
-    let info = lua_json(
-        &env,
-        &format!("return d.fs.read_image('{}')", cover.display()),
-    )?;
-    assert_eq!(info["width"], json!(8));
-    assert_eq!(info["height"], json!(8));
-    assert_eq!(info["format"], json!("png"));
-
-    let alias = lua_json(
-        &env,
-        &format!("return datamile.fs.read_image('{}')", cover.display()),
-    )?;
-    assert_eq!(alias["width"], json!(8));
-    assert_eq!(object_count(env.cache())?, 1, "one probe file");
-
     datamile_images::render_master_cached(&cover, None, env.cache())?;
     assert_eq!(
-        object_count(env.cache())?,
+        media::object_count(env.cache())?,
         1,
         "the render reuses the cached probe"
     );
 
     env.copy_image("photo_16x12.jpg", "library/A/photo.jpg")?;
-    let photo = env.library().join("A/photo.jpg");
-    let jpeg = lua_json(
-        &env,
-        &format!("return d.fs.read_image('{}')", photo.display()),
-    )?;
-    assert_eq!(jpeg["width"], json!(16));
-    assert_eq!(jpeg["height"], json!(12));
-    assert_eq!(jpeg["format"], json!("jpeg"));
+    let lock = album_lock(&env)?;
+    assert_eq!(lock["album"]["tags"]["photo"], json!("16x12 jpeg"));
 
     Ok(())
 }
@@ -350,43 +330,61 @@ fn read_image_returns_nil_for_anything_that_is_not_an_image() -> Result<()> {
     let dir = env.library().join("A");
     env.write("library/A/notes.txt", "not an image")?;
 
-    let cases = [
-        "nil".to_string(),
-        "''".to_string(),
-        format!("'{}'", dir.display()),
-        format!("'{}'", dir.join("missing.png").display()),
-        format!("'{}'", dir.join("notes.txt").display()),
+    let probes = [
+        ("nil_probe", "nil".to_string()),
+        ("empty_probe", "''".to_string()),
+        ("dir_probe", format!("'{}'", dir.display())),
+        (
+            "missing_probe",
+            format!("'{}'", dir.join("missing.png").display()),
+        ),
+        (
+            "text_probe",
+            format!("'{}'", dir.join("notes.txt").display()),
+        ),
     ];
+    let decls: String = probes
+        .iter()
+        .map(|(name, case)| {
+            format!("album.tag('{name}', function() return d.fs.read_image({case}) end)")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    env.write_config(&media::album_schema(&env, &decls))?;
 
-    for case in cases {
-        let value = lua_json(&env, &format!("return d.fs.read_image({case})"))?;
-        assert!(value.is_null(), "{case}: expected nil, got {value}");
+    let lock = album_lock(&env)?;
+    for (name, case) in probes {
+        assert!(
+            lock["album"]["tags"].get(name).is_none(),
+            "{case}: expected no tag, got {}",
+            lock["album"]["tags"][name]
+        );
     }
 
-    assert_eq!(object_count(env.cache())?, 0, "nothing is cached");
+    assert_eq!(media::object_count(env.cache())?, 0, "nothing is cached");
 
     Ok(())
 }
 
-/// The reader is memoized per entity: a replaced file keeps its first header
-/// until the memo is cleared.
+/// The reader memo belongs to one compile: a replaced file is re-probed on
+/// the next compile of the same host instead of serving the previous header.
 #[test]
-fn read_image_is_memoized_within_one_entity() -> Result<()> {
-    let env = image_run("")?;
-    let engine = media::lua_engine(&env)?;
-    let cover = env.library().join("A/cover.png");
-    let code = format!("return d.fs.read_image('{}').width", cover.display());
+fn read_image_is_reprobed_on_the_next_compile() -> Result<()> {
+    let env = image_run(
+        r#"album.tag("width", function(ctx)
+            return d.fs.read_image(ctx.path .. "/cover.png").width
+        end)"#,
+    )?;
+    let root = env.library().join("A");
+    let loaded = datamile_media::load_config_only(&env.config_path())?;
 
-    let first: u32 = engine.lua.load(&code).eval().expect("first read");
-    assert_eq!(first, 8);
+    let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
+    assert_eq!(lock["album"]["tags"]["width"], json!(8));
 
     env.copy_image("wide_10x3.png", "library/A/cover.png")?;
-    let cached: u32 = engine.lua.load(&code).eval().expect("cached read");
-    assert_eq!(cached, 8, "the memo keeps the first header");
 
-    engine.clear_entity_memo();
-    let fresh: u32 = engine.lua.load(&code).eval().expect("fresh read");
-    assert_eq!(fresh, 10, "a cleared memo re-probes the file");
+    let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
+    assert_eq!(lock["album"]["tags"]["width"], json!(10));
 
     Ok(())
 }
@@ -453,7 +451,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
 
     env.copy_image("wide_10x3.png", "external/size.png")?;
 
-    let states = datamile_cache::load_state(&env.state_file("album")?)?;
+    let states = datamile_media::load_state(&env.state_file("album")?)?;
     let entry = states.values().next().expect("state entry");
     assert!(
         entry.files.keys().any(|path| path.ends_with("size.png")),

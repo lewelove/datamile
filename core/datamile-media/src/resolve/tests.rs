@@ -24,15 +24,9 @@ fn the_flag_wins_over_env_and_home() {
     let env = config_dir(tmp.path(), "env");
     let home = config_dir(tmp.path(), "home");
 
-    let found = resolve_config(
-        Some(&flag),
-        Some(&env),
-        Some(&home.join("init.lua")),
-        tmp.path(),
-    )
-    .expect("resolution must succeed");
+    let found = resolve_config(Some(&flag), Some(&env), Some(&home)).expect("resolution");
 
-    assert_eq!(found, Some(flag.join("init.lua")));
+    assert_eq!(found, flag.join("init.lua"));
 }
 
 /// `DATAMILE_CONFIG_PATH` wins over the home config.
@@ -42,44 +36,20 @@ fn the_env_var_wins_over_home() {
     let env = config_dir(tmp.path(), "env");
     let home = config_dir(tmp.path(), "home");
 
-    let found =
-        resolve_config(None, Some(&env), Some(&home.join("init.lua")), tmp.path())
-            .expect("resolution must succeed");
+    let found = resolve_config(None, Some(&env), Some(&home)).expect("resolution");
 
-    assert_eq!(found, Some(env.join("init.lua")));
+    assert_eq!(found, env.join("init.lua"));
 }
 
-/// The home config wins over a `init.lua` in the working directory, so an
-/// unrelated project tree never changes the config a plain run loads.
+/// The home config is the last accepted source.
 #[test]
-fn home_wins_over_the_working_directory() {
+fn home_resolves_when_nothing_else_is_given() {
     let tmp = TempDir::new().expect("temp dir");
     let home = config_dir(tmp.path(), "home");
-    config_dir(tmp.path(), "cwd");
 
-    let found = resolve_config(None, None, Some(&home.join("init.lua")), tmp.path())
-        .expect("resolution must succeed");
+    let found = resolve_config(None, None, Some(&home)).expect("resolution");
 
-    assert_eq!(found, Some(home.join("init.lua")));
-}
-
-/// With no flag, environment variable or home config, the walk up finds the
-/// nearest `config/init.lua`.
-#[test]
-fn the_working_directory_is_the_last_resort() {
-    let tmp = TempDir::new().expect("temp dir");
-    let nested = tmp.path().join("project").join("config");
-    fs::create_dir_all(&nested).expect("create nested dir");
-    fs::write(nested.join("init.lua"), "").expect("write init.lua");
-
-    let found =
-        resolve_config(None, None, None, &tmp.path().join("project").join("deep"))
-            .expect("resolution must succeed");
-
-    assert_eq!(
-        found,
-        Some(tmp.path().join("project").join("config").join("init.lua"))
-    );
+    assert_eq!(found, home.join("init.lua"));
 }
 
 /// A file passed as the config directory is refused, so a typo cannot turn
@@ -89,7 +59,7 @@ fn a_config_file_is_rejected() {
     let tmp = TempDir::new().expect("temp dir");
     let dir = config_dir(tmp.path(), "cfg");
 
-    let err = resolve_config(Some(&dir.join("init.lua")), None, None, tmp.path())
+    let err = resolve_config(Some(&dir.join("init.lua")), None, None)
         .expect_err("a file is not a config directory");
 
     assert!(
@@ -103,7 +73,7 @@ fn a_config_file_is_rejected() {
 fn a_missing_directory_is_rejected() {
     let tmp = TempDir::new().expect("temp dir");
 
-    let err = resolve_config(Some(&tmp.path().join("gone")), None, None, tmp.path())
+    let err = resolve_config(Some(&tmp.path().join("gone")), None, None)
         .expect_err("a missing directory cannot be the config root");
 
     assert!(
@@ -119,7 +89,7 @@ fn a_directory_without_init_lua_is_rejected() {
     let empty = tmp.path().join("empty");
     fs::create_dir_all(&empty).expect("create empty dir");
 
-    let err = resolve_config(Some(&empty), None, None, tmp.path())
+    let err = resolve_config(Some(&empty), None, None)
         .expect_err("a directory without init.lua is unusable");
 
     assert!(
@@ -128,14 +98,37 @@ fn a_directory_without_init_lua_is_rejected() {
     );
 }
 
-/// When nothing resolves, the search returns `None` instead of guessing a
-/// path.
+/// Nothing configured is an error, not a search of the working directory.
 #[test]
-fn nothing_anywhere_resolves_to_none() {
+fn nothing_configured_is_an_error() {
+    let err = resolve_config(None, None, None).expect_err("nothing to resolve");
+
+    assert!(
+        err.to_string().contains("pass --config"),
+        "unexpected error: {err}"
+    );
+}
+
+/// An `init.lua` in the working directory is never consulted, so running a
+/// command inside a project tree cannot pick up its config.
+///
+/// The old search looked for `init.lua` and `config/init.lua` in the working
+/// directory and every parent, so both must sit there for this test to prove
+/// anything.
+#[test]
+fn a_working_directory_init_lua_is_ignored() {
     let tmp = TempDir::new().expect("temp dir");
+    fs::write(tmp.path().join("init.lua"), "").expect("write cwd init.lua");
+    config_dir(tmp.path(), "config");
 
-    let found =
-        resolve_config(None, None, None, &tmp.path().join("deep")).expect("no error");
+    let previous = std::env::current_dir().expect("read cwd");
+    std::env::set_current_dir(tmp.path()).expect("set cwd");
+    let result = resolve_config(None, None, None);
+    std::env::set_current_dir(&previous).expect("restore cwd");
 
-    assert_eq!(found, None);
+    let err = result.expect_err("a cwd init.lua must not be used");
+    assert!(
+        err.to_string().contains("pass --config"),
+        "unexpected error: {err}"
+    );
 }

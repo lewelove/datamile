@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use datamile_cache::EntityKey;
 use datamile_fs::SelfWrites;
-use datamile_lua_domain::DomainLuaEngine;
+use datamile_lock::EntityKey;
 
 use super::{UpdateEvent, UpdateSink};
 use crate::compiler::{CompiledRoot, compile_root};
+use crate::lua_vm::MediaVm;
 use crate::schema::DiscoveredRoot;
 use crate::state::{MediaState, open_engine};
 
@@ -134,7 +134,7 @@ fn compile_worker(
     sink: &dyn UpdateSink,
     failures: &AtomicUsize,
 ) -> Vec<CompiledRoot> {
-    let mut engine: Option<DomainLuaEngine> = None;
+    let mut engine: Option<MediaVm> = None;
     let mut compiled = Vec::new();
 
     while let Some(entity) = entities.get(next.fetch_add(1, Ordering::Relaxed)) {

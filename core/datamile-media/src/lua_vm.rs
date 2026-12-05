@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use datamile_logic::{LogicManifest, SortSection};
 use datamile_lua_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
@@ -9,27 +10,23 @@ use serde::de::DeserializeOwned;
 use crate::config::{
     ActionCtx, ActionDeclarations, ActionMap, DomainConfig, InterfaceDef,
 };
-use crate::logic::LogicManifest;
-use crate::sort::SortSection;
-use crate::state::{CompileGuard, EngineState};
+use crate::lua_state::{CompileGuard, EngineState};
 
 const LUA_CORE: &str = include_str!("core.lua");
 const LUA_CONFIG: &str = include_str!("config.lua");
 const LUA_LOGIC: &str = include_str!("logic.lua");
 
-const DEFAULT_CACHE_ROOT: &str = "~/.cache/datamile";
-
-/// The media-agnostic Datamile Lua API: `config`, `interface`, `action`,
-/// `filter`, `grouper`, `order`, `library`, `shelf`, `cabinet`.
+/// The one Datamile Lua host: `config`, `interface`, `action`, the logic units
+/// and the `d.media` schema DSL.
 ///
-/// The engine owns the one VM and every method that talks to it. A caller
-/// reads the VM through the `lua` field only when it needs a raw global, which
-/// keeps the host wiring in this crate.
-pub struct DomainLuaEngine {
-    pub lua: Lua,
+/// The VM owns the `mlua::Lua` privately. A caller inside this crate reads it
+/// through the field; nothing outside `datamile-media` can touch Lua types.
+pub struct MediaVm {
+    pub(crate) lua: Lua,
 }
 
-pub struct EvaluatedDomainData {
+#[derive(Debug)]
+pub(crate) struct EvaluatedDomainData {
     pub config: DomainConfig,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionDeclarations,
@@ -37,43 +34,47 @@ pub struct EvaluatedDomainData {
     pub manifest: LogicManifest,
 }
 
-impl DomainLuaEngine {
-    pub fn new() -> Result<Self> {
-        Self::with_cache_root(datamile_fs::expand_path(DEFAULT_CACHE_ROOT))
+impl MediaVm {
+    /// Builds a VM whose object readers cache under the default user cache.
+    pub(crate) fn new() -> Result<Self> {
+        Self::with_cache_root(datamile_fs::expand_path(crate::config::DEFAULT_CACHE_DIR))
     }
 
     /// Builds a VM whose object readers cache under `cache_root`.
     ///
-    /// `new` uses the default user cache; a caller that already resolved a
-    /// cache root, such as the config's `storage.cache`, passes it here.
-    pub fn with_cache_root(cache_root: PathBuf) -> Result<Self> {
+    /// The whole DSL is installed here: `init.lua` may declare logic units and
+    /// media roots, and the native readers must exist before it runs.
+    pub(crate) fn with_cache_root(cache_root: PathBuf) -> Result<Self> {
         let lua = Lua::new();
         lua.set_app_data(EngineState::new(cache_root));
 
         datamile_lua_stdlib::install(&lua).map_err(|e| anyhow::anyhow!("{e}"))?;
         datamile_lua_stdlib::enable_memo(&lua);
-        crate::state::install_hooks(&lua)?;
+        crate::lua_state::install_hooks(&lua)?;
 
-        let engine = Self { lua };
+        let vm = Self { lua };
 
         for (name, script) in [
             ("core.lua", LUA_CORE),
             ("config.lua", LUA_CONFIG),
             ("logic.lua", LUA_LOGIC),
+            ("media.lua", crate::state::MEDIA_LUA),
+            ("compile_root.lua", crate::state::COMPILE_ROOT_LUA),
         ] {
-            engine.load_extension(name, script)?;
+            vm.load_extension(name, script)?;
         }
+        crate::lua_bridge::register_native_helpers(&vm)?;
 
-        Ok(engine)
+        Ok(vm)
     }
 
     /// Attaches a domain script (e.g. an album compiler) before `init.lua` runs.
-    pub fn load_extension(&self, name: &str, script: &str) -> Result<()> {
+    pub(crate) fn load_extension(&self, name: &str, script: &str) -> Result<()> {
         self.exec_chunk(script, name)
             .context(format!("Failed to load {name}"))
     }
 
-    pub fn evaluate_config(&self, path: &Path) -> Result<EvaluatedDomainData> {
+    pub(crate) fn evaluate_config(&self, path: &Path) -> Result<EvaluatedDomainData> {
         let content = std::fs::read_to_string(path)
             .context(format!("Failed to read {}", path.display()))?;
 
@@ -93,12 +94,7 @@ impl DomainLuaEngine {
         config.server.validate().map_err(anyhow::Error::msg)?;
 
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let resolved_cache = if config.storage.cache.is_empty() {
-            datamile_fs::expand_path(DEFAULT_CACHE_ROOT)
-        } else {
-            datamile_fs::resolve_path(&config.storage.cache, config_dir)
-        };
-        self.set_cache_root(resolved_cache);
+        self.set_cache_root(config.storage.cache_root(config_dir));
 
         let interfaces: HashMap<String, InterfaceDef> =
             self.call_global("__DATAMILE_GET_INTERFACES")?;
@@ -125,48 +121,43 @@ impl DomainLuaEngine {
     }
 
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> Result<()> {
-        let registry = self.registry()?;
-        let interfaces: Table = registry
-            .get("interfaces")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let interface_entry: Table = interfaces.get(name).map_err(|_| {
-            anyhow::anyhow!("Interface '{name}' is not declared in configuration.")
-        })?;
-        let run_fn: mlua::Function = interface_entry
-            .get("run")
-            .map_err(|_| anyhow::anyhow!("Interface '{name}' has no run function."))?;
-
-        let lua_ctx = self.to_value(ctx)?;
-        run_fn
-            .call::<()>(lua_ctx)
-            .map_err(|e| anyhow::anyhow!("Error executing interface '{name}': {e}"))?;
-
-        Ok(())
+        self.run_registered("interfaces", "Interface", name, ctx)
     }
 
     pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
-        let registry = self.registry()?;
-        let actions: Table = registry
-            .get("actions")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let action_entry: Table = actions.get(name).map_err(|_| {
-            anyhow::anyhow!("Action '{name}' is not declared in configuration.")
-        })?;
-        let run_fn: mlua::Function = action_entry
-            .get("run")
-            .map_err(|_| anyhow::anyhow!("Action '{name}' has no run function."))?;
+        self.run_registered("actions", "Action", name, ctx)
+    }
 
-        let lua_ctx = self.to_value(ctx)?;
-        run_fn
-            .call::<()>(lua_ctx)
-            .map_err(|e| anyhow::anyhow!("Error executing action '{name}': {e}"))?;
+    /// Runs one registered interface or action by name.
+    fn run_registered<T: serde::Serialize>(
+        &self,
+        registry_key: &str,
+        label: &str,
+        name: &str,
+        ctx: &T,
+    ) -> Result<()> {
+        let registry = self.registry()?;
+        let entries: Table = registry
+            .get(registry_key)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let entry: Table = entries.get(name).map_err(|_| {
+            anyhow::anyhow!("{label} '{name}' is not declared in configuration.")
+        })?;
+        let run_fn: mlua::Function = entry
+            .get("run")
+            .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))?;
+
+        let lua_ctx = self.encode(ctx)?;
+        run_fn.call::<()>(lua_ctx).map_err(|e| {
+            anyhow::anyhow!("Error executing {} '{name}': {e}", label.to_lowercase())
+        })?;
 
         Ok(())
     }
 
     /// Builds the client-facing action map by evaluating every `label` and
     /// `description` callback for each validated media type.
-    pub fn resolve_actions(
+    pub(crate) fn resolve_actions(
         &self,
         declarations: &ActionDeclarations,
     ) -> Result<ActionMap> {
@@ -176,19 +167,19 @@ impl DomainLuaEngine {
             .get("__DATAMILE_RESOLVE_ACTIONS")
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        let lua_declarations = self.to_value(declarations)?;
+        let lua_declarations = self.encode(declarations)?;
         let resolved: mlua::Value = resolve_fn
             .call(lua_declarations)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        self.from_value(resolved)
+        self.decode(resolved)
     }
 
     /// Runs `logic.lua` against one entity payload.
     ///
     /// The payload is serialized straight into Lua, so a caller holding typed
     /// data never builds an intermediate JSON tree.
-    pub fn evaluate_logic<E: serde::Serialize>(
+    pub(crate) fn evaluate_logic<E: serde::Serialize>(
         &self,
         media_type: &str,
         entity: &E,
@@ -199,7 +190,7 @@ impl DomainLuaEngine {
             .get("__DATAMILE_EVALUATE_LOGIC")
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        let lua_entity = self.to_value(entity)?;
+        let lua_entity = self.encode(entity)?;
         let res: mlua::Table = eval_fn
             .call((media_type, lua_entity))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -210,7 +201,7 @@ impl DomainLuaEngine {
         let orders = take_sort_section(&res, SortSection::Orders)?;
         let shelf_sorts = take_sort_section(&res, SortSection::ShelfSorts)?;
 
-        let mut result: serde_json::Value = self.from_value(mlua::Value::Table(res))?;
+        let mut result: serde_json::Value = self.decode(mlua::Value::Table(res))?;
         let object = result
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("Logic result is not a table"))?;
@@ -226,17 +217,33 @@ impl DomainLuaEngine {
         Ok(result)
     }
 
+    /// Runs Phase 1 discovery for one media root and returns the selected
+    /// paths as text.
+    pub(crate) fn select_media_roots(
+        &self,
+        media_type: &str,
+        init: &Path,
+    ) -> Result<Vec<String>> {
+        let select_fn: mlua::Function = self
+            .lua
+            .globals()
+            .get("__DATAMILE_MEDIA_SELECT")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let selected: mlua::Value = select_fn
+            .call((media_type, init.to_string_lossy()))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        self.decode(selected)
+            .context("select must return a list of paths")
+    }
+
     /// Sets the cache root the object readers use.
-    pub fn set_cache_root(&self, cache_root: PathBuf) {
-        if let Some(mut state) = self.lua.app_data_mut::<EngineState>() {
-            state.set_cache_root(cache_root);
-        } else {
-            self.lua.set_app_data(EngineState::new(cache_root));
-        }
+    pub(crate) fn set_cache_root(&self, cache_root: PathBuf) {
+        crate::lua_state::installed_state_mut(&self.lua).set_cache_root(cache_root);
     }
 
     /// Adds `dir` to the Lua module search path.
-    pub fn append_package_path(&self, dir: &Path) -> Result<()> {
+    pub(crate) fn append_package_path(&self, dir: &Path) -> Result<()> {
         let package: Table = self
             .lua
             .globals()
@@ -250,7 +257,7 @@ impl DomainLuaEngine {
     }
 
     /// Runs one of the domain's own scripts, in the real globals.
-    pub fn exec_chunk(&self, code: &str, name: &str) -> Result<()> {
+    pub(crate) fn exec_chunk(&self, code: &str, name: &str) -> Result<()> {
         self.lua
             .load(code)
             .set_name(name)
@@ -264,7 +271,7 @@ impl DomainLuaEngine {
     /// `init.lua` and every file it loads must run there: what the config
     /// writes is config state, and what a hook writes must not reach the next
     /// entity.
-    pub fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
+    pub(crate) fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
         datamile_lua_stdlib::exec_in_env(&self.lua, code, name)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
@@ -276,70 +283,60 @@ impl DomainLuaEngine {
     /// "no VM state", so a missing state must fail loudly instead of looking
     /// like a hook that read nothing.
     #[must_use]
-    pub fn take_dependencies(&self) -> std::collections::HashSet<PathBuf> {
-        let mut state = self
-            .lua
-            .app_data_mut::<EngineState>()
-            .expect("DomainLuaEngine always installs an EngineState");
-
-        state.take_dependencies()
+    pub(crate) fn take_dependencies(&self) -> std::collections::HashSet<PathBuf> {
+        crate::lua_state::installed_state_mut(&self.lua).take_dependencies()
     }
 
     /// Drops every dependency recorded since the last call, without returning
     /// the set.
     ///
     /// A compile starts from a clean dependency set. The caller does not read
-    /// the previous set, so this avoids discarding a `#[must_use]` value.
-    pub fn clear_dependencies(&self) {
-        let mut state = self
-            .lua
-            .app_data_mut::<EngineState>()
-            .expect("DomainLuaEngine always installs an EngineState");
-
-        state.clear_dependencies();
+    /// the previous set, so nothing is returned.
+    pub(crate) fn clear_dependencies(&self) {
+        crate::lua_state::installed_state_mut(&self.lua).clear_dependencies();
     }
 
     /// Drops every memoized reader result, so the next entity reads fresh
     /// files.
-    pub fn clear_entity_memo(&self) {
+    pub(crate) fn clear_entity_memo(&self) {
         datamile_lua_stdlib::clear_memo(&self.lua);
     }
 
     /// Makes the globals `init.lua` wrote the baseline every hook overlays.
     ///
     /// A hook still reads them, but nothing it writes lands there.
-    pub fn config_loaded(&self) -> Result<()> {
+    pub(crate) fn config_loaded(&self) -> Result<()> {
         datamile_lua_stdlib::promote_env_baseline(&self.lua)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Drops every global the previous entity's hooks wrote.
-    pub fn clear_entity_env(&self) -> Result<()> {
+    pub(crate) fn clear_entity_env(&self) -> Result<()> {
         datamile_lua_stdlib::reset_env_overlay(&self.lua)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Starts a compile scope on this VM.
-    pub fn compile_guard(&self) -> Result<CompileGuard> {
+    pub(crate) fn compile_guard(&self) -> Result<CompileGuard> {
         self.lua
             .app_data_ref::<EngineState>()
             .map(|state| state.compile_guard())
             .context("EngineState is not initialized")
     }
 
-    pub fn to_value<T: serde::Serialize>(&self, value: &T) -> Result<mlua::Value> {
+    pub(crate) fn encode<T: serde::Serialize>(&self, value: &T) -> Result<mlua::Value> {
         self.lua
             .to_value_with(value, serialize_options())
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    pub fn from_value<T: DeserializeOwned>(&self, value: mlua::Value) -> Result<T> {
+    pub(crate) fn decode<T: DeserializeOwned>(&self, value: mlua::Value) -> Result<T> {
         self.lua
             .from_value(value)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    pub fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {
+    pub(crate) fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {
         let func: mlua::Function = self
             .lua
             .globals()
@@ -347,7 +344,7 @@ impl DomainLuaEngine {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let value: mlua::Value = func.call(()).map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        self.from_value(value)
+        self.decode(value)
     }
 
     fn registry(&self) -> Result<Table> {
@@ -371,7 +368,7 @@ fn take_sort_section(
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, value) = pair.map_err(|e| anyhow::anyhow!("{e}"))?;
         let owner = format!("{} '{key}'", section.unit());
-        let sort_key = crate::sort::lua_to_sort_key(&value, &owner)?;
+        let sort_key = crate::lua_sort::lua_to_sort_key(&value, &owner)?;
         let json = serde_json::to_value(sort_key)?;
         extracted.insert(key, json);
     }

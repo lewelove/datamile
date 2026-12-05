@@ -5,21 +5,22 @@ use std::sync::Arc;
 
 use alphanumeric_sort::compare_str;
 use anyhow::{Context, Result, bail};
-use datamile_cache::{EntityKey, FileStat};
 use datamile_fs::SelfWrites;
 use datamile_images::{
     FilterType, FitMode, ImageError, ImageSpec, MAX_IMAGE_DIMENSION, parse_filter,
     parse_fit_mode, render_master_cached,
 };
 use datamile_lock::{
-    EntityLocation, ImageEdit, ImageEntry, ImageSource, ImageSourceFile, Images,
-    Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
+    EntityKey, EntityLocation, ImageEdit, ImageEntry, ImageSource, ImageSourceFile,
+    Images, Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
 };
-use datamile_lua_domain::DomainLuaEngine;
-use datamile_lua_domain::sort::lua_to_sort_key;
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_json::Value;
+
+use crate::lua_sort::lua_to_sort_key;
+use crate::lua_vm::MediaVm;
+use crate::stat::FileStat;
 
 /// One compiled root, ready to write and ingest.
 #[derive(Debug, Clone)]
@@ -211,7 +212,7 @@ fn reject_non_finite_tag_value(name: &str, value: &mlua::Value) -> mlua::Result<
 
 /// Compiles one root directory in a single Lua pass.
 pub fn compile_root(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
@@ -229,7 +230,7 @@ pub fn compile_root(
 
 /// Renders a root without touching its lock file, for `compile --stdout`.
 pub fn preview_root(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
@@ -246,7 +247,7 @@ pub fn preview_root(
 }
 
 fn compile_root_impl(
-    engine: &DomainLuaEngine,
+    engine: &MediaVm,
     media_type: &str,
     root_dir: &Path,
     cache_root: &Path,
@@ -277,7 +278,7 @@ fn compile_root_impl(
         reject_non_finite_tags(root).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     let value: Value = engine
-        .from_value(lua_value)
+        .decode(lua_value)
         .context("Compiled root is not representable as JSON")?;
 
     // One typed deserialization, no tree mutation: the raw image specs come out
@@ -318,7 +319,7 @@ fn compile_root_impl(
 
     // A preview is never recorded, so only a written lock has a stat to report.
     let lock_stat = match mode {
-        WriteMode::Write => FileStat::from(&std::fs::metadata(&lock_path)?),
+        WriteMode::Write => FileStat::read(&std::fs::metadata(&lock_path)?)?,
         WriteMode::Preview => FileStat::default(),
     };
 

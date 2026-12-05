@@ -16,39 +16,31 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_cache::EntityKey;
-use datamile_logic::LogicEngine;
-use datamile_lua_domain::{ActionDeclarations, DomainLuaEngine, LogicManifest};
+use datamile_lock::EntityKey;
+use datamile_logic::{LogicEngine, LogicManifest};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::compiler::compile_root;
+use crate::config::ActionDeclarations;
 use crate::deps::{MediaShared, UpdateScope};
-use crate::lua_bridge::register_native_helpers;
+use crate::lua_vm::{EvaluatedDomainData, MediaVm};
 use crate::schema::{
     MediaManifest, discover_roots, read_media_manifest, validate_media_schema,
 };
-use crate::state::{COMPILE_ROOT_LUA, MEDIA_LUA, MediaState, state_path};
+use crate::stat::{FileStat, load_state, walk_files};
+use crate::state::{MediaState, state_path};
 use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_pass};
 
-fn engine_and_data(
-    config_path: &Path,
-) -> (DomainLuaEngine, datamile_lua_domain::EvaluatedDomainData) {
-    let engine = DomainLuaEngine::new().expect("engine");
-    engine
-        .load_extension("media.lua", MEDIA_LUA)
-        .expect("media.lua");
-    engine
-        .load_extension("compile_root.lua", COMPILE_ROOT_LUA)
-        .expect("compile_root.lua");
-    register_native_helpers(&engine).expect("natives");
+fn engine_and_data(config_path: &Path) -> (MediaVm, EvaluatedDomainData) {
+    let engine = MediaVm::new().expect("engine");
     let evaluated = engine
         .evaluate_config(config_path)
         .expect("evaluate config");
     (engine, evaluated)
 }
 
-fn engine_for(config_path: &Path) -> DomainLuaEngine {
+fn engine_for(config_path: &Path) -> MediaVm {
     engine_and_data(config_path).0
 }
 
@@ -315,6 +307,104 @@ fn schema_rejects_an_action_scoped_to_unknown_media() {
         "unexpected: {message}"
     );
     assert!(message.contains("book"), "unexpected: {message}");
+}
+
+/// A media manifest with two valid roots, for target-validation tests.
+fn two_root_manifest() -> MediaManifest {
+    serde_json::from_value(json!({
+        "roots_order": ["album", "book"],
+        "roots": {
+            "album": { "init": "/tmp/album", "has_select": true, "has_id": true },
+            "book": { "init": "/tmp/book", "has_select": true, "has_id": true }
+        }
+    }))
+    .expect("media manifest")
+}
+
+/// A library target that does not exist is a typo, not a silent drop from the
+/// web app's allowed list.
+#[test]
+fn schema_rejects_an_unknown_library_target() {
+    let media = two_root_manifest();
+    let logic: LogicManifest = serde_json::from_value(json!({
+        "libraries": {
+            "all": { "media": "album", "label": "All", "filters": ["missing"] }
+        }
+    }))
+    .expect("logic manifest");
+
+    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
+        .expect_err("an unknown target must fail");
+    assert!(
+        err.to_string().contains("unknown filter 'missing'"),
+        "unexpected: {err}"
+    );
+}
+
+/// A target must cover every media type of the library that references it.
+#[test]
+fn schema_rejects_a_cross_media_library_target() {
+    let media = two_root_manifest();
+    let logic: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "media": "album", "label": "Owned" } },
+        "libraries": {
+            "all": {
+                "media": ["album", "book"],
+                "label": "All",
+                "filters": ["owned"]
+            }
+        }
+    }))
+    .expect("logic manifest");
+
+    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
+        .expect_err("a cross-media target must fail");
+    assert!(
+        err.to_string().contains("does not declare media: book"),
+        "unexpected: {err}"
+    );
+}
+
+/// A cabinet shelf target must cover every cabinet media type too.
+#[test]
+fn schema_rejects_a_cross_media_cabinet_shelf() {
+    let media = two_root_manifest();
+    let logic: LogicManifest = serde_json::from_value(json!({
+        "shelves": { "recent": { "media": "album", "label": "Recent" } },
+        "cabinets": {
+            "shelf": {
+                "media": ["album", "book"],
+                "label": "Shelf",
+                "shelves": ["recent"]
+            }
+        }
+    }))
+    .expect("logic manifest");
+
+    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
+        .expect_err("a cross-media shelf must fail");
+    assert!(
+        err.to_string().contains("does not declare media: book"),
+        "unexpected: {err}"
+    );
+}
+
+/// A logic unit with no media never applies, so Phase 0 refuses it.
+#[test]
+fn schema_rejects_a_logic_unit_without_media() {
+    let media = two_root_manifest();
+    let logic: LogicManifest = serde_json::from_value(json!({
+        "filters": { "x": { "label": "X" } }
+    }))
+    .expect("logic manifest");
+
+    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
+        .expect_err("an empty media list must fail");
+    assert!(
+        err.to_string()
+            .contains("must declare at least one media type"),
+        "unexpected: {err}"
+    );
 }
 
 /// Two roots with one name are refused, so the name stays a unique key.
@@ -1030,11 +1120,11 @@ fn record_roots_writes_a_whole_batch() {
     let entries: Vec<_> = [f.lib.join("A"), f.lib.join("B")]
         .into_iter()
         .map(|dir| {
-            let files = datamile_cache::walk_files(&dir);
+            let files = walk_files(&dir).expect("walk");
             crate::deps::StateEntry {
                 dir,
                 files,
-                lock_stat: datamile_cache::FileStat::default(),
+                lock_stat: FileStat::default(),
             }
         })
         .collect();
@@ -1043,8 +1133,7 @@ fn record_roots_writes_a_whole_batch() {
         .record_roots(&state, "album", entries)
         .expect("record the batch");
 
-    let states =
-        datamile_cache::load_state(&state_file(&f, "album", &f.lib)).expect("state");
+    let states = load_state(&state_file(&f, "album", &f.lib)).expect("state");
     assert_eq!(states.len(), 2, "every entry of the batch is written");
 }
 
@@ -1110,8 +1199,8 @@ fn concurrent_state_writers_do_not_lose_entries() {
             let shared = Arc::clone(&shared);
             let state = state.clone();
             scope.spawn(move || {
-                let files = datamile_cache::walk_files(dir);
-                let lock_stat = datamile_cache::FileStat::default();
+                let files = walk_files(dir).expect("walk");
+                let lock_stat = FileStat::default();
                 shared
                     .record_roots(
                         &state,
@@ -1127,8 +1216,7 @@ fn concurrent_state_writers_do_not_lose_entries() {
         }
     });
 
-    let states =
-        datamile_cache::load_state(&state_file(&f, "album", &f.lib)).expect("state");
+    let states = load_state(&state_file(&f, "album", &f.lib)).expect("state");
     assert_eq!(states.len(), 2, "both writers' entries survive");
 }
 

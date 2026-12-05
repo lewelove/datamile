@@ -6,23 +6,21 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use datamile_logic::LogicEngine;
-use datamile_lua_domain::{DomainLuaEngine, LogicManifest};
-use datamile_media::MediaEngine;
+use datamile_logic::{LogicEngine, LogicManifest};
+use datamile_media::{ConfigOnly, MediaEngine};
 use serde_json::Value;
 
 use crate::TestEnv;
 
-/// Evaluates `env`'s `init.lua` on a VM with the media DSL installed.
-///
-/// The returned VM is what `preview_root` and the `d.fs` readers run on, so a
-/// test can compile a root and then call a reader on the same VM.
-pub fn lua_engine(env: &TestEnv) -> Result<DomainLuaEngine> {
-    let engine = datamile_media::media_vm()?;
-    engine
-        .evaluate_config(&env.config_path())
-        .context("evaluate init.lua")?;
-    Ok(engine)
+/// Number of cached object blobs under `<cache_root>/objects/`.
+pub fn object_count(cache: &Path) -> Result<usize> {
+    let dir = cache.join("objects");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(entries.count())
 }
 
 /// The standard single-album schema with `decls` appended.
@@ -55,9 +53,21 @@ pub fn preview_lock(env: &TestEnv, media_type: &str, root: &Path) -> Result<Valu
 
 /// [`preview_lock`] without parsing, for tests that assert on the raw text.
 pub fn preview_lock_json(env: &TestEnv, media_type: &str, root: &Path) -> Result<String> {
-    let engine = lua_engine(env)?;
-    let raw = datamile_media::preview_root(&engine, media_type, root, env.cache())?;
+    let loaded = datamile_media::load_config_only(&env.config_path())?;
+    let raw = datamile_media::preview_root(&loaded.vm, media_type, root, env.cache())?;
     Ok(raw.to_string())
+}
+
+/// Compiles `root` on a config the caller already loaded, so two calls share
+/// one host and its per-entity memo.
+pub fn preview_lock_on(
+    loaded: &ConfigOnly,
+    env: &TestEnv,
+    media_type: &str,
+    root: &Path,
+) -> Result<Value> {
+    let raw = datamile_media::preview_root(&loaded.vm, media_type, root, env.cache())?;
+    serde_json::from_str(&raw).context("lock json")
 }
 
 /// Loads `env`'s config the way a daemon does, so `run_local` can run a pass.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use datamile_cache::EntityKey;
+use datamile_lock::EntityKey;
 
 use super::{UpdateEvent, UpdateSink};
 use crate::compiler::CompiledRoot;
@@ -41,7 +41,7 @@ pub(super) fn record_state(
         index_entity(&mut index, &root.key(), &root.dependencies);
     }
 
-    for (media_type, entries) in state_entries(compiled) {
+    for (media_type, entries) in state_entries(compiled)? {
         let dirs: Vec<PathBuf> = entries.iter().map(|entry| entry.dir.clone()).collect();
 
         if let Err(e) = shared.record_roots(state, &media_type, entries) {

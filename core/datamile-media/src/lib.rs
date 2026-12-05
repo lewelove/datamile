@@ -1,21 +1,39 @@
 mod audio;
 mod compiler;
+mod config;
 mod deps;
 mod engine;
 mod ingest;
-pub mod lua_bridge;
+mod load;
+mod lua_bridge;
+mod lua_sort;
+mod lua_state;
+mod lua_vm;
+mod resolve;
 mod schema;
+mod stat;
 pub mod state;
 pub mod update;
 mod watcher;
 
 #[cfg(test)]
+mod lua_tests;
+
+#[cfg(test)]
 mod tests;
 
 pub use compiler::preview_root;
+pub use config::{
+    ActionCtx, ActionEntry, ActionMap, ActionPresentation, DEFAULT_PORT, DomainConfig,
+    InterfaceDef, ServerConfig, default_port,
+};
 pub use engine::{MediaEngine, ReloadOutcome, force_entity_request};
+pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
+pub use lua_vm::MediaVm;
+pub use resolve::resolve_config_path;
 pub use schema::DiscoveredRoot;
-pub use state::{MediaState, load_config_only, media_vm, open_engine};
+pub use stat::{FileStat, RootState, RootStates, load_state, save_state};
+pub use state::MediaState;
 pub use update::{
     ForceMode, LogSink, MediaUpdate, PassResult, UpdateEvent, UpdateOutcome,
     UpdateRequest, UpdateScope, UpdateSink,

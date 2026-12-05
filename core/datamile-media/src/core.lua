@@ -30,29 +30,34 @@ function __DATAMILE_GET_INTERFACES()
     end
     return result
 end
-local ACTION_MEDIA_ERROR =
-    "action '%s': 'media' must be a non-empty string or list of non-empty strings"
+local MEDIA_SCOPE_ERROR =
+    "%s: 'media' must be a non-empty string or list of non-empty strings"
 
--- An action's media scope: nil is generic, a string is one type, a list is
--- several. Empty names and empty lists are declaration mistakes.
-local function action_media(name, media)
+-- The one media-scope rule shared by actions and logic units: a string is one
+-- type, a list is several, and both are normalized to a deduplicated list.
+-- Empty names, empty lists and other types are declaration mistakes.
+-- `allow_nil` is true only for an action, where nil means generic.
+function __DATAMILE_SCOPE_MEDIA(owner, media, allow_nil)
     if media == nil then
-        return nil
+        if allow_nil then
+            return nil
+        end
+        error(string.format(MEDIA_SCOPE_ERROR, owner))
     end
     if type(media) == "string" then
         if media == "" then
-            error(string.format(ACTION_MEDIA_ERROR, name))
+            error(string.format(MEDIA_SCOPE_ERROR, owner))
         end
         return { media }
     end
     if type(media) ~= "table" then
-        error(string.format(ACTION_MEDIA_ERROR, name))
+        error(string.format(MEDIA_SCOPE_ERROR, owner))
     end
 
     local list, seen = {}, {}
     for _, entry in ipairs(media) do
         if type(entry) ~= "string" or entry == "" then
-            error(string.format(ACTION_MEDIA_ERROR, name))
+            error(string.format(MEDIA_SCOPE_ERROR, owner))
         end
         if not seen[entry] then
             seen[entry] = true
@@ -60,7 +65,7 @@ local function action_media(name, media)
         end
     end
     if #list == 0 then
-        error(string.format(ACTION_MEDIA_ERROR, name))
+        error(string.format(MEDIA_SCOPE_ERROR, owner))
     end
     return list
 end
@@ -82,7 +87,8 @@ function __DATAMILE_GET_ACTIONS()
         end
         validate_action_text(name, "label", action.label)
         validate_action_text(name, "description", action.description)
-        result[name] = action_media(name, action.media) or {}
+        result[name] = __DATAMILE_SCOPE_MEDIA(
+            "action '" .. name .. "'", action.media, true) or {}
     end
     return result
 end

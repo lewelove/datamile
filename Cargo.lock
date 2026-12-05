@@ -684,8 +684,6 @@ dependencies = [
  "anyhow",
  "clap 4.6.6",
  "datamile-fs",
- "datamile-logic",
- "datamile-lua-domain",
  "datamile-media",
  "datamile-server",
  "log",
@@ -703,13 +701,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "datamile-fs",
- "datamile-lock",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "toml",
- "walkdir",
 ]
 
 [[package]]
@@ -756,31 +752,11 @@ version = "0.1.0"
 dependencies = [
  "alphanumeric-sort",
  "anyhow",
- "datamile-cache",
  "datamile-lock",
- "datamile-lua-domain",
+ "indexmap",
  "roaring",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "datamile-lua-domain"
-version = "0.1.0"
-dependencies = [
- "alphanumeric-sort",
- "anyhow",
- "datamile-cache",
- "datamile-fs",
- "datamile-lock",
- "datamile-lua-stdlib",
- "datamile-mpd",
- "dirs",
- "indexmap",
- "mlua",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -806,14 +782,15 @@ version = "0.1.0"
 dependencies = [
  "alphanumeric-sort",
  "anyhow",
+ "blake3",
  "datamile-cache",
  "datamile-fs",
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-lua-domain",
  "datamile-lua-stdlib",
  "datamile-mpd",
+ "dirs",
  "lofty",
  "log",
  "mlua",
@@ -822,6 +799,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "walkdir",
 ]
 
 [[package]]
@@ -842,12 +820,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "datamile-cache",
  "datamile-fs",
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-lua-domain",
  "datamile-media",
  "datamile-mpd",
  "dirs",
@@ -868,14 +844,11 @@ name = "datamile-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "datamile-cache",
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-lua-domain",
  "datamile-media",
  "datamile-server",
- "mlua",
  "reqwest 0.13.4",
  "serde_json",
  "tempfile",

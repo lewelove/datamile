@@ -7,7 +7,7 @@
 //! way to read the values behind them, so a caller cannot hold two locks in an
 //! order this type does not expect.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +25,7 @@ use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
-use tokio::sync::{RwLock, broadcast, watch};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
 
 use crate::api::websocket::{
     DEFAULT_LIBRARY, DEFAULT_SORT, GroupRequest, ShelfRequest, ViewRequest,
@@ -86,6 +86,22 @@ impl Drop for ImageTaskGuard {
         // Wake waiters even when the render failed: they re-check the file.
         let _ = self.tx.send(true);
     }
+}
+
+/// How many derivative renders may run at once.
+///
+/// This is the same budget the update pass uses for compiling, so a burst of
+/// image requests cannot starve a compile or the other way round. The count is
+/// read once, when the daemon starts: a config reload that changes
+/// `compiler.jobs` leaves the render budget as it was. A configured
+/// `compiler.jobs` of `0` still leaves one slot, because a render that can
+/// never start would hang the request that asked for it.
+fn render_slots(config: &ConfigSnapshot) -> usize {
+    let jobs = config.state.compiler_jobs().unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(4, std::num::NonZero::get)
+    });
+
+    jobs.max(1)
 }
 
 /// The stop signal the server loop waits on.
@@ -175,6 +191,10 @@ pub struct ServerState {
     pub(crate) mpd: MpdEngine,
     /// One in-flight image task per path.
     pub(crate) images: Arc<ImageTaskRegistry>,
+    /// Bounds how many derivative renders run at once. A cold burst of image
+    /// requests must not occupy every blocking thread, because the update pass
+    /// renders images too.
+    image_renders: Arc<Semaphore>,
     /// The stop signal the serve loop, the watcher and the MPD bridge share.
     pub(crate) shutdown: ShutdownSignal,
     /// The concrete media engine. The server owns every broadcast and every
@@ -200,6 +220,7 @@ impl ServerState {
             snapshot,
             ui_state,
         } = startup;
+        let render_jobs = render_slots(&snapshot);
         let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
             &config.server.host,
@@ -217,6 +238,7 @@ impl ServerState {
             events,
             mpd,
             images: Arc::new(ImageTaskRegistry::default()),
+            image_renders: Arc::new(Semaphore::new(render_jobs)),
             shutdown,
             media,
             actor,
@@ -428,44 +450,14 @@ impl ServerState {
         self.logic.read().await.image_lookup.get(address).cloned()
     }
 
-    /// The image addresses that match the requested names and addresses.
+    /// Claims one slot of the image render budget for one derivative.
     ///
-    /// An empty list means "no filter", not "match nothing". The two filters
-    /// are independent: an address must match every filter that is present.
-    pub(crate) async fn image_addresses(
-        &self,
-        names: Option<&[String]>,
-        addresses: Option<&[String]>,
-    ) -> Vec<String> {
-        let logic = self.logic.read().await;
-        let mut matched = HashSet::new();
-
-        let address_filter: Option<HashSet<&str>> = addresses
-            .filter(|list| !list.is_empty())
-            .map(|list| list.iter().map(String::as_str).collect());
-        let name_filter: Option<HashSet<&str>> = names
-            .filter(|list| !list.is_empty())
-            .map(|list| list.iter().map(String::as_str).collect());
-
-        for record in logic.all_entities() {
-            for (namespace, address) in &record.image_namespaces {
-                if let Some(filter) = &name_filter
-                    && !filter.contains(namespace.as_str())
-                {
-                    continue;
-                }
-
-                if let Some(filter) = &address_filter
-                    && !filter.contains(address.as_str())
-                {
-                    continue;
-                }
-
-                matched.insert(address.clone());
-            }
-        }
-
-        matched.into_iter().collect()
+    /// The semaphore is never closed, so a waiter always ends up with a slot.
+    pub(crate) async fn image_render_permit(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.image_renders)
+            .acquire_owned()
+            .await
+            .expect("the image render semaphore is never closed")
     }
 
     /// Every index entry that owns each file, in the order the files came in.

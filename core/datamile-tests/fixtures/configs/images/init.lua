@@ -6,7 +6,7 @@ d.config({
     storage = { cache = "../cache", state = "../state" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
-    -- A fixed job count keeps the prewarm tests independent of host cores.
+    -- A fixed job count keeps the render tests independent of host cores.
     compiler = { jobs = 4 },
 })
 

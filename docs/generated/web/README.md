@@ -7,7 +7,7 @@ script or the CLI talks to it.
 | --- | --- | --- |
 | Media | `/api/media`, `/api/media/{type}`, `/api/media/{type}/{id}` | [media.md](media.md) |
 | Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |
-| Images | `/api/images/{file}`, `/api/images/cache` | [images.md](images.md) |
+| Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
 | System | `/api/state`, `/api/update`, `/api/identity`, `/api/reset` | [system.md](system.md) |
 | Actions | `/api/x` | [x.md](x.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |

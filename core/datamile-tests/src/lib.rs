@@ -280,6 +280,15 @@ impl TestServer {
             .with_context(|| format!("GET {path}"))
     }
 
+    /// Sends a `HEAD` request, which asks for the headers and no bytes.
+    pub async fn head(&self, path: &str) -> Result<reqwest::Response> {
+        self.client
+            .head(self.url(path))
+            .send()
+            .await
+            .with_context(|| format!("HEAD {path}"))
+    }
+
     pub async fn post_json(&self, path: &str, body: &Value) -> Result<reqwest::Response> {
         self.client
             .post(self.url(path))

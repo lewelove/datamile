@@ -38,8 +38,9 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
         .route("/api/playback/clear", post(playback::clear_queue))
         .route("/api/playback/toggle-pause", post(playback::toggle_pause))
         .route("/api/x", post(x::run))
+        // `get` answers `HEAD` too, and the handler keeps the bytes off the
+        // wire for it.
         .route("/api/images/{file}", get(images::image))
-        .route("/api/images/cache", post(images::trigger_cache_images))
         .route("/api/state", post(system::update_state))
         .route("/api/update", post(system::trigger_update))
         .route("/api/identity", get(system::identity))

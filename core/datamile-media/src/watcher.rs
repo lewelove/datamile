@@ -4,7 +4,7 @@
 //! compiles, writes state, reloads config or broadcasts on its own. The server
 //! owns those steps, so this module stays free of HTTP and `ServerState`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -13,7 +13,8 @@ use datamile_lock::EntityKey;
 use crate::deps::{MediaShared, UpdateScope};
 use crate::engine::MediaEngine;
 use crate::lua_vm::MediaVm;
-use crate::state::MediaState;
+use crate::stat::{FileStat, RootStates, load_state};
+use crate::state::{MediaState, state_path};
 use crate::update::canonical_or_self;
 
 /// What one batch of filesystem events asks the caller to do.
@@ -82,9 +83,13 @@ pub(crate) fn resolve_targets(
 ) -> Result<Option<UpdateScope>> {
     let mut entities: BTreeSet<EntityKey> = BTreeSet::new();
     let mut vanished: HashSet<PathBuf> = HashSet::new();
+    let states = load_root_states(state);
 
     for path in paths {
         let canon = canonical_or_self(path);
+        if recorded_unchanged(shared, indexed, &states, &canon) {
+            continue;
+        }
         collect_external_dependencies(shared, &canon, &mut entities)?;
         collect_media_changes(
             state,
@@ -113,6 +118,76 @@ pub(crate) fn resolve_targets(
     }
 
     Ok(Some(UpdateScope::Entities(entities)))
+}
+
+/// Every media type's recorded root state, loaded once per batch.
+fn load_root_states(state: &MediaState) -> BTreeMap<String, RootStates> {
+    let mut loaded = BTreeMap::new();
+
+    for (media_type, init) in state.media_roots() {
+        let path = state_path(&state.cache_root, &state.config_path, &media_type, &init);
+        if let Ok(states) = load_state(&path) {
+            loaded.insert(media_type, states);
+        }
+    }
+
+    loaded
+}
+
+/// Whether an event for `canon` carries no change: the file exists and every
+/// root that contains it already recorded the same stat.
+///
+/// A save that writes data and then sets the file's metadata sends two events.
+/// The first starts a pass whose state records the final stat, so the second
+/// must not start a second pass.
+fn recorded_unchanged(
+    shared: &MediaShared,
+    indexed: &BTreeSet<EntityKey>,
+    states: &BTreeMap<String, RootStates>,
+    canon: &Path,
+) -> bool {
+    let Ok(meta) = canon.metadata() else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(stat) = FileStat::read(&meta) else {
+        return false;
+    };
+
+    let mut roots = 0;
+
+    for (media_type, root_states) in states {
+        let Some(dir) = known_root_ancestor(indexed, media_type, canon) else {
+            continue;
+        };
+        let recorded = root_states
+            .get(&dir)
+            .and_then(|entry| entry.files.get(canon));
+        if recorded != Some(&stat) {
+            return false;
+        }
+        roots += 1;
+    }
+
+    let Ok(index) = shared.external_index.read() else {
+        return false;
+    };
+    if let Some(keys) = index.get(canon) {
+        for key in keys {
+            let recorded = states
+                .get(&key.media_type)
+                .and_then(|root_states| root_states.get(&key.dir))
+                .and_then(|entry| entry.files.get(canon));
+            if recorded != Some(&stat) {
+                return false;
+            }
+            roots += 1;
+        }
+    }
+
+    roots > 0
 }
 
 fn drain_active_writes(shared: &MediaShared, paths: &[PathBuf]) -> Vec<PathBuf> {

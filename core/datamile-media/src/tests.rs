@@ -1526,6 +1526,29 @@ fn self_written_lock_event_is_ignored() {
     assert_eq!(outcome, crate::WatchOutcome::Ignore);
 }
 
+/// A duplicate event for a file the state already recorded resolves to
+/// `Ignore`. A save that closes with a metadata change sends the same path
+/// twice; the second one must not start another pass.
+#[test]
+fn recorded_unchanged_file_event_is_ignored() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let (engine, indexed, vm) = loaded_engine(&f);
+
+    let manifest = f.lib.join("A/album.toml");
+    let outcome = engine
+        .resolve_watch(
+            std::slice::from_ref(&manifest),
+            f.config.parent().expect("dir"),
+            &HashSet::new(),
+            &indexed,
+            &vm,
+        )
+        .expect("resolve");
+
+    assert_eq!(outcome, crate::WatchOutcome::Ignore);
+}
+
 /// A track edit inside a known root resolves to exactly that one entity key,
 /// using only the caller's key set and VM.
 #[test]
@@ -1535,6 +1558,7 @@ fn watcher_resolves_a_track_edit_to_one_entity_key() {
     let (engine, indexed, vm) = loaded_engine(&f);
 
     let track = f.lib.join("A/01.flac");
+    std::fs::write(&track, "edited audio").expect("edit the track");
     let outcome = engine
         .resolve_watch(
             std::slice::from_ref(&track),

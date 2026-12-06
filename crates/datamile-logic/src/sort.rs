@@ -1,5 +1,5 @@
 //! Shared sort keys for every sort hook (`d.order`, `d.shelf`, and
-//! `d.media.node`).
+//! `d.node`).
 //!
 //! The module owns representation and ordering only. Tie-breaking policy
 //! belongs to each caller, because a logic sort breaks ties by entity id while

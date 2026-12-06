@@ -128,7 +128,7 @@ fn apply_node_sorts(entity: &mlua::Table) -> mlua::Result<()> {
 
 /// Sorts by `(SortKey, LocationTie, select_index)`, a strict total order.
 fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
-    let owner = format!("media.node '{name}'");
+    let owner = format!("d.node '{name}'");
     let mut entries = Vec::new();
 
     for (index, item) in items.sequence_values::<mlua::Table>().enumerate() {

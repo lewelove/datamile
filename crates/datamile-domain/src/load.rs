@@ -91,7 +91,7 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
     let discovery = discover_roots(&vm, &media, &config_dir)?;
     if let Some((media_type, error)) = discovery.failures.first() {
         return Err(anyhow::anyhow!(
-            "media.root '{media_type}' discovery failed: {error}"
+            "d.media '{media_type}' discovery failed: {error}"
         ));
     }
 

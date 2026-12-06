@@ -20,7 +20,7 @@ pub struct MediaNodeSchema {
     pub(crate) nodes: BTreeMap<String, Self>,
 }
 
-/// Static schema for one `d.media.root`.
+/// Static schema for one Media root.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MediaRootSchema {
     #[serde(default)]
@@ -56,14 +56,14 @@ fn validate_nodes(
     for (name, node) in nodes {
         if !node.has_select {
             bail!(
-                "media.root '{media_type}' node '{prefix}{name}' is missing a select function"
+                "d.media '{media_type}' node '{prefix}{name}' is missing a select function"
             );
         }
         if let Some(kind) = node.sort_kind.as_deref()
             && kind != "function"
         {
             bail!(
-                "media.root '{media_type}' node '{prefix}{name}' sort must be a function, got {kind}"
+                "d.media '{media_type}' node '{prefix}{name}' sort must be a function, got {kind}"
             );
         }
         validate_nodes(media_type, &format!("{prefix}{name}."), &node.nodes)?;
@@ -90,25 +90,25 @@ pub fn validate_media_schema(
     for name in &manifest.roots_order {
         if !valid_media_type_name(name) {
             bail!(
-                "media.root '{name}' must match [a-z0-9_-]+, so it is safe as a path segment"
+                "d.media '{name}' must match [a-z0-9_-]+, so it is safe as a path segment"
             );
         }
         if !seen.insert(name.clone()) {
-            bail!("duplicate media.root name '{name}'");
+            bail!("d.media '{name}' is declared twice");
         }
 
         let Some(root) = manifest.roots.get(name) else {
-            bail!("media.root '{name}' is missing from the registry");
+            bail!("d.media '{name}' is missing from the registry");
         };
 
         if root.init.as_deref().is_none_or(str::is_empty) {
-            bail!("media.root '{name}' has an empty or missing 'init' path");
+            bail!("d.media '{name}' has an empty or missing 'init' path");
         }
         if !root.has_select {
-            bail!("media.root '{name}' is missing a select function");
+            bail!("d.media '{name}' is missing a select function");
         }
         if !root.has_id {
-            bail!("media.root '{name}' is missing an id function");
+            bail!("d.media '{name}' is missing an id function");
         }
         validate_nodes(name, "", &root.nodes)?;
     }
@@ -237,7 +237,7 @@ fn select_media_roots(
     let init_path = datamile_fs::resolve_path(init, config_dir)
         .canonicalize()
         .with_context(|| {
-            format!("media.root '{media_type}' init is not a directory: {init}")
+            format!("d.media '{media_type}' init is not a directory: {init}")
         })?;
 
     let selected = engine.select_media_roots(media_type, &init_path)?;
@@ -250,7 +250,7 @@ fn select_media_roots(
             .with_context(|| format!("selected root vanished: {raw}"))?;
         if !dir.is_dir() {
             bail!(
-                "media.root '{media_type}' selected a non-directory: {}",
+                "d.media '{media_type}' selected a non-directory: {}",
                 dir.display()
             );
         }

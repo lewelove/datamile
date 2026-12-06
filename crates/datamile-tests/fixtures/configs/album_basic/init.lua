@@ -14,7 +14,7 @@ local function image_file(dir, name)
     return d.fs.exists(path) and path or nil
 end
 
-local track = d.media.node("track", {
+local track = d.node("track", {
     select = function(ctx)
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
@@ -32,7 +32,7 @@ track.object("info", function(_ctx)
     return { duration_milliseconds = 60000, duration_formatted = d.fmt.duration(60000) }
 end)
 
-local bonus = d.media.node("bonus", {
+local bonus = d.node("bonus", {
     select = function(_ctx)
         return { { title = "Virtual" } }
     end,
@@ -41,7 +41,7 @@ bonus.tag("title", function(ctx)
     return ctx.item.title
 end)
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "album.toml")

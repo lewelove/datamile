@@ -26,7 +26,7 @@ d.config({
 INIT_RUNS = (INIT_RUNS or 0) + 1
 RUNS = 0
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,

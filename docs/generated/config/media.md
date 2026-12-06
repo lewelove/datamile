@@ -1,8 +1,8 @@
-# `d.media`
+# `d.media` and `d.node`
 
 ```lua
-d.media.node(name, def)
-d.media.root(name, def)
+d.media(name, def)
+d.node(name, def)
 ```
 
 The media schema. A Media root declares one media type. A Node declares a
@@ -12,7 +12,7 @@ the Lock.
 ## Registering a node
 
 ```lua
-local track = d.media.node("track", {
+local track = d.node("track", {
     select = function(ctx)
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
@@ -26,7 +26,7 @@ track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.pat
 
 A node is registered once and is global. Two roots can list the same node.
 
-`d.media.node` returns the definition table, so `tag`, `object` and `image`
+`d.node` returns the definition table, so `tag`, `object` and `image`
 attach to it.
 
 | Field | Type | Meaning |
@@ -42,7 +42,7 @@ the load.
 ## Registering a media root
 
 ```lua
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
@@ -53,7 +53,7 @@ album.tag("album", function(ctx)
 end)
 ```
 
-`d.media.root` returns the definition table, so `tag`, `object` and `image`
+`d.media` returns the definition table, so `tag`, `object` and `image`
 attach to it.
 
 | Field | Type | Meaning |
@@ -394,7 +394,7 @@ returned when the node has no sort.
 ## A full example
 
 ```lua
-local track = d.media.node("track", {
+local track = d.node("track", {
     select = function(ctx)
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
@@ -403,7 +403,7 @@ local track = d.media.node("track", {
 track.tag("title", function(ctx) return ctx.location.path end)
 track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,

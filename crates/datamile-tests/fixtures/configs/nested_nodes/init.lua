@@ -13,7 +13,7 @@ local function image_file(dir, name)
     return d.fs.exists(path) and path or nil
 end
 
-local chapter = d.media.node("chapter", {
+local chapter = d.node("chapter", {
     select = function(ctx)
         return d.fs.dirs(ctx.path, { paths_only = true })
     end,
@@ -25,7 +25,7 @@ chapter.image("art", function(ctx)
     return { sources = { image_file(ctx.path, "art.png") } }
 end)
 
-local track = d.media.node("track", {
+local track = d.node("track", {
     select = function(ctx)
         return d.fs.dirs(ctx.path, { paths_only = true })
     end,
@@ -38,7 +38,7 @@ track.image("cover", function(ctx)
     return { sources = { image_file(ctx.path, "cover.png") } }
 end)
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "album.toml")

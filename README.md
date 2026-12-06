@@ -225,7 +225,7 @@ datamile.config({
 
 -- A media root declares how one media type is discovered, identified and
 -- compiled. `album` is that root; `track` is one of its nodes.
-local album = d.media.root("album", {
+local album = d.media("album", {
   init = "~/library",
   select = function(dir) return d.fs.roots(dir, "album.toml") end,
   ctx = function(ctx)
@@ -242,7 +242,7 @@ local album = d.media.root("album", {
 -- [album.lock.json].album.tags level
 album.tag( "album_tag_name", function(ctx) return ctx.album.album_tag_name end )
 
-local track = d.media.node("track", {
+local track = d.node("track", {
   select = function(ctx) return ctx.files end,
   ctx = function(ctx) ctx.audio = d.fs.read_audio(ctx.path) end,
 })

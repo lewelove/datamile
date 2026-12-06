@@ -129,7 +129,7 @@ The next start binds the new address. A reload never moves a live socket.
 | Page | Covers |
 | --- | --- |
 | [config.md](config.md) | `d.config`: storage, server, MPD and compiler settings. |
-| [media.md](media.md) | `d.media.root` and `d.media.node`: the schema and its hooks. |
+| [media.md](media.md) | `d.media` and `d.node`: the schema and its hooks. |
 | [logic.md](logic.md) | `d.filter`, `d.grouper`, `d.order`, `d.library`, `d.shelf` and `d.cabinet`. |
 | [actions.md](actions.md) | `d.action`: named operations that clients and the CLI run. |
 | [interfaces.md](interfaces.md) | `d.interface`: named client launchers. |

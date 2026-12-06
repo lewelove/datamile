@@ -27,9 +27,9 @@ impossible to reason about. Datamile does not guess.
 
 - Every field a hook reads comes from the Compile context, from the `ctx` hook
   you declare, or from an explicit `d.fs` call.
-- The tree is literal. `d.media.root` declares a Media root, `d.media.node`
-  declares a Node, and every child list sits under `nodes.<name>` in the order
-  you wrote it.
+- The tree is literal. `d.media` declares a Media root, `d.node` declares a
+  Node, and every child list sits under `nodes.<name>` in the order you wrote
+  it.
 - The hook order is fixed. Tags run first and never read each other. Objects run
   next and are lazy through `ctx.objects`, with an immediate error on a cycle.
   Images run after both, and the root `id` runs after the tags and objects it
@@ -78,8 +78,8 @@ Datamile ships a compact Lua toolkit instead of dozens of rigid integrations.
 
 The system has three layers. A layer never reaches into the one above it.
 
-1. Compile. `d.media.root` and `d.media.node` read the files on disk and produce
-   the Lock.
+1. Compile. `d.media` and `d.node` read the files on disk and produce the
+   Lock.
 2. Logic. `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf` and
    `d.cabinet` run over the compiled Entity. The logic layer does not walk the
    disk the way a Compile does.

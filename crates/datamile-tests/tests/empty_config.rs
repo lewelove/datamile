@@ -40,7 +40,7 @@ async fn empty_server() -> Result<EmptyServer> {
     })
 }
 
-/// A config with no `d.media.root` still starts the daemon and answers `/ws`.
+/// A config with no `d.media` still starts the daemon and answers `/ws`.
 #[tokio::test]
 async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
     let mut boot = empty_server().await?;

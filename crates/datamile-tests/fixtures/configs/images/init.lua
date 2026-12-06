@@ -16,7 +16,7 @@ local function image_file(dir, name)
     return d.fs.exists(path) and path or nil
 end
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "album.toml")
@@ -44,7 +44,7 @@ album.image("wide", function(ctx)
     }
 end)
 
-local book = d.media.root("book", {
+local book = d.media("book", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "book.toml")

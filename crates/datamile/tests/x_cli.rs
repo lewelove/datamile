@@ -212,12 +212,12 @@ d.config({{
     server = {{ port = {port} }},
 }})
 
-local track = d.media.node("track", {{
+local track = d.node("track", {{
     select = function(_ctx) return {{}} end,
 }})
 
 local function album_like(name)
-    local root = d.media.root(name, {{
+    local root = d.media(name, {{
         init = "{lib}",
         select = function(dir) return d.fs.roots(dir, "album.toml") end,
         id = function(ctx) return ctx.tags.name end,

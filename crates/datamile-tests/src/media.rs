@@ -28,7 +28,7 @@ pub fn album_schema(env: &TestEnv, decls: &str) -> String {
     format!(
         r#"
         d.config({{ storage = {{ cache = "{cache}" }} }})
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             id = function() return "a" end,

@@ -47,36 +47,34 @@ end
 
 local function register_root(name, def)
     if type(name) ~= "string" or name == "" then
-        error("media.root: name must be a non-empty string")
+        error("d.media: name must be a non-empty string")
     end
     if type(def) ~= "table" then
-        error(string.format("media.root '%s': expected table, got %s", name, type(def)))
+        error(string.format("d.media '%s': expected table, got %s", name, type(def)))
     end
 
     table.insert(REGISTRY.media_roots_order, name)
-    REGISTRY.media_roots[name] = attach_methods(def, string.format("media.root '%s'", name))
+    REGISTRY.media_roots[name] = attach_methods(def, string.format("d.media '%s'", name))
     return REGISTRY.media_roots[name]
 end
 
 local function register_node(name, def)
     if type(name) ~= "string" or name == "" then
-        error("media.node: name must be a non-empty string")
+        error("d.node: name must be a non-empty string")
     end
     if type(def) ~= "table" then
-        error(string.format("media.node '%s': expected table, got %s", name, type(def)))
+        error(string.format("d.node '%s': expected table, got %s", name, type(def)))
     end
     if REGISTRY.media_nodes[name] ~= nil then
-        error(string.format("media.node '%s' is already registered", name))
+        error(string.format("d.node '%s' is already registered", name))
     end
 
-    REGISTRY.media_nodes[name] = attach_methods(def, string.format("media.node '%s'", name))
+    REGISTRY.media_nodes[name] = attach_methods(def, string.format("d.node '%s'", name))
     return REGISTRY.media_nodes[name]
 end
 
-_G.datamile.media = {
-    root = register_root,
-    node = register_node
-}
+_G.datamile.media = register_root
+_G.datamile.node = register_node
 
 -- `nodes` is a list of literal registered node names; there are no aliases.
 local function node_defs(def, owner)
@@ -94,7 +92,7 @@ local function node_defs(def, owner)
 
         local child = REGISTRY.media_nodes[name]
         if child == nil then
-            error(string.format("%s: unknown media.node '%s'", owner, name))
+            error(string.format("%s: unknown node '%s'", owner, name))
         end
         out[name] = child
     end
@@ -107,7 +105,7 @@ local function node_schema(def, owner, visiting)
 
     for name, child in pairs(node_defs(def, owner)) do
         if visiting[name] then
-            error(string.format("media.node cycle at '%s'", name))
+            error(string.format("d.node cycle at '%s'", name))
         end
         visiting[name] = true
 
@@ -119,7 +117,7 @@ local function node_schema(def, owner, visiting)
         nodes[name] = {
             has_select = type(child.select) == "function",
             sort_kind = sort_kind,
-            nodes = node_schema(child, string.format("media.node '%s'", name), visiting),
+            nodes = node_schema(child, string.format("d.node '%s'", name), visiting),
         }
         visiting[name] = nil
     end
@@ -135,7 +133,7 @@ function __DATAMILE_GET_MEDIA_MANIFEST()
             init = def.init,
             has_select = type(def.select) == "function",
             has_id = type(def.id) == "function",
-            nodes = node_schema(def, string.format("media.root '%s'", name), {}),
+            nodes = node_schema(def, string.format("d.media '%s'", name), {}),
         }
     end
     return {
@@ -148,7 +146,7 @@ end
 function __DATAMILE_MEDIA_SELECT(name, dir)
     local def = REGISTRY.media_roots[name]
     if not def then
-        error(string.format("media.root '%s' is not registered", tostring(name)))
+        error(string.format("d.media '%s' is not registered", tostring(name)))
     end
     return def.select(dir)
 end

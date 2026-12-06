@@ -581,14 +581,14 @@ d.config({{
     storage = {{ cache = "{cache}" }}
 }})
 
-local track = d.media.node("track", {{
+local track = d.node("track", {{
     select = function(ctx)
         return d.fs.files(ctx.path, {{ ext = "flac", paths_only = true }})
     end,
 }})
 track.tag("title", function(ctx) return ctx.location.path end)
 
-local album = d.media.root("album", {{
+local album = d.media("album", {{
     init = "{albums}",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.album end,
@@ -598,14 +598,14 @@ album.tag("album", function(ctx)
     return d.fs.read_toml(ctx.path .. "/album.toml").album
 end)
 
-local episode = d.media.node("episode", {{
+local episode = d.node("episode", {{
     select = function(ctx)
         return d.fs.files(ctx.path, {{ ext = "mkv", paths_only = true }})
     end,
 }})
 episode.tag("title", function(ctx) return ctx.location.path end)
 
-local show = d.media.root("show", {{
+local show = d.media("show", {{
     init = "{shows}",
     select = function(dir) return d.fs.roots(dir, "show.toml") end,
     id = function(ctx) return ctx.tags.show end,

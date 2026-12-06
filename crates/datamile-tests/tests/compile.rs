@@ -30,7 +30,7 @@ fn node_sort_run(decl: &str) -> Result<TestEnv> {
         r#"
         d.config({{ storage = {{ cache = "{cache}" }} }})
         {decl}
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             ctx = function(ctx) ctx.prefix = "track:" end,
@@ -200,7 +200,7 @@ fn ctx_hooks_populate_the_compilation_context() -> Result<()> {
     env.write("library/A/01.flac", "audio")?;
     env.write_config(&format!(
         r#"
-        local track = d.media.node("track", {{
+        local track = d.node("track", {{
             ctx = function(ctx)
                 ctx.marker = ctx.parent.marker .. "-track"
             end,
@@ -210,7 +210,7 @@ fn ctx_hooks_populate_the_compilation_context() -> Result<()> {
         }})
         track.tag("title", function(ctx) return ctx.marker end)
 
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             ctx = function(ctx) ctx.marker = "album" end,
@@ -242,7 +242,7 @@ fn cyclic_objects_fail_the_compile() -> Result<()> {
     env.write("library/A/album.toml", "album = \"A\"\n")?;
     env.write_config(&format!(
         r#"
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             id = function() return "a" end,
@@ -268,7 +268,7 @@ fn compile_refuses_to_read_a_lock_file() -> Result<()> {
     env.write("library/A/album.lock.json", "{}")?;
     env.write_config(&format!(
         r#"
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             id = function() return "a" end,
@@ -299,13 +299,13 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
     env.write("library/Show/Season 1/E01.mkv", "video")?;
     env.write_config(&format!(
         r#"
-        local episode = d.media.node("episode", {{
+        local episode = d.node("episode", {{
             select = function(ctx)
                 return d.fs.files(ctx.path, {{ ext = "mkv", paths_only = true }})
             end,
         }})
 
-        local season = d.media.node("season", {{
+        local season = d.node("season", {{
             select = function(ctx)
                 return d.fs.dirs(ctx.path, {{ paths_only = true }})
             end,
@@ -313,7 +313,7 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
         }})
         season.tag("name", function(ctx) return ctx.location.path end)
 
-        local show = d.media.root("show", {{
+        local show = d.media("show", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "show.toml") end,
             id = function(ctx) return ctx.path:match("[^/]+$") end,
@@ -368,7 +368,7 @@ fn read_toml_is_not_cached_across_compiles() -> Result<()> {
 fn node_sort_orders_numeric_scalars() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { n = 2 }, { n = 10 }, { n = 1 } }
             end,
@@ -390,7 +390,7 @@ fn node_sort_orders_numeric_scalars() -> Result<()> {
 fn node_sort_orders_strings_naturally() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { t = "track 10" }, { t = "track 2" }, { t = "track 1" } }
             end,
@@ -413,7 +413,7 @@ fn node_sort_orders_strings_naturally() -> Result<()> {
 fn node_sort_places_null_last() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { t = "b" }, { t = {} }, {}, { t = "a" } }
             end,
@@ -438,7 +438,7 @@ fn node_sort_places_null_last() -> Result<()> {
 fn node_sort_preserves_middle_nil_tuple_slots() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { name = "A", a = 1, c = 0 }, { name = "B", a = 1, b = 5, c = 9 } }
             end,
@@ -458,7 +458,7 @@ fn node_sort_preserves_middle_nil_tuple_slots() -> Result<()> {
 fn node_sort_orders_flat_tuples_lexicographically() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { disc = 2, track = 1 }, { disc = 1, track = 2 }, { disc = 1, track = 1 } }
             end,
@@ -481,7 +481,7 @@ fn node_sort_orders_flat_tuples_lexicographically() -> Result<()> {
 fn node_sort_preserves_leading_nil_tuple_slots() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return { { track = 2 }, { disc = 1, track = 9 } }
             end,
@@ -503,7 +503,7 @@ fn node_sort_preserves_leading_nil_tuple_slots() -> Result<()> {
 fn node_sort_receives_location_and_parent() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(ctx)
                 return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
             end,
@@ -532,7 +532,7 @@ fn node_sort_receives_location_and_parent() -> Result<()> {
 fn node_without_sort_keeps_select_order() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx) return { { t = "b" }, { t = "a" } } end,
         })
         item.tag("title", function(ctx) return ctx.item.t end)
@@ -550,7 +550,7 @@ fn node_without_sort_keeps_select_order() -> Result<()> {
 fn node_sort_ties_physical_nodes_by_natural_path() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx) return { "10.flac", "2.flac" } end,
             sort = function(_ctx) return nil end,
         })
@@ -570,7 +570,7 @@ fn node_sort_ties_physical_nodes_by_natural_path() -> Result<()> {
 fn node_sort_ties_keep_virtual_select_order() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx) return { { t = "c" }, { t = "a" }, { t = "b" } } end,
             sort = function(_ctx) return 0 end,
         })
@@ -599,7 +599,7 @@ fn node_sort_breaks_mixed_node_ties_deterministically() -> Result<()> {
     ] {
         let env = node_sort_run(&format!(
             r#"
-            local item = d.media.node("item", {{
+            local item = d.node("item", {{
                 select = function(_ctx) return {{ {order} }} end,
                 sort = function(_ctx) return 0 end,
             }})
@@ -627,13 +627,13 @@ fn node_sort_breaks_mixed_node_ties_deterministically() -> Result<()> {
 fn nested_node_sorts_apply_at_every_level() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local episode = d.media.node("episode", {
+        local episode = d.node("episode", {
             select = function(ctx) return ctx.item.eps end,
             sort = function(ctx) return ctx.item.t end,
         })
         episode.tag("title", function(ctx) return tostring(ctx.item.t) end)
 
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx)
                 return {
                     { name = "S2", eps = { { t = 2 }, { t = 1 } } },
@@ -677,7 +677,7 @@ fn nested_node_sorts_apply_at_every_level() -> Result<()> {
 fn node_sort_leaves_no_key_in_the_lock() -> Result<()> {
     let env = node_sort_run(
         r#"
-        local item = d.media.node("item", {
+        local item = d.node("item", {
             select = function(_ctx) return { { n = 2 }, { n = 1 } } end,
             sort = function(ctx) return ctx.item.n end,
         })
@@ -711,7 +711,7 @@ fn node_sort_rejects_invalid_keys_loudly() -> Result<()> {
     ] {
         let env = node_sort_run(&format!(
             r#"
-            local item = d.media.node("item", {{
+            local item = d.node("item", {{
                 select = function(_ctx) return {{ {{ title = "x" }} }} end,
                 sort = function(_ctx) return {expression} end,
             }})
@@ -720,7 +720,7 @@ fn node_sort_rejects_invalid_keys_loudly() -> Result<()> {
 
         let err = compile_lock(&env).expect_err(case);
         let message = err.to_string();
-        assert!(message.contains("media.node 'item'"), "{case}: {message}");
+        assert!(message.contains("node 'item'"), "{case}: {message}");
     }
 
     Ok(())

@@ -86,7 +86,7 @@ local function eval_child_nodes(def, ctx, root_dir)
     for _, name in ipairs(def.nodes or {}) do
         local child = REGISTRY.media_nodes[name]
         if child == nil then
-            error(string.format("unknown media.node '%s'", tostring(name)), 0)
+            error(string.format("unknown node '%s'", tostring(name)), 0)
         end
 
         local selected = child.select(ctx)
@@ -158,7 +158,7 @@ end
 function __DATAMILE_COMPILE_ROOT(media_type, root_dir)
     local def = REGISTRY.media_roots[media_type]
     if def == nil then
-        error(string.format("media.root '%s' is not registered", tostring(media_type)), 0)
+        error(string.format("d.media '%s' is not registered", tostring(media_type)), 0)
     end
 
     local ctx = {

@@ -11,7 +11,7 @@ d.config({
     mpd = { enabled = false, music_directory = "../library" },
 })
 
-local track = d.media.node("track", {
+local track = d.node("track", {
     select = function(ctx)
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
@@ -20,7 +20,7 @@ track.tag("title", function(ctx)
     return ctx.location.path
 end)
 
-local album = d.media.root("album", {
+local album = d.media("album", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "album.toml")
@@ -37,7 +37,7 @@ album.tag("albumartist", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).albumartist
 end)
 
-local book = d.media.root("book", {
+local book = d.media("book", {
     init = "../library",
     select = function(dir)
         return d.fs.roots(dir, "book.toml")

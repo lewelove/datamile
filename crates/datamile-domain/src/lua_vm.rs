@@ -17,7 +17,7 @@ const LUA_CONFIG: &str = include_str!("config.lua");
 const LUA_LOGIC: &str = include_str!("logic.lua");
 
 /// The one Datamile Lua host: `config`, `interface`, `action`, the logic units
-/// and the `d.media` schema DSL.
+/// and the `d.media` / `d.node` schema DSL.
 ///
 /// The VM owns the `mlua::Lua` privately. A caller inside this crate reads it
 /// through the field; nothing outside `datamile-domain` can touch Lua types.

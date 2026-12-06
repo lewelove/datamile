@@ -38,7 +38,7 @@ pub struct ConfigSnapshot {
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionMap,
     pub manifest: LogicManifest,
-    /// Every registered `d.media.root` init directory, watched recursively.
+    /// Every registered `d.media` init directory, watched recursively.
     pub watch_roots: Vec<PathBuf>,
     /// The schema and the roots discovery found.
     pub state: MediaState,

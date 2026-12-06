@@ -70,7 +70,7 @@ local function image_file(dir, name)
     return d.fs.exists(path) and path or nil
 end
 
-local track = d.media.node("track", {{
+local track = d.node("track", {{
     select = function(ctx)
         return d.fs.files(ctx.path, {{ ext = "flac", paths_only = true }})
     end,
@@ -83,12 +83,12 @@ track.object("info", function(_ctx)
     return {{ duration_milliseconds = 60000, duration_formatted = d.fmt.duration(60000) }}
 end)
 
-local bonus = d.media.node("bonus", {{
+local bonus = d.node("bonus", {{
     select = function(_ctx) return {{ {{ title = "Virtual" }} }} end,
 }})
 bonus.tag("title", function(ctx) return ctx.item.title end)
 
-local album = d.media.root("album", {{
+local album = d.media("album", {{
     init = "{lib}",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
@@ -223,7 +223,7 @@ fn schema_rejects_missing_init_and_functions() {
     write(
         &config,
         r#"
-        d.media.root("broken", {})
+        d.media("broken", {})
         "#,
     );
     let engine = engine_for(&config);
@@ -241,7 +241,7 @@ fn schema_rejects_missing_select_and_id() {
     write(
         &config,
         r#"
-        d.media.root("broken", { init = "/tmp" })
+        d.media("broken", { init = "/tmp" })
         "#,
     );
     let engine = engine_for(&config);
@@ -262,7 +262,7 @@ fn schema_rejects_unknown_logic_media() {
     write(
         &config,
         r#"
-        d.media.root("album", {
+        d.media("album", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end
@@ -278,7 +278,7 @@ fn schema_rejects_unknown_logic_media() {
     assert!(err.to_string().contains("movie"), "unexpected: {err}");
 }
 
-/// An action scoped to a media type no `d.media.root` declares would never
+/// An action scoped to a media type that no Media root declares would never
 /// resolve, so the schema refuses it before discovery runs.
 #[test]
 fn schema_rejects_an_action_scoped_to_unknown_media() {
@@ -287,7 +287,7 @@ fn schema_rejects_an_action_scoped_to_unknown_media() {
     write(
         &config,
         r#"
-        d.media.root("album", {
+        d.media("album", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end
@@ -415,12 +415,12 @@ fn schema_rejects_duplicate_root_names() {
     write(
         &config,
         r#"
-        d.media.root("album", {
+        d.media("album", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end
         })
-        d.media.root("album", {
+        d.media("album", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end
@@ -431,7 +431,9 @@ fn schema_rejects_duplicate_root_names() {
     let media = read_media_manifest(&engine).expect("manifest");
 
     let err = validate_schema_alone(&media).expect_err("duplicate names must fail");
-    assert!(err.to_string().contains("duplicate"), "unexpected: {err}");
+    let message = err.to_string();
+    assert!(message.contains("album"), "unexpected: {message}");
+    assert!(message.contains("twice"), "unexpected: {message}");
 }
 
 /// One directory may be compiled by several media types at once; each type
@@ -446,12 +448,12 @@ fn discovery_allows_two_types_in_one_directory() {
         &config,
         &format!(
             r#"
-            d.media.root("album", {{
+            d.media("album", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml") end,
                 id = function() return "a" end
             }})
-            d.media.root("book", {{
+            d.media("book", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml") end,
                 id = function() return "b" end
@@ -487,12 +489,12 @@ fn discovery_allows_cross_type_nesting() {
         &config,
         &format!(
             r#"
-            d.media.root("movie", {{
+            d.media("movie", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "movie.toml") end,
                 id = function() return "m" end
             }})
-            d.media.root("album", {{
+            d.media("album", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml") end,
                 id = function() return "a" end
@@ -704,7 +706,7 @@ fn two_album_config(f: &Fixture, body: &str) -> String {
         FOO = "config"
         -- A nested config table; a hook that changes it needs a new VM.
         SHARED = {{ broken = false }}
-        local album = d.media.root("album", {{
+        local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             id = function(ctx) return ctx.tags.album end,
@@ -1318,7 +1320,7 @@ fn discovery_rejects_nested_roots_within_one_media_type() {
         &config,
         &format!(
             r#"
-            d.media.root("album", {{
+            d.media("album", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml") end,
                 id = function(ctx) return ctx.tags.album end,
@@ -1348,7 +1350,7 @@ fn discovery_allows_pruned_nested_roots() {
         &config,
         &format!(
             r#"
-            d.media.root("album", {{
+            d.media("album", {{
                 init = "{lib}",
                 select = function(dir) return d.fs.roots(dir, "album.toml", {{ prune = true }}) end,
                 id = function(ctx) return ctx.tags.album end,
@@ -1375,7 +1377,7 @@ fn schema_rejects_unsafe_media_type_names() {
     write(
         &config,
         r#"
-        d.media.root("Albums/../x", {
+        d.media("Albums/../x", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end
@@ -1399,11 +1401,11 @@ fn schema_rejects_non_function_node_sort() {
             &config,
             &format!(
                 r#"
-                local item = d.media.node("item", {{
+                local item = d.node("item", {{
                     select = function(_ctx) return {{}} end,
                     sort = {value},
                 }})
-                d.media.root("album", {{
+                d.media("album", {{
                     init = "/tmp",
                     select = function() return {{}} end,
                     id = function() return "x" end,
@@ -1430,12 +1432,12 @@ fn schema_accepts_function_and_omitted_node_sort() {
     write(
         &config,
         r#"
-        local sorted = d.media.node("sorted", {
+        local sorted = d.node("sorted", {
             select = function(_ctx) return {} end,
             sort = function() return nil end,
         })
-        d.media.node("plain", { select = function(_ctx) return {} end })
-        d.media.root("album", {
+        d.node("plain", { select = function(_ctx) return {} end })
+        d.media("album", {
             init = "/tmp",
             select = function() return {} end,
             id = function() return "x" end,

@@ -43,6 +43,7 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
 - **Explain intent, invariants, and examples:** Explain *why* a block exists, any ordering or locking invariants (including what breaks if the order changes), and non-obvious edge cases. Include concrete input/output or failure examples whenever behavior is not obvious at a glance.
 - **Skip redundant narration:** Do not add `///` comments to self-evident private helpers, constants, or enum variants whose name and value already tell the whole story, and state shared invariants once at their owning type rather than repeating them on every helper.
 - **Full test documentation:** Document every test with a `///` doc comment explaining the scenario, the invariant under test, and the failure mode it catches, rather than restating the test name.
+- **Never name what you deleted:** Comments and documentation must describe the code that exists today. Do not name a removed function, field, flag, file, crate, or spelling, not even to say that it is gone or that it replaced something. A reader who never saw the old code learns nothing from the name. A reader who did see it keeps reading the name as current. When a rename or a removal needs a migration note, put that note in the commit message, the changelog, or the release note. Never in the source.
 
 ## Testing & Verification
 

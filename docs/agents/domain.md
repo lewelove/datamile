@@ -5,7 +5,10 @@ How the engineering skills should consume this repo's domain documentation when 
 ## Before exploring, read these
 
 - **`GLOSSARY.md`** at the repo root.
-- **`docs/lua-api.md`**: the media compiler pipeline, lock format and update phases. Read it when touching media, locks or the daemon.
+- `docs/generated/`: the interface reference, one page per layer. Start at
+  `docs/generated/README.md`, then read `config/` for the DSL and the Lock,
+  `crates/` for the Rust boundaries, and `web/` for the daemon API. Read it when
+  touching media, locks or the daemon.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
 
 If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. `/domain-modeling` creates ADRs lazily only when a decision actually clears the bar.
@@ -15,8 +18,18 @@ If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; 
 ```
 /
 ├── GLOSSARY.md
-├── docs/adr/
-│   └── 0001-example.md
+├── docs/
+│   ├── adr/
+│   │   └── 0001-example.md
+│   ├── agents/
+│   └── generated/
+│       ├── README.md
+│       ├── philosophy.md
+│       ├── stdlib/
+│       ├── config/
+│       ├── crates/
+│       ├── cli/
+│       └── web/
 └── core/
 ```
 

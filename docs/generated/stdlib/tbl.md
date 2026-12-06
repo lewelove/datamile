@@ -38,7 +38,7 @@ Returns a new table with every source merged in. The sources stay unchanged.
 A function has the form `function(key, old, new)` and returns the merged value.
 
 The call skips a `nil` source. Any other non-table source raises an error, and
-so does an unknown mode name.
+so does an unknown mode name. A call with no source returns an empty table.
 
 ```lua
 d.tbl.extend("force", { a = 1 }, { a = 2, b = 3 }) -- { a = 2, b = 3 }
@@ -49,7 +49,8 @@ d.tbl.extend(function(_, old, new) return (old or 0) + new end, { a = 1 }, { a =
 
 ### `d.tbl.deep_extend(behavior, ...)`
 
-The same as `d.tbl.extend`, but two maps merge at every depth.
+The same as `d.tbl.extend`, but two maps merge at every depth. `{}` counts as a
+map here, so a source map merges into an empty target map.
 
 A list is a value. It replaces the target list and is never joined.
 
@@ -159,8 +160,8 @@ d.tbl.invert({ a = 1, b = 1 }) -- error
 
 ### `d.tbl.copy(tbl)`
 
-Returns a shallow copy. The call keeps a metatable on the source. A non-table
-raises an error.
+Returns a shallow copy. The copy gets the metatable of the source, when the
+source has one. A non-table raises an error.
 
 ### `d.tbl.deepcopy(tbl, noref?)`
 

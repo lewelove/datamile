@@ -7,7 +7,7 @@ d.toml.encode(value)
 d.toml.decode(text)
 ```
 
-Both functions share one value tree with `d.json`.
+Both functions convert a Lua table the same way as `d.json`.
 
 ## `d.toml.encode(value)`
 
@@ -27,8 +27,8 @@ The call raises an error for:
 
 - A list or a scalar top level, including a plain `{}`.
 - A function, a userdata or a thread.
-- A `null` inside an array. A Lua table cannot hold one, so only a host value can
-  reach this case.
+- A `null` inside an array. A Lua list cannot hold one, so this case cannot come
+  from a pure Lua value.
 
 ```lua
 d.toml.encode({ b = 1, a = "x" })          -- 'a = "x"\nb = 1\n'

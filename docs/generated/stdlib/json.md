@@ -7,8 +7,8 @@ d.json.encode(value)
 d.json.decode(text)
 ```
 
-Both functions share one value tree with `d.toml`, so a Lua table means the same
-thing in both formats.
+Both functions convert a Lua table the same way as `d.toml`, so a table means
+the same thing in both formats.
 
 ## `d.json.encode(value)`
 

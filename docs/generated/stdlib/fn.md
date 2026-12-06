@@ -64,10 +64,11 @@ is not a non-empty list. `d.tbl.empty_dict()` passes `"dict"` and fails
 A `"datetime"` value is `YYYY-MM-DD`, or a full timestamp with `T`, `t` or a
 space between the date and the time, an optional fraction and a required zone.
 The call tests the calendar and the clock. `2023-02-29` fails, and so does
-`24:00:00`.
+`24:00:00`. A second of `60` passes, for a leap second.
 
-A `"url"` value needs a scheme, `://` and a non-empty host. The one empty-host
-form is `file:///path`. Whitespace and control characters fail.
+A `"url"` value needs a scheme, `://` and a non-empty host. The scheme starts
+with a letter. The one empty-host form is `file:///path`. Whitespace and
+control characters fail.
 
 ```lua
 d.fn.check("Aphex Twin", "string")          -- "Aphex Twin"

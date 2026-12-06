@@ -23,7 +23,8 @@ d.fs.read_json(path)
 d.fs.read_toml(path)
 ```
 
-Every function raises an error when a required argument is not a string.
+A path argument must be a string. `d.fs.exists` and the readers also accept
+`nil`, and treat it as a missing path. `d.fs.joinpath` skips a `nil` part.
 
 ## Path helpers
 
@@ -62,6 +63,9 @@ Collapses `//`, `.` and `..` in the path. The function does not touch the disk.
 The call drops a `..` at the root. A `..` in a relative path stays at the front.
 The call keeps a UNC prefix such as `//server`.
 
+A path that collapses to nothing becomes `.` for a relative path and `/` for an
+absolute path. An empty input stays `""`.
+
 An unknown option key or a value that is not a boolean raises an error.
 
 ```lua
@@ -69,6 +73,7 @@ d.fs.normalize("/a/b/../c/./d")                  -- "/a/c/d"
 d.fs.normalize("/../../a")                       -- "/a"
 d.fs.normalize("a/b/../c")                       -- "a/c"
 d.fs.normalize("//server/share/../file.txt")     -- "//server/file.txt"
+d.fs.normalize("/")                              -- "/"
 d.fs.normalize("~/dir", { expand_env = false })  -- "~/dir"
 d.fs.normalize("")                               -- ""
 ```
@@ -99,7 +104,8 @@ before it decides.
 | --- | --- | --- |
 | `cwd` | the process directory | Resolve against this directory. A relative value resolves against the process directory first. |
 
-An unknown option key or a value that is not a string raises an error.
+An unknown option key or a value that is not a string raises an error. An empty
+path and `"."` return the directory itself.
 
 ```lua
 d.fs.abspath("01.flac")                      -- "<process dir>/01.flac"
@@ -115,8 +121,8 @@ Returns the path of `target` below `base`.
 The call returns `"."` when the two paths are equal. It returns `nil` when
 `target` is outside `base`. It never returns a `..` segment.
 
-The call resolves a relative path and an absolute path against the process
-directory before the comparison.
+When one path is relative and the other is absolute, the call resolves the
+relative one against the process directory before the comparison.
 
 ```lua
 d.fs.relpath("/music/Artist", "/music/Artist/album/01.flac") -- "album/01.flac"
@@ -138,9 +144,9 @@ end
 
 ## Traversal
 
-Every walk follows symlinks. Every walk asks the host `FsHooks::allow_entry`
-about each entry. A hidden entry does not appear. A hidden directory hides its
-whole subtree.
+Every walk follows symlinks. The engine can hide an entry from a walk. A hidden
+entry does not appear, and a hidden directory hides its whole subtree. During a
+compile the engine hides lock files this way.
 
 A walk on a missing directory returns an empty result.
 
@@ -150,8 +156,8 @@ Returns the directories below `dir` that hold one of the markers.
 
 `marker` is one relative path, or a flat list of relative paths. A marker names
 an entry below the directory, such as `"album.toml"` or `"Info/meta.json"`. A
-marker must not be empty, must not start with `/`, and must not contain `.` or
-`..`.
+marker must not be empty, must not start with `/`, and must not hold a `.` or
+`..` path segment.
 
 A canonical path is absolute, with symlinks resolved. Natural order compares
 digit runs as numbers, so `2` comes before `10`. The result holds canonical
@@ -194,6 +200,8 @@ Each entry is a table:
 A file without an extension never matches an `ext` filter. An unknown option
 key, a non-boolean flag, a dict `ext` or a sparse `ext` raises an error.
 
+An `mtime` of `0` means the platform did not report a modification time.
+
 ```lua
 d.fs.files("~/music", { ext = { "flac", "mp3" }, recursive = true, paths_only = true })
 d.fs.files("~/music", { ext = "jpg" })
@@ -218,11 +226,9 @@ d.fs.dirs("~/music", { recursive = true, paths_only = true })
 
 ## Readers
 
-Every reader runs `FsHooks::on_read` with the canonical path before it touches
-the disk. A missing file still reaches the hook. The host records a dependency
-only when the path is a file, so a missing file never becomes a dependency.
-
-A reader returns `nil` when the file is missing. A parse error is loud.
+A reader returns `nil` when the file is missing. A parse error is loud. A path
+that exists but is not a readable file raises an error. During a compile the
+engine can refuse a path, and that refusal raises an error too.
 
 ### `d.fs.exists(path)`
 
@@ -261,6 +267,11 @@ local lines = d.fs.read_lines("/music/tracks.txt")
 Returns a table of the variables in a dotenv file. A missing file returns `nil`.
 A line that is not a valid assignment raises an error.
 
+A line that starts with `#` is a comment. An `export KEY=value` line is
+accepted. A value may be unquoted, single-quoted or double-quoted, and a quoted
+value may run over more than one line. A `$` stays as it is: the call does no
+variable substitution.
+
 ```lua
 local vars = d.fs.read_dotenv("~/.config/datamile/secrets.env")
 local key = vars.API_KEY
@@ -272,9 +283,8 @@ Return the parsed object. The extension does not matter. A missing file returns
 `nil`. Invalid text raises an error. A path that is not a file also raises an
 error.
 
-The call goes through the per-entity memo. A host that installs
-`FsHooks::read_object` parses the object from its own cache. An empty object
-keeps the `empty_dict` marker, so a read then encode keeps `{}` and `[]` apart.
+An empty object keeps the `empty_dict` marker, so a read then encode keeps `{}`
+and `[]` apart.
 
 ```lua
 local album = d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")) or {}

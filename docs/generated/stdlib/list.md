@@ -14,15 +14,21 @@ d.list.sum(list, fn?)
 ```
 
 A list is a table whose keys are exactly `1..#list`. A table with a hole, a map,
-or a non-table raises an error. Use `d.tbl` for maps. A `fn` argument that is
-not a function also raises an error.
+or a non-table raises an error. Use `d.tbl` for maps.
+
+A function argument must be a function. `d.list.unique` also accepts a field
+name.
 
 ## `d.list.extend(dst, src, start?, finish?)`
 
 Appends a range of `src` to `dst` and returns `dst`. The call changes `dst`.
 
-`start` defaults to `1` and `finish` defaults to `#src`. Both must be integers
-inside that range. A range on an empty `src` raises an error.
+`start` defaults to `1` and `finish` defaults to `#src`. A bound must be an
+integer. `start` must be inside `1..#src`, and `finish` must be inside
+`start..#src`.
+
+An empty `src` adds nothing. A `start` or a `finish` on an empty `src` raises an
+error.
 
 ```lua
 d.list.extend({ 1 }, { 2, 3 })          -- { 1, 2, 3 }
@@ -87,7 +93,8 @@ Returns a new list with the first item for every distinct key. The source stays
 unchanged.
 
 `key` is a function that reads the key of one item, or a field name. It defaults
-to the item itself. An item whose key is `nil` is always kept.
+to the item itself. An item whose key is `nil` is always kept. A field name on
+an item that is not a table reads `nil`, so that item is kept too.
 
 ```lua
 d.list.unique({ 1, 2, 1, 3 }) -- { 1, 2, 3 }

@@ -51,8 +51,8 @@ Without `detach`, the call waits for the child and returns a table:
 | --- | --- |
 | `code` | the exit code, or `nil` when a signal ended the child |
 | `signal` | the signal number, or `nil` for a normal exit |
-| `stdout` | the captured standard output |
-| `stderr` | the captured standard error |
+| `stdout` | the captured standard output, or `""` when the stream is not piped |
+| `stderr` | the captured standard error, or `""` when the stream is not piped |
 | `ok` | `true` when the exit code is zero |
 
 A non-zero exit is a normal result. It does not raise an error.

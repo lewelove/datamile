@@ -1,0 +1,441 @@
+# `datamile-logic`
+
+The query index: one bitmap index per media type, the logic manifest, and the
+view, shelf and group requests the daemon answers. The crate depends on
+`datamile-lock` for the lock types.
+
+It must not depend on `mlua` or `datamile-media`. The index holds typed data and
+never runs Lua. The media engine evaluates the logic hooks and hands the typed
+result in.
+
+## The logic manifest
+
+```rust
+pub struct LogicManifest {
+    pub filters: IndexMap<String, FilterDef>,
+    pub groupers: IndexMap<String, GrouperDef>,
+    pub orders: IndexMap<String, OrderDef>,
+    pub libraries: IndexMap<String, LibraryDef>,
+    pub shelves: IndexMap<String, ShelfDef>,
+    pub cabinets: IndexMap<String, CabinetDef>,
+    /* declaration-order lists are crate-private */
+}
+```
+
+The logic manifest is pure data, built once from Lua. The maps keep the order
+the user wrote, and each map also keeps a private order list that `normalize`
+fills.
+
+The `*Def` types are not exported by name. Their fields are part of the wire
+shape, so a caller reads them through the maps:
+
+| Type | Public fields |
+| --- | --- |
+| `FilterDef` | `media: Vec<String>`, `label: String` |
+| `GrouperDef` | `media`, `label`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
+| `OrderDef` | `media`, `label`, `reverse: bool` |
+| `LibraryDef` | `media`, `label`, `filters: Vec<String>`, `groupers`, `orders` |
+| `ShelfDef` | `media`, `label`, `reverse: bool` |
+| `CabinetDef` | `media`, `label`, `shelves: Vec<String>`, `orders: Vec<String>` |
+
+A `media` field accepts one name or a list of names in the JSON form. Both
+arrive as a `Vec<String>`, so a single-media unit is a one-element list.
+
+### Methods
+
+```rust
+pub fn normalize(&mut self);
+pub fn library_media(&self, name: &str) -> Option<&str>;
+pub fn shelf_media(&self, name: &str) -> Option<&str>;
+pub fn validate_targets(&self) -> anyhow::Result<()>;
+```
+
+- `normalize` sorts every map into declaration order, fills the grouper
+  defaults, and records which targets the web app can offer. Unknown target
+  names are left out of that list, so the client never offers a name that does
+  not exist.
+- `library_media` and `shelf_media` return the one media type a unit declares.
+  They return `None` for an unknown name and for a unit that spans several
+  media types, so a caller never guesses the first entry.
+- `validate_targets` fails when a library or cabinet names a target that does
+  not exist, or names a target that does not declare every media type of the
+  unit that references it.
+
+### Grouper defaults
+
+`normalize` fills two grouper fields:
+
+| Field | Default |
+| --- | --- |
+| `index` | `false` |
+| `count` | `true` when `index` is `false`, else `false` |
+
+So a grouper shows counts unless the user asked for an index, and a grouper
+shows neither only when both are set to `false`.
+
+### Free helpers
+
+```rust
+pub fn applies_to(media: &[String], media_type: &str) -> bool;
+pub fn single_media(media: &[String]) -> Option<&str>;
+```
+
+`applies_to` is true when the declared list names `media_type`. `single_media`
+returns the only entry of a one-element list.
+
+## `LogicEngine`
+
+```rust
+pub struct LogicEngine {
+    pub manifest: LogicManifest,
+    pub image_lookup: HashMap<String, CachedImageLookup>,
+    pub playable_lookup: HashMap<String, Vec<PlayableLookupItem>>,
+    /* the per-type indexes and the config path are crate-private */
+}
+```
+
+The engine holds one index per media type. Ids, paths, bitmaps and Lua results
+never leak across types.
+
+### Build and reload
+
+```rust
+pub fn new(config_path: PathBuf, manifest: LogicManifest) -> Self;
+
+pub fn reload_manifest<F>(
+    &mut self,
+    config_path: &Path,
+    manifest: LogicManifest,
+    evaluate: &F,
+) where
+    F: Fn(&str, &EntityLock) -> anyhow::Result<EvaluatedEntity>;
+
+pub fn clear(&mut self);
+pub fn build_cache(&mut self);
+```
+
+- `new` builds an empty engine with no entities.
+- `reload_manifest` swaps the logic manifest and re-runs the logic hooks. It
+  reads
+  each record from its stored `raw_json` once and hands it to `evaluate` as a
+  typed entity. A failing entity is skipped, so one broken lock cannot take the
+  whole index down.
+- `clear` drops every entity, lookup and counter. The next entity starts at id
+  `1` again.
+- `build_cache` rebuilds the per-type bitmaps and orders from the stored
+  evaluations. Call it after a batch of `upsert_entity` calls. `reload_manifest`
+  calls it for you.
+
+### Indexing
+
+```rust
+pub fn upsert_entity(
+    &mut self,
+    entity: EntityRecord,
+    playable_items: Vec<PlayableLookupItem>,
+    images: Vec<ImageUpsert>,
+    eval_res: EvaluatedEntity,
+) -> anyhow::Result<()>;
+
+pub fn remove_entity_by_type_and_path(
+    &mut self,
+    media_type: &str,
+    path: &Path,
+) -> Option<String>;
+```
+
+`upsert_entity` inserts or replaces one entity and its lookups.
+
+- A duplicate id in a different directory is an error, unless the old directory
+  no longer exists. In that case the old record is dropped first.
+- A directory that now reports a different id drops the old id.
+- The same playable URI can have several owners across media types. One owner
+  replacing another keeps the rest.
+- An image address that already exists was rendered with the same parameters,
+  so only its owner list grows.
+
+`remove_entity_by_type_and_path` canonicalizes the path, removes the entity and
+returns the id it had. It returns `None` when no entity matches.
+
+### Reading the entity index
+
+```rust
+pub fn media_types(&self) -> Vec<(String, usize)>;
+pub fn all_entities(&self) -> impl Iterator<Item = &EntityRecord>;
+pub fn entity_keys(&self) -> BTreeSet<EntityKey>;
+pub fn entity_count(&self) -> usize;
+pub fn entity_record(&self, media_type: &str, id: &str) -> Option<&EntityRecord>;
+pub fn entity_id_by_path(&self, media_type: &str, path: &Path) -> Option<&str>;
+pub fn entity_dict(&self, media_type: &str, id: &str) -> Option<&RawValue>;
+pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>>;
+```
+
+- `media_types` returns each media type with its entity count, sorted by name.
+- `entity_keys` returns every indexed entity as its key. A watcher compares
+  changed paths against these keys instead of holding the whole index.
+- `entity_dict` returns the entity surface: id, path, tags, objects and images.
+- `entity_json` returns the verbatim lock text.
+- A lookup by path canonicalizes the path before it compares.
+
+## Requests
+
+### `ViewParams`
+
+```rust
+pub struct ViewParams<'a> {
+    pub media_type: &'a str,
+    pub library: &'a str,
+    pub library_filter: Option<&'a str>,
+    pub sort: &'a str,
+    pub filter: Option<(&'a str, &'a str)>,
+    pub order: SortOrder,
+}
+```
+
+One library view request: which media, which library, how filtered and how
+sorted.
+
+### `request_view`
+
+```rust
+pub fn request_view(&self, params: ViewParams<'_>) -> Vec<String>;
+```
+
+Returns the entity ids of one view, in order.
+
+- An unknown media type returns an empty list.
+- An unknown library returns an empty list, except the default name `library`
+  when the logic manifest declares no libraries at all. That case means "every
+  entity".
+- An unknown `library_filter` is ignored.
+- A filter pair is `(key, value)`. A key of `search` matches the lowercased
+  value against the entity id and its search texts. Any other key is a grouper
+  name. An unknown grouper value returns an empty list.
+- An unknown sort name returns every entity in the entity index's own key
+  order, which is not sorted.
+- `SortOrder::Reverse` reverses the finished list.
+
+### `request_shelf_view`
+
+```rust
+pub fn request_shelf_view(
+    &self,
+    media_type: &str,
+    shelf_key: &str,
+    order_key: Option<&str>,
+    order: SortOrder,
+) -> Vec<String>;
+```
+
+Returns the entity ids of one shelf.
+
+- An unknown media type or shelf returns an empty list.
+- No order key, or the key `original`, keeps the shelf's own order.
+- An unknown order key also keeps the shelf's own order.
+- The order narrows to the shelf: only entities the shelf holds appear.
+
+### `request_group`
+
+```rust
+pub fn request_group(
+    &self,
+    media_type: &str,
+    library: &str,
+    library_filter: Option<&str>,
+    grouper: &str,
+) -> Vec<GrouperBucket>;
+```
+
+Returns the buckets of one grouper inside a library view.
+
+```rust
+pub struct GrouperBucket {
+    pub value: String,
+    pub label: String,
+    pub count: u64,
+    pub children: Vec<GrouperBucket>,
+}
+```
+
+- An empty view returns no buckets.
+- A bucket appears only when at least one entity in the view holds its value.
+- Buckets sort by value in natural order. A grouper with `reverse` set reverses
+  the list.
+- `children` is always empty today. The field keeps the shape the web app
+  reads.
+
+### `find_ids`
+
+```rust
+pub fn find_ids(&self, media_type: &str, query_str: &str) -> Vec<String>;
+```
+
+Resolves a query string to entity ids.
+
+- An empty query, after trim, returns every id of the media type.
+- A query that names a library, a filter or a shelf returns that unit's ids.
+- Any other query is a case-insensitive substring search over the entity id and
+  its search texts.
+
+## Records
+
+### `EntityRecord`
+
+```rust
+pub struct EntityRecord {
+    pub media_type: String,
+    pub id: String,
+    pub path: PathBuf,
+    pub raw_json: Arc<str>,
+    pub dict_raw: Box<RawValue>,
+    pub search_texts: Vec<String>,
+    pub playable_uris: Vec<String>,
+    pub image_namespaces: Vec<(String, String)>,
+}
+```
+
+- `raw_json` is the verbatim lock text, stored as a string.
+- `dict_raw` is the entity surface, also a string. A client read needs no
+  serialization step.
+- `search_texts` holds lowercased text for the search filter.
+- `image_namespaces` maps a namespace to an image address, so a namespace wipe
+  can remove its addresses.
+
+### The idle memory rule
+
+`docs/adr/0001-raw-lock-json-in-entity-record.md` fixes the memory shape of the
+index. The rules are:
+
+- The index holds no parsed `LockFile` tree. A parsed tree of 1,000 albums adds
+  roughly 50 to 80 MB of idle memory on top of the stored strings.
+- `raw_json` and `dict_raw` stay strings. Neither is stored as a parsed tree.
+- A config reload parses `raw_json` one entity at a time. The CPU and heap cost
+  is short, so idle memory stays low.
+- Every auxiliary lookup stays typed and compact. `PlayableLookupItem` and
+  `EvaluatedEntity` must not clone `NodeLock` tags or `serde_json::Value`
+  trees next to those strings.
+
+### Playable lookups
+
+```rust
+pub struct PlayableMeta {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub track_no: u64,
+    pub disc_no: u64,
+    pub duration: String,
+    pub duration_ms: u64,
+}
+
+pub struct PlayableLookupItem {
+    pub media_type: String,
+    pub media_id: String,
+    pub node_index: usize,
+    pub node_path: Vec<(String, usize)>,
+    pub path: String,
+    pub meta: PlayableMeta,
+}
+```
+
+`PlayableMeta` holds the six fields the MPD bridge reads. The rest of a node's
+tags stay out on purpose: one entry is kept per track, and copying every tag
+costs RAM for text no client reads.
+
+`node_path` is the schema path from the root, for example `[("track", 0)]`.
+`path` is the playable URI and the key of `playable_lookup`.
+
+### Image lookups
+
+```rust
+pub struct ImageSpecMeta {
+    pub edit: Option<ImageEditMeta>,
+}
+
+pub struct ImageEditMeta {
+    pub fit: String,
+    pub filter: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct CachedImageLookup {
+    pub spec: ImageSpecMeta,
+    pub sources: Vec<(EntityKey, PathBuf)>,
+}
+
+pub struct ImageUpsert {
+    pub address: String,
+    pub spec: ImageSpecMeta,
+    pub source: PathBuf,
+}
+```
+
+`width` and `height` are the rendered size copied from the lock, so a rebuild
+renders straight to that size instead of resolving a box again.
+
+`CachedImageLookup` is the cold-cache recovery data for one address: how to
+render it and every source that produced it.
+
+### `EvaluatedEntity`
+
+```rust
+pub struct EvaluatedEntity {
+    pub libraries: BTreeSet<String>,
+    pub filters: BTreeSet<String>,
+    pub shelves: BTreeSet<String>,
+    pub groupers: HashMap<String, Vec<String>>,
+    pub orders: HashMap<String, SortKey>,
+    pub shelf_sorts: HashMap<String, SortKey>,
+}
+```
+
+One entity's logic hook results, already typed. The caches are built from these
+fields, so a hook result never travels as a JSON map.
+
+- A library, filter or shelf appears only when its hook returned `true`.
+- `groupers` holds the bucket names each grouper returned, in hook order.
+
+## Sort keys
+
+```rust
+pub enum SortKey {
+    Null,
+    Bool(bool),
+    Number(i64),
+    Float(f64),
+    String(String),
+    Tuple(Vec<SortKey>),
+}
+
+pub enum SortOrder {
+    Forward,
+    Reverse,
+}
+
+pub enum SortSection {
+    Orders,
+    ShelfSorts,
+}
+```
+
+`SortKey` is one validated sort value. A tuple is a flat list of scalars.
+
+The order is total, so every value has a place:
+
+1. Two numbers compare by value. Integers and floats mix.
+2. Two booleans compare `false` before `true`.
+3. Two strings compare in natural order, so `2` comes before `10`.
+4. Two tuples compare element by element. A shorter prefix sorts first, so
+   `{1}` is less than `{1, 1}`.
+5. Values of different kinds compare by rank: bool, number, string, tuple,
+   null. A null therefore sorts last.
+
+`SortOrder::Forward` keeps the ascending order. `Reverse` flips the finished
+list.
+
+`SortSection` names the two result fields that carry sort keys. `field()`
+returns `"orders"` or `"shelf_sorts"`. `unit()` returns `"order"` or `"shelf"`
+for error messages.
+
+Tie-breaking belongs to each caller: a logic sort breaks ties by entity id,
+and a node sort breaks them by location.

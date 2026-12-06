@@ -1,0 +1,237 @@
+# `datamile-server`
+
+The daemon: the HTTP and WebSocket API, the entity index, the Lua actor thread,
+the update queue and the watcher. The crate depends on `datamile-fs`,
+`datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-media` and
+`datamile-mpd`.
+
+This crate owns the only async runtime in the workspace. The media engine is
+synchronous, so every engine call runs on a blocking thread.
+
+The HTTP and WebSocket contract is documented in `../web/`. This page documents
+the Rust API.
+
+## Starting a daemon
+
+```rust
+pub struct Server { /* the shared server state */ }
+
+impl Server {
+    pub async fn load(config_path: PathBuf) -> anyhow::Result<Self>;
+    pub async fn run(self) -> anyhow::Result<()>;
+    pub async fn run_on(self, listener: tokio::net::TcpListener) -> anyhow::Result<()>;
+    pub fn shutdown(&self) -> ShutdownSignal;
+}
+
+pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
+```
+
+`load` does every startup step that must finish before the first request:
+
+1. Start the Lua actor thread and load the config on it.
+2. Create the cache and state directories.
+3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
+4. Read the saved UI state from `<state_root>/state.json`.
+5. Start the MPD actor, or a no-op sink when `mpd.enabled` is `false`.
+6. Run the first update pass over everything. Existing state is kept.
+7. Start the watcher.
+
+`run` binds `server.host:server.port` and serves. `run_on` serves on a caller's
+listener, so a test binds `127.0.0.1:0` and never races for a port.
+
+`run` and `run_on` return `Ok(())` only after a clean shutdown. Returning lets
+the caller drop the instance lock and exit.
+
+`shutdown` returns a clone of the stop signal. A caller can request a stop and
+await it.
+
+### `client_authority`
+
+```rust
+pub fn client_authority(host: &str, port: u16) -> String;
+```
+
+The `host:port` a client dials for a daemon bound to `host`.
+
+- A wildcard bind is not a destination, so it becomes loopback: `127.0.0.1` or
+  `[::1]`.
+- An IPv6 literal is wrapped in brackets.
+- An empty host becomes `127.0.0.1`.
+- Port `0` becomes `default_port(0)`, which is `8000`.
+
+## The instance lock
+
+```rust
+pub struct InstanceLock { /* the locked file */ }
+
+impl InstanceLock {
+    pub fn acquire() -> Result<Self, InstanceError>;
+    pub fn holder() -> Result<Option<u32>, InstanceError>;
+}
+```
+
+An exclusive, kernel-held lock for the whole life of the holder. The lock lives
+at `~/.local/state/datamile/instance.lock`, resolved from `$HOME` only, so cron,
+systemd, SSH and a desktop session all see one lock.
+
+- `acquire` takes the lock or reports who holds it. Liveness is the lock
+  itself. The pid in the file is only there for the error message.
+- `holder` answers whether a daemon is live, without keeping the lock. It
+  returns the pid when one holds it and `None` when the lock is free.
+- The lock file is mode `0600` and its directory is mode `0700`.
+- Dropping the value releases the lock.
+
+```rust
+pub enum InstanceError {
+    Busy { path: PathBuf, holder: String },
+    Io { path: PathBuf, source: std::io::Error },
+}
+```
+
+`Busy` carries a description of the holder, such as `pid 4242`. `Io` covers a
+lock path that cannot be created, opened or locked.
+
+## Identity
+
+```rust
+pub struct Identity {
+    pub config_path: String,
+    pub version: String,
+    pub reload_error: Option<String>,
+}
+
+impl Identity {
+    pub fn check(&self, config_path: &Path, version: &str) -> Result<(), IdentityMismatch>;
+}
+```
+
+What a daemon says about itself at `GET /api/identity`. A CLI compares it before
+it delegates work.
+
+`check` canonicalizes the given config path and compares three things:
+
+1. The canonical config path must equal `self.config_path`.
+2. `version` must equal `self.version` exactly.
+3. `reload_error` must be `None`.
+
+The error type is `IdentityMismatch`. It is not exported by name, so a caller
+matches on the `Display` text or uses the `Err` value as is.
+
+A mismatch has one of three causes:
+
+| Variant | Meaning |
+| --- | --- |
+| `Config(String)` | the daemon serves another config |
+| `Version { running, mine }` | the daemon runs another version |
+| `Reload(String)` | the daemon failed its last config reload |
+
+## Shutdown
+
+```rust
+pub struct ShutdownSignal { /* a watch channel */ }
+
+impl ShutdownSignal {
+    pub fn request(&self);
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool>;
+    pub async fn wait(&self);
+}
+```
+
+The stop signal every long-lived task listens to.
+
+- `request` asks every waiter to stop. The request is stored, so a stop asked
+  for before anyone waits still reaches the next waiter.
+- `subscribe` returns a receiver another task can select on, such as the MPD
+  actor.
+- `wait` resolves once a stop was requested, now or earlier.
+
+The type implements `Default`, so a test can build one and never request a stop.
+
+## Update requests
+
+```rust
+pub struct UpdateRequest {
+    pub path: Option<String>,
+    pub media_type: Option<String>,
+    pub entities: Vec<EntityKey>,
+    pub force: bool,
+    pub jobs: Option<usize>,
+}
+
+impl UpdateRequest {
+    pub fn preserve() -> Self;
+}
+```
+
+One update request, as the HTTP API and the CLI send it.
+
+- A non-empty `entities` list wins: `path` and `media_type` are ignored, so
+  forcing one entity never recompiles its sibling media types in the same
+  directory.
+- Otherwise a `path` narrows to that path, and `media_type` narrows to that
+  type.
+- With neither, the request covers everything.
+- `force` asks for a recompile of every covered root, even a clean one.
+- `preserve` returns a request that keeps existing state.
+
+The entity directories are canonicalized before they are compared, so a request
+matches the entity index keys.
+
+## The action API
+
+```rust
+pub struct XRequest {
+    pub name: String,
+    pub dirs: Vec<String>,
+    pub media: Option<String>,
+    pub options: Vec<String>,
+    pub execute: bool,
+}
+
+pub struct XRun {
+    pub media: Option<String>,
+    pub dir: Option<PathBuf>,
+    pub lock: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+pub struct XResponse {
+    pub runs: Vec<XRun>,
+}
+```
+
+The `POST /api/x` body and answer.
+
+- `execute` defaults to `true`. A CLI sets it to `false` to receive the resolved
+  locks instead of running the action. A browser cannot use `false`.
+- `name` accepts a dash or an underscore spelling. The server normalizes it.
+- `XResponse` holds one `XRun` per requested target, in request order.
+- A targetless run leaves `lock` and `media` absent.
+
+## Re-exports
+
+The crate re-exports the types a caller needs to drive it:
+
+| Re-export | Source |
+| --- | --- |
+| `EntityKey` | `datamile-lock` |
+| `ActionCtx`, `ActionEntry`, `ActionMap`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-media` |
+| `XRequest`, `XResponse`, `XRun` | this crate's action API |
+| `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
+| `ShutdownSignal` | this crate's state |
+| `UpdateRequest` | this crate's update queue |
+
+A caller that builds a daemon needs only `datamile-server` and its re-exports.
+
+## Thread rules
+
+- The Lua actor owns one `MediaVm` for its whole life. Config reload, discovery,
+  watch resolution and action batches all run on that one thread, so `init.lua`
+  runs once per reload instead of once per request.
+- The async side never touches a Lua value. It sends one typed command to the
+  actor and blocks one blocking task until the answer arrives. The actor never
+  calls back into a caller, so a command cannot deadlock on the caller's lock.
+- The entity index lives behind one lock. A read takes it briefly and clones
+  what it needs.
+- A long compile runs on a blocking worker pool with its own per-worker VMs, so
+  it never blocks an action. It holds no index lock.

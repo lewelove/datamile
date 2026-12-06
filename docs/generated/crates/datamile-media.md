@@ -1,0 +1,639 @@
+# `datamile-media`
+
+The media engine: one `init.lua`, the media roots it declares, discovery, the
+compile pass, the state files and the watcher.
+
+The crate depends on `datamile-cache`, `datamile-fs`, `datamile-images`,
+`datamile-lock`, `datamile-logic`, `datamile-lua-stdlib` and `datamile-mpd`.
+
+Two rules shape the whole crate:
+
+- It is fully synchronous. It has no `tokio` and no HTTP. A caller runs it on a
+  blocking thread.
+- It never builds a `LogicEngine`. It produces and consumes logic types and
+  returns typed records. The server owns the entity index.
+
+## `d.config`
+
+```rust
+pub struct DomainConfig {
+    pub storage: StorageConfig,
+    pub server: ServerConfig,
+    pub mpd: MpdConfig,
+    pub compiler: CompilerConfig,
+}
+```
+
+The whole surface of `d.config`. The type rejects an unknown key, so a typo
+fails the load instead of being carried along unused.
+
+### `StorageConfig`
+
+The `storage` block of `DomainConfig`. The type is not exported by name. Read it
+through `DomainConfig::storage`.
+
+```rust
+pub struct StorageConfig {
+    pub cache: String,
+    pub state: String,
+}
+```
+
+| Field | Default |
+| --- | --- |
+| `cache` | `~/.cache/datamile` |
+| `state` | `~/.local/share/datamile` |
+
+An empty value takes the default, expanded. Any other value resolves against the
+config directory through `datamile_fs::resolve_path`.
+
+### `ServerConfig`
+
+```rust
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub allowed_origins: Vec<AllowedOrigin>,
+}
+
+impl ServerConfig {
+    pub fn validate(&self) -> Result<(), String>;
+}
+```
+
+| Field | Default |
+| --- | --- |
+| `host` | `"127.0.0.1"` |
+| `port` | `8000` |
+| `allowed_origins` | empty |
+
+`validate` checks that `host` parses as an IP address, because the server binds
+it as one.
+
+```rust
+pub const DEFAULT_PORT: u16 = 8000;
+pub fn default_port(configured: u16) -> u16;
+```
+
+A configured port of `0` means "use the default". The function returns `8000`
+for `0` and the configured value otherwise.
+
+### `CompilerConfig`
+
+The `compiler` block of `DomainConfig`. The type is not exported by name. Read
+it through `DomainConfig::compiler`.
+
+```rust
+pub struct CompilerConfig {
+    pub jobs: Option<usize>,
+}
+```
+
+`jobs` is the number of compile workers. `None` means the available parallelism.
+
+### `AllowedOrigin`
+
+```rust
+pub enum AllowedOrigin {
+    Host(String),
+    Cidr(IpAddr, u8),
+}
+
+impl AllowedOrigin {
+    pub fn allows(&self, ip: IpAddr) -> bool;
+}
+```
+
+One parsed `server.allowed_origins` entry. A hostname is compared against a
+request host. An address or CIDR block is compared against a request IP.
+Parsing happens once at config load.
+
+Text forms accepted by `FromStr`:
+
+| Text | Meaning |
+| --- | --- |
+| `music.example` | a hostname |
+| `10.0.0.5` | one IPv4 address, prefix 32 |
+| `192.168.0.0/16` | an IPv4 block |
+| `[::1]` | one IPv6 address, prefix 128 |
+| `fd00::/8` | an IPv6 block |
+
+Rules:
+
+- An empty entry is an error.
+- A prefix above the address width is an error.
+- A hostname holds only ASCII letters, digits, `.`, `-` and `_`.
+- A port never belongs in an entry. The request guard strips request ports
+  before it compares.
+
+`allows` is true only for a `Cidr` entry that holds `ip`. A hostname matches no
+address, because a hostname needs a DNS lookup the guard does not do. A prefix
+wider than the address width matches nothing, so a hand-built value cannot mean
+"every address".
+
+`Display` prints a bare address when the prefix covers the whole address, so
+`10.0.0.5/32` reads back as `10.0.0.5`.
+
+### Actions and interfaces
+
+```rust
+pub struct ActionPresentation {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+pub struct ActionEntry {
+    pub label: String,
+    pub description: Option<String>,
+    pub media: Option<BTreeMap<String, ActionPresentation>>,
+}
+
+pub type ActionMap = BTreeMap<String, ActionEntry>;
+
+pub struct ActionCtx {
+    pub lock: Option<serde_json::Value>,
+    pub media: Option<String>,
+    pub options: Vec<String>,
+    pub isatty: bool,
+}
+
+pub struct InterfaceDef {
+    pub label: String,
+    pub description: Option<String>,
+}
+```
+
+- A generic action carries `label` and `description` directly and leaves
+  `media` as `None`.
+- A scoped action carries one presentation per media type in `media`.
+- `ActionCtx` is the runtime table passed to `run`. `lock` and `media` are
+  `None` when the action runs targetless.
+
+## Loading
+
+```rust
+pub fn resolve_config_path(flag_dir: Option<&Path>) -> anyhow::Result<PathBuf>;
+```
+
+Finds the `init.lua` to run. The order is the `--config` directory, then
+`DATAMILE_CONFIG_PATH`, then `~/.config/datamile`.
+
+- The directory must exist and hold `init.lua`.
+- An explicit directory that does not resolve is an error, never a fallback.
+- There is no working-directory search.
+
+```rust
+pub struct ConfigOnly {
+    pub vm: MediaVm,
+    pub config: DomainConfig,
+    pub interfaces: HashMap<String, InterfaceDef>,
+}
+
+pub fn load_config_only(config_path: &Path) -> anyhow::Result<ConfigOnly>;
+```
+
+Loads `init.lua` only. It runs no discovery and no schema check, because a
+command that can delegate to a running daemon needs nothing more.
+
+```rust
+pub struct DiscoveredStandalone {
+    pub vm: MediaVm,
+    pub state: MediaState,
+    /* the evaluated config, state root and dependencies are crate-private */
+}
+
+pub fn load_discovered(config_path: &Path) -> anyhow::Result<DiscoveredStandalone>;
+```
+
+Loads `init.lua`, validates the media schema (Phase 0) and discovers every root
+(Phase 1). It touches no shared lock, so a reload can run it in a blocking task
+before it swaps anything. The first discovery failure is returned as an error.
+
+```rust
+impl DiscoveredStandalone {
+    pub fn run_update(
+        &self,
+        path: Option<PathBuf>,
+        media_type: Option<&str>,
+        force: ForceMode,
+        jobs: Option<usize>,
+        sink: &dyn UpdateSink,
+    ) -> anyhow::Result<PassResult>;
+}
+```
+
+Runs one local update pass over the discovered roots. It emits the closing
+`Finished` event too, so a CLI reads the counts from one place. A `path` that
+matches no root entity is an error, not a clean pass.
+
+## `MediaVm`
+
+```rust
+pub struct MediaVm { /* the Lua VM is private */ }
+
+impl MediaVm {
+    pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> anyhow::Result<()>;
+    pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> anyhow::Result<()>;
+    pub fn execute_actions(&self, name: &str, targets: &[ActionCtx]) -> Vec<anyhow::Result<()>>;
+    pub fn evaluate_logic<E: Serialize>(
+        &self,
+        media_type: &str,
+        entity: &E,
+    ) -> anyhow::Result<EvaluatedEntity>;
+}
+```
+
+The one Lua host. It owns the `mlua::Lua` privately: nothing outside the crate
+can touch a Lua type.
+
+A caller never builds a `MediaVm`. `load_config_only`, `load_discovered` and
+`MediaEngine::load` return one.
+
+- `execute_interface` and `execute_action` run one registered entry by name.
+  An unknown name or a missing `run` function is an error that names the entry.
+- `execute_actions` runs one action for every target, in order, on this VM. A
+  failing target does not stop the rest. The caller gets one result per target.
+- `evaluate_logic` runs the logic hooks against one entity and returns the
+  typed result.
+
+One VM belongs to one thread. It is not `Send`.
+
+## `MediaEngine`
+
+```rust
+pub struct MediaEngine { /* the shared slot and the config path */ }
+
+impl MediaEngine {
+    pub fn new(config_path: PathBuf) -> Self;
+    pub fn shared(&self) -> Arc<MediaShared>;
+    pub fn load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
+    pub fn state(&self) -> anyhow::Result<MediaState>;
+    pub fn scan_locks(&self) -> anyhow::Result<impl Iterator<Item = ParsedEntity>>;
+    pub fn ingest<'a>(
+        &self,
+        outcome: &'a PassOutcome,
+    ) -> anyhow::Result<impl Iterator<Item = ParsedEntity> + 'a>;
+    pub fn drop_state_entries(&self, media_type: &str, dirs: &[&Path]) -> anyhow::Result<()>;
+    pub fn extra_watch_dirs(&self) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)>;
+    pub fn resolve_watch(
+        &self,
+        paths: &[PathBuf],
+        config_dir: &Path,
+        dependencies: &HashSet<PathBuf>,
+        indexed: &BTreeSet<EntityKey>,
+        vm: &MediaVm,
+    ) -> anyhow::Result<WatchOutcome>;
+    pub fn run_discovered(
+        &self,
+        state: &MediaState,
+        discovery: &Discovery,
+        scope: &UpdateScope,
+        force: ForceMode,
+        jobs: Option<usize>,
+        sink: &dyn UpdateSink,
+    ) -> anyhow::Result<PassOutcome>;
+}
+```
+
+The concrete engine. It knows nothing about HTTP, WebSocket payloads or the
+entity index.
+
+- `new` stores the `init.lua` path. A reload re-reads exactly this file.
+- `shared` returns the shared slot that holds the loaded state and the external
+  index. The type is opaque. Keep the `Arc` and pass it back.
+- `load` re-reads the config, re-runs discovery and swaps the media state. It
+  returns the snapshot and the VM that already evaluated `init.lua`. The caller
+  keeps that VM for logic, discovery and actions, so the config runs once.
+- `state` returns the state the last load installed. It fails when nothing is
+  loaded.
+- `scan_locks` parses every lock on disk, one at a time. A missing or unreadable
+  lock is skipped: a lock is never an input. The iterator owns its state, so
+  only one parsed lock exists after each step.
+- `ingest` parses the locks one pass compiled. It checks every schema before it
+  builds the iterator, so the entity index never takes half a pass and then
+  stops.
+- `drop_state_entries` forgets the state of roots the entity index refused. A
+  kept entry is trusted as clean, so the next pass must compile them again.
+- `extra_watch_dirs` returns `(recursive, non-recursive)` extra targets: the
+  parent directories of external dependencies. Nothing is recursive today.
+- `resolve_watch` turns one batch of filesystem events into a typed outcome.
+- `run_discovered` runs one synchronous pass. It compiles and records state,
+  and touches no entity index. It emits `Started` and leaves `Finished` to the
+  caller.
+
+### `ConfigSnapshot`
+
+```rust
+pub struct ConfigSnapshot {
+    pub server: ServerConfig,
+    pub state_root: PathBuf,
+    pub dependencies: Vec<PathBuf>,
+    pub interfaces: HashMap<String, InterfaceDef>,
+    pub actions: ActionMap,
+    pub manifest: LogicManifest,
+    pub watch_roots: Vec<PathBuf>,
+    pub state: MediaState,
+}
+```
+
+Everything one config load resolves, in one place. `server.port` is already
+resolved. `dependencies` holds every file the config read plus `init.lua`
+itself.
+
+## `MediaState`
+
+```rust
+pub struct MediaState {
+    pub config_path: PathBuf,
+    pub cache_root: PathBuf,
+    pub roots: Vec<DiscoveredRoot>,
+    /* the manifest, the mpd block and the job count are crate-private */
+}
+
+impl MediaState {
+    pub fn discover(&self, vm: &MediaVm) -> anyhow::Result<Discovery>;
+    pub fn config_dir(&self) -> &Path;
+    pub fn media_types(&self) -> &[String];
+    pub fn mpd(&self) -> &MpdConfig;
+    pub fn compiler_jobs(&self) -> Option<usize>;
+}
+```
+
+Everything loaded from `init.lua` plus the discovered roots. The type is
+`Clone`, so a caller can hold a copy.
+
+- `config_path` is canonical once the engine loaded it. `GET /api/identity`
+  reports this path and every CLI compares it.
+- `discover` runs `select` for every declared root on a caller-supplied VM.
+- `media_types` returns the declared media types in declaration order.
+
+## Discovery
+
+```rust
+pub struct DiscoveredRoot {
+    pub media_type: String,
+    pub init: PathBuf,
+    pub dir: PathBuf,
+}
+
+pub struct Discovery {
+    pub roots: Vec<DiscoveredRoot>,
+    /* failures are crate-private */
+}
+```
+
+- `init` is the canonical init directory.
+- `dir` is the canonical entity directory.
+- A media root that fails on its own is listed in `failures` instead of
+  aborting the pass. The first failure becomes an error at load time.
+
+Two rules apply to a discovered set:
+
+- Root entities of one media type cannot nest, so every file belongs to at most
+  one root entity of that type.
+- Nesting across media types is allowed. A film entity can hold its soundtrack
+  album entity.
+
+## State entries
+
+```rust
+pub struct FileStat {
+    pub mtime: u128,
+    pub size: u64,
+}
+
+impl FileStat {
+    pub fn read(meta: &std::fs::Metadata) -> std::io::Result<Self>;
+}
+
+pub struct RootState {
+    pub files: BTreeMap<PathBuf, FileStat>,
+    pub lock_stat: Option<FileStat>,
+}
+
+pub type RootStates = BTreeMap<PathBuf, RootState>;
+
+pub fn load_state(path: &Path) -> anyhow::Result<RootStates>;
+pub fn save_state(states: &RootStates, path: &Path) -> anyhow::Result<()>;
+```
+
+One root entity's fingerprint: its walked files plus the external files it read.
+
+- A path outside the entity directory is an external dependency.
+- Compiled locks are skipped by the walk. A lock is an output, so it never
+  fingerprints an entity.
+- `lock_stat` is the stat of `<dir>/<media_type>.lock.json` at the end of the
+  last pass. `None` means the entry predates lock tracking, so the root
+  recompiles once after an upgrade.
+
+`load_state` returns an empty map for a missing file. An unparsable file is an
+error, because treating it as empty reports every root entity as removed.
+
+`save_state` writes atomically, sorted, and skips the write when the bytes
+already match.
+
+A root is dirty when any of these is true:
+
+- it has no state entry,
+- the entry has no `lock_stat`,
+- the walked set changed,
+- an external file changed or vanished,
+- the lock is missing or changed on disk.
+
+## The update pass
+
+```rust
+pub enum ForceMode {
+    Force,
+    Preserve,
+}
+
+pub enum RootChange {
+    Added,
+    Updated,
+    Unchanged,
+}
+
+pub enum UpdateScope {
+    All { media_type: Option<String> },
+    Paths { paths: HashSet<PathBuf>, media_type: Option<String> },
+    Entities(BTreeSet<EntityKey>),
+}
+```
+
+- `ForceMode::Force` recompiles every root. `Preserve` compiles only dirty
+  roots. `From<bool>` maps `true` to `Force`.
+- `RootChange` is how a pass classified one root.
+- `UpdateScope` is what a pass covers. `media_type` narrows a whole pass.
+  Explicit entity keys widen nothing.
+
+```rust
+impl UpdateScope {
+    pub fn merge(&mut self, other: Self);
+}
+```
+
+Coalesces a queued request into this one. The result is the narrowest scope
+that covers both. Two scopes of one shape stay narrow while they agree on a media
+type. Any disagreement widens to `All { media_type: None }`, which is always a
+safe superset.
+
+```rust
+pub struct PassResult {
+    pub discovered: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub removed: usize,
+    pub failed: usize,
+}
+
+impl PassResult {
+    pub const fn ok(&self) -> bool;
+}
+
+pub struct PassOutcome {
+    pub result: PassResult,
+    pub changed: BTreeSet<EntityKey>,
+    pub removed: Vec<EntityKey>,
+    /* the compiled roots and the previously known keys are crate-private */
+}
+```
+
+`ok` is true when `failed` is zero. A command exit status comes from this field,
+never from counting received lines.
+
+`changed` holds the entities whose lock bytes changed or that are new. Only
+these are broadcast, so a re-verified root stays quiet for clients.
+
+```rust
+impl PassOutcome {
+    pub fn compiled_keys(&self) -> impl Iterator<Item = EntityKey> + '_;
+    pub fn classification(&self, key: &EntityKey) -> RootChange;
+}
+```
+
+`classification` reports `Added` for a key the entity index did not know,
+`Updated` when the lock bytes changed, and `Unchanged` otherwise.
+
+### `run_local`
+
+```rust
+pub fn run_local(
+    shared: &Arc<MediaShared>,
+    path: Option<PathBuf>,
+    media_type: Option<&str>,
+    force: ForceMode,
+    jobs: Option<usize>,
+    sink: &dyn UpdateSink,
+) -> anyhow::Result<PassResult>;
+```
+
+Runs one pass in this process, for a CLI that holds the instance lock. The call
+is reachable as `datamile_media::update::run_local`, and `MediaShared` comes
+from `MediaEngine::shared`.
+
+The config was loaded moments ago and a load rejects any discovery failure, so
+the roots it found are the whole picture. The call reuses them, so `init.lua`
+runs once and the library is walked once.
+
+A `path` narrows the pass to that path, and `media_type` narrows it to that
+type. The call emits `Started` and `Finished`, so a CLI reads the counts from
+the sink and from the return value.
+
+### Events
+
+```rust
+pub enum UpdateEvent {
+    Started { discovered: usize, dirty: usize },
+    Added { media_type: String, id: String, dir: PathBuf },
+    Updated { media_type: String, id: String, dir: PathBuf },
+    Unchanged { media_type: String, id: String, dir: PathBuf },
+    Removed { media_type: String, dir: PathBuf },
+    Failed { media_type: String, dir: Option<PathBuf>, error: String },
+    Finished {
+        discovered: usize,
+        added: usize,
+        updated: usize,
+        unchanged: usize,
+        removed: usize,
+        failed: usize,
+    },
+}
+```
+
+One typed line of a pass. The JSON form tags each event with `event` in snake
+case, so the HTTP stream and the CLI read the same shape.
+
+`Display` renders the human line, for example
+`Added album 'saw-85-92' (/music/.../saw-85-92)`.
+
+### Sinks
+
+```rust
+pub trait UpdateSink: Send + Sync {
+    fn event(&self, event: &UpdateEvent);
+}
+
+pub struct LogSink;
+```
+
+A sink receives every event of a pass. `LogSink` writes a failure at error
+level, an unchanged root at debug level, and everything else at info level.
+
+## The watcher
+
+```rust
+pub enum WatchOutcome {
+    Ignore,
+    ReloadConfig,
+    RunUpdate(UpdateScope),
+}
+```
+
+What one batch of filesystem events asks the caller to do.
+
+- `Ignore` means nothing indexed was touched, or every path was this process's
+  own write.
+- `ReloadConfig` means a config dependency changed. Locks are rebuilt only by an
+  explicit forced update, because most config edits never touch a compile hook.
+- `RunUpdate` carries the scope to run. A batch that removed an entity widens
+  to a paths scope, so the pass can report the removal.
+
+## Preview
+
+```rust
+pub fn preview_root(
+    engine: &MediaVm,
+    media_type: &str,
+    root_dir: &Path,
+    cache_root: &Path,
+) -> anyhow::Result<Arc<str>>;
+```
+
+Compiles one root and returns the lock text without writing it. A CLI uses it to
+show what a compile produces.
+
+## `ParsedEntity`
+
+```rust
+pub struct ParsedEntity {
+    pub entity: EntityRecord,
+    pub lock: LockFile,
+    pub playables: Vec<PlayableLookupItem>,
+    pub images: Vec<ImageUpsert>,
+}
+```
+
+One entity, ready for the entity index. The record was built from the same
+lock, so a caller needs no second parse.
+
+## Concurrency rules
+
+- The engine is synchronous. Call it from one blocking thread.
+- `MediaEngine` is safe to share behind an `Arc`, but its `load` and `state`
+  calls take the shared slot's lock. A long compile holds no lock: it works on
+  the state copy it was given.
+- A `MediaVm` stays on the thread that built it.
+- The state writer lock is taken for one state file write, never across a
+  compile.

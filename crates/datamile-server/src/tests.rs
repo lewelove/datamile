@@ -1,7 +1,7 @@
 //! In-crate unit tests: pieces that need no live server and no fixture.
 //!
 //! Everything that drives HTTP, actions, images or hot reload against a real
-//! daemon lives in `core/datamile-tests/`.
+//! daemon lives in `crates/datamile-tests/`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;

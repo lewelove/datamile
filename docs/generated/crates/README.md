@@ -83,7 +83,7 @@ breaks one of them fails the gate. The last rule is a review rule.
   engine crate. This one is not in the `lint` script.
 - The removed `trait MediaBackend` must not come back. The engine is a concrete
   struct, not a trait object.
-- A `core/` crate must not expose a plain `pub` field typed `RwLock` or `Mutex`.
+- A `crates/` crate must not expose a plain `pub` field typed `RwLock` or `Mutex`.
   A crate owns its lock behind a method. A `pub(crate)` field can hold one.
 
 ## Thread and time rules

@@ -86,7 +86,7 @@ Every standard and No-Go pattern in this document is **mandatory at code review*
    - *Use instead:* Validate required inputs at the boundary and fail fast with contextual `Result` errors naming the failing input or path. Reserve `let _ =` strictly for channel `send` (where receiver drop is expected) and cleanup inside `Drop`.
 
 9. **Dual conventions and copy-paste accretion**
-   - *Avoid:* Keeping parallel helpers, duplicate parsers, or copy-pasted logic across modules or crates (including `core/` vs `actions/`).
+   - *Avoid:* Keeping parallel helpers, duplicate parsers, or copy-pasted logic across modules or crates (including `crates/` vs `actions/`).
    - *Use instead:* Unify behind one canonical owner and delete the obsolete code, types, tests, and Cargo dependencies in the same change.
 
 10. **Blocking I/O and heavy sync work inside `async fn`**

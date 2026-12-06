@@ -141,7 +141,7 @@ in
     cargo clippy --workspace --all-targets -- --deny warnings
     (cd "$ROOT/interfaces/web-app" && bun run lint && bun run format:check)
 
-    if rg -n --type rust '\bfn get_[a-z]' core actions; then
+    if rg -n --type rust '\bfn get_[a-z]' crates actions; then
       printf '\n' >&2
       echo 'lint: drop the get_ prefix, name the getter after the value' >&2
       exit 1
@@ -151,7 +151,7 @@ in
     # stays, so the function must be split instead of hidden behind an allow.
     # `--multiline` catches an allow split across lines. The pattern has no `#`
     # anchor, so `#![allow(...)]` and `cfg_attr(..., allow(...))` also fail.
-    if rg -U -n --type rust 'allow\([^)]*clippy::(too_many_arguments|cognitive_complexity)' core; then
+    if rg -U -n --type rust 'allow\([^)]*clippy::(too_many_arguments|cognitive_complexity)' crates; then
       printf '\n' >&2
       echo 'lint: split the function; do not allow too_many_arguments or cognitive_complexity' >&2
       exit 1
@@ -167,29 +167,29 @@ in
       fi
     }
 
-    guard_manifest core/datamile-media/Cargo.toml \
+    guard_manifest crates/datamile-media/Cargo.toml \
       'datamile-server' 'datamile-media must not depend on datamile-server'
-    guard_manifest core/datamile-media/Cargo.toml \
+    guard_manifest crates/datamile-media/Cargo.toml \
       '\btokio\b' 'datamile-media must not depend on tokio; the server owns async work'
-    guard_manifest core/datamile-cache/Cargo.toml \
+    guard_manifest crates/datamile-cache/Cargo.toml \
       'datamile-lock|walkdir' 'datamile-cache must not depend on datamile-lock or walkdir'
-    guard_manifest core/datamile-logic/Cargo.toml \
+    guard_manifest crates/datamile-logic/Cargo.toml \
       'mlua|datamile-media' 'datamile-logic must not depend on mlua or datamile-media'
 
-    if rg -n --type rust 'trait MediaBackend' core; then
+    if rg -n --type rust 'trait MediaBackend' crates; then
       printf '\n' >&2
       echo 'lint: trait MediaBackend is deleted; call the concrete MediaEngine' >&2
       exit 1
     fi
 
-    if rg -n --type rust 'LogicEngine' core/datamile-media; then
+    if rg -n --type rust 'LogicEngine' crates/datamile-media; then
       printf '\n' >&2
       echo 'lint: datamile-media must not know LogicEngine; pass typed records' >&2
       exit 1
     fi
 
     # A public lock field lets a handler lock shared state in its own order.
-    if rg -U -n --type rust '^\s*pub\s+(r#)?\w+\s*:(?:.*\b(RwLock|Mutex)\b|\s*\n\s*[^\n]*\b(RwLock|Mutex)\b)' core; then
+    if rg -U -n --type rust '^\s*pub\s+(r#)?\w+\s*:(?:.*\b(RwLock|Mutex)\b|\s*\n\s*[^\n]*\b(RwLock|Mutex)\b)' crates; then
       printf '\n' >&2
       echo 'lint: keep locks private; expose a domain method on the owner' >&2
       exit 1

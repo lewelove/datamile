@@ -2,7 +2,7 @@
 //! single-pass compilation and every hot-reload guard.
 //!
 //! These are fast in-crate unit tests. Fixture-backed and multi-crate tests
-//! live in `core/datamile-tests/tests/`.
+//! live in `crates/datamile-tests/tests/`.
 
 // The fixture guard keeps its `TempDir` alive in an underscore field, and every
 // test reads the entity dir through it. Clippy reads that as using an underscore

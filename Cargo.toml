@@ -1,17 +1,17 @@
 [workspace]
 
 members = [
-  "core/datamile-fs",
-  "core/datamile-lock",
-  "core/datamile-cache",
-  "core/datamile-images",
-  "core/datamile-lua-stdlib",
-  "core/datamile-logic",
-  "core/datamile-mpd",
-  "core/datamile-server",
-  "core/datamile-media",
-  "core/datamile",
-  "core/datamile-tests",
+  "crates/datamile-fs",
+  "crates/datamile-lock",
+  "crates/datamile-cache",
+  "crates/datamile-images",
+  "crates/datamile-lua-stdlib",
+  "crates/datamile-logic",
+  "crates/datamile-mpd",
+  "crates/datamile-server",
+  "crates/datamile-media",
+  "crates/datamile",
+  "crates/datamile-tests",
   "actions/rust/libactions",
   "actions/rust/calculate_cover_metrics",
   "actions/rust/collect",
@@ -49,15 +49,15 @@ disallowed_methods = "deny"
 
 [workspace.dependencies]
 
-datamile-fs = { path = "core/datamile-fs" }
-datamile-lock = { path = "core/datamile-lock" }
-datamile-cache = { path = "core/datamile-cache" }
-datamile-images = { path = "core/datamile-images" }
-datamile-lua-stdlib = { path = "core/datamile-lua-stdlib" }
-datamile-logic = { path = "core/datamile-logic" }
-datamile-mpd = { path = "core/datamile-mpd" }
-datamile-server = { path = "core/datamile-server" }
-datamile-media = { path = "core/datamile-media" }
+datamile-fs = { path = "crates/datamile-fs" }
+datamile-lock = { path = "crates/datamile-lock" }
+datamile-cache = { path = "crates/datamile-cache" }
+datamile-images = { path = "crates/datamile-images" }
+datamile-lua-stdlib = { path = "crates/datamile-lua-stdlib" }
+datamile-logic = { path = "crates/datamile-logic" }
+datamile-mpd = { path = "crates/datamile-mpd" }
+datamile-server = { path = "crates/datamile-server" }
+datamile-media = { path = "crates/datamile-media" }
 libactions = { path = "actions/rust/libactions" }
 
 alphanumeric-sort = "1.5.8"

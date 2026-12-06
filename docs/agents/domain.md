@@ -30,7 +30,9 @@ If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; 
 │       ├── crates/
 │       ├── cli/
 │       └── web/
-└── core/
+├── crates/
+├── actions/
+└── interfaces/
 ```
 
 ## Use the glossary's vocabulary

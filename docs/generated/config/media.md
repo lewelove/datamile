@@ -1,0 +1,422 @@
+# `d.media`
+
+```lua
+d.media.node(name, def)
+d.media.root(name, def)
+```
+
+The media schema. A Media root declares one media type. A Node declares a
+repeated item inside an entity. The schema hooks run during Compile and produce
+the Lock.
+
+## Registering a node
+
+```lua
+local track = d.media.node("track", {
+    select = function(ctx)
+        return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
+    end,
+    sort = function(ctx)
+        return { ctx.tags.tracknumber }
+    end,
+})
+track.tag("title", function(ctx) return ctx.location.path end)
+track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
+```
+
+A node is registered once and is global. Two roots can list the same node.
+
+`d.media.node` returns the definition table, so `tag`, `object` and `image`
+attach to it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `select` | function | Required. Returns the node items for one parent. |
+| `ctx` | function | Optional. Adds fields to the context of every item. |
+| `sort` | function | Optional. Sorts this node's list. Must be a function. |
+| `nodes` | list of strings | Optional. Child node names, in output order. |
+
+A node name must be a non-empty string. A second node with the same name fails
+the load.
+
+## Registering a media root
+
+```lua
+local album = d.media.root("album", {
+    init = "../library",
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
+    nodes = { "track", "bonus" },
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+```
+
+`d.media.root` returns the definition table, so `tag`, `object` and `image`
+attach to it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `init` | string | Required. The directory `select` walks. |
+| `select` | function | Required. Returns the root entity directories. |
+| `id` | function | Required. Returns the entity id. |
+| `ctx` | function | Optional. Adds fields to the context. |
+| `nodes` | list of strings | Optional. Child node names, in output order. |
+
+The name becomes a path segment under the cache, so it must match
+`[a-z0-9_-]+`. A name that does not match fails the load. A name used twice
+fails the load.
+
+The `init` path resolves against the configuration directory. A leading `~` expands.
+
+## The entity methods
+
+Three methods attach hooks to a media root or a node:
+
+```lua
+entity.tag(name, fn)
+entity.object(name, fn)
+entity.image(name, fn)
+```
+
+The name must be a non-empty string. The hook must be a function. Every other
+field belongs in the definition table.
+
+## Context tables
+
+A hook receives one context table. The engine fills some fields before the hook
+runs.
+
+### Root Entity context
+
+| Field | Value |
+| --- | --- |
+| `path` | the canonical entity directory |
+| `location` | `{ kind = "dir", path = <entity dir> }` |
+
+The `ctx` hook runs first and can add fields. Then the engine adds `tags` and
+`objects`. The `id` hook runs last, so it can read `ctx.tags` and
+`ctx.objects`.
+
+### Node context
+
+| Field | Value |
+| --- | --- |
+| `parent` | the context of the parent media root or node |
+| `item` | the table `select` returned for a virtual node, else `nil` |
+| `path` | the canonical path of a physical item, else the parent path |
+| `location` | the item location, absent for a virtual node |
+
+A location has one of two shapes:
+
+| Kind | Fields |
+| --- | --- |
+| file | `path`, `mtime`, `byte_size` |
+| dir | `path` |
+
+`location.path` is relative to the entity directory when the item is inside it.
+An item outside the entity directory keeps an absolute path and becomes a
+watched dependency.
+
+The `ctx` hook runs first and can add fields. Then the engine adds `tags` and
+`objects`. The `sort` hook runs last, so it can read both.
+
+## Hooks
+
+### `select`
+
+The media root `select` receives the canonical Init directory as a string. It
+must return a list of directory paths.
+
+```lua
+select = function(dir) return d.fs.roots(dir, "album.toml") end
+```
+
+- The engine canonicalizes every returned path.
+- A path that is not a directory fails the discovery of that media type.
+- A repeated path counts once.
+
+The node `select` receives the parent context. It can return:
+
+| Return | Meaning |
+| --- | --- |
+| a list | one item per entry, in list order |
+| a string | one physical item at that path |
+| a table | one virtual item, which becomes `ctx.item` |
+| `nil` | no items |
+
+An item in a list can be a path string or a table. A path resolves against the
+root entity directory. A missing path fails the compile.
+
+A virtual item has no location. It exists only in the lock.
+
+### `id`
+
+The hook returns the entity id. The value must not be empty. The engine converts
+it to text.
+
+```lua
+id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end
+```
+
+The id is the identity of the entity inside its media type. The entity index
+refuses two entities of one media type that share an id, unless the older
+directory no longer exists.
+
+### `tag`
+
+The hook returns one tag value or `nil`.
+
+| Return | Result |
+| --- | --- |
+| a string, number or boolean | one scalar tag |
+| a list of scalars | one list tag |
+| `nil` | the tag is left out |
+| `""` or `{}` | the tag is left out |
+
+Rules:
+
+- A list must hold one kind of scalar. A mixed list such as `{ "a", 1 }` fails
+  the compile.
+- Integers and floats count as one kind, so `{ 1, 2.5 }` is valid.
+- A nested table fails the compile.
+- A non-finite number fails the compile.
+- An empty string inside a list is left out.
+
+```lua
+album.tag("genre", function(ctx)
+    return { "Jazz", "Modal" }
+end)
+```
+
+### `object`
+
+The hook returns any value that JSON can hold. `nil` leaves the object out.
+
+```lua
+album.object("info", function(_ctx) return { owned = true } end)
+```
+
+- An empty string, `null`, an empty object and an empty array are dropped at
+  every depth.
+- Object keys are sorted, so two equal objects produce equal bytes.
+- A hook can read another object through `ctx.objects.<name>`. The engine
+  evaluates it on first read and caches the result.
+- A cycle between two objects fails the compile and names the object.
+
+### `image`
+
+The hook returns one image specification or `nil`.
+
+```lua
+album.image("main", function(ctx)
+    local path = d.fs.joinpath(ctx.path, "cover.png")
+    if not d.fs.exists(path) then
+        return nil
+    end
+
+    return {
+        edit = { fit = { "crop", 32, 32 }, filter = "lanczos" },
+        sources = { path },
+    }
+end)
+```
+
+| Key | Value |
+| --- | --- |
+| `sources` | one path or a list of paths |
+| `edit` | optional resize |
+
+- A path resolves against the entity directory.
+- A missing file, a directory, and a file that does not decode are skipped.
+- An empty `sources` list emits no entry.
+- A namespace with no entry is left out of the lock.
+- A source outside the entity directory becomes a watched dependency.
+
+`edit` is a presence switch. Without it, the master is an untouched copy of the
+source. With it, the source is resized.
+
+| Key | Value |
+| --- | --- |
+| `fit` | required: `{ mode, width, height }` |
+| `filter` | optional, default `catmullrom` |
+
+A fit mode is `"crop"` or `"inside"`. A dimension must be a whole number from
+`1` to `4096`. A filter name is one of `box`, `bilinear`, `catmullrom`,
+`gaussian`, `hamming`, `lanczos` or `mitchell`.
+
+A malformed specification fails the compile and names the image. That covers:
+
+- an empty `edit`,
+- an `edit` without `fit`,
+- an unknown key inside `edit`,
+- an unknown key at the top level,
+- `fit` or `filter` at the top level instead of inside `edit`,
+- a non-table specification,
+- a bad dimension or an unknown fit mode,
+- a `sources` value that is not a string or a list of strings.
+
+A resize to the exact source size collapses to an untouched copy. The lock
+entry then has no `edit`.
+
+### `sort`
+
+A node `sort` returns one sort value.
+
+```lua
+sort = function(ctx) return { ctx.tags.tracknumber, ctx.tags.title } end
+```
+
+A value uses the same rules as an order sort key. See
+[logic.md](logic.md#sort-values).
+
+The engine sorts a node list when its node declares `sort`. The order is:
+
+1. The sort value, ascending.
+2. For equal values, a physical item before a virtual one.
+3. For two physical items, the path in natural order.
+4. For two virtual items, the order `select` returned.
+
+A `nil` sort value sorts last. A sort value that JSON cannot hold fails the
+compile and names the node. That covers a nested table, a map, an index below
+1, a non-finite number, a function and a thread.
+
+## The engine readers
+
+The engine adds two readers to `d.fs`.
+
+### `d.fs.read_audio(path)`
+
+Returns the tags and the stream facts of one audio file.
+
+```lua
+{
+    path = "<canonical path>",
+    tags = { artist = "Aphex Twin", genre = { "Ambient", "IDM" } },
+    physics = {
+        file_size = 0,
+        mtime = 0,
+        duration_ms = 0,
+        sample_rate = 0,
+        bit_depth = nil,
+        channels = 0,
+        audio_bitrate = 0,
+        overall_bitrate = 0,
+        format = "Flac",
+    },
+}
+```
+
+- A tag name is lowercased. Every run of characters outside `a-z` and `0-9`
+  becomes one `_`, and the ends are trimmed.
+- One tag value is a string. A repeated tag with distinct values becomes a list
+  of strings.
+- A missing file, an unreadable file and a file that is not audio raise an
+  error.
+- The result is cached per file.
+
+### `d.fs.read_image(path)`
+
+Returns the header of one image.
+
+```lua
+{ width = 8, height = 8, format = "png" }
+```
+
+- A missing file, a directory and a file that does not decode return `nil`.
+- `format` is the lowercased format name.
+- The result is cached per file, and an image render of the same file reuses
+  it.
+
+## Phase 0 checks
+
+The engine validates the schema before it touches any directory. A failure
+stops the load.
+
+| Check | Error |
+| --- | --- |
+| the media root name matches `[a-z0-9_-]+` | the name must be safe as a path segment |
+| the media root name is unique | duplicate media root name |
+| `init` is a non-empty string | empty or missing `init` |
+| `select` is a function | missing select function |
+| `id` is a function | missing id function |
+| every listed node is registered | unknown media node |
+| a node is listed once | the node is listed twice |
+| a node does not contain itself | a node cycle |
+| every node has `select` | the node is missing a select function |
+| every node `sort` is a function | the sort must be a function |
+
+## Phase 1 checks
+
+Discovery runs each media root's `select`. A discovery failure stops a load and
+names the media type. During a daemon pass, a media root that fails on its own
+is reported as a Failed event and skipped, so the rest of the pass continues.
+
+| Check | Error |
+| --- | --- |
+| `init` resolves to a directory | the init is not a directory |
+| a selected path is a directory | the media root selected a non-directory |
+| roots of one media type do not nest | the roots cannot nest |
+
+Nesting across media types is allowed. A film entity can hold its soundtrack
+album entity.
+
+## The lock
+
+A compile writes `<entity dir>/<media type>.lock.json`. The file holds one key:
+the media type. The value has these fields:
+
+| Field | Value |
+| --- | --- |
+| `id` | the id hook result |
+| `location` | `{ kind = "dir", path = <entity dir> }` |
+| `tags` | the tag map, sorted by name |
+| `objects` | the object map, sorted by key |
+| `images` | one list per image namespace, sorted by name |
+| `nodes` | one list per node name |
+
+An empty section is left out. A node holds `location`, `tags`, `objects`,
+`images` and `nodes`, and leaves out what is empty.
+
+One image entry holds:
+
+| Field | Value |
+| --- | --- |
+| `address` | the 16-character content address of the master |
+| `width`, `height` | the size of the stored master |
+| `edit` | `{ fit, filter }`, absent for an untouched copy |
+| `source.file` | `{ path, byte_size, mtime }` |
+
+A node list keeps the order the sort hook decided, or the order `select`
+returned when the node has no sort.
+
+## A full example
+
+```lua
+local track = d.media.node("track", {
+    select = function(ctx)
+        return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
+    end,
+    sort = function(ctx) return ctx.tags.tracknumber end,
+})
+track.tag("title", function(ctx) return ctx.location.path end)
+track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
+
+local album = d.media.root("album", {
+    init = "../library",
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
+    nodes = { "track" },
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+album.tag("albumartist", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).albumartist
+end)
+album.image("main", function(ctx)
+    local path = d.fs.joinpath(ctx.path, "cover.png")
+    return d.fs.exists(path) and { sources = path } or nil
+end)
+```

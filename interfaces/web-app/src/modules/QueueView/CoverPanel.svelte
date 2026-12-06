@@ -1,14 +1,22 @@
 <script lang="ts">
+import { imageUrl } from "../../api.ts";
 import ClearCover from "../ClearCover.svelte";
 
 let { imageHash = "", width = 0 }: { imageHash?: string; width?: number } = $props();
+
+/**
+ * The queue cover asks for the master pixels, with no size and no cache: the
+ * daemon converts them to BMP in memory. `width` only sizes the box, so a
+ * window resize never asks the daemon for another render.
+ */
+let coverUrl = $derived(imageUrl(imageHash));
 </script>
 
 <div class="cover-wrapper">
   <div class="cover-panel">
     <div class="cover-absolute-wrapper">
       {#if width > 0}
-        <ClearCover hash={imageHash} {width} height={width} />
+        <ClearCover hash={imageHash} srcUrl={coverUrl} {width} height={width} />
       {/if}
     </div>
   </div>

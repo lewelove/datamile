@@ -6,6 +6,51 @@ export function getSocketUrl(): string {
   return `${protocol}//${host}/ws`;
 }
 
+/**
+ * Where one Image derivative lives.
+ *
+ * `memory` keeps the derivative on the daemon side only, and `disk` also saves
+ * it there, so the next request for the same URL is served from a file.
+ */
+export type DerivativeCache = "memory" | "disk";
+
+/**
+ * The URL of one Image derivative.
+ *
+ * `size` asks the daemon to resize the master to that many pixels. Without it
+ * the daemon converts the master pixels as they are. `filter` names the resize
+ * filter and only matters with `size`. `cache` says whether the daemon saves
+ * the result on disk.
+ *
+ * An empty address builds no URL, because there is no image to ask for.
+ */
+export function imageUrl(
+  address: string,
+  {
+    size,
+    filter,
+    cache = "memory"
+  }: { size?: number; filter?: string; cache?: DerivativeCache } = {}
+): string {
+  if (!address) {
+    return "";
+  }
+
+  const params = new URLSearchParams();
+  if (size !== undefined) {
+    params.set("size", String(size));
+  }
+  if (filter !== undefined) {
+    params.set("filter", filter);
+  }
+  if (cache === "disk") {
+    params.set("cache", "true");
+  }
+
+  const query = params.toString();
+  return `/api/images/${address}.bmp${query ? `?${query}` : ""}`;
+}
+
 export async function fetchMedia(
   type: string,
   id: string,

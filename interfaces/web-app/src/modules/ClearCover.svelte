@@ -1,13 +1,20 @@
 <script lang="ts">
-let { hash, width, height }: { hash?: string; width: number; height: number } = $props();
+/**
+ * One cover image at the given box size.
+ *
+ * The caller owns the URL, because each view asks for different pixels: the
+ * drawer wants a viewport-sized derivative, the queue wants the master pixels.
+ * `hash` names the image behind that URL, and the key below uses it: a new size
+ * for the same image then updates the element in place and keeps the old pixels
+ * on screen until the new ones arrive.
+ */
+let {
+  hash = "",
+  srcUrl = "",
+  width,
+  height
+}: { hash?: string; srcUrl?: string; width: number; height: number } = $props();
 
-let dpr = $derived(window.devicePixelRatio || 1);
-let targetWidth = $derived(Math.round(width * dpr));
-
-let algo = "catmullrom";
-let srcUrl = $derived(
-  hash && targetWidth > 0 ? `/api/images/${hash}.bmp?size=${targetWidth}&filter=${algo}` : ""
-);
 let loadedUrl = $state("");
 let showImage = $derived(Boolean(srcUrl) && loadedUrl === srcUrl);
 </script>
@@ -18,7 +25,7 @@ let showImage = $derived(Boolean(srcUrl) && loadedUrl === srcUrl);
   style:width="{width}px"
   style:height="{height}px"
 >
-  {#if hash && srcUrl}
+  {#if srcUrl}
     {#key hash}
       <img
         src={srcUrl}

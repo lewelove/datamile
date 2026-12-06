@@ -1,5 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
-import { fetchMedia } from "../api.ts";
+import { fetchMedia, imageUrl } from "../api.ts";
 import {
   actionPresentation as resolveActionPresentation,
   hasAction as actionExists
@@ -33,8 +33,10 @@ const DEFAULT_THUMBNAIL_SIZE = 200;
 const DEFAULT_THUMBNAIL_FILTER = "lanczos";
 
 /**
- * The grid thumbnail URL and the prewarm request must agree on size and
- * filter: the cache file is keyed by both, so any mismatch misses the cache.
+ * The size and filter the album grid asks for.
+ *
+ * The browser bitmap cache and the daemon disk cache are both keyed by the URL,
+ * so the grid and its prewarmer must build the same one.
  */
 function thumbnailParams(): { size: number; filter: string } {
   const imageConfig = globalConfig.album_grid.album_card.cover;
@@ -46,20 +48,6 @@ function thumbnailParams(): { size: number; filter: string } {
 
 function mainImageAddress(album: { images?: Images } | null | undefined): string {
   return album?.images?.main?.[0]?.address || "";
-}
-
-/**
- * Prewarms derived thumbnails. Without addresses the whole library is swept,
- * so single-album updates pass only what they touched.
- */
-function triggerImagePrewarm(addresses?: string[]) {
-  const { size, filter } = thumbnailParams();
-  const target = addresses ? { addresses } : { names: ["main"] };
-  fetch("/api/images/cache", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...target, format: "bmp", size, filter })
-  }).catch(() => {});
 }
 
 class CollectionStore {
@@ -96,7 +84,6 @@ class CollectionStore {
       if (json.manifest) {
         this.manifest = json.manifest;
       }
-      triggerImagePrewarm();
     } else if (json.type === "VIEW_DATA") {
       this.libraryViewIds = json.ids || [];
     } else if (json.type === "GROUP_RESULT") {
@@ -124,13 +111,6 @@ class CollectionStore {
           }
           delete this.fullAlbumCache[id];
         }
-      }
-
-      const addresses = Object.values(json.updated || {})
-        .map(mainImageAddress)
-        .filter((address) => address.length > 0);
-      if (addresses.length > 0) {
-        triggerImagePrewarm(addresses);
       }
     } else if (json.type === "LOGIC_UPDATE") {
       if (json.actions) {
@@ -168,13 +148,15 @@ class CollectionStore {
     return albums;
   }
 
+  /**
+   * The grid derivative URL. `cache: "disk"` makes the one fetch that loads
+   * the bitmap also save the derivative on the daemon, so a reload reads the
+   * file from disk instead of rendering it again.
+   */
   getThumbnailUrl(album: AlbumCardItem | AlbumDictEntry | null | undefined): string {
     const address = mainImageAddress(album);
-    if (!address) {
-      return "";
-    }
     const { size, filter } = thumbnailParams();
-    return `/api/images/${address}.bmp?size=${size}&filter=${filter}`;
+    return imageUrl(address, { size, filter, cache: "disk" });
   }
 
   async ensureFullAlbum(id: string): Promise<FullAlbum | null> {

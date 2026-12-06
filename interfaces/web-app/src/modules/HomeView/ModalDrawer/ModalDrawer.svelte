@@ -4,7 +4,7 @@ import { cubicOut } from "svelte/easing";
 import { view } from "../../../library/view.svelte.ts";
 import { collection } from "../../../library/collection.svelte.ts";
 import { tracksOf } from "../../../library/tracks.ts";
-import { playMedia, executeAction, updateMedia } from "../../../api.ts";
+import { imageUrl, playMedia, executeAction, updateMedia } from "../../../api.ts";
 import { MEDIA_ALBUM } from "../../../library/actions.ts";
 import ClearCover from "../../ClearCover.svelte";
 import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
@@ -39,20 +39,32 @@ let discCount = $derived(Number(infoData.total_discs) || 1);
 let trackCount = $derived(Number(infoData.total_tracks) || 0);
 let durationStr = $derived(infoData.duration_formatted || "--:--");
 
+let coverSize = $derived(leftColumnWidth - 64);
+
+/**
+ * The drawer cover is viewport-sized and stays in memory on the daemon. It is
+ * not cached on disk, because a resize would leave a file behind for every
+ * width the window happened to have.
+ */
+let coverUrl = $derived(
+  coverSize > 0
+    ? imageUrl(imageHash, {
+        size: Math.round(coverSize * (window.devicePixelRatio || 1)),
+        filter: "catmullrom"
+      })
+    : ""
+);
+
 let isReady = $state(false);
 
 $effect(() => {
-  if (!imageHash) {
+  if (!coverUrl) {
     isReady = true;
     return;
   }
 
-  const dpr = window.devicePixelRatio || 1;
-  const targetWidth = Math.round((leftColumnWidth - 64) * dpr);
-  const srcUrl = `/api/images/${imageHash}.bmp?size=${targetWidth}&filter=catmullrom`;
-
   const img = new Image();
-  img.src = srcUrl;
+  img.src = coverUrl;
   img.decode().finally(() => {
     isReady = true;
   });
@@ -137,12 +149,8 @@ function handleBackdropClick(e: MouseEvent) {
     <div class="modal-chassis v-panel">
       <div class="modal-content">
         <div class="column-left">
-          <div class="cover-container" style:height="{leftColumnWidth - 64}px">
-            <ClearCover
-              hash={imageHash}
-              width={leftColumnWidth - 64}
-              height={leftColumnWidth - 64}
-            />
+          <div class="cover-container" style:height="{coverSize}px">
+            <ClearCover hash={imageHash} srcUrl={coverUrl} width={coverSize} height={coverSize} />
           </div>
 
           <div class="meta-container">

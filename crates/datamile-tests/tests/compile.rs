@@ -346,7 +346,7 @@ fn read_toml_is_not_cached_across_compiles() -> Result<()> {
     let env = fixture()?;
     env.add_album("A", &["01.flac"])?;
     let root = env.library().join("A");
-    let loaded = datamile_media::load_config_only(&env.config_path())?;
+    let loaded = datamile_domain::load_config_only(&env.config_path())?;
 
     let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
     assert_eq!(lock["album"]["tags"]["album"], json!("A"));

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use datamile_media::{ForceMode, LogSink};
+use datamile_domain::{ForceMode, LogSink};
 use datamile_tests::{TestEnv, media};
 use serde_json::{Value, json};
 
@@ -123,7 +123,7 @@ fn ingest_keeps_the_rendered_size_for_a_rebuild() -> Result<()> {
     env.copy_image("wide_10x3.png", "library/A/cover.png")?;
 
     let engine = media::media_engine(&env)?;
-    datamile_media::update::run_local(
+    datamile_domain::update::run_local(
         &engine.shared(),
         None,
         None,
@@ -376,7 +376,7 @@ fn read_image_is_reprobed_on_the_next_compile() -> Result<()> {
         end)"#,
     )?;
     let root = env.library().join("A");
-    let loaded = datamile_media::load_config_only(&env.config_path())?;
+    let loaded = datamile_domain::load_config_only(&env.config_path())?;
 
     let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
     assert_eq!(lock["album"]["tags"]["width"], json!(8));
@@ -440,7 +440,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
     ))?;
 
     let engine = media::media_engine(&env)?;
-    datamile_media::update::run_local(
+    datamile_domain::update::run_local(
         &engine.shared(),
         None,
         None,
@@ -451,7 +451,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
 
     env.copy_image("wide_10x3.png", "external/size.png")?;
 
-    let states = datamile_media::load_state(&env.state_file("album")?)?;
+    let states = datamile_domain::load_state(&env.state_file("album")?)?;
     let entry = states.values().next().expect("state entry");
     assert!(
         entry.files.keys().any(|path| path.ends_with("size.png")),
@@ -459,7 +459,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
         entry.files
     );
 
-    let result = datamile_media::update::run_local(
+    let result = datamile_domain::update::run_local(
         &engine.shared(),
         None,
         None,

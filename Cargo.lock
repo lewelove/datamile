@@ -699,8 +699,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap 4.6.10",
+ "datamile-domain",
  "datamile-fs",
- "datamile-media",
  "datamile-server",
  "log",
  "reqwest 0.13.5",
@@ -722,6 +722,31 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "datamile-domain"
+version = "0.1.0"
+dependencies = [
+ "alphanumeric-sort",
+ "anyhow",
+ "blake3",
+ "datamile-cache",
+ "datamile-fs",
+ "datamile-images",
+ "datamile-lock",
+ "datamile-logic",
+ "datamile-mpd",
+ "datamile-stdlib",
+ "dirs",
+ "lofty",
+ "log",
+ "mlua",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "walkdir",
 ]
 
 [[package]]
@@ -775,48 +800,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "datamile-lua-stdlib"
-version = "0.1.0"
-dependencies = [
- "alphanumeric-sort",
- "anyhow",
- "dirs",
- "dotenv-ng-core",
- "libc",
- "mlua",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "walkdir",
-]
-
-[[package]]
-name = "datamile-media"
-version = "0.1.0"
-dependencies = [
- "alphanumeric-sort",
- "anyhow",
- "blake3",
- "datamile-cache",
- "datamile-fs",
- "datamile-images",
- "datamile-lock",
- "datamile-logic",
- "datamile-lua-stdlib",
- "datamile-mpd",
- "dirs",
- "lofty",
- "log",
- "mlua",
- "rayon",
- "serde",
- "serde_json",
- "tempfile",
- "walkdir",
-]
-
-[[package]]
 name = "datamile-mpd"
 version = "0.1.0"
 dependencies = [
@@ -834,11 +817,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "datamile-domain",
  "datamile-fs",
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-media",
  "datamile-mpd",
  "dirs",
  "futures",
@@ -854,14 +837,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "datamile-stdlib"
+version = "0.1.0"
+dependencies = [
+ "alphanumeric-sort",
+ "anyhow",
+ "dirs",
+ "dotenv-ng-core",
+ "libc",
+ "mlua",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
 name = "datamile-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "datamile-domain",
  "datamile-images",
  "datamile-lock",
  "datamile-logic",
- "datamile-media",
  "datamile-server",
  "reqwest 0.13.5",
  "serde_json",

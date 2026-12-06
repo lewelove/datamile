@@ -21,13 +21,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-pub use datamile_lock::EntityKey;
-use datamile_logic::LogicEngine;
-use datamile_media::AllowedOrigin;
-pub use datamile_media::{
+use datamile_domain::AllowedOrigin;
+pub use datamile_domain::{
     ActionCtx, ActionEntry, ActionMap, ConfigSnapshot, ForceMode, MediaEngine,
     UpdateScope, default_port,
 };
+pub use datamile_lock::EntityKey;
+use datamile_logic::LogicEngine;
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
 use lua_actor::LuaActor;

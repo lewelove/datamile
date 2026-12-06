@@ -2,7 +2,7 @@
 
 The daemon: the HTTP and WebSocket API, the entity index, the Lua actor thread,
 the update queue and the watcher. The crate depends on `datamile-fs`,
-`datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-media` and
+`datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain` and
 `datamile-mpd`.
 
 This crate owns the only async runtime in the workspace. The media engine is
@@ -215,7 +215,7 @@ The crate re-exports the types a caller needs to drive it:
 | Re-export | Source |
 | --- | --- |
 | `EntityKey` | `datamile-lock` |
-| `ActionCtx`, `ActionEntry`, `ActionMap`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-media` |
+| `ActionCtx`, `ActionEntry`, `ActionMap`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-domain` |
 | `XRequest`, `XResponse`, `XRun` | this crate's action API |
 | `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
 | `ShutdownSignal` | this crate's state |

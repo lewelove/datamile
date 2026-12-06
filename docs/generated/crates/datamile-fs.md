@@ -45,7 +45,7 @@ pub fn file_stamp(meta: &std::fs::Metadata) -> std::io::Result<FileStamp>
 `FileStamp` is finer than `FileMeta`. Two consumers key work on it:
 
 - `datamile-cache` hashes it into a cache file name.
-- The state files of `datamile-media` record it to decide whether an entity is
+- The state files of `datamile-domain` record it to decide whether an entity is
   dirty.
 
 A read error is an error, never a guessed zero. The value keys a cache entry, so

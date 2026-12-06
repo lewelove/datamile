@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use clap::Args;
-use datamile_media::load_config_only;
+use datamile_domain::load_config_only;
 use serde_json::json;
 
 #[derive(Args)]

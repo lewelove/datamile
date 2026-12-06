@@ -14,7 +14,7 @@ anyhow = { workspace = true }
 datamile-images = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
-datamile-media = { workspace = true }
+datamile-domain = { workspace = true }
 datamile-server = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }

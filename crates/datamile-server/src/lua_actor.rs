@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use datamile_lock::{EntityKey, EntityLock};
-use datamile_logic::EvaluatedEntity;
-use datamile_media::{
+use datamile_domain::{
     ActionCtx, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm, WatchOutcome,
 };
+use datamile_lock::{EntityKey, EntityLock};
+use datamile_logic::EvaluatedEntity;
 use tokio::sync::{mpsc, oneshot};
 
 /// How many commands may wait while the actor serves one.

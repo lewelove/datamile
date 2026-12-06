@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Args;
+use datamile_domain::{ActionCtx, MediaVm, load_config_only};
 use datamile_fs::expand_path;
-use datamile_media::{ActionCtx, MediaVm, load_config_only};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;

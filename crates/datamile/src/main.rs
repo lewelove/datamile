@@ -107,7 +107,7 @@ async fn main() -> ExitCode {
 
     // The config path is resolved once and passed down as a value. No global
     // static holds it, so every command loads exactly the path it was given.
-    let config_path = match datamile_media::resolve_config_path(cli.config.as_deref())
+    let config_path = match datamile_domain::resolve_config_path(cli.config.as_deref())
         .context("Failed to resolve init.lua")
     {
         Ok(path) => path,

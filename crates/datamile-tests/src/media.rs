@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use datamile_media::{ConfigOnly, MediaEngine};
+use datamile_domain::{ConfigOnly, MediaEngine};
 use serde_json::Value;
 
 use crate::TestEnv;
@@ -52,8 +52,8 @@ pub fn preview_lock(env: &TestEnv, media_type: &str, root: &Path) -> Result<Valu
 
 /// [`preview_lock`] without parsing, for tests that assert on the raw text.
 pub fn preview_lock_json(env: &TestEnv, media_type: &str, root: &Path) -> Result<String> {
-    let loaded = datamile_media::load_config_only(&env.config_path())?;
-    let raw = datamile_media::preview_root(&loaded.vm, media_type, root, env.cache())?;
+    let loaded = datamile_domain::load_config_only(&env.config_path())?;
+    let raw = datamile_domain::preview_root(&loaded.vm, media_type, root, env.cache())?;
     Ok(raw.to_string())
 }
 
@@ -65,14 +65,14 @@ pub fn preview_lock_on(
     media_type: &str,
     root: &Path,
 ) -> Result<Value> {
-    let raw = datamile_media::preview_root(&loaded.vm, media_type, root, env.cache())?;
+    let raw = datamile_domain::preview_root(&loaded.vm, media_type, root, env.cache())?;
     serde_json::from_str(&raw).context("lock json")
 }
 
 /// Loads `env`'s config the way a daemon does, so `run_local` can run a pass.
 ///
 /// The returned engine owns the shared media state. Call `engine.shared()` and
-/// pass it to `datamile_media::update::run_local`.
+/// pass it to `datamile_domain::update::run_local`.
 pub fn media_engine(env: &TestEnv) -> Result<MediaEngine> {
     let engine = MediaEngine::new(env.config_path());
     engine.load().context("load init.lua")?;

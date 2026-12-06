@@ -4,8 +4,8 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Args;
+use datamile_domain::{MediaState, load_discovered, preview_root};
 use datamile_fs::expand_path;
-use datamile_media::{MediaState, load_discovered, preview_root};
 use serde_json::Value;
 
 #[derive(Args)]
@@ -57,7 +57,7 @@ fn overlapping_roots<'a>(
     state: &'a MediaState,
     path: &Path,
     media_type: Option<&str>,
-) -> Vec<&'a datamile_media::DiscoveredRoot> {
+) -> Vec<&'a datamile_domain::DiscoveredRoot> {
     state
         .roots
         .iter()

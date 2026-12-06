@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow};
-use datamile_lock::EntityKey;
-use datamile_logic::{EvaluatedEntity, LogicEngine};
-use datamile_media::{
+use datamile_domain::{
     ForceMode, LogSink, ParsedEntity, PassOutcome, PassResult, RootChange, UpdateEvent,
     UpdateScope, UpdateSink,
 };
+use datamile_lock::EntityKey;
+use datamile_logic::{EvaluatedEntity, LogicEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::sync::mpsc::Sender;

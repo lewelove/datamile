@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use datamile_images::ImageError;
-use datamile_lua_stdlib::read_memoized;
+use datamile_stdlib::read_memoized;
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
 

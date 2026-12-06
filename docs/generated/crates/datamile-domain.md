@@ -1,10 +1,10 @@
-# `datamile-media`
+# `datamile-domain`
 
-The media engine: one `init.lua`, the media roots it declares, discovery, the
-compile pass, the state files and the watcher.
+`datamile-domain` builds the media engine: one `init.lua`, the media roots it
+declares, discovery, the compile pass, the state files and the watcher.
 
 The crate depends on `datamile-cache`, `datamile-fs`, `datamile-images`,
-`datamile-lock`, `datamile-logic`, `datamile-lua-stdlib` and `datamile-mpd`.
+`datamile-lock`, `datamile-logic`, `datamile-stdlib` and `datamile-mpd`.
 
 Two rules shape the whole crate:
 
@@ -530,7 +530,7 @@ pub fn run_local(
 ```
 
 Runs one pass in this process, for a CLI that holds the instance lock. The call
-is reachable as `datamile_media::update::run_local`, and `MediaShared` comes
+is reachable as `datamile_domain::update::run_local`, and `MediaShared` comes
 from `MediaEngine::shared`.
 
 The config was loaded moments ago and a load rejects any discovery failure, so

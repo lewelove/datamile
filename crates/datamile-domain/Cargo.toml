@@ -1,8 +1,8 @@
 [package]
-name = "datamile-media"
+name = "datamile-domain"
 version = "0.1.0"
 edition = "2024"
-description = "Schema-driven media engine: d.media roots, compilation and hot reload."
+description = "Schema-driven engine for the Datamile domain: d.media roots, compilation and hot reload."
 license = "AGPL-3.0-only"
 repository = "https://github.com/lewelove/datamile"
 
@@ -15,7 +15,7 @@ datamile-fs = { workspace = true }
 datamile-images = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
-datamile-lua-stdlib = { workspace = true }
+datamile-stdlib = { workspace = true }
 datamile-mpd = { workspace = true }
 
 anyhow = { workspace = true }

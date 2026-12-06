@@ -12,14 +12,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
+use datamile_domain::{
+    ActionMap, ConfigSnapshot, ForceMode, MediaEngine, PassOutcome, UpdateScope,
+    UpdateSink,
+};
 use datamile_lock::EntityKey;
 use datamile_logic::{
     CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
     PlayableLookupItem, SortOrder, ViewParams, single_media,
-};
-use datamile_media::{
-    ActionMap, ConfigSnapshot, ForceMode, MediaEngine, PassOutcome, UpdateScope,
-    UpdateSink,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;

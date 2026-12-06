@@ -15,7 +15,7 @@ datamile-images = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
 datamile-mpd = { workspace = true }
-datamile-media = { workspace = true }
+datamile-domain = { workspace = true }
 
 anyhow = { workspace = true }
 axum = { workspace = true }

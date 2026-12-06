@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use datamile_media::{PassResult, UpdateEvent, UpdateSink};
+use datamile_domain::{PassResult, UpdateEvent, UpdateSink};
 
 use super::parse_event;
 

@@ -21,13 +21,13 @@ crate reaches back up to a crate that depends on it.
 ```text
 datamile-server
     │
-    └──> datamile-media
+    └──> datamile-domain
              │
              ├──> datamile-images ──> datamile-cache ──> datamile-fs
              │            └──────────────────────────────> datamile-fs
              ├──> datamile-lock ─────────────────────────> datamile-fs
              ├──> datamile-logic ────────────────────────> datamile-lock
-             ├──> datamile-lua-stdlib
+             ├──> datamile-stdlib
              ├──> datamile-mpd
              └──> datamile-fs
 
@@ -42,15 +42,15 @@ The same graph as a table:
 | Crate | Depends on |
 | --- | --- |
 | `datamile-fs` | nothing in the workspace |
-| `datamile-lua-stdlib` | nothing in the workspace |
+| `datamile-stdlib` | nothing in the workspace |
 | `datamile-mpd` | nothing in the workspace |
 | `datamile-lock` | `datamile-fs` |
 | `datamile-cache` | `datamile-fs` |
 | `datamile-logic` | `datamile-lock` |
 | `datamile-images` | `datamile-cache`, `datamile-fs` |
 | `libactions` | `datamile-lock` |
-| `datamile-media` | `datamile-cache`, `datamile-fs`, `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-lua-stdlib`, `datamile-mpd` |
-| `datamile-server` | `datamile-fs`, `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-media`, `datamile-mpd` |
+| `datamile-domain` | `datamile-cache`, `datamile-fs`, `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-stdlib`, `datamile-mpd` |
+| `datamile-server` | `datamile-fs`, `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain`, `datamile-mpd` |
 
 ## The layers
 
@@ -60,24 +60,24 @@ levels above it.
 | Level | Crates | What lives here |
 | --- | --- | --- |
 | 4 | `datamile-server` | The daemon: HTTP, WebSocket, the entity index and the Lua actor thread. |
-| 3 | `datamile-media` | The media engine: `init.lua`, discovery, compile, state files and the watcher. |
+| 3 | `datamile-domain` | The media engine: `init.lua`, discovery, compile, state files and the watcher. |
 | 2 | `datamile-images`, `libactions` | Image rendering, and the shared helpers of the action binaries. |
 | 1 | `datamile-cache`, `datamile-logic` | The object cache and the query index. |
-| 0 | `datamile-fs`, `datamile-lock`, `datamile-lua-stdlib`, `datamile-mpd` | Paths and atomic writes, the lock shape, the Lua standard library, and the MPD actor. |
+| 0 | `datamile-fs`, `datamile-lock`, `datamile-stdlib`, `datamile-mpd` | Paths and atomic writes, the lock shape, the Lua standard library, and the MPD actor. |
 
 ## Layer rules
 
 The `lint` script in `devenv.nix` enforces most of these rules. A change that
 breaks one of them fails the gate. The last rule is a review rule.
 
-- `datamile-media` must not depend on `datamile-server`. The engine returns
+- `datamile-domain` must not depend on `datamile-server`. The engine returns
   typed records. The server owns the async queue and the entity index.
-- `datamile-media` must not depend on `tokio`. It is fully synchronous.
-- `datamile-media` must not mention `LogicEngine`. It produces and consumes
+- `datamile-domain` must not depend on `tokio`. It is fully synchronous.
+- `datamile-domain` must not mention `LogicEngine`. It produces and consumes
   logic types, and never builds the entity index.
 - `datamile-cache` must not depend on `datamile-lock` or `walkdir`. It caches
   reader output and knows nothing about a lock or a directory walk.
-- `datamile-logic` must not depend on `mlua` or `datamile-media`. The entity
+- `datamile-logic` must not depend on `mlua` or `datamile-domain`. The entity
   index holds typed data and never runs Lua.
 - `actions/` crates can depend on `datamile-lock`, never on a server or an
   engine crate. This one is not in the `lint` script.
@@ -91,7 +91,7 @@ breaks one of them fails the gate. The last rule is a review rule.
 Three crates have a strict runtime shape. A caller that breaks it sees a hang
 or a panic, not a compile error.
 
-- `datamile-media` is synchronous and single-threaded. One `MediaVm` belongs to
+- `datamile-domain` is synchronous and single-threaded. One `MediaVm` belongs to
   one thread. The server keeps it alive on one blocking thread.
 - `datamile-server` owns the only async runtime. It starts the MPD actor, the
   watcher and the HTTP listener. It calls the engine through `spawn_blocking`.
@@ -107,10 +107,10 @@ Read the pages bottom-up when you are new to the workspace:
 3. [datamile-cache.md](datamile-cache.md): the object cache.
 4. [datamile-logic.md](datamile-logic.md): the query index.
 5. [datamile-images.md](datamile-images.md): image masters and derivatives.
-6. [datamile-lua-stdlib.md](datamile-lua-stdlib.md): the Lua standard library
+6. [datamile-stdlib.md](datamile-stdlib.md): the Lua standard library
    and its host seams.
 7. [datamile-mpd.md](datamile-mpd.md): the MPD actor.
-8. [datamile-media.md](datamile-media.md): the media engine.
+8. [datamile-domain.md](datamile-domain.md): the media engine.
 9. [datamile-server.md](datamile-server.md): the daemon.
 10. [libactions.md](libactions.md): helpers for the action binaries.
 

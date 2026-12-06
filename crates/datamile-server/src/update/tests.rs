@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use datamile_media::{UpdateEvent, UpdateScope, UpdateSink};
+use datamile_domain::{UpdateEvent, UpdateScope, UpdateSink};
 
 use super::{PendingUpdate, StreamSink, UpdateQueue, UpdateRequest, scope_for_request};
 

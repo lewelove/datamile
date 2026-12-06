@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Args;
+use datamile_domain::{ForceMode, LogSink, load_config_only, load_discovered};
 use datamile_fs::expand_path;
-use datamile_media::{ForceMode, LogSink, load_config_only, load_discovered};
 use datamile_server::{InstanceError, InstanceLock, UpdateRequest};
 
 use crate::daemon_client::DaemonClient;

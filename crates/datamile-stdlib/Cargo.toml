@@ -1,5 +1,5 @@
 [package]
-name = "datamile-lua-stdlib"
+name = "datamile-stdlib"
 version = "0.1.0"
 edition = "2024"
 description = "The d.* Lua standard library, mountable in any mlua host with no side effects."

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use datamile_media::{PassResult, UpdateEvent, UpdateSink};
+use datamile_domain::{PassResult, UpdateEvent, UpdateSink};
 use datamile_server::{Identity, InstanceLock, UpdateRequest, XRequest, XResponse, XRun};
 use serde::Serialize;
 

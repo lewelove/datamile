@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_logic::{EvaluatedEntity, LogicManifest, SortKey, SortSection};
-use datamile_lua_stdlib::serialize_options;
+use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
 
@@ -20,7 +20,7 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 /// and the `d.media` schema DSL.
 ///
 /// The VM owns the `mlua::Lua` privately. A caller inside this crate reads it
-/// through the field; nothing outside `datamile-media` can touch Lua types.
+/// through the field; nothing outside `datamile-domain` can touch Lua types.
 pub struct MediaVm {
     pub(crate) lua: Lua,
 }
@@ -48,8 +48,8 @@ impl MediaVm {
         let lua = Lua::new();
         lua.set_app_data(EngineState::new(cache_root));
 
-        datamile_lua_stdlib::install(&lua)?;
-        datamile_lua_stdlib::enable_memo(&lua);
+        datamile_stdlib::install(&lua)?;
+        datamile_stdlib::enable_memo(&lua);
         crate::lua_state::install_hooks(&lua)?;
 
         let vm = Self { lua };
@@ -246,7 +246,7 @@ impl MediaVm {
     /// writes is config state, and what a hook writes must not reach the next
     /// entity.
     pub(crate) fn exec_user_chunk(&self, code: &str, name: &str) -> Result<()> {
-        Ok(datamile_lua_stdlib::exec_in_env(&self.lua, code, name)?)
+        Ok(datamile_stdlib::exec_in_env(&self.lua, code, name)?)
     }
 
     /// Takes every dependency recorded since the last call.
@@ -272,19 +272,19 @@ impl MediaVm {
     /// Drops every memoized reader result, so the next entity reads fresh
     /// files.
     pub(crate) fn clear_entity_memo(&self) {
-        datamile_lua_stdlib::clear_memo(&self.lua);
+        datamile_stdlib::clear_memo(&self.lua);
     }
 
     /// Makes the globals `init.lua` wrote the baseline every hook overlays.
     ///
     /// A hook still reads them, but nothing it writes lands there.
     pub(crate) fn config_loaded(&self) -> Result<()> {
-        Ok(datamile_lua_stdlib::promote_env_baseline(&self.lua)?)
+        Ok(datamile_stdlib::promote_env_baseline(&self.lua)?)
     }
 
     /// Drops every global the previous entity's hooks wrote.
     pub(crate) fn clear_entity_env(&self) -> Result<()> {
-        Ok(datamile_lua_stdlib::reset_env_overlay(&self.lua)?)
+        Ok(datamile_stdlib::reset_env_overlay(&self.lua)?)
     }
 
     /// Starts a compile scope on this VM.

@@ -31,7 +31,7 @@ fn env_value<T: serde::de::DeserializeOwned>(engine: &MediaVm, name: &str) -> T 
         .expect("register capture");
 
     let code = format!("__TEST_ENV_CAPTURE({name})");
-    datamile_lua_stdlib::exec_in_env(&engine.lua, &code, "test")
+    datamile_stdlib::exec_in_env(&engine.lua, &code, "test")
         .expect("read the environment");
 
     let value: mlua::Value = engine

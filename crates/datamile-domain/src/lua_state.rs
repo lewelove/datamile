@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
-use datamile_lua_stdlib::{EnvHooks, FsHooks, ObjectFormat};
+use datamile_stdlib::{EnvHooks, FsHooks, ObjectFormat};
 use mlua::Lua;
 
 /// Per-VM state: the cache root, every script read or loaded, and the compile
@@ -164,10 +164,10 @@ pub(crate) fn engine_cache_root(lua: &Lua) -> mlua::Result<PathBuf> {
 
 /// Installs the Datamile hooks into one VM.
 ///
-/// Call it once per VM, after [`datamile_lua_stdlib::install`]. A second call
+/// Call it once per VM, after [`datamile_stdlib::install`]. A second call
 /// would patch the already patched `loadfile`/`dofile`/`package.loaders`.
 pub(crate) fn install_hooks(lua: &Lua) -> Result<()> {
-    datamile_lua_stdlib::set_fs_hooks(
+    datamile_stdlib::set_fs_hooks(
         lua,
         FsHooks {
             on_read: Some(record_dependency),
@@ -175,7 +175,7 @@ pub(crate) fn install_hooks(lua: &Lua) -> Result<()> {
             read_object: Some(read_object_cached),
         },
     );
-    datamile_lua_stdlib::install_isolated_env(
+    datamile_stdlib::install_isolated_env(
         lua,
         EnvHooks {
             on_load: Some(record_dependency),

@@ -4,7 +4,7 @@ The query index: one bitmap index per media type, the logic manifest, and the
 view, shelf and group requests the daemon answers. The crate depends on
 `datamile-lock` for the lock types.
 
-It must not depend on `mlua` or `datamile-media`. The index holds typed data and
+It must not depend on `mlua` or `datamile-domain`. The index holds typed data and
 never runs Lua. The media engine evaluates the logic hooks and hands the typed
 result in.
 

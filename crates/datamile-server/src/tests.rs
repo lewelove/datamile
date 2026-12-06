@@ -7,11 +7,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use datamile_domain::{ConfigSnapshot, MediaEngine};
 use datamile_logic::{
     EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
     PlayableMeta, SortKey, SortOrder,
 };
-use datamile_media::{ConfigSnapshot, MediaEngine};
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;

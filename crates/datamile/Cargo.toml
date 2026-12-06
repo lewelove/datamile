@@ -19,7 +19,7 @@ path = "src/main.rs"
 [dependencies]
 datamile-fs = { workspace = true }
 datamile-server = { workspace = true }
-datamile-media = { workspace = true }
+datamile-domain = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }

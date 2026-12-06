@@ -1,4 +1,4 @@
-# `datamile-lua-stdlib`
+# `datamile-stdlib`
 
 The `d.*` Lua standard library, built for any `mlua::Lua` host. The crate
 depends on nothing else in the workspace. It never reads a config path, never

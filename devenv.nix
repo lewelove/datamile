@@ -167,14 +167,14 @@ in
       fi
     }
 
-    guard_manifest crates/datamile-media/Cargo.toml \
-      'datamile-server' 'datamile-media must not depend on datamile-server'
-    guard_manifest crates/datamile-media/Cargo.toml \
-      '\btokio\b' 'datamile-media must not depend on tokio; the server owns async work'
+    guard_manifest crates/datamile-domain/Cargo.toml \
+      'datamile-server' 'datamile-domain must not depend on datamile-server'
+    guard_manifest crates/datamile-domain/Cargo.toml \
+      '\btokio\b' 'datamile-domain must not depend on tokio; the server owns async work'
     guard_manifest crates/datamile-cache/Cargo.toml \
       'datamile-lock|walkdir' 'datamile-cache must not depend on datamile-lock or walkdir'
     guard_manifest crates/datamile-logic/Cargo.toml \
-      'mlua|datamile-media' 'datamile-logic must not depend on mlua or datamile-media'
+      'mlua|datamile-domain' 'datamile-logic must not depend on mlua or datamile-domain'
 
     if rg -n --type rust 'trait MediaBackend' crates; then
       printf '\n' >&2
@@ -182,9 +182,9 @@ in
       exit 1
     fi
 
-    if rg -n --type rust 'LogicEngine' crates/datamile-media; then
+    if rg -n --type rust 'LogicEngine' crates/datamile-domain; then
       printf '\n' >&2
-      echo 'lint: datamile-media must not know LogicEngine; pass typed records' >&2
+      echo 'lint: datamile-domain must not know LogicEngine; pass typed records' >&2
       exit 1
     fi
 

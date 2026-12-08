@@ -93,8 +93,18 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 simple_logger = "5.2.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+tikv-jemallocator = "0.6"
 tokio = { version = "1.54.1", features = ["full"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
 tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
 walkdir = "2.5.1"
 xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
+
+# The Nix C compiler turns on _FORTIFY_SOURCE, which needs an optimized build.
+# The dev and test profiles compile C at -O0, so jemalloc's configure step fails
+# on the fortify warning. Give jemalloc one optimization level in both profiles.
+[profile.dev.package.tikv-jemalloc-sys]
+opt-level = 1
+
+[profile.test.package.tikv-jemalloc-sys]
+opt-level = 1

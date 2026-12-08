@@ -14,6 +14,15 @@ use anyhow::{Context, Result};
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use datamile_server::InstanceLock;
 
+/// The binary picks the allocator for the whole process. One thread often frees
+/// memory that another thread allocated: the Tokio workers, the blocking pool,
+/// the Lua thread and the Rayon workers all pass JSON documents, config
+/// snapshots and locks between them. glibc malloc keeps a separate arena per
+/// thread, so this traffic makes the threads contend on shared locks. jemalloc
+/// handles it better, so it serves the whole process.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 struct Cli {

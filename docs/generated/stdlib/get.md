@@ -1,23 +1,49 @@
 # `d.get`
 
-Reads a nested value from one table.
+Reads one nested value from one table.
 
 ```lua
-d.get(tbl, ...)
+d.get(target, path?)
 ```
 
-Each argument after `tbl` is one key or one dot-separated path.
+`path` is one of three things:
 
-A path segment that looks like a whole number indexes the array part first. When
-that slot is empty, the segment reads the string key instead.
+- `nil`, which returns `target` itself,
+- a dot string such as `"metadata.tracks.1.title"`,
+- a list of keys and 1-based indexes, such as `{ "metadata", "tracks", 1 }`.
 
-The call returns `nil` when any of these is true:
+The call checks `path` before it reads `target`. A bad path raises an error even
+when `target` is `nil`. The error starts with `d.get:`.
 
-- `tbl` is not a table.
-- The call has no path argument.
-- A step is missing.
+## Dot strings
 
-`false`, `0` and `""` are real values. They come back unchanged.
+A dot string splits on `.`. A segment of digits is a 1-based index. Any other
+segment is a key. A hyphen stays part of the key, so `"release-group.id"` reads
+a MusicBrainz document as written.
+
+These paths fail:
+
+- an empty string,
+- a leading dot, a trailing dot, or two dots in a row: `""`, `".a"`, `"a."`,
+  `"a..b"`,
+- an index of zero or an index with a leading zero: `"a.0"`, `"a.01"`.
+
+## Lists
+
+A list must be a contiguous sequence that starts at 1. Each step is a non-empty
+string or a whole number from 1 to `2^53 - 1`. `{}` is valid and returns
+`target`.
+
+A list step reads one key as written. A number reads the array key and a string
+reads the string key. The call never tries the other key. With
+`{ [1] = "array", ["1"] = "string" }`, the list `{ 1 }` returns `"array"` and
+the list `{ "1" }` returns `"string"`.
+
+## Missing steps
+
+A valid path that does not resolve returns `nil`. A valid path on a target that
+is not a table also returns `nil`. `false`, `0` and `""` are real values and
+come back unchanged.
 
 ```lua
 local album = {
@@ -28,16 +54,13 @@ local album = {
   disabled = false,
 }
 
-d.get(album, "metadata.title")             -- "Selected Ambient Works"
-d.get(album, "metadata", "title")          -- "Selected Ambient Works"
-d.get(album, "metadata.tracks", 2, "title") -- "Tha"
-d.get(album, "metadata.tracks.1.title")    -- "Xtal"
-d.get(album, "metadata.missing")           -- nil
-d.get(album)                               -- nil
-d.get(nil, "metadata")                     -- nil
-d.get(album, "disabled")                   -- false
+d.get(album, "metadata.title")                       -- "Selected Ambient Works"
+d.get(album, { "metadata", "tracks", 2, "title" })   -- "Tha"
+d.get(album, "metadata.tracks.1.title")              -- "Xtal"
+d.get(album, "metadata.missing")                     -- nil
+d.get(album)                                         -- the album table
+d.get(nil, "metadata")                               -- nil
+d.get(album, "disabled")                             -- false
 ```
 
-A numeric path segment prefers the array slot. With
-`{ [1] = "array", ["1"] = "string" }`, the path `"outer.1"` returns `"array"`.
-The separate argument `"1"` returns `"string"`.
+The call takes at most two arguments. A third argument fails.

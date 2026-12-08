@@ -1,4 +1,4 @@
-//! `d.get` behaviour: dot paths, varargs and array indexes.
+//! `d.get` behaviour: one strict path, string or list, read literally.
 
 use crate::tests::lua;
 
@@ -14,61 +14,163 @@ const SAMPLE: &str = r#"
                 { title = "Tha", duration = 546 }
             }
         },
+        ["release-group"] = { id = "mbid" },
         empty_string = "",
         zero = 0,
         disabled = false
     }
 "#;
 
-/// One dot path, several varargs and a mix of both reach the same value.
+/// Reads one path and expects the call to fail.
+fn error(path: &str) -> String {
+    let lua = lua();
+    let err = lua
+        .load(format!("{SAMPLE}\nreturn d.get(sample, {path})"))
+        .eval::<mlua::Value>()
+        .expect_err("the path must be rejected");
+
+    err.to_string()
+}
+
+/// A missing path and an empty list both mean "the target itself". This keeps
+/// `d.get(target, path)` total for an optional path.
 #[test]
-fn reads_dot_paths_varargs_and_array_indexes() {
+fn nil_and_empty_paths_return_the_target() {
     let lua = lua();
 
-    let dot_path: String = lua
+    let without_path: bool = lua
+        .load(format!("{SAMPLE}\nreturn d.get(sample) == sample"))
+        .eval()
+        .expect("no path");
+    assert!(without_path);
+
+    let empty_list: bool = lua
+        .load(format!("{SAMPLE}\nreturn d.get(sample, {{}}) == sample"))
+        .eval()
+        .expect("empty list");
+    assert!(empty_list);
+}
+
+/// A dot string reads keys and turns a positive integer segment into a number.
+/// A hyphen stays part of the key, so an external document reads naturally.
+#[test]
+fn dot_strings_read_keys_and_positive_indexes() {
+    let lua = lua();
+
+    let title: String = lua
         .load(format!(
             "{SAMPLE}\nreturn d.get(sample, 'metadata.album.title')"
         ))
         .eval()
         .expect("dot path");
-    assert_eq!(dot_path, "Selected Ambient Works");
+    assert_eq!(title, "Selected Ambient Works");
 
-    let varargs: String = lua
+    let second: String = lua
         .load(format!(
-            "{SAMPLE}\nreturn d.get(sample, 'metadata', 'album', 'artist')"
+            "{SAMPLE}\nreturn d.get(sample, 'metadata.tracks.2.title')"
         ))
         .eval()
-        .expect("varargs");
-    assert_eq!(varargs, "Aphex Twin");
+        .expect("numeric segment");
+    assert_eq!(second, "Tha");
 
-    let mixed: String = lua
+    let hyphen: String = lua
         .load(format!(
-            "{SAMPLE}\nreturn d.get(sample, 'metadata.album', 'title')"
+            "{SAMPLE}\nreturn d.get(sample, 'release-group.id')"
         ))
         .eval()
-        .expect("mixed");
-    assert_eq!(mixed, "Selected Ambient Works");
-
-    let numeric: String = lua
-        .load(format!(
-            "{SAMPLE}\nreturn d.get(sample, 'metadata.tracks', 2, 'title')"
-        ))
-        .eval()
-        .expect("numeric index");
-    assert_eq!(numeric, "Tha");
-
-    let numeric_in_path: i64 = lua
-        .load(format!(
-            "{SAMPLE}\nreturn d.get(sample, 'metadata.tracks.1.duration')"
-        ))
-        .eval()
-        .expect("numeric path segment");
-    assert_eq!(numeric_in_path, 294);
+        .expect("hyphenated key");
+    assert_eq!(hyphen, "mbid");
 }
 
-/// A missing step, a non-table root and a call with no path all return `nil`.
+/// A numeric dot segment reads the array key only. It never falls back to the
+/// string key, so `"1"` and `1` stay two different keys.
 #[test]
-fn returns_nil_when_it_cannot_resolve() {
+fn numeric_dot_segments_do_not_fall_back_to_string_keys() {
+    let lua = lua();
+
+    let array: String = lua
+        .load("local t = { ['1'] = 'string', [1] = 'array' }; return d.get(t, '1')")
+        .eval()
+        .expect("numeric segment");
+    assert_eq!(array, "array");
+
+    let missing: Option<String> = lua
+        .load("local t = { ['2'] = 'string' }; return d.get(t, '2')")
+        .eval()
+        .expect("numeric segment without an array key");
+    assert!(missing.is_none());
+}
+
+/// A list path indexes each step literally. A numeric string reads the string
+/// key, a number reads the array key, and a key may contain a dot.
+#[test]
+fn list_paths_use_literal_keys_without_fallback() {
+    let lua = lua();
+
+    let string_key: String = lua
+        .load("local t = { ['1'] = 'string', [1] = 'number' }; return d.get(t, { '1' })")
+        .eval()
+        .expect("string key");
+    assert_eq!(string_key, "string");
+
+    let number_key: String = lua
+        .load("local t = { ['1'] = 'string', [1] = 'number' }; return d.get(t, { 1 })")
+        .eval()
+        .expect("number key");
+    assert_eq!(number_key, "number");
+
+    let dotted_key: String = lua
+        .load("local t = { ['a.b'] = 'dotted' }; return d.get(t, { 'a.b' })")
+        .eval()
+        .expect("dotted key");
+    assert_eq!(dotted_key, "dotted");
+}
+
+/// Malformed syntax fails even when the target is `nil`, so a typo never hides
+/// behind a silent `nil`.
+#[test]
+fn malformed_paths_fail_before_the_target_is_read() {
+    for path in [
+        "''",
+        "'.a'",
+        "'a.'",
+        "'a..b'",
+        "'a.0'",
+        "'a.01'",
+        "'a.00'",
+        "'a.9007199254740992'",
+        "'a.99999999999999999999999999'",
+        "''",
+        "{ '' }",
+        "{ 0 }",
+        "{ -1 }",
+        "{ 1.5 }",
+        "{ {} }",
+        "{ a = 1 }",
+        "7",
+    ] {
+        let message = error(path);
+        assert!(message.contains("d.get"), "error for {path}: {message}");
+    }
+
+    let lua = lua();
+    let nil_target = lua
+        .load("return d.get(nil, 'a..b')")
+        .eval::<mlua::Value>()
+        .expect_err("a bad path fails before the target is read");
+    assert!(nil_target.to_string().contains("d.get"));
+
+    let too_many = lua
+        .load("return d.get(nil, 'a', 'b')")
+        .eval::<mlua::Value>()
+        .expect_err("a third argument must be rejected");
+    assert!(too_many.to_string().contains("at most 2 arguments"));
+}
+
+/// A missing step and a step past a leaf return `nil`; a valid path on a
+/// `nil` target is still `nil`.
+#[test]
+fn missing_steps_return_nil() {
     let lua = lua();
 
     let missing: Option<String> = lua
@@ -79,25 +181,19 @@ fn returns_nil_when_it_cannot_resolve() {
         .expect("missing step");
     assert!(missing.is_none());
 
-    let past_a_leaf: Option<i64> = lua
+    let past_a_leaf: Option<String> = lua
         .load(format!(
-            "{SAMPLE}\nreturn d.get(sample, 'metadata.album.title', 'deeper')"
+            "{SAMPLE}\nreturn d.get(sample, 'metadata.album.title.deeper')"
         ))
         .eval()
         .expect("step past a leaf");
     assert!(past_a_leaf.is_none());
 
-    let nil_root: Option<String> = lua
+    let nil_target: Option<String> = lua
         .load("return d.get(nil, 'metadata.album.title')")
         .eval()
-        .expect("nil root");
-    assert!(nil_root.is_none());
-
-    let no_path: Option<String> = lua
-        .load(format!("{SAMPLE}\nreturn d.get(sample)"))
-        .eval()
-        .expect("no path");
-    assert!(no_path.is_none());
+        .expect("nil target");
+    assert!(nil_target.is_none());
 }
 
 /// `false`, `0` and `""` are real values and come back unchanged.
@@ -124,41 +220,8 @@ fn preserves_false_zero_and_empty_string() {
     assert_eq!(empty, "");
 
     let in_list: bool = lua
-        .load("local flags = { false, true }; return d.get(flags, 1)")
+        .load("local flags = { false, true }; return d.get(flags, { 1 })")
         .eval()
         .expect("false in a list");
     assert!(!in_list);
-}
-
-/// A dot path segment that is a whole number indexes the array part first and
-/// falls back to the string key. A separate vararg keeps its own type.
-#[test]
-fn coerces_numeric_dot_segments() {
-    let lua = lua();
-
-    let setup = "local t = { outer = { [1] = 'array', ['1'] = 'string' } }";
-
-    let from_array: String = lua
-        .load(format!("{setup}; return d.get(t, 'outer.1')"))
-        .eval()
-        .expect("numeric segment");
-    assert_eq!(from_array, "array");
-
-    let from_string_key: String = lua
-        .load(format!("{setup}; return d.get(t, 'outer', '1')"))
-        .eval()
-        .expect("string vararg");
-    assert_eq!(from_string_key, "string");
-
-    let from_numeric_key: String = lua
-        .load(format!("{setup}; return d.get(t, 'outer', 1)"))
-        .eval()
-        .expect("numeric vararg");
-    assert_eq!(from_numeric_key, "array");
-
-    let fallback: String = lua
-        .load("local t = { outer = { ['2'] = 'string' } }; return d.get(t, 'outer.2')")
-        .eval()
-        .expect("string fallback");
-    assert_eq!(fallback, "string");
 }

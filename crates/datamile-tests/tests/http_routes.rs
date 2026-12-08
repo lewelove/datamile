@@ -367,10 +367,7 @@ async fn reset_broadcasts_the_action_map() -> Result<()> {
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert_eq!(
-        event["actions"]["open_album"]["media"]["album"]["label"],
-        json!("Open album")
-    );
+    assert_eq!(event["actions"]["open_album"]["label"], json!("Open album"));
 
     drop(socket);
     server.shutdown().await

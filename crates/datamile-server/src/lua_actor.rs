@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_domain::{
-    ActionCtx, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm, WatchOutcome,
+    ActionInput, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm,
+    WatchOutcome,
 };
 use datamile_lock::{EntityKey, EntityLock};
 use datamile_logic::EvaluatedEntity;
@@ -44,10 +45,10 @@ enum Command {
         indexed: BTreeSet<EntityKey>,
         reply: oneshot::Sender<Result<WatchOutcome>>,
     },
-    ExecuteActions {
+    ExecuteAction {
         name: String,
-        targets: Vec<ActionCtx>,
-        reply: oneshot::Sender<Vec<Result<()>>>,
+        input: ActionInput,
+        reply: oneshot::Sender<Result<()>>,
     },
 }
 
@@ -118,19 +119,15 @@ impl LuaActor {
         })?
     }
 
-    /// Runs one action for every target on the one VM, in order.
+    /// Runs one action once over every target in `input`.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
-    pub fn execute_actions(
-        &self,
-        name: &str,
-        targets: Vec<ActionCtx>,
-    ) -> Result<Vec<Result<()>>> {
-        self.call(|reply| Command::ExecuteActions {
+    pub fn execute_action(&self, name: &str, input: ActionInput) -> Result<()> {
+        self.call(|reply| Command::ExecuteAction {
             name: name.to_string(),
-            targets,
+            input,
             reply,
-        })
+        })?
     }
 
     /// Sends one command and waits for its reply.
@@ -192,23 +189,10 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
                 });
                 let _ = reply.send(result);
             }
-            Command::ExecuteActions {
-                name,
-                targets,
-                reply,
-            } => {
-                let results = match require_vm(vm.as_ref()) {
-                    Ok(vm) => vm.execute_actions(&name, &targets),
-                    Err(error) => {
-                        // One error per target, so the caller marks every run
-                        // instead of the first one only.
-                        let message = error.to_string();
-                        (0..targets.len())
-                            .map(|_| Err(anyhow::anyhow!("{message}")))
-                            .collect()
-                    }
-                };
-                let _ = reply.send(results);
+            Command::ExecuteAction { name, input, reply } => {
+                let result = require_vm(vm.as_ref())
+                    .and_then(|vm| vm.execute_action(&name, &input));
+                let _ = reply.send(result);
             }
         }
     }

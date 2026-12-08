@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 use datamile_domain::{
-    ActionMap, ConfigSnapshot, ForceMode, MediaEngine, PassOutcome, UpdateScope,
-    UpdateSink,
+    ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
+    PassOutcome, UpdateScope, UpdateSink,
 };
-use datamile_lock::EntityKey;
+use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
     CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
     PlayableLookupItem, SortOrder, ViewParams, single_media,
@@ -36,6 +36,23 @@ use crate::update::{
     scope_for_request,
 };
 use crate::{AllowList, Startup};
+
+/// Why one action target could not resolve.
+#[derive(Debug)]
+pub(crate) enum ActionTargetError {
+    UnknownMedia(String),
+    MissingEntity {
+        media: String,
+        id: String,
+    },
+    CorruptLock {
+        media: String,
+        id: String,
+        message: String,
+    },
+    InvalidPath(String),
+    Task(String),
+}
 
 pub enum ImageClaim {
     Claimed(ImageTaskGuard),
@@ -630,29 +647,72 @@ impl ServerState {
         self.logic.blocking_read().entity_keys()
     }
 
-    /// The media types that index an entity at each dir, in the same order.
-    /// One index read covers the whole batch, so a pass cannot change the
-    /// answer between the dirs of one request. Blocks the calling thread, so
-    /// call it from a blocking task.
-    pub(crate) fn indexed_types_for(&self, dirs: &[PathBuf]) -> Vec<Vec<String>> {
+    /// Resolves every action target against the in-memory index.
+    ///
+    /// The stored `raw_json` is the only source, so resolution never touches
+    /// disk and cannot disagree with what the daemon serves. Locks are
+    /// deduplicated by `(media, id)` in order of first reference, and each
+    /// target carries the 1-based index of its lock.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
+    pub(crate) fn resolve_action_targets(
+        &self,
+        targets: &[TargetKey],
+    ) -> Result<ActionTargets, ActionTargetError> {
+        let config = self.config.blocking_read();
+        let registered = config.state.media_types();
         let logic = self.logic.blocking_read();
-        let media_types: Vec<String> = logic
-            .media_types()
-            .into_iter()
-            .map(|(media_type, _)| media_type)
-            .collect();
 
-        dirs.iter()
-            .map(|dir| {
-                media_types
-                    .iter()
-                    .filter(|media_type| {
-                        logic.entity_id_by_path(media_type, dir).is_some()
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .collect()
+        let mut locks: Vec<LockFile> = Vec::new();
+        let mut resolved: Vec<ActionTarget> = Vec::new();
+        let mut lock_indices: HashMap<(String, String), usize> = HashMap::new();
+
+        for target in targets {
+            let media = target.media_type();
+            if !registered.iter().any(|declared| declared == media) {
+                return Err(ActionTargetError::UnknownMedia(media.to_string()));
+            }
+
+            let Some(record) = logic.entity_record(media, &target.id) else {
+                return Err(ActionTargetError::MissingEntity {
+                    media: media.to_string(),
+                    id: target.id.clone(),
+                });
+            };
+
+            let lock =
+                LockFile::from_json_str(media, &record.raw_json).map_err(|error| {
+                    ActionTargetError::CorruptLock {
+                        media: media.to_string(),
+                        id: target.id.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+            lock.validate_path(&target.path)
+                .map_err(|error| ActionTargetError::InvalidPath(error.to_string()))?;
+
+            let key = (media.to_string(), target.id.clone());
+            let lock_index = if let Some(index) = lock_indices.get(&key) {
+                *index
+            } else {
+                let index = locks.len() + 1;
+                lock_indices.insert(key, index);
+                locks.push(lock);
+                index
+            };
+
+            resolved.push(ActionTarget {
+                media: media.to_string(),
+                id: target.id.clone(),
+                path: target.path.clone(),
+                lock_index,
+            });
+        }
+
+        Ok(ActionTargets {
+            locks,
+            targets: resolved,
+        })
     }
 
     /// Rebuilds the whole entity index from the lock files on disk.

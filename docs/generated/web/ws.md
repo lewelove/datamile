@@ -40,7 +40,7 @@ client needs to render.
 | --- | --- |
 | `media` | Every indexed Entity, keyed by Media type and then by id. |
 | `manifest` | The logic manifest, including the `*_order` lists and the `allowed_*` target lists. |
-| `actions` | The action map. |
+| `actions` | The flat action map, `{ name: { label?, description? } }`. |
 | `shelves` | The ids of each shelf, in manifest order. |
 | `ui_state` | The saved UI state. A fresh state directory gives `{}`. |
 

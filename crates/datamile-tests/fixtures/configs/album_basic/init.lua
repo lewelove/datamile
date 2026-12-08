@@ -124,7 +124,13 @@ local function mark(name, ctx)
     local path = d.fs.joinpath(REGISTRY.config_dir, "../state/" .. name .. ".txt")
     local file = assert(io.open(path, "a"))
     local options = ctx.options and table.concat(ctx.options, ",") or ""
-    file:write((ctx.media or "-") .. "|" .. options .. "\n")
+    if #ctx.targets == 0 then
+        file:write("-|" .. options .. "\n")
+    else
+        for _, target in ipairs(ctx.targets) do
+            file:write(target.media .. "|" .. options .. "\n")
+        end
+    end
     file:close()
 end
 
@@ -135,10 +141,22 @@ d.action("open_folder", {
     end,
 })
 d.action("open_album", {
-    media = "album",
     label = "Open album",
     run = function(ctx)
         mark("open_album", ctx)
+    end,
+})
+d.action("record", {
+    label = "Record targets",
+    run = function(ctx)
+        local path = d.fs.joinpath(REGISTRY.config_dir, "../state/record.txt")
+        local file = assert(io.open(path, "a"))
+        for _, target in ipairs(ctx.targets) do
+            file:write(target.media .. "|" .. target.id .. "|"
+                .. table.concat(target.path, ".") .. "|"
+                .. tostring(target.value ~= nil) .. "\n")
+        end
+        file:close()
     end,
 })
 d.action("fail", {

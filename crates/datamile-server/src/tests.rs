@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use datamile_domain::{ConfigSnapshot, MediaEngine};
+use datamile_lock::{PathStep, TargetKey};
 use datamile_logic::{
     EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
     PlayableMeta, SortKey, SortOrder,
@@ -165,6 +166,11 @@ const TEST_CONFIG: &str = "
      server = { host = \"127.0.0.1\", port = 0 },
      mpd = { enabled = false },
  })
+ d.media(\"album\", {
+     init = \"../library\",
+     select = function() return {} end,
+     id = function() return \"x\" end,
+ })
  d.action(\"open_folder\", {
      label = \"Open folder\",
      run = function(_ctx) end,
@@ -181,6 +187,7 @@ fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::create_dir_all(root.path().join("cache")).expect("cache dir");
     std::fs::create_dir_all(root.path().join("state")).expect("state dir");
+    std::fs::create_dir_all(root.path().join("library")).expect("library dir");
 
     let config_path = config_dir.join("init.lua");
     std::fs::write(&config_path, TEST_CONFIG).expect("write test config");
@@ -237,6 +244,25 @@ fn test_state_with_mpd(
     ));
 
     TestState { state, root }
+}
+
+/// Target resolution reads the indexed `raw_json`, not the lock on disk. The
+/// index holds an entity that no lock file backs, so a resolver that reads disk
+/// fails this call.
+#[test]
+fn action_targets_resolve_from_the_index_only() {
+    let state = test_state(engine_with(&[(ALBUM, "A", album_eval())]));
+    let target =
+        TargetKey::try_from(("A".to_string(), vec![PathStep::Key(ALBUM.to_string())]))
+            .expect("target key");
+
+    let resolved = state
+        .resolve_action_targets(&[target])
+        .expect("resolve from the index");
+
+    assert_eq!(resolved.locks.len(), 1);
+    assert_eq!(resolved.locks[0].entity.id, "A");
+    assert_eq!(resolved.targets[0].lock_index, 1);
 }
 
 /// A stop report must not erase the file MPD played last.

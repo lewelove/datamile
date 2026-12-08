@@ -182,31 +182,27 @@ matches the entity index keys.
 ```rust
 pub struct XRequest {
     pub name: String,
-    pub dirs: Vec<String>,
-    pub media: Option<String>,
-    pub options: Vec<String>,
+    pub targets: Vec<TargetKey>,
+    pub options: Option<Vec<String>>,
     pub execute: bool,
 }
 
-pub struct XRun {
-    pub media: Option<String>,
-    pub dir: Option<PathBuf>,
-    pub lock: Option<serde_json::Value>,
-    pub error: Option<String>,
-}
-
-pub struct XResponse {
-    pub runs: Vec<XRun>,
-}
+pub type XResponse = ActionTargets;
 ```
 
 The `POST /api/x` body and answer.
 
+- The body is closed: a field outside these four names is a `422`.
 - `execute` defaults to `true`. A CLI sets it to `false` to receive the resolved
   locks instead of running the action. A browser cannot use `false`.
-- `name` accepts a dash or an underscore spelling. The server normalizes it.
-- `XResponse` holds one `XRun` per requested target, in request order.
-- A targetless run leaves `lock` and `media` absent.
+- `options` is a string list or `null`; `null` and an omitted field both mean no
+  options.
+- Every target resolves against the stored lock text in the index, never the
+  file on disk. An unknown Media type or a missing path is `400`, a missing
+  Action or Entity is `404`, and an unreadable stored lock is `500`.
+- `execute: true` runs the action once and answers `{ "status": "ok" }`.
+- `execute: false` answers `ActionTargets`: each lock once, and every target in
+  request order with its 1-based `lock_index`.
 
 ## Re-exports
 
@@ -214,9 +210,9 @@ The crate re-exports the types a caller needs to drive it:
 
 | Re-export | Source |
 | --- | --- |
-| `EntityKey` | `datamile-lock` |
-| `ActionCtx`, `ActionEntry`, `ActionMap`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-domain` |
-| `XRequest`, `XResponse`, `XRun` | this crate's action API |
+| `EntityKey`, `PathStep`, `TargetKey` | `datamile-lock` |
+| `ActionDef`, `ActionInput`, `ActionMap`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-domain` |
+| `XRequest`, `XResponse` | this crate's action API |
 | `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
 | `ShutdownSignal` | this crate's state |
 | `UpdateRequest` | this crate's update queue |

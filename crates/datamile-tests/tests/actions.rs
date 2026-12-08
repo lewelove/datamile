@@ -1,10 +1,13 @@
-//! `POST /api/x` against a real daemon: target resolution, action scope and
-//! the per-run error contract.
+//! `POST /api/x` against a real daemon: target resolution from the in-memory
+//! index, the run/delegate split, and every error status.
 
 use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+
+const ALBUM_A: &str = "Artist - A";
+const ALBUM_B: &str = "Artist - B";
 
 /// One `POST /api/x` call, with its status and body.
 async fn run_action(server: &TestServer, body: &Value) -> Result<(StatusCode, Value)> {
@@ -15,380 +18,132 @@ async fn run_action(server: &TestServer, body: &Value) -> Result<(StatusCode, Va
     Ok((status, body))
 }
 
-fn dir_string(path: &std::path::Path) -> String {
-    path.to_string_lossy().into_owned()
+/// The target key that names one entity root.
+fn root(id: &str) -> Value {
+    json!([id, ["album"]])
 }
 
-/// A generic action with no target runs once with no lock and no media, in both
-/// the execute and the delegate mode.
+/// `execute: true` runs `run(ctx)` once over every target, and each target
+/// resolves against the stored lock. This catches a resolver that reads disk
+/// instead of the index, and a path walk that stops at the media envelope.
 #[tokio::test]
-async fn generic_action_runs_targetless() -> Result<()> {
+async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    for execute in [true, false] {
-        let (status, body) = run_action(
-            &server,
-            &json!({ "name": "open_folder", "execute": execute }),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["runs"][0]["media"], json!(null));
-        assert_eq!(body["runs"][0]["dir"], json!(null));
-        assert!(body["runs"][0].get("lock").is_none());
-    }
-
-    assert_eq!(env.marker("open_folder")?, "-|\n");
-
-    server.shutdown().await
-}
-
-/// A generic action with an explicit media type in a shared dir returns that
-/// type's lock.
-#[tokio::test]
-async fn explicit_media_type_in_a_shared_dir() -> Result<()> {
-    let env = TestEnv::new("multi_type")?;
-    env.add_album("Shared", &["01.flac"])?;
-    env.add_book("Shared", "Dune")?;
-    let mut server = TestServer::start(&env).await?;
-    let dir = dir_string(&env.path("library/Shared"));
-
-    for (media, id) in [("album", "Artist - Shared"), ("book", "Dune")] {
-        let (status, body) = run_action(
-            &server,
-            &json!({
-                "name": "open_folder",
-                "dirs": [dir],
-                "media": media,
-                "execute": false
-            }),
-        )
-        .await?;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["runs"].as_array().expect("runs").len(), 1);
-        assert_eq!(body["runs"][0]["media"], json!(media));
-        assert_eq!(body["runs"][0]["lock"][media]["id"], json!(id));
-    }
-
-    server.shutdown().await
-}
-
-/// A generic action with no media type infers the one indexed type at the dir.
-#[tokio::test]
-async fn generic_action_infers_the_media_type() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
+    env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
     let mut server = TestServer::start(&env).await?;
 
     let (status, body) = run_action(
         &server,
         &json!({
-            "name": "open_folder",
-            "dirs": [dir_string(&env.path("library/A"))],
-            "execute": true
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["media"], json!("album"));
-    assert!(body["runs"][0].get("lock").is_none());
-    assert_eq!(env.marker("open_folder")?, "album|\n");
-
-    server.shutdown().await
-}
-
-/// Two indexed types at one dir are ambiguous for a generic action: the run
-/// fails and names `--media` instead of running targetless.
-#[tokio::test]
-async fn generic_action_reports_ambiguity() -> Result<()> {
-    let env = TestEnv::new("multi_type")?;
-    env.add_album("Shared", &["01.flac"])?;
-    env.add_book("Shared", "Dune")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [dir_string(&env.path("library/Shared"))],
-            "execute": false
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["media"], json!(null));
-    assert!(body["runs"][0].get("lock").is_none());
-    let error = body["runs"][0]["error"].as_str().expect("error");
-    assert!(error.contains("ambiguous"), "{error}");
-    assert!(error.contains("--media"), "{error}");
-
-    server.shutdown().await
-}
-
-/// A generic action over a dir with no indexed entity runs targetless.
-#[tokio::test]
-async fn generic_action_on_an_unindexed_dir_is_targetless() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.write("library/loose/file.txt", "nothing")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [dir_string(&env.path("library/loose"))],
-            "execute": true
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["media"], json!(null));
-    assert_eq!(body["runs"][0]["dir"], json!(null));
-    assert_eq!(env.marker("open_folder")?, "-|\n");
-
-    server.shutdown().await
-}
-
-/// A scoped action refuses an explicit media type outside its scope before it
-/// resolves a target or runs anything.
-#[tokio::test]
-async fn scoped_action_rejects_an_out_of_scope_media_type() -> Result<()> {
-    // Both types must be registered, or the guard rejects `book` as unknown
-    // before it can reject it as out of scope.
-    let env = TestEnv::new("multi_type")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_album",
-            "dirs": [dir_string(&env.path("library/A"))],
-            "media": "book",
-            "execute": true
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let error = body["error"].as_str().expect("error");
-    assert!(error.contains("open_album"), "{error}");
-    assert!(error.contains("book"), "{error}");
-    assert!(error.contains("album"), "{error}");
-    assert!(
-        env.marker("open_album").is_err(),
-        "a rejected request starts no run"
-    );
-
-    server.shutdown().await
-}
-
-/// A scoped action runs when the explicit media type is in scope.
-#[tokio::test]
-async fn scoped_action_runs_in_scope() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_album",
-            "dirs": [dir_string(&env.path("library/A"))],
-            "media": "album",
-            "execute": true
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["media"], json!("album"));
-    assert_eq!(env.marker("open_album")?, "album|\n");
-
-    server.shutdown().await
-}
-
-/// A generic action keeps the explicitly named media type's lock.
-#[tokio::test]
-async fn generic_action_keeps_an_explicit_media_type() -> Result<()> {
-    let env = TestEnv::new("multi_type")?;
-    env.add_book("B", "Dune")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [dir_string(&env.path("library/B"))],
-            "media": "book",
-            "execute": true
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["media"], json!("book"));
-    assert_eq!(env.marker("open_folder")?, "book\n");
-
-    server.shutdown().await
-}
-
-/// Two dirs with one media type produce one run per dir, in argument order,
-/// each with the lock read from disk.
-#[tokio::test]
-async fn several_dirs_with_one_media_type() -> Result<()> {
-    let env = TestEnv::new("multi_type")?;
-    env.add_album("A", &["01.flac"])?;
-    env.add_album("B", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_album",
-            "dirs": [
-                dir_string(&env.path("library/A")),
-                dir_string(&env.path("library/B"))
+            "name": "record",
+            "targets": [
+                [ALBUM_A, ["album"]],
+                [ALBUM_A, ["album", "nodes", "track", 1]],
+                [ALBUM_A, ["album", "tags", "album"]],
+                [ALBUM_A, ["album", "objects", "info", "owned"]],
+                [ALBUM_A, ["album", "images", "main", 1]],
             ],
-            "media": "album",
-            "execute": false
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["runs"][0]["lock"]["album"]["id"], json!("Artist - A"));
-    assert_eq!(body["runs"][1]["lock"]["album"]["id"], json!("Artist - B"));
-
-    server.shutdown().await
-}
-
-/// A lock that is missing or names another media type fails one run, not the
-/// whole request.
-#[tokio::test]
-async fn missing_or_invalid_lock_fails_the_run() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-    let dir = dir_string(&env.path("library/A"));
-
-    env.remove("library/A/album.lock.json")?;
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [dir],
-            "media": "album",
-            "execute": false
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["runs"][0]["error"]
-            .as_str()
-            .expect("error")
-            .contains("missing or invalid")
-    );
-
-    env.write(
-        "library/A/album.lock.json",
-        &json!({ "book": { "id": "x" } }).to_string(),
-    )?;
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [dir],
-            "media": "album",
-            "execute": false
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["runs"][0]["error"]
-            .as_str()
-            .expect("error")
-            .contains("missing or invalid")
-    );
-
-    server.shutdown().await
-}
-
-/// A failing `run(ctx)` is reported per run and does not fail the request.
-#[tokio::test]
-async fn per_run_action_error_is_reported() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "fail",
-            "dirs": [dir_string(&env.path("library/A"))],
             "execute": true
         }),
     )
     .await?;
 
     assert_eq!(status, StatusCode::OK);
-    let error = body["runs"][0]["error"].as_str().expect("error");
-    assert!(error.contains("the action raised"), "{error}");
+    assert_eq!(body, json!({ "status": "ok" }));
+    assert_eq!(
+        env.marker("record")?,
+        "album|Artist - A|album|true\n\
+         album|Artist - A|album.nodes.track.1|true\n\
+         album|Artist - A|album.tags.album|true\n\
+         album|Artist - A|album.objects.info.owned|true\n\
+         album|Artist - A|album.images.main.1|true\n"
+    );
 
     server.shutdown().await
 }
 
-/// Every request-shape failure maps to its documented status.
+/// `options` accepts a string list, `null`, or an omitted field. This catches a
+/// request type that rejects one of the three shapes the spec allows.
 #[tokio::test]
-async fn bad_requests_map_to_status_codes() -> Result<()> {
+async fn accepts_options_as_a_list_null_or_omitted() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
 
-    let cases = [
-        (json!({ "name": "open_album" }), StatusCode::BAD_REQUEST),
-        (
-            json!({ "name": "open_folder", "dirs": ["relative"] }),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            json!({ "name": "open_folder", "media": "movie" }),
-            StatusCode::BAD_REQUEST,
-        ),
-        (json!({ "name": "missing" }), StatusCode::NOT_FOUND),
-    ];
-
-    for (body, expected) in cases {
+    for body in [
+        json!({ "name": "open_folder", "targets": [root(ALBUM_A)], "options": ["-f", "x"] }),
+        json!({ "name": "open_folder", "targets": [root(ALBUM_A)], "options": null }),
+        json!({ "name": "open_folder", "targets": [root(ALBUM_A)] }),
+    ] {
         let (status, _) = run_action(&server, &body).await?;
-        assert_eq!(status, expected, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
+    assert_eq!(env.marker("open_folder")?, "album|-f,x\nalbum|\nalbum|\n");
+
     server.shutdown().await
 }
 
-/// `media` is one optional media type, so an array fails at the extractor.
+/// A raw string is not a list of options, so the extractor rejects it.
 #[tokio::test]
-async fn a_media_array_is_rejected() -> Result<()> {
+async fn rejects_raw_string_options() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     let mut server = TestServer::start(&env).await?;
 
-    let (status, _) = run_action(
-        &server,
-        &json!({ "name": "open_folder", "media": ["album", "book"] }),
-    )
-    .await?;
+    let (status, _) =
+        run_action(&server, &json!({ "name": "open_folder", "options": "-f" })).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     server.shutdown().await
 }
 
-/// `execute: false` is a CLI-only mode; a browser marker rejects it.
+/// A target key needs an id, a non-empty path, and a positive first index. The
+/// wire rejects a bad key before the handler sees it.
+#[tokio::test]
+async fn rejects_invalid_target_keys() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    for target in [
+        json!(["", ["album"]]),
+        json!([ALBUM_A, []]),
+        json!([ALBUM_A, ["album", 0]]),
+        json!([ALBUM_A, ["album", ""]]),
+        json!([ALBUM_A, [1]]),
+    ] {
+        let (status, _) = run_action(
+            &server,
+            &json!({ "name": "open_folder", "targets": [target] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{target}");
+    }
+
+    server.shutdown().await
+}
+
+/// The request body is closed: a field outside the four declared names is an
+/// unknown key, not a second target model.
+#[tokio::test]
+async fn rejects_unknown_request_keys() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    for body in [
+        json!({ "name": "open_folder", "dirs": ["/tmp"] }),
+        json!({ "name": "open_folder", "media": "album" }),
+        json!({ "name": "open_folder", "unknown": true }),
+    ] {
+        let (status, _) = run_action(&server, &body).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    server.shutdown().await
+}
+
+/// A browser may run an action, but it may not ask the daemon to hand locks
+/// back to a caller.
 #[tokio::test]
 async fn browser_delegation_is_rejected() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
@@ -408,6 +163,158 @@ async fn browser_delegation_is_rejected() -> Result<()> {
             .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{header}");
     }
+
+    server.shutdown().await
+}
+
+/// A target names a media type the config does not declare, so the daemon
+/// refuses it before it reads any lock.
+#[tokio::test]
+async fn unknown_media_type_is_rejected() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, body) = run_action(
+        &server,
+        &json!({ "name": "open_folder", "targets": [[ALBUM_A, ["movie"]]] }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().expect("error").contains("movie"));
+
+    server.shutdown().await
+}
+
+/// A path that does not exist in the lock is a bad request, not a missing
+/// entity. A bad index is refused the same way.
+#[tokio::test]
+async fn invalid_lock_paths_are_rejected() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    for path in [
+        json!(["album", "missing"]),
+        json!(["album", "nodes", "track", 2]),
+        json!(["album", "tags", "album", "deeper"]),
+    ] {
+        let (status, _) = run_action(
+            &server,
+            &json!({ "name": "open_folder", "targets": [[ALBUM_A, path]] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    server.shutdown().await
+}
+
+/// An unknown action and an entity the index does not hold are both missing
+/// resources.
+#[tokio::test]
+async fn missing_actions_and_entities_are_not_found() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, _) = run_action(&server, &json!({ "name": "missing" })).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The API is an exact match: the dash-to-underscore rewrite belongs to the
+    // CLI, not the wire.
+    let (status, _) = run_action(&server, &json!({ "name": "open-folder" })).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = run_action(
+        &server,
+        &json!({ "name": "open_folder", "targets": [root("no-such-id")] }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    server.shutdown().await
+}
+
+/// A raising `run(ctx)` is a server error with the action's message.
+#[tokio::test]
+async fn a_raising_run_returns_500() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, body) = run_action(
+        &server,
+        &json!({ "name": "fail", "targets": [root(ALBUM_A)], "execute": true }),
+    )
+    .await?;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        body["error"]
+            .as_str()
+            .expect("error")
+            .contains("the action raised")
+    );
+
+    server.shutdown().await
+}
+
+/// `execute: false` returns each referenced lock once, in first-reference
+/// order, and each target carries the 1-based index of its lock.
+#[tokio::test]
+async fn delegate_returns_deduplicated_locks_and_targets() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    env.add_album("B", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, body) = run_action(
+        &server,
+        &json!({
+            "name": "open_folder",
+            "targets": [
+                [ALBUM_A, ["album"]],
+                [ALBUM_A, ["album", "tags", "album"]],
+                [ALBUM_B, ["album"]],
+            ],
+            "execute": false
+        }),
+    )
+    .await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["locks"].as_array().expect("locks").len(), 2);
+    assert_eq!(body["locks"][0]["album"]["id"], json!(ALBUM_A));
+    assert_eq!(body["locks"][1]["album"]["id"], json!(ALBUM_B));
+    assert_eq!(
+        body["targets"],
+        json!([
+            { "media": "album", "id": ALBUM_A, "path": ["album"], "lock_index": 1 },
+            { "media": "album", "id": ALBUM_A, "path": ["album", "tags", "album"], "lock_index": 1 },
+            { "media": "album", "id": ALBUM_B, "path": ["album"], "lock_index": 2 },
+        ])
+    );
+
+    server.shutdown().await
+}
+
+/// No targets runs the action once with an empty target list, and a delegated
+/// request returns empty lists.
+#[tokio::test]
+async fn targetless_requests_run_once() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, body) =
+        run_action(&server, &json!({ "name": "open_folder", "execute": true })).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "status": "ok" }));
+    assert_eq!(env.marker("open_folder")?, "-|\n");
+
+    let (status, body) =
+        run_action(&server, &json!({ "name": "open_folder", "execute": false })).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "locks": [], "targets": [] }));
 
     server.shutdown().await
 }
@@ -435,78 +342,6 @@ async fn non_json_body_is_rejected() -> Result<()> {
         .send()
         .await?;
     assert_eq!(broken.status(), StatusCode::UNPROCESSABLE_ENTITY);
-
-    server.shutdown().await
-}
-
-/// A missing or unindexed target is a run error, not a request error.
-#[tokio::test]
-async fn unresolved_targets_are_run_errors() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.write("library/loose/file.txt", "nothing")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_album",
-            "dirs": [dir_string(&env.path("library/loose"))],
-            "execute": false
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["runs"][0]["error"]
-            .as_str()
-            .expect("error")
-            .contains("run 'datamile update'")
-    );
-
-    let missing = dir_string(&env.path("library/gone"));
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "dirs": [missing],
-            "execute": false
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["runs"][0]["error"]
-            .as_str()
-            .expect("error")
-            .contains("does not exist")
-    );
-
-    server.shutdown().await
-}
-
-/// A dir indexed only outside a scoped action's media types reports the
-/// mismatch instead of suggesting a `--media` the guard would reject.
-#[tokio::test]
-async fn scoped_action_reports_a_media_mismatch() -> Result<()> {
-    let env = TestEnv::new("multi_type")?;
-    env.add_book("B", "Dune")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_album",
-            "dirs": [dir_string(&env.path("library/B"))],
-            "execute": false
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    let error = body["runs"][0]["error"].as_str().expect("error");
-    assert!(error.contains("book"), "{error}");
-    assert!(error.contains("album"), "{error}");
-    assert!(!error.contains("pass --media"), "{error}");
 
     server.shutdown().await
 }

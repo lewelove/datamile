@@ -6,9 +6,8 @@ Runs one Action, or resolves its targets for the CLI.
 
 ```json
 {
-  "name": "open_album",
-  "dirs": ["/music/SAW 85-92"],
-  "media": "album",
+  "name": "open_terminal",
+  "targets": [["Artist - SAW 85-92", ["album", "nodes", "track", 1]]],
   "options": ["-f", "x"],
   "execute": true
 }
@@ -16,100 +15,82 @@ Runs one Action, or resolves its targets for the CLI.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `name` | required | The Action name. `-` and `_` are the same name. |
-| `dirs` | `[]` | Target directories. Each must be absolute. |
-| `media` | none | One Media type for every target. |
-| `options` | `[]` | The trailing options for the Action. |
+| `name` | required | The Action name, spelled as declared. |
+| `targets` | `[]` | Target keys. Each is `[id, path]`. |
+| `options` | `[]` | The trailing options, as a string list or `null`. |
 | `execute` | `true` | Run the Action here, or only resolve the targets. |
+
+A target path uses 1-based indexes: `["album", "nodes", "track", 1]`. The first
+step is always the Media type.
+
+The body is closed. A field outside these four names fails with `422`.
 
 `execute: false` is a CLI-only mode. A request that carries an `Origin` or
 `sec-fetch-site` header is a browser request, and it cannot use `false`.
 
-## Response
+## Response when `execute` is `true`
+
+```json
+{ "status": "ok" }
+```
+
+A raising `run(ctx)` answers `500` with `{ "error": "..." }`.
+
+## Response when `execute` is `false`
 
 ```json
 {
-  "runs": [
-    { "media": "album", "dir": "/music/SAW 85-92", "lock": { "album": {} } },
-    { "media": null, "dir": null }
+  "locks": [{ "album": { "id": "Artist - SAW 85-92" } }],
+  "targets": [
+    {
+      "media": "album",
+      "id": "Artist - SAW 85-92",
+      "path": ["album"],
+      "lock_index": 1
+    }
   ]
 }
 ```
 
-One run per requested directory, in request order.
-
 | Field | Meaning |
 | --- | --- |
-| `media` | The resolved Media type, or `null` for a targetless run. |
-| `dir` | The canonical directory, or `null` for a targetless run. |
-| `lock` | The parsed Lock file. Present only when `execute` is `false`. |
-| `error` | Why this target failed. The other fields stay as resolved. |
-
-With `execute: true`, the Daemon runs the Action and leaves `lock` out of the
-response.
+| `locks` | Each referenced lock once, in first-reference order. |
+| `targets` | Every requested target, in request order. |
+| `media` | The Media type of the target. |
+| `id` | The Entity id. |
+| `path` | The path from the lock root. |
+| `lock_index` | The 1-based index of this target's lock in `locks`. |
 
 ## Target resolution
 
-1. An explicit `media` wins. A scoped Action rejects a Media type outside its
-   scope before any target resolves.
-2. Without `media`, a directory with exactly one indexed Media type gives that
-   type and its Lock.
-3. Several indexed types at one directory are ambiguous, and the run error asks
-   for `media`.
-4. A directory with no indexed Entity runs a generic Action targetless. A
-   scoped Action reports the directory as unindexed or outside its scope.
+1. The Media type must be declared by the config.
+2. The Entity `(media, id)` must be in the index.
+3. The path must exist in the stored lock.
 
-A request with no `dirs` runs a generic Action once, targetless. A scoped
-Action with no `dirs` is an error.
+Resolution reads the stored lock text in the index, never the file on disk.
 
 ## Status codes
 
 | Code | When |
 | --- | --- |
-| `200` | The request ran. A per-run error is in the body, not the status. |
-| `400` | A request value is wrong. |
+| `200` | The request ran or resolved. |
+| `400` | A target names an unknown Media type or a missing path; or a browser asks for `execute: false`. |
 | `403` | The `Host` or `Origin` guard refused the request. |
-| `404` | The Action is not declared. |
+| `404` | The Action is not declared, or the Entity is not indexed. |
 | `415` | The body arrived without a JSON content type. |
-| `422` | The body is not valid JSON, or a field has the wrong type. |
-
-A `400` covers:
-
-- a `dirs` entry that is not an absolute path,
-- `media` with no `dirs`,
-- a scoped Action with no `dirs`,
-- a `media` type that is not registered,
-- a `media` type outside a scoped Action's scope,
-- `execute: false` from a browser.
-
-A `422` covers a missing `name` and a field of the wrong type.
-
-## Per-run errors
-
-A bad target does not stop the rest. The run carries an `error`, and the status
-stays `200`.
-
-| Case | Message |
-| --- | --- |
-| the directory does not exist | `target directory '<dir>' does not exist; run 'datamile update'` |
-| several indexed types, no `media` | `ambiguous target at '<dir>' (<types>); pass --media` |
-| `media` names a type the directory does not hold | `entity ('<media>', '<dir>') is not in the entity index; run 'datamile update'` |
-| no indexed Entity and no `media` | `no indexed entity in '<dir>'; run 'datamile update'` |
-| no indexed type inside the Action scope | `no matching entity at '<dir>' (indexed: ...; action allows: ...)` |
-| the Lock is missing or unreadable | `lock file '<path>' is missing or invalid; run 'datamile update'` |
-
-With `execute: true`, a `run(ctx)` that raises also becomes a run error.
+| `422` | The body is not valid JSON, has an unknown field, or a value has the wrong type. |
+| `500` | The stored lock is unreadable, or `run(ctx)` raised. |
 
 ## Examples
 
 ```sh
-# Resolve one target and read its Lock. This is the CLI's own call.
+# Resolve one target and read its lock. This is the CLI's own call.
 curl -s -X POST http://127.0.0.1:8000/api/x \
   -H 'content-type: application/json' \
-  -d '{"name": "open_album", "dirs": ["/music/SAW 85-92"], "execute": false}'
+  -d '{"name": "open_album", "targets": [["Artist - SAW 85-92", ["album"]]], "execute": false}'
 
 # Run one Action here.
 curl -s -X POST http://127.0.0.1:8000/api/x \
   -H 'content-type: application/json' \
-  -d '{"name": "open_album", "dirs": ["/music/SAW 85-92"]}'
+  -d '{"name": "open_album", "targets": [["Artist - SAW 85-92", ["album"]]]}'
 ```

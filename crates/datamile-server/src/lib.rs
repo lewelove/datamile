@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-pub use api::x::{XRequest, XResponse, XRun};
+pub use api::x::{XRequest, XResponse};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -23,10 +23,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use datamile_domain::AllowedOrigin;
 pub use datamile_domain::{
-    ActionCtx, ActionEntry, ActionMap, ConfigSnapshot, ForceMode, MediaEngine,
-    UpdateScope, default_port,
+    ActionDef, ActionInput, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot,
+    ForceMode, MediaEngine, UpdateScope, default_port,
 };
-pub use datamile_lock::EntityKey;
+pub use datamile_lock::{EntityKey, PathStep, TargetKey};
 use datamile_logic::LogicEngine;
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};

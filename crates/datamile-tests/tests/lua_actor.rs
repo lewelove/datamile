@@ -1,8 +1,7 @@
-//! The daemon runs one Lua VM. A config reload, a hot-reload event and a batch
-//! of action targets all reuse it, so the top-level config is not evaluated
-//! again for every entity, event or target.
+//! The daemon runs one Lua VM. A config reload, a hot-reload event and an
+//! action request all reuse it, so the top-level config is not evaluated again
+//! for every entity or request.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -14,8 +13,8 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The schema every test in this file boots.
 ///
 /// `INIT_RUNS` counts how often the top-level config ran on the VM that serves
-/// actions. `RUNS` counts action runs on that same VM. Both reach the caller
-/// through the error the action raises.
+/// actions. `RUNS` counts action calls on that same VM. Both reach the caller
+/// through the error the action raises, together with the target count.
 const INIT: &str = r#"
 d.config({
     storage = { cache = "../cache", state = "../state" },
@@ -39,39 +38,36 @@ album.tag("albumartist", function(ctx)
 end)
 
 d.action("probe", {
-    run = function(_ctx)
+    run = function(ctx)
         RUNS = RUNS + 1
-        error("runs " .. RUNS .. " init " .. INIT_RUNS)
+        error("runs " .. RUNS .. " init " .. INIT_RUNS .. " targets " .. #ctx.targets)
     end
 })
 "#;
 
-/// Runs `probe` over `dirs` on the daemon and returns each target's error.
-async fn probe(server: &TestServer, dirs: &[PathBuf]) -> Result<Vec<String>> {
-    let dirs: Vec<String> = dirs
-        .iter()
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .collect();
+/// The target key that names one album root. `add_album` writes the same
+/// albumartist for every album, so the id is `Artist - <name>`.
+fn album_target(name: &str) -> Value {
+    json!([format!("Artist - {name}"), ["album"]])
+}
+
+/// Runs `probe` over the named albums and returns the error the action raised.
+async fn probe(server: &TestServer, names: &[&str]) -> Result<String> {
+    let targets: Vec<Value> = names.iter().map(|name| album_target(name)).collect();
 
     let response = server
         .post_json(
             "/api/x",
             &json!({
                 "name": "probe",
-                "media": "album",
-                "dirs": dirs,
+                "targets": targets,
                 "execute": true,
             }),
         )
         .await?;
     let body: Value = response.json().await?;
 
-    Ok(body["runs"]
-        .as_array()
-        .expect("runs")
-        .iter()
-        .map(|run| run["error"].as_str().unwrap_or("").to_string())
-        .collect())
+    Ok(body["error"].as_str().unwrap_or("").to_string())
 }
 
 async fn album_count(server: &TestServer) -> Result<u64> {
@@ -87,22 +83,19 @@ async fn boot(env: &TestEnv) -> Result<TestServer> {
     TestServer::start(env).await
 }
 
-/// One `POST /api/x` batch runs every target on the one VM, so the action's
-/// own counter climbs across the targets. A fresh VM per target would report
-/// `runs 1` every time.
+/// One request runs the action once, with every target in one `ctx`. A run per
+/// target would report `targets 1` three times and a climbing `RUNS`.
 #[tokio::test]
-async fn a_multi_dir_batch_runs_on_one_vm() -> Result<()> {
+async fn one_request_runs_the_action_once() -> Result<()> {
     let env = TestEnv::blank()?;
     let mut server = boot(&env).await?;
 
-    let dirs = ["A", "B", "C"].map(|name| env.library().join(name));
-    let errors = probe(&server, &dirs).await?;
+    let error = probe(&server, &["A", "B", "C"]).await?;
 
-    assert_eq!(errors.len(), 3, "one result per target");
-    for (index, error) in errors.iter().enumerate() {
-        let expected = format!("runs {} init 1", index + 1);
-        assert!(error.contains(&expected), "target {index}: {error}");
-    }
+    assert!(
+        error.contains("runs 1 init 1 targets 3"),
+        "unexpected error: {error}"
+    );
 
     server.shutdown().await
 }
@@ -114,8 +107,8 @@ async fn a_watch_event_does_not_reload_the_action_vm() -> Result<()> {
     let env = TestEnv::blank()?;
     let mut server = boot(&env).await?;
 
-    let first = probe(&server, &[env.library().join("A")]).await?;
-    assert!(first[0].contains("runs 1"), "{}", first[0]);
+    let first = probe(&server, &["A"]).await?;
+    assert!(first.contains("runs 1 init 1 targets 1"), "{first}");
 
     // A pasted album is the signal that the watcher's pass finished.
     env.add_album("D", &["01.flac"])?;
@@ -125,8 +118,8 @@ async fn a_watch_event_does_not_reload_the_action_vm() -> Result<()> {
         })
         .await?;
 
-    let second = probe(&server, &[env.library().join("A")]).await?;
-    assert!(second[0].contains("runs 2 init 1"), "{}", second[0]);
+    let second = probe(&server, &["A"]).await?;
+    assert!(second.contains("runs 2 init 1 targets 1"), "{second}");
 
     server.shutdown().await
 }
@@ -158,8 +151,8 @@ async fn a_config_reload_evaluates_the_config_once() -> Result<()> {
         })
         .await?;
 
-    let errors = probe(&server, &[env.library().join("A")]).await?;
-    assert!(errors[0].contains("runs 1 init 1"), "{}", errors[0]);
+    let error = probe(&server, &["A"]).await?;
+    assert!(error.contains("runs 1 init 1 targets 1"), "{error}");
 
     server.shutdown().await
 }

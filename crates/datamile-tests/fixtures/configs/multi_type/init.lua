@@ -68,7 +68,13 @@ d.library("books", {
 local function mark(name, ctx)
     local path = d.fs.joinpath(REGISTRY.config_dir, "../state/" .. name .. ".txt")
     local file = assert(io.open(path, "a"))
-    file:write((ctx.media or "-") .. "\n")
+    if #ctx.targets == 0 then
+        file:write("-\n")
+    else
+        for _, target in ipairs(ctx.targets) do
+            file:write(target.media .. "\n")
+        end
+    end
     file:close()
 end
 
@@ -79,24 +85,19 @@ d.action("open_folder", {
     end,
 })
 d.action("open_album", {
-    media = "album",
     label = "Open album",
     run = function(ctx)
         mark("open_album", ctx)
     end,
 })
 d.action("open_book", {
-    media = "book",
     label = "Open book",
     run = function(ctx)
         mark("open_book", ctx)
     end,
 })
 d.action("open_any", {
-    media = { "album", "book" },
-    label = function(media)
-        return media == "album" and "Open album" or "Open book"
-    end,
+    label = "Open any",
     run = function(ctx)
         mark("open_any", ctx)
     end,

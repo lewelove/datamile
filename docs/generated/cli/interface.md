@@ -10,16 +10,16 @@ Runs one declared client launcher in this process.
 
 | Argument | Meaning |
 | --- | --- |
-| `[NAME]` | The Interface name. Default: `default`. |
+| `[NAME]` | The Interface name. Default: `default`. A `-` becomes `_`, so `my-ui` and `my_ui` name the same Interface. |
 
-The command looks the name up as written, so `datamile interface my-ui` does
-not match an Interface named `my_ui`.
+A `-` in the name becomes `_` before the lookup, because a declaration name
+never carries a dash.
 
 ## What it does
 
 1. Load the configuration only. An Interface needs no Entity index and no
    discovery.
-2. Look the Interface up by name.
+2. Turn every `-` in the name into `_`, then look the Interface up by name.
 3. Build the interface context from the `server` block.
 4. Run the Interface's `run` function.
 5. Exit `0` when the run succeeds.

@@ -31,8 +31,8 @@ underscore. An all-digit name is refused. A name outside this rule, such as
 
 A name is unique. A second declaration with the same name fails the load.
 
-The CLI looks the name up as written. `datamile interface my-ui` does not match
-a declaration named `my_ui`.
+`datamile interface` replaces `-` with `_` before the lookup, so
+`datamile interface my-ui` runs a declaration named `my_ui`.
 
 The lookup fails with `Interface '<name>' is not declared in configuration.`
 when no declaration matches.

@@ -9,15 +9,19 @@ use serde_json::json;
 
 #[derive(Args)]
 pub(crate) struct InterfaceArgs {
+    /// Interface name. A `-` and a `_` name the same interface.
     #[arg(value_name = "NAME")]
     name: Option<String>,
 }
 
 impl InterfaceArgs {
     /// Loads the config only, because an interface does not need the entity
-    /// index. The name is spelled exactly as the config declared it.
+    /// index. A `-` in the name becomes `_` before the lookup, as `x` does.
     pub(crate) fn run(self, config_path: &Path) -> Result<()> {
-        let name = self.name.unwrap_or_else(|| "default".to_string());
+        let name = self
+            .name
+            .unwrap_or_else(|| "default".to_string())
+            .replace('-', "_");
 
         let loaded = load_config_only(config_path)?;
         if !loaded.interfaces.contains_key(&name) {

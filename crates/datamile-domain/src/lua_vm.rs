@@ -220,20 +220,30 @@ impl MediaVm {
             .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))
     }
 
-    /// Runs `logic.lua` against one entity payload.
+    /// Runs `logic.lua` against one entity stored as lock JSON.
     ///
-    /// The payload is serialized straight into Lua, so a caller holding typed
-    /// data never builds an intermediate JSON tree.
-    pub fn evaluate_logic<E: serde::Serialize>(
+    /// The stored text is the envelope the compiler wrote, so this reads the
+    /// inner `<media_type>` entity and hands it to the hooks. A malformed or
+    /// mismatched envelope is an error, not an empty result.
+    pub fn evaluate_logic_json(
         &self,
         media_type: &str,
-        entity: &E,
+        raw_json: &str,
+    ) -> Result<EvaluatedEntity> {
+        let entity = crate::lock_json::decode_lock(&self.lua, media_type, raw_json)
+            .context("Failed to decode the stored lock for logic evaluation")?;
+
+        self.run_logic(media_type, mlua::Value::Table(entity))
+    }
+
+    fn run_logic(
+        &self,
+        media_type: &str,
+        entity: mlua::Value,
     ) -> Result<EvaluatedEntity> {
         let eval_fn: mlua::Function =
             self.lua.globals().get("__DATAMILE_EVALUATE_LOGIC")?;
-
-        let lua_entity = self.encode(entity)?;
-        let res: mlua::Table = eval_fn.call((media_type, lua_entity))?;
+        let res: mlua::Table = eval_fn.call((media_type, entity))?;
 
         Ok(EvaluatedEntity {
             libraries: true_names(&res, "libraries")?,

@@ -320,7 +320,7 @@ fn parse_compiled(
         .with_context(|| format!("no schema for '{}'", compiled.media_type()))?;
 
     Ok(crate::ingest::from_lock(
-        compiled.lock.clone(),
+        &compiled.lock,
         Arc::clone(&compiled.lock_json),
         schema,
         music_directory,

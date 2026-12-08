@@ -537,8 +537,7 @@ fn allowed_origin_matches_only_its_range() {
     assert!(!host.allows("10.0.0.5".parse().expect("ip")));
 }
 
-/// Logic hooks receive whatever entity table the caller passes, not only a
-/// compiled lock.
+/// Logic hooks receive the inner entity table of the stored envelope.
 #[test]
 fn evaluate_logic_accepts_any_entity_table() {
     let (_dir, engine, path) = setup(
@@ -561,7 +560,7 @@ fn evaluate_logic_accepts_any_entity_table() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic("album", &json!({ "n": 3 }))
+        .evaluate_logic_json("album", r#"{"album": {"n": 3}}"#)
         .expect("evaluate logic");
 
     assert!(res.filters.contains("odd"));
@@ -570,6 +569,83 @@ fn evaluate_logic_accepts_any_entity_table() {
     assert!(res.libraries.contains("small"));
     assert!(res.shelves.contains("three"));
     assert_eq!(res.shelf_sorts["three"], SortKey::Number(3));
+}
+
+/// The stored JSON decodes into the Lua kinds a hook expects: text, whole
+/// number, float, boolean, list, nested object, and an absent `null`.
+///
+/// This catches a decoder that turns a list into a map, drops a nested object,
+/// or keeps a `null` as a value.
+#[test]
+fn evaluate_logic_json_preserves_json_shapes() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.filter("shapes", { media = "album", match = function(e)
+            return e.text == "Abbey Road"
+                and e.count == 3
+                and e.ratio == 1.5
+                and e.flag == true
+                and e.list[1] == "a"
+                and e.list[2] == "b"
+                and e.list_with_null[1] == "a"
+                and e.list_with_null[2] == "c"
+                and #e.list_with_null == 2
+                and e.nested.inner == "x"
+                and e.missing == nil
+        end })
+        "#,
+    );
+
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic_json(
+            "album",
+            r#"{
+                "album": {
+                    "text": "Abbey Road",
+                    "count": 3,
+                    "ratio": 1.5,
+                    "flag": true,
+                    "list": ["a", "b"],
+                    "list_with_null": ["a", null, "c"],
+                    "nested": { "inner": "x" },
+                    "missing": null
+                }
+            }"#,
+        )
+        .expect("evaluate logic");
+
+    assert!(res.filters.contains("shapes"));
+}
+
+/// A stored envelope must name the requested media type once, and its value
+/// must be an object.
+///
+/// This catches a decoder that accepts the whole wrapper as the entity, a
+/// wrong media type, or a second key.
+#[test]
+fn evaluate_logic_json_rejects_a_bad_envelope() {
+    let (_dir, engine, path) = setup(
+        r#"datamile.filter("probe", { media = "album", match = function(e) return e.id == "a" end })"#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    for (raw, reason) in [
+        (r#"{"book": {"id": "a"}}"#, "wrong key"),
+        (r#"{"album": {"id": "a"}, "book": {}}"#, "second key"),
+        (r"{}", "empty envelope"),
+        (r#"{"album": "a"}"#, "value is not an object"),
+        (r#"{"album": {"id": "a""#, "broken json"),
+    ] {
+        let err = engine.evaluate_logic_json("album", raw).expect_err(reason);
+        assert!(format!("{err:#}").contains("lock"), "{reason}: {err:#}");
+    }
+
+    let ok = engine
+        .evaluate_logic_json("album", r#"{"album": {"id": "a"}}"#)
+        .expect("the matching envelope evaluates");
+    assert!(ok.filters.contains("probe"));
 }
 
 /// An extension loaded before `init.lua` can declare units the config sees.
@@ -622,14 +698,14 @@ fn logic_is_scoped_by_media_type() {
     assert_eq!(eval.manifest.filters["legacy"].media, vec!["album"]);
 
     let album = engine
-        .evaluate_logic("album", &json!({}))
+        .evaluate_logic_json("album", r#"{"album": {}}"#)
         .expect("album logic");
     assert!(album.libraries.contains("albums"));
     assert!(!album.libraries.contains("books"));
     assert!(album.filters.contains("legacy"));
 
     let book = engine
-        .evaluate_logic("book", &json!({}))
+        .evaluate_logic_json("book", r#"{"book": {}}"#)
         .expect("book logic");
     assert!(book.libraries.contains("books"));
     assert!(!book.libraries.contains("albums"));
@@ -670,7 +746,7 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic("album", &json!({ "id": "a" }))
+        .evaluate_logic_json("album", r#"{"album": {"id": "a"}}"#)
         .expect("evaluate logic");
 
     assert_eq!(
@@ -706,7 +782,7 @@ fn evaluate_logic_serializes_ordered_lua_keys() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic("album", &json!({}))
+        .evaluate_logic_json("album", r#"{"album": {}}"#)
         .expect("evaluate logic");
     let orders = &res.orders;
 
@@ -748,7 +824,7 @@ fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
-            .evaluate_logic("album", &json!({}))
+            .evaluate_logic_json("album", r#"{"album": {}}"#)
             .expect_err(reason);
 
         assert!(
@@ -782,7 +858,7 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic("album", &json!({}))
+        .evaluate_logic_json("album", r#"{"album": {}}"#)
         .expect("evaluate logic");
 
     assert_eq!(res.orders["empty"], SortKey::Null);

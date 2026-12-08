@@ -1,5 +1,7 @@
 # Keep raw lock JSON strings in EntityRecord
 
+Logic evaluation now decodes the stored text straight into Lua. See ADR-0002 for that decision.
+
 Each compiled entity keeps its verbatim lock JSON as `raw_json` (`Arc<str>`) inside `EntityRecord`. We keep the text and parse it again on config reload. We do not keep parsed `LockFile` trees in memory, and we do not read lock files from disk for each HTTP request.
 
 A library of 1,000 albums with full track and lyrics nodes holds thousands of nested `BTreeMap`, `Vec`, and `String` values after parsing. That adds roughly 50 to 80 MB of idle memory on top of the stored strings. The stored bytes also let `GET /api/media/{type}/{*id}` answer with no serialization step.

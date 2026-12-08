@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use datamile_lock::{EntityKey, EntityLock};
+use datamile_lock::EntityKey;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -174,43 +174,86 @@ fn engine_with_two_entities() -> LogicEngine {
     engine
 }
 
-/// A hot reload must re-evaluate the same payload the compile pass evaluated:
-/// the inner `<media_type>` entity, not the `{ "<media_type>": ... }` lock
-/// wrapper. The wrapper has no `tags`, so every match function misses and the
-/// library view comes back empty.
+/// A reload reads each entity's stored text and media type without parsing
+/// the lock.
+///
+/// This catches an input builder that re-serializes a typed lock or loses the
+/// media type.
 #[test]
-fn reload_manifest_evaluates_the_inner_entity() {
-    let mut engine = engine_with_two_entities();
-    let seen = Mutex::new(Vec::new());
+fn evaluation_inputs_hand_out_the_stored_json() {
+    let engine = engine_with_two_entities();
+    let mut uids = BTreeSet::new();
+    let mut ids = Vec::new();
 
-    engine.reload_manifest(
-        &PathBuf::from("/config/init.lua"),
-        manifest(),
-        &|_media_type, entity: &EntityLock| {
-            seen.lock()
-                .expect("seen ids are not poisoned")
-                .push(entity.id.clone());
+    for input in engine.evaluation_inputs() {
+        assert_eq!(&*input.media_type, ALBUM);
+        uids.insert(input.uid);
 
-            Ok(eval("all", "owned", "recent", "Rock", "Beta"))
-        },
-    );
-
-    let seen = seen.into_inner().expect("seen ids are not poisoned");
-    assert_eq!(seen.len(), 2, "every entity is re-evaluated");
-    for id in &seen {
-        assert!(
-            ["a", "b"].contains(&id.as_str()),
-            "unexpected entity id: {id}"
-        );
+        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
+        let id = lock[ALBUM]["id"].as_str().expect("entity id");
+        ids.push(id.to_string());
     }
 
+    ids.sort();
+    assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(uids.len(), 2, "every entity has its own uid");
+}
+
+/// Applying a pass swaps the manifest and rebuilds the views. An entity with
+/// no result loses its old evaluation.
+///
+/// This catches a reload that keeps serving the previous library membership
+/// for an entity whose hook failed.
+#[test]
+fn apply_evaluations_drops_stale_results() {
+    let mut engine = engine_with_two_entities();
+    let mut results = HashMap::new();
+
+    for input in engine.evaluation_inputs() {
+        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
+        if lock[ALBUM]["id"] == json!("a") {
+            results.insert(input.uid, eval("all", "owned", "recent", "Rock", "Beta"));
+        }
+    }
+
+    engine.apply_evaluations(&PathBuf::from("/config/next.lua"), manifest(), results);
+
     assert_eq!(
-        engine
-            .request_view(view_params(ALBUM, "all", "alpha"))
-            .len(),
-        2,
-        "the library view must survive a reload"
+        engine.request_view(view_params(ALBUM, "all", "alpha")),
+        vec!["a".to_string()],
+        "only the evaluated entity stays in the view"
     );
+    assert_eq!(engine.config_path, PathBuf::from("/config/next.lua"));
+}
+
+/// One entity's failed evaluation does not drop its siblings.
+///
+/// The caller turns a hook failure into an empty result, so the entity stays
+/// indexed and unfiltered while the valid entities keep their evaluations.
+#[test]
+fn apply_evaluations_isolates_one_failed_entity() {
+    let mut engine = engine_with_two_entities();
+    let mut results = HashMap::new();
+
+    for input in engine.evaluation_inputs() {
+        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
+        let evaluation = if lock[ALBUM]["id"] == json!("a") {
+            eval("all", "owned", "recent", "Rock", "Beta")
+        } else {
+            EvaluatedEntity::default()
+        };
+
+        results.insert(input.uid, evaluation);
+    }
+
+    engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
+
+    assert_eq!(
+        engine.request_view(view_params(ALBUM, "all", "alpha")),
+        vec!["a".to_string()],
+        "the failed entity stays indexed but out of the library"
+    );
+    assert_eq!(engine.entity_count(), 2, "the failed entity is not dropped");
 }
 
 /// Tied order keys fall back to the entity id, so the view is stable even when

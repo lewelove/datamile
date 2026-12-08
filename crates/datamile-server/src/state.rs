@@ -18,8 +18,8 @@ use datamile_domain::{
 };
 use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
-    PlayableLookupItem, SortOrder, ViewParams, single_media,
+    CachedImageLookup, EntityRecord, EvaluatedEntity, EvaluationInput, GrouperBucket,
+    LogicEngine, LogicManifest, PlayableLookupItem, SortOrder, ViewParams, single_media,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
@@ -311,10 +311,12 @@ impl ServerState {
         tokio::task::spawn_blocking(move || {
             let snapshot = actor.reload()?;
             let mut logic = logic.blocking_write();
-            logic.reload_manifest(
+            let inputs = logic.evaluation_inputs();
+            let results = evaluate_inputs(&actor, inputs);
+            logic.apply_evaluations(
                 &snapshot.state.config_path,
                 snapshot.manifest.clone(),
-                &|media_type, entity| actor.evaluate_logic(media_type, entity),
+                results,
             );
 
             Ok::<_, anyhow::Error>(Arc::new(snapshot))
@@ -842,6 +844,35 @@ fn library_media_type(
         .manifest
         .library_media(library)
         .map(ToString::to_string)
+}
+
+/// Evaluates every indexed entity's stored lock JSON on the actor's VM.
+///
+/// A failing entity is logged and gets an empty evaluation, so one broken lock
+/// or raising hook never stops a reload. Each result keeps the `uid` of its
+/// input, so the engine applies them without a second lookup.
+fn evaluate_inputs(
+    actor: &LuaActor,
+    inputs: Vec<EvaluationInput>,
+) -> HashMap<u32, EvaluatedEntity> {
+    let mut results = HashMap::with_capacity(inputs.len());
+
+    for input in inputs {
+        let evaluation = actor
+            .evaluate_logic(&input.media_type, input.raw_json)
+            .unwrap_or_else(|error| {
+                log::error!(
+                    "Logic evaluation failed for {} entity {}: {error}",
+                    input.media_type,
+                    input.uid
+                );
+                EvaluatedEntity::default()
+            });
+
+        results.insert(input.uid, evaluation);
+    }
+
+    results
 }
 
 /// The shelf views of one media type, keyed by shelf name.

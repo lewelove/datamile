@@ -313,7 +313,7 @@ pub(crate) fn index_entity(
     let media_type = parsed.entity.media_type.clone();
 
     let eval = actor
-        .evaluate_logic(&media_type, &parsed.lock.entity)
+        .evaluate_logic(&media_type, Arc::clone(&parsed.entity.raw_json))
         .unwrap_or_else(|error| {
             log::error!("Logic evaluation failed for {media_type}: {error}");
             EvaluatedEntity::default()

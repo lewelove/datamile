@@ -6,6 +6,7 @@ mod deps;
 mod engine;
 mod ingest;
 mod load;
+mod lock_json;
 mod lua_bridge;
 mod lua_sort;
 mod lua_state;

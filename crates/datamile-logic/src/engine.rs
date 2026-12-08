@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_lock::{EntityKey, EntityLock, LockFile};
+use datamile_lock::EntityKey;
 use roaring::RoaringBitmap;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -101,6 +101,18 @@ pub struct EvaluatedEntity {
     pub shelf_sorts: HashMap<String, SortKey>,
 }
 
+/// One entity's stored input for a logic evaluation pass.
+///
+/// `media_type` and `raw_json` are refcount clones of values the index already
+/// holds, so reading these inputs does no JSON work. `uid` keys the result that
+/// [`LogicEngine::apply_evaluations`] receives.
+#[derive(Clone, Debug)]
+pub struct EvaluationInput {
+    pub uid: u32,
+    pub media_type: Arc<str>,
+    pub raw_json: Arc<str>,
+}
+
 /// Everything the engine knows about one media type. Ids, paths, bitmaps and
 /// Lua results never leak across types.
 #[derive(Default)]
@@ -141,34 +153,54 @@ impl LogicEngine {
         }
     }
 
-    /// Swaps the config manifest and re-runs per-entity logic.
+    /// Every indexed entity's stored input for one evaluation pass.
     ///
-    /// Every record is re-read from its `raw_json` once and handed to
-    /// `evaluate` as a typed entity, so no caller has to parse the lock again.
-    /// A failing entity is simply skipped so one broken lock cannot take the
-    /// whole index down.
-    pub fn reload_manifest<F>(
+    /// The caller evaluates these outside the engine, then hands the typed
+    /// results back with [`Self::apply_evaluations`]. Nothing here parses JSON
+    /// or touches the Lua VM.
+    #[must_use]
+    pub fn evaluation_inputs(&self) -> Vec<EvaluationInput> {
+        let mut inputs = Vec::with_capacity(self.entity_count());
+
+        for (media_type, index) in &self.types {
+            // One handle per media type, then a refcount increment per entity.
+            let media_type: Arc<str> = Arc::from(media_type.as_str());
+
+            for (&uid, record) in &index.entities {
+                inputs.push(EvaluationInput {
+                    uid,
+                    media_type: Arc::clone(&media_type),
+                    raw_json: Arc::clone(&record.raw_json),
+                });
+            }
+        }
+
+        inputs
+    }
+
+    /// Applies one evaluation pass and rebuilds every cache.
+    ///
+    /// `results` is keyed by the `uid` that [`Self::evaluation_inputs`]
+    /// returned. An entity with no result keeps no evaluation, so a failed hook
+    /// drops the stale result instead of serving it. The config path, manifest
+    /// and results are swapped before the caches rebuild, so no query sees
+    /// half-reloaded state.
+    pub fn apply_evaluations(
         &mut self,
         config_path: &Path,
         manifest: LogicManifest,
-        evaluate: &F,
-    ) where
-        F: Fn(&str, &EntityLock) -> anyhow::Result<EvaluatedEntity>,
-    {
-        for (media_type, index) in &mut self.types {
-            let mut new_evaluated = HashMap::new();
-            for (&uid, record) in &index.entities {
-                // The compile pass evaluates the inner `<media_type>` entity;
-                // `raw_json` is the whole lock file, wrapper included.
-                let Ok(lock) = LockFile::from_json_str(media_type, &record.raw_json)
-                else {
-                    continue;
-                };
-                if let Ok(res) = evaluate(media_type, &lock.entity) {
-                    new_evaluated.insert(uid, res);
+        mut results: HashMap<u32, EvaluatedEntity>,
+    ) {
+        for index in self.types.values_mut() {
+            let mut evaluated = HashMap::with_capacity(index.entities.len());
+
+            for &uid in index.entities.keys() {
+                if let Some(result) = results.remove(&uid) {
+                    evaluated.insert(uid, result);
                 }
             }
-            index.evaluated_logic = new_evaluated;
+
+            index.evaluated_logic = evaluated;
         }
 
         self.config_path = config_path.to_path_buf();

@@ -8,8 +8,8 @@ mod sort;
 mod tests;
 
 pub use engine::{
-    CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
-    ImageUpsert, LogicEngine, PlayableLookupItem, PlayableMeta,
+    CachedImageLookup, EntityRecord, EvaluatedEntity, EvaluationInput, ImageEditMeta,
+    ImageSpecMeta, ImageUpsert, LogicEngine, PlayableLookupItem, PlayableMeta,
 };
 pub use manifest::{LogicManifest, applies_to, single_media};
 pub use query::{GrouperBucket, ViewParams};

@@ -18,7 +18,7 @@ use datamile_domain::{
     ActionInput, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm,
     WatchOutcome,
 };
-use datamile_lock::{EntityKey, EntityLock};
+use datamile_lock::EntityKey;
 use datamile_logic::EvaluatedEntity;
 use tokio::sync::{mpsc, oneshot};
 
@@ -35,7 +35,7 @@ enum Command {
     },
     EvaluateLogic {
         media_type: String,
-        entity: Box<EntityLock>,
+        raw_json: Arc<str>,
         reply: oneshot::Sender<Result<EvaluatedEntity>>,
     },
     ResolveWatch {
@@ -87,15 +87,15 @@ impl LuaActor {
         self.call(|reply| Command::Discover { reply })?
     }
 
-    /// Evaluates the logic hooks for one entity on the VM.
+    /// Evaluates the logic hooks for one entity's stored lock JSON on the VM.
     pub fn evaluate_logic(
         &self,
         media_type: &str,
-        entity: &EntityLock,
+        raw_json: Arc<str>,
     ) -> Result<EvaluatedEntity> {
         self.call(|reply| Command::EvaluateLogic {
             media_type: media_type.to_string(),
-            entity: Box::new(entity.clone()),
+            raw_json,
             reply,
         })?
     }
@@ -170,11 +170,11 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
             }
             Command::EvaluateLogic {
                 media_type,
-                entity,
+                raw_json,
                 reply,
             } => {
                 let result = require_vm(vm.as_ref())
-                    .and_then(|vm| vm.evaluate_logic(&media_type, entity.as_ref()));
+                    .and_then(|vm| vm.evaluate_logic_json(&media_type, &raw_json));
                 let _ = reply.send(result);
             }
             Command::ResolveWatch {

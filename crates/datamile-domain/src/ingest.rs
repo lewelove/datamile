@@ -21,8 +21,6 @@ type ImageNamespaces = Vec<(String, String)>;
 
 pub struct ParsedEntity {
     pub entity: EntityRecord,
-    /// The lock the record was built from, so callers need no second parse.
-    pub lock: LockFile,
     pub playables: Vec<PlayableLookupItem>,
     pub images: ImageEntries,
 }
@@ -212,7 +210,7 @@ pub fn parse_lock(
         Err(error) => return Err(error.into()),
     };
 
-    Ok(Some(from_lock(lock, lock_json, schema, music_directory)))
+    Ok(Some(from_lock(&lock, lock_json, schema, music_directory)))
 }
 
 /// Turns a typed lock into the media-agnostic index records.
@@ -220,7 +218,7 @@ pub fn parse_lock(
 /// The lock is self-contained: the entity dir is its own `location`, so playable
 /// URIs and image sources never need a path handed in from outside.
 pub fn from_lock(
-    lock: LockFile,
+    lock: &LockFile,
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
     music_directory: Option<&Path>,
@@ -276,7 +274,6 @@ pub fn from_lock(
 
     ParsedEntity {
         entity: record,
-        lock,
         playables,
         images,
     }

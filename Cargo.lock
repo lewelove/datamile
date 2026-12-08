@@ -704,6 +704,7 @@ dependencies = [
  "datamile-lock",
  "datamile-server",
  "log",
+ "rayon",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

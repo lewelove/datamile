@@ -5,7 +5,7 @@ import { collection } from "./library/collection.svelte.ts";
 import { initApp } from "./library/init.ts";
 import { nav, setTab } from "./navigation.svelte.ts";
 import { executeAction } from "./api.ts";
-import { MEDIA_ALBUM } from "./library/actions.ts";
+import { albumTargets } from "./library/actions.ts";
 import { nowPlaying } from "./library/nowPlaying.svelte.ts";
 
 import HomeView from "./modules/HomeView/HomeView.svelte";
@@ -50,9 +50,6 @@ let isQueueInstant = $derived(instantTab === "queue");
 // The drawer only exists on the home tab; on queue the visible album is the playing one.
 let isModalVisible = $derived(!!view.focusedAlbum && isHomeActive);
 let shortcutAlbumId = $derived(isHomeActive ? view.focusedAlbum?.album?.id : nowPlaying.mediaId);
-let shortcutAlbumPath = $derived(
-  shortcutAlbumId ? (collection.dict[shortcutAlbumId]?.path ?? null) : null
-);
 
 function handleKeydown(e: KeyboardEvent) {
   if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? "")) return;
@@ -61,51 +58,51 @@ function handleKeydown(e: KeyboardEvent) {
   const key = e.key;
 
   if (
-    collection.hasAction("open_config_in_terminal", null) &&
+    collection.hasAction("open_config_in_terminal") &&
     (e.ctrlKey || e.metaKey) &&
     (key === "," || code === "Comma")
   ) {
     e.preventDefault();
     e.stopPropagation();
-    executeAction("open_config_in_terminal", null, null).catch(() => {});
+    executeAction("open_config_in_terminal").catch(() => {});
     return;
   }
 
   if (
-    collection.hasAction("open_terminal", MEDIA_ALBUM) &&
+    collection.hasAction("open_terminal") &&
     (e.ctrlKey || e.metaKey) &&
     (key === "t" || key === "T" || code === "KeyT")
   ) {
     e.preventDefault();
     e.stopPropagation();
-    if (shortcutAlbumPath) {
-      executeAction("open_terminal", MEDIA_ALBUM, shortcutAlbumPath).catch(() => {});
+    if (shortcutAlbumId) {
+      executeAction("open_terminal", albumTargets(shortcutAlbumId)).catch(() => {});
     }
     return;
   }
 
   if (
-    collection.hasAction("open_lock", MEDIA_ALBUM) &&
+    collection.hasAction("open_lock") &&
     (e.ctrlKey || e.metaKey) &&
     (key === "l" || key === "L" || code === "KeyL")
   ) {
     e.preventDefault();
     e.stopPropagation();
-    if (shortcutAlbumPath) {
-      executeAction("open_lock", MEDIA_ALBUM, shortcutAlbumPath).catch(() => {});
+    if (shortcutAlbumId) {
+      executeAction("open_lock", albumTargets(shortcutAlbumId)).catch(() => {});
     }
     return;
   }
 
   if (
-    collection.hasAction("open_folder", MEDIA_ALBUM) &&
+    collection.hasAction("open_folder") &&
     (e.ctrlKey || e.metaKey) &&
     (key === "d" || key === "D" || code === "KeyD")
   ) {
     e.preventDefault();
     e.stopPropagation();
-    if (shortcutAlbumPath) {
-      executeAction("open_folder", MEDIA_ALBUM, shortcutAlbumPath).catch(() => {});
+    if (shortcutAlbumId) {
+      executeAction("open_folder", albumTargets(shortcutAlbumId)).catch(() => {});
     }
     return;
   }

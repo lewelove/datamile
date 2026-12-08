@@ -5,7 +5,7 @@ import { view } from "../../../library/view.svelte.ts";
 import { collection } from "../../../library/collection.svelte.ts";
 import { tracksOf } from "../../../library/tracks.ts";
 import { imageUrl, playMedia, executeAction, updateMedia } from "../../../api.ts";
-import { MEDIA_ALBUM } from "../../../library/actions.ts";
+import { albumTargets } from "../../../library/actions.ts";
 import ClearCover from "../../ClearCover.svelte";
 import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
 import type { FullAlbum } from "../../../types.ts";
@@ -17,7 +17,6 @@ let leftColumnWidth = $derived(Math.round(0.36 * windowWidth));
 
 let albumData = $derived(album.album || {});
 let albumId = $derived(albumData.id || "");
-let albumPath = $derived(albumId ? (collection.dict[albumId]?.path ?? null) : null);
 
 // One entry per album control the config may declare. The name, icon, and
 // fallback label live together so the buttons cannot drift apart.
@@ -189,14 +188,13 @@ function handleBackdropClick(e: MouseEvent) {
                 <span class="icon">refresh</span>
               </button>
               {#each ACTION_BUTTONS as action (action.name)}
-                {#if albumPath && collection.hasAction(action.name, MEDIA_ALBUM)}
+                {#if albumId && collection.hasAction(action.name)}
                   <button
                     type="button"
                     class="v-btn-icon icon-btn"
                     onclick={() =>
-                      executeAction(action.name, MEDIA_ALBUM, albumPath).catch(() => {})}
-                    title={collection.actionPresentation(action.name, MEDIA_ALBUM)?.label ||
-                      action.fallback}
+                      executeAction(action.name, albumTargets(albumId)).catch(() => {})}
+                    title={collection.actionLabel(action.name) || action.fallback}
                   >
                     <span class="icon">{action.icon}</span>
                   </button>

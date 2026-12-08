@@ -7,7 +7,7 @@ let { variant = "solid" }: { variant?: "solid" | "transparent" } = $props();
 
 async function handleOpenConfig() {
   try {
-    await executeAction("open_config_in_terminal", null, null);
+    await executeAction("open_config_in_terminal");
   } catch {}
 }
 </script>
@@ -33,13 +33,12 @@ async function handleOpenConfig() {
   </div>
 
   <div class="nav-group bottom">
-    {#if collection.hasAction("open_config_in_terminal", null)}
+    {#if collection.hasAction("open_config_in_terminal")}
       <button
         type="button"
         class="v-btn-icon v-sidebar-button round"
         onclick={handleOpenConfig}
-        title={collection.actionPresentation("open_config_in_terminal", null)?.label ||
-          "Open Config"}
+        title={collection.actionLabel("open_config_in_terminal") || "Open Config"}
       >
         <span class="icon">settings</span>
       </button>

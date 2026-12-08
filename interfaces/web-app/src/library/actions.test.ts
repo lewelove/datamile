@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { actionPresentation, hasAction } from "./actions.ts";
+import { actionDescription, actionLabel, hasAction } from "./actions.ts";
 import type { ActionMap } from "../types.ts";
 
 const actions: ActionMap = {
@@ -7,58 +7,54 @@ const actions: ActionMap = {
     label: "Open Config in Terminal",
     description: "Open terminal inside the config directory"
   },
-  open_terminal: {
-    label: "open_terminal",
-    media: {
-      album: { label: "Open Album Terminal", description: "Open a terminal in the album dir" },
-      movie: { label: "Open Movie Terminal" }
-    }
-  }
+  open_terminal: { label: "Open Album Terminal" },
+  bare: {}
 };
 
 describe("hasAction", () => {
-  test("generic actions apply to every media type, including none", () => {
-    expect(hasAction(actions, "open_config_in_terminal", null)).toBe(true);
-    expect(hasAction(actions, "open_config_in_terminal", "album")).toBe(true);
-    expect(hasAction(actions, "open_config_in_terminal", "movie")).toBe(true);
+  // A declared action is present, whatever its label.
+  test("a declared name is present", () => {
+    expect(hasAction(actions, "open_config_in_terminal")).toBe(true);
   });
 
-  test("scoped actions apply only to their declared media type", () => {
-    expect(hasAction(actions, "open_terminal", "album")).toBe(true);
-    expect(hasAction(actions, "open_terminal", "movie")).toBe(true);
-    expect(hasAction(actions, "open_terminal", "book")).toBe(false);
-    expect(hasAction(actions, "open_terminal", null)).toBe(false);
+  // A label is optional, so an empty definition still names a real action.
+  test("an action with no label is still present", () => {
+    expect(hasAction(actions, "bare")).toBe(true);
   });
 
-  test("unknown actions are absent", () => {
-    expect(hasAction(actions, "missing", "album")).toBe(false);
+  // A name the config never declared must not render a control.
+  test("an undeclared name is absent", () => {
+    expect(hasAction(actions, "missing")).toBe(false);
   });
 });
 
-describe("actionPresentation", () => {
-  test("generic actions return the flat label and description", () => {
-    expect(actionPresentation(actions, "open_config_in_terminal", "album")).toEqual({
-      label: "Open Config in Terminal",
-      description: "Open terminal inside the config directory"
-    });
+describe("actionLabel", () => {
+  // The configured label is what a control shows on hover.
+  test("returns the configured label", () => {
+    expect(actionLabel(actions, "open_terminal")).toBe("Open Album Terminal");
   });
 
-  test("scoped actions return the presentation for the matching media type", () => {
-    expect(actionPresentation(actions, "open_terminal", "album")).toEqual({
-      label: "Open Album Terminal",
-      description: "Open a terminal in the album dir"
-    });
-    expect(actionPresentation(actions, "open_terminal", "movie")).toEqual({
-      label: "Open Movie Terminal"
-    });
+  // A missing label returns null, so the caller can show its own fallback.
+  test("returns null when no label is configured", () => {
+    expect(actionLabel(actions, "bare")).toBeNull();
   });
 
-  test("scoped actions without a matching media type return nothing", () => {
-    expect(actionPresentation(actions, "open_terminal", "book")).toBeNull();
-    expect(actionPresentation(actions, "open_terminal", null)).toBeNull();
+  // An unknown action has no label, so a caller never reads a stale value.
+  test("returns null for an undeclared action", () => {
+    expect(actionLabel(actions, "missing")).toBeNull();
+  });
+});
+
+describe("actionDescription", () => {
+  // The configured description is the second line a client may show.
+  test("returns the configured description", () => {
+    expect(actionDescription(actions, "open_config_in_terminal")).toBe(
+      "Open terminal inside the config directory"
+    );
   });
 
-  test("unknown actions return nothing", () => {
-    expect(actionPresentation(actions, "missing", "album")).toBeNull();
+  // A missing description returns null, not an empty string.
+  test("returns null when no description is configured", () => {
+    expect(actionDescription(actions, "open_terminal")).toBeNull();
   });
 });

@@ -69,7 +69,7 @@ export type LockFile<Entity = EntityLock> = Record<string, Entity>;
 /** One media-typed entry of the server's surface dict. */
 export interface EntityDictEntry {
   id: string;
-  /** Canonical entity dir, so actions can target an entity without a fetch. */
+  /** Canonical entity dir. */
   path?: string;
   tags?: Tags;
   objects?: Objects;
@@ -314,23 +314,20 @@ export type LibraryListItem = LibraryDef & { key: string };
 export type ShelfListItem = ShelfDef & { key: string };
 export type CabinetListItem = CabinetDef & { key: string };
 
-/** One media-typed entry in an action's `media` map. */
-export interface ActionPresentation {
-  label: string;
+/** What a client shows for one declared action. */
+export interface ActionDef {
+  label?: string | null;
   description?: string | null;
 }
 
-/**
- * A resolved action. `media` is absent on generic actions and holds one
- * presentation per declared media type on scoped actions.
- */
-export interface ActionEntry {
-  label: string;
-  description?: string | null;
-  media?: Record<string, ActionPresentation>;
-}
+/** Every declared action, keyed by name. */
+export type ActionMap = Record<string, ActionDef>;
 
-export type ActionMap = Record<string, ActionEntry>;
+/** One step of a target path: an object key or a 1-based array index. */
+export type PathStep = string | number;
+
+/** One exact place inside a lock: the entity id and the path to it. */
+export type TargetKey = [string, PathStep[]];
 
 export interface MpdStatusPayload {
   state: string;

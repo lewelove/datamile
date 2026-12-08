@@ -1,42 +1,24 @@
-import type { ActionMap, ActionPresentation } from "../types.ts";
+import type { ActionMap, TargetKey } from "../types.ts";
 
-/** The only media type this app renders, so every scoped control targets it. */
+/** The only Media type this app renders, so every target names it. */
 export const MEDIA_ALBUM = "album";
 
-/**
- * A generic action has no `media` map, so it applies to every media type.
- * A scoped action applies only when the caller passes a matching media type.
- */
-export function hasAction(actions: ActionMap, name: string, mediaType: string | null): boolean {
-  const entry = actions[name];
-  if (!entry) {
-    return false;
-  }
-  if (!entry.media) {
-    return true;
-  }
-  return mediaType !== null && Object.hasOwn(entry.media, mediaType);
+/** The target list for one album, or no target when the id is missing. */
+export function albumTargets(id: string | null | undefined): TargetKey[] {
+  return id ? [[id, [MEDIA_ALBUM]]] : [];
 }
 
-/**
- * Returns the label/description the client should show for this media type.
- * Generic actions keep their flat pair; scoped actions look up their per-media
- * presentation and return nothing when the media type is not declared.
- */
-export function actionPresentation(
-  actions: ActionMap,
-  name: string,
-  mediaType: string | null
-): ActionPresentation | null {
-  const entry = actions[name];
-  if (!entry) {
-    return null;
-  }
-  if (!entry.media) {
-    return { label: entry.label, description: entry.description };
-  }
-  if (mediaType === null) {
-    return null;
-  }
-  return entry.media[mediaType] ?? null;
+/** Whether the config declares this action. */
+export function hasAction(actions: ActionMap, name: string): boolean {
+  return Object.hasOwn(actions, name);
+}
+
+/** The configured label, or `null` so the caller can show its own fallback. */
+export function actionLabel(actions: ActionMap, name: string): string | null {
+  return actions[name]?.label ?? null;
+}
+
+/** The configured description, or `null`. */
+export function actionDescription(actions: ActionMap, name: string): string | null {
+  return actions[name]?.description ?? null;
 }

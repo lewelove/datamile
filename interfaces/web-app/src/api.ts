@@ -1,4 +1,4 @@
-import type { FullAlbum } from "./types.ts";
+import type { FullAlbum, TargetKey } from "./types.ts";
 
 export function getSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -116,25 +116,20 @@ export async function jumpToQueueIndex(index: string | number): Promise<unknown>
 }
 
 /**
- * Runs an action in the daemon against one target. A `null` media and dir mean
- * a targetless run, which only generic actions accept.
+ * Runs one action in the daemon against every target.
+ *
+ * An empty target list runs the action once with no target. `options` is
+ * either a list or `null`.
  */
 export async function executeAction(
   name: string,
-  media: string | null,
-  dir: string | null,
-  options: string[] = []
+  targets: TargetKey[] = [],
+  options: string[] | null = null
 ): Promise<unknown> {
   const response = await fetch("/api/x", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name,
-      dirs: dir ? [dir] : [],
-      media,
-      options,
-      execute: true
-    })
+    body: JSON.stringify({ name, targets, options, execute: true })
   });
   return await response.json();
 }

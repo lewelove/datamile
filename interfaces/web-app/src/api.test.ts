@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { imageUrl } from "./api.ts";
+import { executeAction, imageUrl } from "./api.ts";
 
 describe("imageUrl", () => {
   // The grid key is the browser bitmap cache key and the daemon file name at
@@ -29,5 +29,72 @@ describe("imageUrl", () => {
   // test for before they render a cover.
   test("an empty address builds no URL", () => {
     expect(imageUrl("")).toBe("");
+  });
+});
+
+/** One captured `POST /api/x` body. */
+interface Posted {
+  url: string;
+  body: unknown;
+}
+
+/** Replaces `fetch` for one call and returns the body it posted. */
+async function captureAction(run: () => Promise<unknown>): Promise<Posted[]> {
+  const posted: Posted[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    posted.push({
+      url: String(url),
+      body: JSON.parse(String(init?.body))
+    });
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  return posted;
+}
+
+describe("executeAction", () => {
+  // The daemon resolves targets by `[id, path]`, so the body must carry the
+  // target list and the options.
+  test("posts the action name, targets and options", async () => {
+    const posted = await captureAction(() =>
+      executeAction("open_terminal", [["A", ["album"]]], ["-f"])
+    );
+
+    expect(posted).toEqual([
+      {
+        url: "/api/x",
+        body: {
+          name: "open_terminal",
+          targets: [["A", ["album"]]],
+          options: ["-f"],
+          execute: true
+        }
+      }
+    ]);
+  });
+
+  // A targetless action sends an empty target list and `null` options, which
+  // is the shape the request type accepts.
+  test("defaults to no targets and null options", async () => {
+    const posted = await captureAction(() => executeAction("open_config_in_terminal"));
+
+    expect(posted).toEqual([
+      {
+        url: "/api/x",
+        body: {
+          name: "open_config_in_terminal",
+          targets: [],
+          options: null,
+          execute: true
+        }
+      }
+    ]);
   });
 });

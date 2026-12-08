@@ -87,19 +87,19 @@ Save this script as `search-cover.py`, make executable, and provide the action r
 
 ```lua
 d.action("search_cover", {
-  media = "album",
   label = "Search Cover",
   description = "Search high-res artwork on MusicHoarders",
   run = function(ctx)
-    -- `ctx.lock` is the parsed album lock for the resolved target.
-    local album = ctx.lock[ctx.media]
+    for _, target in ipairs(ctx.targets) do
+      local album = target.lock[target.media]
 
-    -- Run `d.system` with your script as CLI
-    d.system({
-      "/Path/To/Your/search-cover.py",
-      "--artist", album.tags.albumartist,
-      "--album", album.tags.album,
-    }, { detach = true })
+      -- Run `d.system` with your script as CLI
+      d.system({
+        "/Path/To/Your/search-cover.py",
+        "--artist", album.tags.albumartist,
+        "--album", album.tags.album,
+      }, { detach = true })
+    end
   end
 })
 ```
@@ -110,10 +110,10 @@ Run it from any album directory with compiled `album.lock.json`:
 datamile x search_cover
 ```
 
-Or pass the album directory explicitly from anywhere:
+Or pass the lock file or target explicitly from anywhere (`datamile x` also maps `-` to `_`):
 
 ```bash
-datamile x search_cover --dir /path/to/album
+datamile x search-cover -l /path/to/album/album.lock.json
 ```
 
 ## Interface Showcase

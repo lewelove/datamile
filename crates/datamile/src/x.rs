@@ -1,29 +1,65 @@
-//! The `x` subcommand: ask the daemon for targets, then run each action here.
+//! The `x` subcommand: send targets to the daemon, then run the action here.
+//!
+//! The daemon owns the entity index, so it is the one authority for whether a
+//! target exists. The CLI only reads a lock file to learn the entity id that a
+//! `--lock` target names.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::Result;
-use clap::Args;
-use datamile_domain::{ActionCtx, MediaVm, load_config_only};
+use anyhow::{Context, Result, bail};
+use clap::{ArgMatches, Args};
+use datamile_domain::{ActionInput, load_config_only};
 use datamile_fs::expand_path;
+use datamile_lock::{LOCK_SUFFIX, TargetKey, is_lock_file, parse_path};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;
 
 #[derive(Args)]
 pub(crate) struct XArgs {
-    /// Canonical action name; `-` and `_` are the same name.
-    #[arg(value_name = "NAME", required = true)]
+    /// Action name. A `-` and a `_` name the same action.
+    #[arg(value_name = "NAME", required = true, index = 1)]
     name: String,
-    #[arg(long = "dir", value_name = "ENTITY_DIR")]
-    dirs: Vec<String>,
-    #[arg(long = "media", value_name = "MEDIA_TYPE")]
-    media: Option<String>,
+    /// One exact target: the entity id and a path from the lock root.
+    #[arg(
+        id = "target",
+        short = 't',
+        long = "target",
+        value_names = ["ID", "PATH"],
+        num_args = 2,
+        action = clap::ArgAction::Append
+    )]
+    _targets: Vec<String>,
+    /// One lock file, and an optional path from the lock root.
+    #[arg(
+        id = "lock",
+        short = 'l',
+        long = "lock",
+        value_names = ["FILE", "PATH"],
+        num_args = 1..=2,
+        action = clap::ArgAction::Append
+    )]
+    _locks: Vec<String>,
     /// Everything after `--` reaches the action unchanged as `ctx.options`.
-    #[arg(last = true, value_name = "OPTION")]
+    #[arg(last = true, value_name = "OPTION", index = 2)]
     options: Vec<String>,
+}
+
+/// One target flag, in the order the caller wrote it.
+enum TargetFlag {
+    Target { id: String, path: String },
+    Lock { file: PathBuf, path: Option<String> },
+}
+
+impl TargetFlag {
+    fn into_target(self) -> Result<TargetKey> {
+        match self {
+            Self::Target { id, path } => target_from_parts(id, &path),
+            Self::Lock { file, path } => target_from_lock(&file, path.as_deref()),
+        }
+    }
 }
 
 impl XArgs {
@@ -35,7 +71,12 @@ impl XArgs {
     /// The whole sequence runs on one blocking thread instead: the VM is built,
     /// `init.lua` runs once, and the HTTP calls are driven with `block_on` on
     /// that same thread. The VM therefore stays on one stack for its whole life.
-    pub(crate) async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
+    pub(crate) async fn run(
+        self,
+        config_path: PathBuf,
+        matches: &ArgMatches,
+    ) -> Result<ExitCode> {
+        let matches = matches.clone();
         let handle = tokio::runtime::Handle::current();
 
         tokio::task::spawn_blocking(move || {
@@ -45,93 +86,176 @@ impl XArgs {
 
             handle.block_on(client.require_daemon(&config_path))?;
 
+            let targets = Self::targets(&matches)?;
+            let name = self.name.replace('-', "_");
             let request = XRequest {
-                name: self.name.replace('-', "_"),
-                dirs: resolve_action_dirs(&self.dirs),
-                media: self.media,
-                options: self.options,
+                name: name.clone(),
+                targets,
+                options: Some(self.options.clone()),
                 execute: false,
             };
-            let runs = handle.block_on(client.fetch_runs(&request))?;
+            let resolved = handle.block_on(client.fetch_targets(&request))?;
 
-            Ok(run_locally(
-                &loaded.vm,
-                &request.name,
-                &runs,
-                &request.options,
-            ))
+            let input = ActionInput {
+                locks: resolved.locks,
+                targets: resolved.targets,
+                options: self.options,
+                isatty: std::io::stdin().is_terminal(),
+            };
+
+            if let Err(error) = loaded.vm.execute_action(&name, &input) {
+                eprintln!("error: {error:#}");
+                return Ok(ExitCode::FAILURE);
+            }
+
+            Ok(ExitCode::SUCCESS)
         })
         .await?
     }
-}
 
-/// The daemon only accepts expanded absolute paths, so the CLI expands `~` and
-/// resolves `.` here. With no `--dir` the working directory is the target for
-/// every action; the daemon decides whether that dir holds an entity.
-fn resolve_action_dirs(raw_dirs: &[String]) -> Vec<String> {
-    if raw_dirs.is_empty() {
-        return vec![canonical_dir(".")];
-    }
+    /// Every `-t` and `-l` target, in the exact order the caller wrote them.
+    ///
+    /// Neither flag means the working directory decides: one lock there names
+    /// the target, none runs targetless, and several are ambiguous.
+    fn targets(matches: &ArgMatches) -> Result<Vec<TargetKey>> {
+        let mut flags = target_flags(matches)?;
+        flags.sort_by_key(|(index, _)| *index);
 
-    raw_dirs.iter().map(|dir| canonical_dir(dir)).collect()
-}
-
-/// Runs every resolved target in this process and lets the remaining targets
-/// proceed when one fails.
-///
-/// One failed target makes the whole run a failure, but only after every target
-/// had its chance to run.
-fn run_locally(
-    engine: &MediaVm,
-    name: &str,
-    runs: &[datamile_server::XRun],
-    options: &[String],
-) -> ExitCode {
-    let isatty = std::io::stdin().is_terminal();
-    let mut failed = false;
-
-    for run in runs {
-        if let Some(error) = &run.error {
-            eprintln!("error: {error}");
-            failed = true;
-            continue;
+        if flags.is_empty() {
+            return default_targets();
         }
 
-        let ctx = ActionCtx {
-            lock: run.lock.clone(),
-            media: run.media.clone(),
-            options: options.to_vec(),
-            isatty,
+        flags
+            .into_iter()
+            .map(|(_, flag)| flag.into_target())
+            .collect()
+    }
+}
+
+/// Every target flag with the argv index where its values start.
+fn target_flags(matches: &ArgMatches) -> Result<Vec<(usize, TargetFlag)>> {
+    let mut flags = Vec::new();
+
+    for (index, values) in occurrences(matches, "target") {
+        let [id, path] = values.as_slice() else {
+            bail!("-t/--target needs an id and a path");
         };
 
-        if let Err(error) = engine.execute_action(name, &ctx) {
-            eprintln!("error: {error:#}");
-            failed = true;
-        }
+        flags.push((
+            index,
+            TargetFlag::Target {
+                id: id.clone(),
+                path: path.clone(),
+            },
+        ));
     }
 
-    if failed {
-        return ExitCode::FAILURE;
+    for (index, values) in occurrences(matches, "lock") {
+        let (file, path) = match values.as_slice() {
+            [file] => (file.clone(), None),
+            [file, path] => (file.clone(), Some(path.clone())),
+            _ => bail!("-l/--lock needs a file and at most one path"),
+        };
+
+        flags.push((
+            index,
+            TargetFlag::Lock {
+                file: expand_path(&file),
+                path,
+            },
+        ));
     }
 
-    ExitCode::SUCCESS
+    Ok(flags)
 }
 
-/// Turns one raw `--dir` into the absolute path the daemon expects. A path that
-/// cannot be canonicalized stays expanded and absolute.
-fn canonical_dir(raw: &str) -> String {
-    let expanded = expand_path(raw);
-    let absolute = if expanded.is_absolute() {
-        expanded
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&expanded))
-            .unwrap_or(expanded)
-    };
+/// The values of every occurrence of one append argument, with the argv index
+/// where that occurrence starts.
+fn occurrences(matches: &ArgMatches, id: &str) -> Vec<(usize, Vec<String>)> {
+    let indices: Vec<usize> = matches.indices_of(id).into_iter().flatten().collect();
+    let mut cursor = 0;
+    let mut result = Vec::new();
 
-    absolute
-        .canonicalize()
-        .unwrap_or(absolute)
-        .to_string_lossy()
-        .into_owned()
+    for values in matches.get_occurrences::<String>(id).into_iter().flatten() {
+        let values: Vec<String> = values.cloned().collect();
+        let Some(&start) = indices.get(cursor) else {
+            break;
+        };
+        cursor += values.len();
+        result.push((start, values));
+    }
+
+    result
+}
+
+/// The target one lock file names, with an optional path from its root.
+fn target_from_lock(file: &Path, path: Option<&str>) -> Result<TargetKey> {
+    let raw = std::fs::read_to_string(file)
+        .with_context(|| format!("cannot read lock '{}'", file.display()))?;
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .with_context(|| format!("lock '{}' has no name", file.display()))?;
+    let media = name
+        .strip_suffix(LOCK_SUFFIX)
+        .with_context(|| format!("'{}' is not a lock file", file.display()))?;
+
+    let json: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("cannot parse lock '{}'", file.display()))?;
+    let id = json
+        .get(media)
+        .and_then(|entity| entity.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .with_context(|| format!("lock '{}' has no '{media}.id'", file.display()))?;
+
+    target_from_parts(id.to_string(), path.unwrap_or(media))
+}
+
+/// The target one id and one path string name.
+fn target_from_parts(id: String, path: &str) -> Result<TargetKey> {
+    let steps = parse_path(path)?;
+
+    Ok(TargetKey::try_from((id, steps))?)
+}
+
+/// The target the working directory decides.
+///
+/// One lock names the target, no lock runs targetless, and several locks are
+/// ambiguous because the caller must say which one to use.
+fn default_targets() -> Result<Vec<TargetKey>> {
+    let cwd = std::env::current_dir().context("cannot read the working directory")?;
+    let entries = std::fs::read_dir(&cwd)
+        .with_context(|| format!("cannot read '{}'", cwd.display()))?;
+
+    let mut locks = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file() && is_lock_file(&path) {
+            locks.push(path);
+        }
+    }
+    locks.sort();
+
+    match locks.as_slice() {
+        [] => Ok(Vec::new()),
+        [lock] => Ok(vec![target_from_lock(lock, None)?]),
+        _ => {
+            let names: Vec<String> = locks
+                .iter()
+                .map(|path| {
+                    path.file_name().map_or_else(
+                        || path.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect();
+
+            bail!(
+                "ambiguous locks in '{}' ({}); pass -t/--target <ID> <PATH> or -l/--lock <FILE>",
+                cwd.display(),
+                names.join(", ")
+            )
+        }
+    }
 }

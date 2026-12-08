@@ -15,14 +15,13 @@ pub(crate) struct InterfaceArgs {
 
 impl InterfaceArgs {
     /// Loads the config only, because an interface does not need the entity
-    /// index. The name uses `_` in place of `-`, the same as actions.
+    /// index. The name is spelled exactly as the config declared it.
     pub(crate) fn run(self, config_path: &Path) -> Result<()> {
-        let raw_name = self.name.unwrap_or_else(|| "default".to_string());
-        let name = raw_name.replace('-', "_");
+        let name = self.name.unwrap_or_else(|| "default".to_string());
 
         let loaded = load_config_only(config_path)?;
         if !loaded.interfaces.contains_key(&name) {
-            anyhow::bail!("Interface '{raw_name}' is not declared in configuration.");
+            anyhow::bail!("Interface '{name}' is not declared in configuration.");
         }
 
         let server = &loaded.config.server;

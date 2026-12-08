@@ -701,6 +701,7 @@ dependencies = [
  "clap 4.6.10",
  "datamile-domain",
  "datamile-fs",
+ "datamile-lock",
  "datamile-server",
  "log",
  "reqwest 0.13.5",

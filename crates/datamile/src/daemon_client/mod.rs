@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use datamile_domain::{PassResult, UpdateEvent, UpdateSink};
-use datamile_server::{Identity, InstanceLock, UpdateRequest, XRequest, XResponse, XRun};
+use datamile_server::{Identity, InstanceLock, UpdateRequest, XRequest, XResponse};
 use serde::Serialize;
 
 #[cfg(test)]
@@ -106,19 +106,17 @@ impl DaemonClient {
         finished.context("The update stream ended without a Finished event")
     }
 
-    /// Asks the daemon to resolve action targets against its entity index.
+    /// Asks the daemon for the locks and coordinates of every target.
     ///
-    /// The daemon owns the index, so only it can say which media type a
-    /// directory holds. The action itself runs in the CLI process.
-    pub(crate) async fn fetch_runs(&self, request: &XRequest) -> Result<Vec<XRun>> {
+    /// The daemon owns the index, so only it can say whether a target exists.
+    /// The action itself runs in the CLI process.
+    pub(crate) async fn fetch_targets(&self, request: &XRequest) -> Result<XResponse> {
         let response = self.post("/api/x", request).await?;
 
-        let response: XResponse = response
+        response
             .json()
             .await
-            .context("The daemon sent an unreadable action response")?;
-
-        Ok(response.runs)
+            .context("The daemon sent an unreadable action response")
     }
 
     /// Posts `body` to `path` and returns the response, or fails with the

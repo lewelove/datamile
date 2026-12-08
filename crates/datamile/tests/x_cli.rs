@@ -1,6 +1,6 @@
-//! `datamile x` asks a live daemon to resolve targets and then runs the action
-//! in the CLI process. These tests drive a real daemon in a temporary `$HOME`
-//! and check what the CLI prints and exits with.
+//! `datamile x` asks a live daemon for locks and then runs the action in the
+//! CLI process. These tests drive a real daemon in a temporary `$HOME` and
+//! check the target flags, the order they produce, and what the CLI prints.
 
 use std::fmt::Write;
 use std::net::TcpListener;
@@ -30,7 +30,7 @@ impl Drop for Daemon {
 }
 
 struct Fixture {
-    _root: TempDir,
+    root: TempDir,
     config_dir: PathBuf,
     lib: PathBuf,
     home: PathBuf,
@@ -40,15 +40,13 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Two media types share one entity dir each, so every dir is indexed as
-    /// both `album` and `cd`. A request that names no media type is ambiguous
-    /// here, which is what the ambiguity test needs.
+    /// Two media types share one entity dir each, so every dir holds two lock
+    /// files. The working-directory heuristic is ambiguous here.
     fn new() -> Self {
         Self::with_types(&["album", "cd"])
     }
 
-    /// One media type only, so a request that names no media type resolves to
-    /// it and the run carries a lock.
+    /// One media type only, so every entity dir holds one lock file.
     fn single() -> Self {
         Self::with_types(&["album"])
     }
@@ -71,7 +69,7 @@ impl Fixture {
         );
 
         Self {
-            _root: root,
+            root,
             config_dir,
             lib,
             home,
@@ -80,12 +78,20 @@ impl Fixture {
         }
     }
 
+    fn album_lock(&self, name: &str) -> PathBuf {
+        self.lib.join(name).join("album.lock.json")
+    }
+
+    fn cd_lock(&self, name: &str) -> PathBuf {
+        self.lib.join(name).join("cd.lock.json")
+    }
+
     fn album_dir(&self, name: &str) -> String {
         self.lib.join(name).to_string_lossy().into_owned()
     }
 
-    fn missing_dir(&self) -> String {
-        self.lib.join("Missing").to_string_lossy().into_owned()
+    fn missing_lock(&self) -> PathBuf {
+        self.root.path().join("missing.lock.json")
     }
 
     /// Runs `datamile x <args>` as a child of the daemon's `$HOME`, with stdin
@@ -94,8 +100,7 @@ impl Fixture {
         self.x_in(&self.home.clone(), args).await
     }
 
-    /// The same, with an explicit shell working directory: a scoped action
-    /// without `--dir` targets it.
+    /// The same, with an explicit shell working directory.
     async fn x_in(&self, cwd: &Path, args: &[&str]) -> Output {
         let mut command = tokio::process::Command::new(BIN);
         command
@@ -194,7 +199,7 @@ fn local_client() -> reqwest::Client {
         .expect("client")
 }
 
-/// The declared media types over the same dirs and one generic action, all
+/// The declared media types over the same dirs and the test actions, all
 /// writing to the temporary cache and state roots.
 fn config(root: &Path, lib: &Path, port: u16, types: &[&str]) -> String {
     let mut declarations = String::new();
@@ -213,8 +218,9 @@ d.config({{
 }})
 
 local track = d.node("track", {{
-    select = function(_ctx) return {{}} end,
+    select = function(_ctx) return {{ {{}} }} end,
 }})
+track.tag("title", function(_ctx) return "Track" end)
 
 local function album_like(name)
     local root = d.media(name, {{
@@ -226,6 +232,9 @@ local function album_like(name)
     root.tag("name", function(ctx)
         return d.fs.read_toml(ctx.path .. "/album.toml").name
     end)
+    root.object("info", function(_ctx)
+        return {{ owned = true }}
+    end)
 
     return root
 end
@@ -234,30 +243,35 @@ end
 
 datamile.action("open_album", {{
     run = function(ctx)
-        if ctx.lock == nil then
+        if #ctx.targets == 0 then
             print("targetless")
             return
         end
 
-        print(ctx.media .. ":" .. ctx.lock[ctx.media].id .. ":" .. table.concat(ctx.options, ","))
+        for _, target in ipairs(ctx.targets) do
+            print(target.media .. ":" .. target.value.id .. ":" .. table.concat(ctx.options, ","))
+        end
     end,
 }})
 
-datamile.action("open_scoped", {{
-    media = "album",
+datamile.action("show", {{
     run = function(ctx)
-        print("scoped:" .. ctx.media .. ":" .. ctx.lock[ctx.media].id)
+        for _, target in ipairs(ctx.targets) do
+            print(target.media .. ":" .. table.concat(target.path, ".") .. ":" .. type(target.value))
+        end
     end,
 }})
 
 datamile.action("pick", {{
     run = function(ctx)
-        local id = ctx.lock[ctx.media].id
-        if id == "Alpha" then
-            error("boom " .. id)
-        end
+        for _, target in ipairs(ctx.targets) do
+            local id = target.value.id
+            if id == "Alpha" then
+                error("boom " .. id)
+            end
 
-        print("picked:" .. id)
+            print("picked:" .. id)
+        end
     end,
 }})
 "#,
@@ -277,15 +291,21 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn lines(output: &Output) -> Vec<String> {
+    stdout(output)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Without a daemon there is no entity index, so the CLI refuses instead of
 /// resolving anything itself.
 #[tokio::test]
 async fn refuses_to_run_without_a_daemon() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::single();
 
-    let output = fixture
-        .x(&["open_album", "--dir", &fixture.album_dir("Alpha")])
-        .await;
+    let output = fixture.x(&["open_album", "-t", "Alpha", "album"]).await;
 
     assert!(!output.status.success(), "expected a non-zero exit");
     assert!(
@@ -295,160 +315,38 @@ async fn refuses_to_run_without_a_daemon() {
     );
 }
 
-/// Every `--dir` runs once with the one `--media`, in argument order, and each
-/// run executes in the CLI process.
+/// The daemon check comes before the lock files are read, so a user with no
+/// daemon learns that first even when a lock path is bad.
 #[tokio::test]
-async fn runs_several_dirs_with_one_media_in_argument_order() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.start_daemon().await;
+async fn the_daemon_check_comes_before_lock_reading() {
+    let fixture = Fixture::single();
+    let missing = fixture.missing_lock();
 
     let output = fixture
-        .x(&[
-            "open_album",
-            "--dir",
-            &fixture.album_dir("Beta"),
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--media",
-            "album",
-        ])
+        .x(&["open_album", "-l", &missing.to_string_lossy()])
         .await;
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let printed = stdout(&output);
-    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines, ["album:Beta:", "album:Alpha:"]);
+    assert!(!output.status.success(), "expected a non-zero exit");
+    let error = stderr(&output);
+    assert!(error.contains("datamile server"), "{error}");
+    assert!(!error.contains("cannot read lock"), "{error}");
 }
 
-/// `--media` takes one media type, so repeating it fails at parsing before any
-/// daemon is contacted.
+/// Repeated `-t` flags run the action once with every target, in argument
+/// order, and the trailing options reach the action unchanged.
 #[tokio::test]
-async fn rejects_a_repeated_media_flag() {
-    let fixture = Fixture::new();
-
-    let output = fixture
-        .x(&[
-            "open_album",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--media",
-            "cd",
-            "--media",
-            "album",
-        ])
-        .await;
-
-    assert!(!output.status.success(), "expected a parse failure");
-    assert!(
-        stderr(&output).contains("--media"),
-        "unexpected stderr: {}",
-        stderr(&output)
-    );
-    assert!(
-        stdout(&output).is_empty(),
-        "no run started: {}",
-        stdout(&output)
-    );
-}
-
-/// A target that fails to resolve reports its error and does not stop the
-/// remaining targets.
-#[tokio::test]
-async fn keeps_running_after_a_failing_target() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.start_daemon().await;
-
-    let output = fixture
-        .x(&[
-            "open_album",
-            "--media",
-            "album",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--dir",
-            &fixture.missing_dir(),
-        ])
-        .await;
-
-    assert!(
-        !output.status.success(),
-        "expected a non-zero exit; stdout: {}",
-        stdout(&output)
-    );
-    assert!(
-        stdout(&output).contains("album:Alpha:"),
-        "stdout: {} stderr: {}",
-        stdout(&output),
-        stderr(&output)
-    );
-    assert!(
-        stderr(&output).contains("does not exist"),
-        "unexpected stderr: {}",
-        stderr(&output)
-    );
-}
-
-/// A generic action with no `--dir` targets the working directory. When that
-/// dir holds no indexed entity, the run is targetless: `ctx.lock` and
-/// `ctx.media` are both nil.
-#[tokio::test]
-async fn runs_a_generic_action_targetless() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.start_daemon().await;
-
-    let output = fixture.x(&["open_album"]).await;
-
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "targetless");
-}
-
-/// A generic action run inside an entity dir infers the one indexed media type
-/// there, so `ctx.lock` and `ctx.media` are filled without a flag.
-#[tokio::test]
-async fn generic_action_infers_the_media_type_from_the_working_directory() {
+async fn repeated_targets_run_once_in_argument_order() {
     let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
-    let cwd = fixture.lib.join("Alpha");
-
-    let output = fixture.x_in(&cwd, &["open_album"]).await;
-
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "album:Alpha:");
-}
-
-/// Several indexed types at the working directory fail the run instead of
-/// running the generic action targetless, so the caller can name `--media`.
-#[tokio::test]
-async fn generic_action_reports_an_ambiguous_working_directory() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.start_daemon().await;
-    let cwd = fixture.lib.join("Alpha");
-
-    let output = fixture.x_in(&cwd, &["open_album"]).await;
-
-    assert!(!output.status.success());
-    let error = stderr(&output);
-    assert!(error.contains("ambiguous"), "{error}");
-    assert!(error.contains("--media"), "{error}");
-    assert!(
-        stdout(&output).is_empty(),
-        "no run started: {}",
-        stdout(&output)
-    );
-}
-
-/// Everything after `--` reaches `ctx.options` verbatim.
-#[tokio::test]
-async fn passes_trailing_options_to_the_action() {
-    let fixture = Fixture::new();
-    let _daemon = fixture.start_daemon().await;
 
     let output = fixture
         .x(&[
             "open_album",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--media",
+            "-t",
+            "Beta",
+            "album",
+            "-t",
+            "Alpha",
             "album",
             "--",
             "-f",
@@ -457,62 +355,198 @@ async fn passes_trailing_options_to_the_action() {
         .await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "album:Alpha:-f,x");
+    assert_eq!(lines(&output), ["album:Beta:-f,x", "album:Alpha:-f,x"]);
 }
 
-/// A scoped action with no `--dir` targets the shell's working directory.
+/// A dash in the CLI name reaches the underscore declaration, because a
+/// declaration name never carries a dash.
 #[tokio::test]
-async fn scoped_action_without_a_dir_targets_the_working_directory() {
-    let fixture = Fixture::new();
+async fn a_dash_name_runs_the_underscore_action() {
+    let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
-    let cwd = fixture.lib.join("Alpha");
 
-    let output = fixture.x_in(&cwd, &["open_scoped"]).await;
+    let output = fixture.x(&["open-album", "-t", "Alpha", "album"]).await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "scoped:album:Alpha");
+    assert_eq!(lines(&output), ["album:Alpha:"]);
 }
 
-/// A scoped action still runs with an explicit `--media` inside its scope.
+/// A target path can name a tag, a 1-based node, or an object field. The
+/// server resolves each one against the lock, and the CLI passes it through.
 #[tokio::test]
-async fn scoped_action_runs_with_an_in_scope_media_type() {
-    let fixture = Fixture::new();
+async fn target_paths_name_any_lock_subsection() {
+    let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
 
     let output = fixture
         .x(&[
-            "open_scoped",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--media",
+            "show",
+            "-t",
+            "Alpha",
+            "album",
+            "-t",
+            "Alpha",
+            "album.tags.name",
+            "-t",
+            "Alpha",
+            "album.nodes.track.1",
+            "-t",
+            "Alpha",
+            "album.objects.info.owned",
+        ])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        lines(&output),
+        [
+            "album:album:table",
+            "album:album.tags.name:string",
+            "album:album.nodes.track.1:table",
+            "album:album.objects.info.owned:boolean",
+        ]
+    );
+}
+
+/// `-l` reads the entity id from the lock file and names the lock root when no
+/// path follows it.
+#[tokio::test]
+async fn lock_flag_uses_the_entity_root_by_default() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let lock = fixture.album_lock("Alpha");
+
+    let output = fixture
+        .x(&["open_album", "-l", &lock.to_string_lossy()])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["album:Alpha:"]);
+}
+
+/// A path after `-l` overrides the lock root.
+#[tokio::test]
+async fn lock_flag_takes_an_optional_path() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let lock = fixture.album_lock("Alpha");
+
+    let output = fixture
+        .x(&["show", "-l", &lock.to_string_lossy(), "album.tags.name"])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["album:album.tags.name:string"]);
+}
+
+/// A relative `-l` file resolves against the shell's working directory.
+#[tokio::test]
+async fn lock_flag_accepts_a_relative_file() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let cwd = fixture.root.path().to_path_buf();
+
+    let output = fixture
+        .x_in(&cwd, &["open_album", "-l", "albums/Alpha/album.lock.json"])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["album:Alpha:"]);
+}
+
+/// A target before a lock keeps its place, and repeated locks keep theirs.
+#[tokio::test]
+async fn repeated_locks_and_targets_keep_their_order() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let alpha = fixture.album_lock("Alpha");
+    let beta = fixture.album_lock("Beta");
+
+    let output = fixture
+        .x(&[
+            "show",
+            "-t",
+            "Alpha",
+            "album",
+            "-l",
+            &alpha.to_string_lossy(),
+            "album.tags.name",
+            "-l",
+            &beta.to_string_lossy(),
+        ])
+        .await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        lines(&output),
+        [
+            "album:album:table",
+            "album:album.tags.name:string",
+            "album:album:table",
+        ]
+    );
+}
+
+/// A `~` in the `-l` file expands to `$HOME`.
+#[tokio::test]
+async fn lock_flag_expands_a_home_directory() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+
+    let copy = fixture.home.join("album.lock.json");
+    std::fs::copy(fixture.album_lock("Alpha"), &copy).expect("copy lock");
+
+    let output = fixture.x(&["open_album", "-l", "~/album.lock.json"]).await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["album:Alpha:"]);
+}
+
+/// `-t` and `-l` may interleave, and the CLI keeps the exact caller order.
+#[tokio::test]
+async fn target_and_lock_flags_keep_their_interleaved_order() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let lock = fixture.album_lock("Beta");
+
+    let output = fixture
+        .x(&[
+            "open_album",
+            "-l",
+            &lock.to_string_lossy(),
+            "-t",
+            "Alpha",
             "album",
         ])
         .await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "scoped:album:Alpha");
+    assert_eq!(lines(&output), ["album:Beta:", "album:Alpha:"]);
 }
 
-/// An explicit `--media` outside a scoped action's scope fails before any run.
+/// A forged lock names an id the daemon never indexed, so the server answers
+/// `404` and the CLI fails before any run.
 #[tokio::test]
-async fn scoped_action_rejects_an_out_of_scope_media_type() {
-    let fixture = Fixture::new();
+async fn a_forged_lock_id_fails_at_the_server() {
+    let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
 
+    let mut lock: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.album_lock("Alpha")).unwrap(),
+    )
+    .expect("lock json");
+    lock["album"]["id"] = json!("forged");
+    let forged = fixture.home.join("forged/album.lock.json");
+    write(&forged, &lock.to_string());
+
     let output = fixture
-        .x(&[
-            "open_scoped",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--media",
-            "cd",
-        ])
+        .x(&["open_album", "-l", &forged.to_string_lossy()])
         .await;
 
-    assert!(!output.status.success());
+    assert!(!output.status.success(), "expected a non-zero exit");
     let error = stderr(&output);
-    assert!(error.contains("open_scoped"), "{error}");
-    assert!(error.contains("'cd'"), "{error}");
+    assert!(error.contains("404"), "{error}");
+    assert!(error.contains("forged"), "{error}");
     assert!(
         stdout(&output).is_empty(),
         "no run started: {}",
@@ -520,23 +554,100 @@ async fn scoped_action_rejects_an_out_of_scope_media_type() {
     );
 }
 
-/// A `run(ctx)` that raises fails only its own target, and the CLI exits `1`
-/// after the remaining targets ran.
+/// A bad `[PATH]` fails at `parse_path` before the daemon is called.
 #[tokio::test]
-async fn keeps_running_after_a_failing_run() {
+async fn an_invalid_path_fails_before_the_daemon() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let lock = fixture.album_lock("Alpha");
+
+    let output = fixture
+        .x(&["open_album", "-l", &lock.to_string_lossy(), "album..name"])
+        .await;
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    assert!(
+        stderr(&output).contains("Invalid target path"),
+        "unexpected stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// A missing `-l` file fails before the daemon is called.
+#[tokio::test]
+async fn a_missing_lock_file_fails_before_the_daemon() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let missing = fixture.missing_lock();
+
+    let output = fixture
+        .x(&["open_album", "-l", &missing.to_string_lossy()])
+        .await;
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    assert!(
+        stderr(&output).contains("cannot read lock"),
+        "unexpected stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// With neither flag, one lock in the working directory names the target.
+#[tokio::test]
+async fn one_lock_in_the_working_directory_is_the_target() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let cwd = fixture.lib.join("Alpha");
+
+    let output = fixture.x_in(&cwd, &["open_album"]).await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["album:Alpha:"]);
+}
+
+/// Two locks in the working directory are ambiguous, so the CLI names both
+/// flags that can fix it.
+#[tokio::test]
+async fn two_locks_in_the_working_directory_are_ambiguous() {
     let fixture = Fixture::new();
+    let _daemon = fixture.start_daemon().await;
+    let cwd = fixture.lib.join("Alpha");
+
+    assert!(fixture.album_lock("Alpha").is_file());
+    assert!(fixture.cd_lock("Alpha").is_file());
+
+    let output = fixture.x_in(&cwd, &["open_album"]).await;
+
+    assert!(!output.status.success());
+    let error = stderr(&output);
+    assert!(error.contains("ambiguous"), "{error}");
+    assert!(error.contains("-t/--target"), "{error}");
+    assert!(error.contains("-l/--lock"), "{error}");
+    assert!(stdout(&output).is_empty(), "no run started");
+}
+
+/// With neither flag and no lock in the working directory, the action runs
+/// once with no targets.
+#[tokio::test]
+async fn no_lock_in_the_working_directory_runs_targetless() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+
+    let output = fixture.x(&["open_album"]).await;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(lines(&output), ["targetless"]);
+}
+
+/// A raising `run(ctx)` keeps the output it printed before the error, and the
+/// CLI exits `1`.
+#[tokio::test]
+async fn a_raising_run_keeps_earlier_output() {
+    let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
 
     let output = fixture
-        .x(&[
-            "pick",
-            "--media",
-            "album",
-            "--dir",
-            &fixture.album_dir("Alpha"),
-            "--dir",
-            &fixture.album_dir("Beta"),
-        ])
+        .x(&["pick", "-t", "Beta", "album", "-t", "Alpha", "album"])
         .await;
 
     assert!(!output.status.success(), "expected a non-zero exit");
@@ -551,4 +662,24 @@ async fn keeps_running_after_a_failing_run() {
         "unexpected stderr: {}",
         stderr(&output)
     );
+}
+
+/// A flag outside the declared set fails argument parsing before any run.
+#[tokio::test]
+async fn unknown_flags_fail_argument_parsing() {
+    let fixture = Fixture::single();
+
+    for flag in ["--dir", "--media"] {
+        let output = fixture
+            .x(&["open_album", flag, &fixture.album_dir("Alpha")])
+            .await;
+
+        assert!(!output.status.success(), "{flag} must be refused");
+        assert!(
+            stderr(&output).contains(flag),
+            "error for {flag}: {}",
+            stderr(&output)
+        );
+        assert!(stdout(&output).is_empty(), "no run started: {flag}");
+    }
 }

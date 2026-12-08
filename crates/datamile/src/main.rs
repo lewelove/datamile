@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use datamile_server::InstanceLock;
 
 #[derive(Parser)]
@@ -58,7 +58,11 @@ impl Commands {
     /// Only `update` and `x` can report a failed run while still succeeding as
     /// commands, so only they choose an exit code. Every command returns through
     /// `main`, and nothing terminates the process mid-stack.
-    async fn execute(self, config_path: PathBuf) -> Result<ExitCode> {
+    async fn execute(
+        self,
+        config_path: PathBuf,
+        x_matches: Option<ArgMatches>,
+    ) -> Result<ExitCode> {
         match self {
             Self::Server(cmd) => {
                 cmd.run(config_path).await?;
@@ -76,7 +80,12 @@ impl Commands {
                 Ok(ExitCode::SUCCESS)
             }
             Self::Update(cmd) => cmd.run(config_path).await,
-            Self::X(cmd) => cmd.run(config_path).await,
+            Self::X(cmd) => {
+                let matches =
+                    x_matches.context("the x subcommand is missing its arguments")?;
+
+                cmd.run(config_path, &matches).await
+            }
         }
     }
 }
@@ -95,7 +104,8 @@ fn init_logger(level: log::LevelFilter) {
 #[tokio::main]
 async fn main() -> ExitCode {
     // The filter is chosen after parsing, because `-v` and `--silent` are flags.
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).expect("clap validated the arguments");
     let level = if cli.silent {
         log::LevelFilter::Off
     } else if cli.verbose {
@@ -114,7 +124,9 @@ async fn main() -> ExitCode {
         Err(err) => return report_error(&err),
     };
 
-    match cli.command.execute(config_path).await {
+    let x_matches = matches.subcommand_matches("x").cloned();
+
+    match cli.command.execute(config_path, x_matches).await {
         Ok(code) => code,
         Err(err) => report_error(&err),
     }

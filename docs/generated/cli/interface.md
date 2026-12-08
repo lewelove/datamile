@@ -12,9 +12,8 @@ Runs one declared client launcher in this process.
 | --- | --- |
 | `[NAME]` | The Interface name. Default: `default`. |
 
-The command replaces `-` with `_` before it looks the name up, so
-`datamile interface my-ui` and `datamile interface my_ui` name the same
-Interface.
+The command looks the name up as written, so `datamile interface my-ui` does
+not match an Interface named `my_ui`.
 
 ## What it does
 
@@ -65,3 +64,4 @@ datamile interface player
 
 A second Interface is a second launcher. See `../config/interfaces.md` for the
 declaration and its context.
+

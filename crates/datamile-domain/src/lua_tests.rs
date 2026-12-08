@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use datamile_lock::{LockFile, PathStep};
 use datamile_logic::SortKey;
@@ -11,6 +12,7 @@ use tempfile::TempDir;
 
 use crate::action::{ActionInput, ActionTarget};
 use crate::config::AllowedOrigin;
+use crate::evaluate::{EvaluationRequest, evaluate_batch};
 use crate::lua_vm::MediaVm;
 
 /// Reads a global from the isolated config environment.
@@ -646,6 +648,82 @@ fn evaluate_logic_json_rejects_a_bad_envelope() {
         .evaluate_logic_json("album", r#"{"album": {"id": "a"}}"#)
         .expect("the matching envelope evaluates");
     assert!(ok.filters.contains("probe"));
+}
+
+/// A batch on one worker returns the same results as the same batch split
+/// across several workers.
+///
+/// This catches a worker split that drops, duplicates or reorders entities.
+#[test]
+fn evaluate_batch_matches_single_and_multi_worker_runs() {
+    let (_dir, _engine, path) = setup(
+        r#"
+        datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })
+        datamile.order("n", { media = "album", sort = function(e) return e.n end })
+        "#,
+    );
+
+    let requests: Vec<EvaluationRequest> = (0..32)
+        .map(|n| EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
+        })
+        .collect();
+
+    let single = evaluate_batch(&path, &requests, Some(1)).expect("single batch");
+    let multi = evaluate_batch(&path, &requests, Some(4)).expect("multi batch");
+
+    assert_eq!(single.len(), requests.len());
+    assert_eq!(multi.len(), requests.len());
+
+    for (index, (one, many)) in single.iter().zip(&multi).enumerate() {
+        let one = one.as_ref().expect("single worker");
+        let many = many.as_ref().expect("multi worker");
+
+        assert_eq!(one.libraries, many.libraries, "request {index} libraries");
+        assert_eq!(one.filters, many.filters, "request {index} filters");
+        assert_eq!(one.shelves, many.shelves, "request {index} shelves");
+        assert_eq!(one.groupers, many.groupers, "request {index} groupers");
+        assert_eq!(one.orders, many.orders, "request {index} orders");
+        assert_eq!(
+            one.shelf_sorts, many.shelf_sorts,
+            "request {index} shelf sorts"
+        );
+    }
+}
+
+/// A broken lock fails alone; its valid siblings still evaluate.
+#[test]
+fn evaluate_batch_isolates_a_failing_entity() {
+    let (_dir, _engine, path) = setup(
+        r#"datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })"#,
+    );
+
+    let requests = vec![
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album": {"n": 1}}"#),
+        },
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"book": {}}"#),
+        },
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album": {"n": 3}}"#),
+        },
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album": {"n": 5}}"#),
+        },
+    ];
+
+    let results = evaluate_batch(&path, &requests, Some(2)).expect("batch");
+
+    assert!(results[0].as_ref().expect("first").filters.contains("odd"));
+    assert!(results[1].is_err(), "the broken lock fails alone");
+    assert!(results[2].as_ref().expect("third").filters.contains("odd"));
+    assert!(results[3].as_ref().expect("fourth").filters.contains("odd"));
 }
 
 /// An extension loaded before `init.lua` can declare units the config sees.

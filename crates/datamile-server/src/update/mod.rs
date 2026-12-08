@@ -301,23 +301,39 @@ fn parsed_key(parsed: &ParsedEntity) -> EntityKey {
 
 /// Evaluates one entity's logic hooks on the actor's VM and upserts it.
 ///
-/// A failing hook leaves the entity unfiltered instead of dropping it. A
-/// failing upsert is logged and returned, so the caller can report it.
+/// A failing hook leaves the entity unfiltered instead of dropping it.
 pub(crate) fn index_entity(
     logic: &mut LogicEngine,
     actor: &LuaActor,
     parsed: ParsedEntity,
 ) -> Indexed {
+    let eval = actor
+        .evaluate_logic(
+            &parsed.entity.media_type,
+            Arc::clone(&parsed.entity.raw_json),
+        )
+        .unwrap_or_else(|error| {
+            log::error!(
+                "Logic evaluation failed for {}: {error}",
+                parsed.entity.media_type
+            );
+            EvaluatedEntity::default()
+        });
+
+    index_entity_with(logic, parsed, eval)
+}
+
+/// Upserts one parsed entity with a logic evaluation the caller computed.
+///
+/// A failing upsert is logged and returned, so the caller can report it.
+pub(crate) fn index_entity_with(
+    logic: &mut LogicEngine,
+    parsed: ParsedEntity,
+    eval: EvaluatedEntity,
+) -> Indexed {
     let key = parsed_key(&parsed);
     let id = parsed.entity.id.clone();
     let media_type = parsed.entity.media_type.clone();
-
-    let eval = actor
-        .evaluate_logic(&media_type, Arc::clone(&parsed.entity.raw_json))
-        .unwrap_or_else(|error| {
-            log::error!("Logic evaluation failed for {media_type}: {error}");
-            EvaluatedEntity::default()
-        });
 
     let error = logic
         .upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)

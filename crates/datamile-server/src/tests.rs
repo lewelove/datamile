@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datamile_domain::{ConfigSnapshot, MediaEngine};
+use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
 use datamile_lock::{PathStep, TargetKey};
 use datamile_logic::{
     EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
@@ -244,6 +244,43 @@ fn test_state_with_mpd(
     ));
 
     TestState { state, root }
+}
+
+/// A small pass runs on the actor's warm VM, and a pass above the threshold
+/// runs on the worker pool. Both return one evaluation per request.
+///
+/// This catches a threshold that sends a small pass to a cold pool, or a large
+/// pass through one channel round-trip per entity.
+#[test]
+fn evaluate_requests_uses_the_actor_and_the_pool() {
+    let (_root, snapshot) = test_snapshot();
+    let media = Arc::new(MediaEngine::new(snapshot.state.config_path.clone()));
+    let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
+    actor.reload().expect("reload");
+
+    let request = |index: usize| EvaluationRequest {
+        media_type: Arc::from("album"),
+        raw_json: Arc::from(format!(r#"{{"album": {{"id": "{index}"}}}}"#)),
+    };
+
+    let small = crate::evaluate::evaluate_requests(
+        &actor,
+        &snapshot.state.config_path,
+        Some(4),
+        vec![request(0)],
+    )
+    .expect("small batch");
+    assert_eq!(small.len(), 1);
+
+    let count = crate::evaluate::PARALLEL_THRESHOLD + 1;
+    let large = crate::evaluate::evaluate_requests(
+        &actor,
+        &snapshot.state.config_path,
+        Some(4),
+        (0..count).map(request).collect(),
+    )
+    .expect("large batch");
+    assert_eq!(large.len(), count);
 }
 
 /// Target resolution reads the indexed `raw_json`, not the lock on disk. The

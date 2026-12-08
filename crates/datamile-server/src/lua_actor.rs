@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_domain::{
-    ActionInput, ConfigSnapshot, Discovery, MediaEngine, MediaState, MediaVm,
-    WatchOutcome,
+    ActionInput, ConfigSnapshot, Discovery, EvaluationRequest, MediaEngine, MediaState,
+    MediaVm, WatchOutcome, evaluate_on_vm,
 };
 use datamile_lock::EntityKey;
 use datamile_logic::EvaluatedEntity;
@@ -37,6 +37,10 @@ enum Command {
         media_type: String,
         raw_json: Arc<str>,
         reply: oneshot::Sender<Result<EvaluatedEntity>>,
+    },
+    EvaluateLogicBatch {
+        requests: Vec<EvaluationRequest>,
+        reply: oneshot::Sender<Result<Vec<Result<EvaluatedEntity>>>>,
     },
     ResolveWatch {
         paths: Vec<PathBuf>,
@@ -98,6 +102,17 @@ impl LuaActor {
             raw_json,
             reply,
         })?
+    }
+
+    /// Evaluates one batch of stored locks on the warm VM in one command.
+    ///
+    /// The caller gets one result per request, in the same order. This keeps a
+    /// small full-index pass from paying one channel round-trip per entity.
+    pub fn evaluate_logic_batch(
+        &self,
+        requests: Vec<EvaluationRequest>,
+    ) -> Result<Vec<Result<EvaluatedEntity>>> {
+        self.call(|reply| Command::EvaluateLogicBatch { requests, reply })?
     }
 
     /// Resolves one batch of filesystem events against the caller's index.
@@ -175,6 +190,11 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
             } => {
                 let result = require_vm(vm.as_ref())
                     .and_then(|vm| vm.evaluate_logic_json(&media_type, &raw_json));
+                let _ = reply.send(result);
+            }
+            Command::EvaluateLogicBatch { requests, reply } => {
+                let result =
+                    require_vm(vm.as_ref()).map(|vm| evaluate_on_vm(vm, &requests));
                 let _ = reply.send(result);
             }
             Command::ResolveWatch {

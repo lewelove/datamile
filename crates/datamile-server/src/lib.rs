@@ -1,4 +1,5 @@
 mod api;
+mod evaluate;
 mod instance;
 mod lua_actor;
 pub(crate) mod mpd_bridge;
@@ -22,11 +23,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use datamile_domain::AllowedOrigin;
 pub use datamile_domain::{
     ActionDef, ActionInput, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot,
     ForceMode, MediaEngine, UpdateScope, default_port,
 };
+use datamile_domain::{AllowedOrigin, ParsedEntity};
 pub use datamile_lock::{EntityKey, PathStep, TargetKey};
 use datamile_logic::LogicEngine;
 pub(crate) use instance::VERSION;
@@ -129,12 +130,21 @@ impl Server {
                 .context("Failed to load application configuration")?;
             create_directories(&snapshot.state.cache_root, &snapshot.state_root);
 
+            let parsed: Vec<ParsedEntity> = loader.scan_locks()?.collect();
+            let requests = crate::evaluate::requests_from_parsed(&parsed);
+            let evaluations = crate::evaluate::evaluate_requests(
+                &startup_actor,
+                &snapshot.state.config_path,
+                snapshot.state.compiler_jobs(),
+                requests,
+            )?;
+
             let mut logic = LogicEngine::new(
                 snapshot.state.config_path.clone(),
                 snapshot.manifest.clone(),
             );
-            for parsed in loader.scan_locks()? {
-                crate::update::index_entity(&mut logic, &startup_actor, parsed);
+            for (parsed, evaluation) in parsed.into_iter().zip(evaluations) {
+                crate::update::index_entity_with(&mut logic, parsed, evaluation);
             }
             logic.build_cache();
             let ui_state = load_state(&snapshot.state_root);

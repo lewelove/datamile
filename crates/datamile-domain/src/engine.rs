@@ -130,9 +130,10 @@ impl MediaEngine {
     /// Parses every lock file on disk for the loaded config, one at a time.
     ///
     /// This is the rebuild path: it reads what the compilers already wrote and
-    /// yields pure records, so the caller can replace its index from scratch
-    /// without holding every parsed lock at once. A missing or unreadable lock
-    /// is skipped: a lock is never an input.
+    /// yields pure records, so the caller can replace its index from scratch. A
+    /// caller that evaluates the whole set before it upserts holds every record
+    /// until the pass ends. A missing or unreadable lock is skipped: a lock is
+    /// never an input.
     pub fn scan_locks(&self) -> Result<impl Iterator<Item = ParsedEntity>> {
         let state = self.state()?;
         let music_directory = state.mpd_base();

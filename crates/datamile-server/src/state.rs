@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use datamile_domain::{
     ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
-    PassOutcome, UpdateScope, UpdateSink,
+    ParsedEntity, PassOutcome, UpdateScope, UpdateSink,
 };
 use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, EvaluatedEntity, EvaluationInput, GrouperBucket,
-    LogicEngine, LogicManifest, PlayableLookupItem, SortOrder, ViewParams, single_media,
+    CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
+    PlayableLookupItem, SortOrder, ViewParams, single_media,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
@@ -280,7 +280,7 @@ impl ServerState {
     /// Re-reads `init.lua`, swaps the Lua VM and the config snapshot, then
     /// tells every client the new manifest.
     ///
-    /// A failed reload keeps the old config and VM, and is remembered for
+    /// A failed configuration load keeps the old config and VM, and is remembered for
     /// `GET /api/identity`, so a CLI refuses to delegate to a daemon that
     /// serves a config the disk no longer has.
     pub(crate) async fn reload_config(&self) -> Result<Arc<ConfigSnapshot>> {
@@ -312,7 +312,19 @@ impl ServerState {
             let snapshot = actor.reload()?;
             let mut logic = logic.blocking_write();
             let inputs = logic.evaluation_inputs();
-            let results = evaluate_inputs(&actor, inputs);
+            let requests = crate::evaluate::requests_from_inputs(&inputs);
+            let evaluations = crate::evaluate::evaluate_requests(
+                &actor,
+                &snapshot.state.config_path,
+                snapshot.state.compiler_jobs(),
+                requests,
+            )?;
+            let results = inputs
+                .into_iter()
+                .zip(evaluations)
+                .map(|(input, evaluation)| (input.uid, evaluation))
+                .collect();
+
             logic.apply_evaluations(
                 &snapshot.state.config_path,
                 snapshot.manifest.clone(),
@@ -721,12 +733,23 @@ impl ServerState {
     ///
     /// Blocks the calling thread, so call it from a blocking task.
     pub(crate) fn rebuild_index(&self) -> Result<Rescan> {
-        let parsed = self.media.scan_locks()?;
+        let state = self.media.state()?;
+        // The index must not change between the scan and the clear, or a
+        // concurrent update pass would be wiped. Hold the write lock for the
+        // whole rebuild.
         let mut logic = self.logic.blocking_write();
+        let parsed: Vec<ParsedEntity> = self.media.scan_locks()?.collect();
+        let requests = crate::evaluate::requests_from_parsed(&parsed);
+        let evaluations = crate::evaluate::evaluate_requests(
+            &self.actor,
+            &state.config_path,
+            state.compiler_jobs(),
+            requests,
+        )?;
         logic.clear();
 
-        for entity in parsed {
-            crate::update::index_entity(&mut logic, &self.actor, entity);
+        for (entity, evaluation) in parsed.into_iter().zip(evaluations) {
+            crate::update::index_entity_with(&mut logic, entity, evaluation);
         }
         logic.build_cache();
 
@@ -844,35 +867,6 @@ fn library_media_type(
         .manifest
         .library_media(library)
         .map(ToString::to_string)
-}
-
-/// Evaluates every indexed entity's stored lock JSON on the actor's VM.
-///
-/// A failing entity is logged and gets an empty evaluation, so one broken lock
-/// or raising hook never stops a reload. Each result keeps the `uid` of its
-/// input, so the engine applies them without a second lookup.
-fn evaluate_inputs(
-    actor: &LuaActor,
-    inputs: Vec<EvaluationInput>,
-) -> HashMap<u32, EvaluatedEntity> {
-    let mut results = HashMap::with_capacity(inputs.len());
-
-    for input in inputs {
-        let evaluation = actor
-            .evaluate_logic(&input.media_type, input.raw_json)
-            .unwrap_or_else(|error| {
-                log::error!(
-                    "Logic evaluation failed for {} entity {}: {error}",
-                    input.media_type,
-                    input.uid
-                );
-                EvaluatedEntity::default()
-            });
-
-        results.insert(input.uid, evaluation);
-    }
-
-    results
 }
 
 /// The shelf views of one media type, keyed by shelf name.

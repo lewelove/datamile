@@ -4,6 +4,7 @@ mod compiler;
 mod config;
 mod deps;
 mod engine;
+mod evaluate;
 mod ingest;
 mod load;
 mod lock_json;
@@ -31,6 +32,7 @@ pub use config::{
     ServerConfig, default_port,
 };
 pub use engine::{ConfigSnapshot, MediaEngine};
+pub use evaluate::{EvaluationRequest, evaluate_batch, evaluate_on_vm, worker_count};
 pub use ingest::ParsedEntity;
 pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
 pub use lua_vm::MediaVm;

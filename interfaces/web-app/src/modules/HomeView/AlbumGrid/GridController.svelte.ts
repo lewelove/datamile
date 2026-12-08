@@ -38,8 +38,8 @@ export class GridController {
     }));
   });
 
-  update(dpr: number = 1) {
-    this.scroll.update(this.layout.rowHeight, dpr);
+  update(dpr: number = 1, dt: number = 1 / 60) {
+    this.scroll.update(this.layout.rowHeight, dpr, dt);
   }
 
   handleWheel(e: WheelEvent) {

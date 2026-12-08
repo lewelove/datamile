@@ -5,22 +5,24 @@ export class ScrollEngine {
   damping: number;
   threshold: number;
 
-  constructor(damping: number = 0.18, threshold: number = 40) {
+  constructor(damping: number = 0.3, threshold: number = 40) {
     this.damping = damping;
     this.threshold = threshold;
   }
 
-  update(rowHeight: number, dpr: number = 1) {
+  update(rowHeight: number, dpr: number = 1, dt: number = 1 / 60) {
     const idealTargetY = this.targetSlot * rowHeight;
     const snappedTargetY = Math.round(idealTargetY * dpr) / dpr;
 
     const diff = snappedTargetY - this.currentY;
-    const velocity = diff * this.damping;
+    // `damping` is the share of the gap closed in one 60 Hz frame. Raising it to
+    // `dt * 60` turns it into a rate, so the ease looks the same at any refresh rate.
+    const blend = 1 - (1 - this.damping) ** (dt * 60);
 
     if (Math.abs(diff) < 0.01) {
       this.currentY = snappedTargetY;
     } else {
-      this.currentY += velocity;
+      this.currentY += diff * blend;
     }
   }
 

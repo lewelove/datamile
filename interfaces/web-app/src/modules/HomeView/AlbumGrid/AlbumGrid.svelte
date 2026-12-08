@@ -31,7 +31,7 @@ let canvasEl: HTMLCanvasElement | undefined;
 let ctx: CanvasRenderingContext2D | null = null;
 
 const activeKeys = new SvelteSet<string>();
-const SCROLL_SPEED = 0.2;
+const SCROLL_ROWS_PER_SECOND = 12;
 
 let hoveredAlbum: AlbumCardItem | null = null;
 let textCache = new SvelteMap<string, HTMLCanvasElement>();
@@ -302,25 +302,32 @@ function renderCanvas() {
   ctx.restore();
 }
 
-function loop() {
+let lastFrameTime = 0;
+
+function loop(now: number) {
   if (!isTabVisible) {
+    lastFrameTime = now;
     rafId = requestAnimationFrame(loop);
     return;
   }
 
-  let delta = 0;
+  // Cap the step so a stall or a hidden tab does not jump the scroll.
+  const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
+  lastFrameTime = now;
+
+  let rows = 0;
   if (activeKeys.has("j") || activeKeys.has("arrowdown")) {
-    delta += SCROLL_SPEED;
+    rows += 1;
   }
   if (activeKeys.has("k") || activeKeys.has("arrowup")) {
-    delta -= SCROLL_SPEED;
+    rows -= 1;
   }
 
-  if (delta !== 0) {
-    ctrl.scrollRow(delta);
+  if (rows !== 0) {
+    ctrl.scrollRow(rows * SCROLL_ROWS_PER_SECOND * dt);
   }
 
-  ctrl.update(dpr);
+  ctrl.update(dpr, dt);
   renderCanvas();
 
   rafId = requestAnimationFrame(loop);

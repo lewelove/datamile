@@ -7,6 +7,7 @@
 mod entity;
 mod error;
 mod lock_file;
+mod path;
 
 #[cfg(test)]
 mod tests;
@@ -17,3 +18,4 @@ pub use entity::{
 };
 pub use error::LockError;
 pub use lock_file::{LOCK_SUFFIX, LockFile, WriteOutcome, is_lock_file, lock_path};
+pub use path::{PathStep, TargetKey, parse_path};

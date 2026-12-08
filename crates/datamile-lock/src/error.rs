@@ -20,6 +20,9 @@ pub enum LockError {
     #[error("Lock names media type '{found}' but '{expected}' was requested")]
     MediaTypeMismatch { expected: String, found: String },
 
+    #[error("Invalid target path: {0}")]
+    InvalidTargetPath(String),
+
     /// A read-only entity is a per-entity failure, not a permission bug: the
     /// caller isolates it and keeps the previous state entry.
     #[error(

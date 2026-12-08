@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -272,40 +271,18 @@ pub struct CompilerConfig {
     pub jobs: Option<usize>,
 }
 
-/// Declared media types per canonical action name, as validated before any
-/// `label`/`description` callback runs. An empty list means a generic action.
-pub(crate) type ActionDeclarations = BTreeMap<String, Vec<String>>;
-
-/// One `label`/`description` pair resolved for one media type.
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
-pub struct ActionPresentation {
-    pub label: String,
+/// What a client shows for one action. A missing field means the client keeps
+/// its own fallback text.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct ActionDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
-/// One action after its presentation callbacks were evaluated. A generic action
-/// carries `label`/`description` directly; a scoped one carries `media`.
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
-pub struct ActionEntry {
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<BTreeMap<String, ActionPresentation>>,
-}
-
-pub type ActionMap = BTreeMap<String, ActionEntry>;
-
-/// The runtime table passed to `run`. `lock` and `media` are absent when the
-/// action runs targetless.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActionCtx {
-    pub lock: Option<serde_json::Value>,
-    pub media: Option<String>,
-    pub options: Vec<String>,
-    pub isatty: bool,
-}
+/// Every declared action, in declaration order.
+pub type ActionMap = indexmap::IndexMap<String, ActionDef>;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct InterfaceDef {

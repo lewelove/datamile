@@ -6,12 +6,13 @@ _G.datamile.config = function(t)
 end
 
 _G.datamile.interface = function(name, t)
+    __DATAMILE_DECLARE("d.interface", name, REGISTRY.interfaces)
     if type(t) ~= "table" then
-        error(string.format("interface '%s': expected table, got %s", tostring(name), type(t)))
+        error(string.format("interface '%s': expected table, got %s", name, type(t)))
     end
     local run_fn = t.run
     if type(run_fn) ~= "function" then
-        error(string.format("interface '%s': missing 'run' function", tostring(name)))
+        error(string.format("interface '%s': missing 'run' function", name))
     end
     REGISTRY.interfaces[name] = {
         run = run_fn,
@@ -20,33 +21,40 @@ _G.datamile.interface = function(name, t)
     }
 end
 
+local ACTION_FIELDS = { label = true, description = true, run = true }
+
+-- Fails when a field is not one of `label`, `description` or `run`, or when
+-- `label`/`description` is not static text.
+local function validate_action(name, t)
+    for field in pairs(t) do
+        if not ACTION_FIELDS[field] then
+            error(string.format(
+                "action '%s': unknown field '%s'; use label, description, or run",
+                name, tostring(field)))
+        end
+    end
+
+    for _, field in ipairs({ "label", "description" }) do
+        local value = t[field]
+        if value ~= nil and (type(value) ~= "string" or value == "") then
+            error(string.format(
+                "action '%s': '%s' must be a non-empty string", name, field))
+        end
+    end
+end
+
 _G.datamile.action = function(name, t)
-    if type(name) ~= "string" or name == "" then
-        error("action name must be a non-empty string")
-    end
+    __DATAMILE_DECLARE("d.action", name, REGISTRY.actions)
     if type(t) ~= "table" then
-        error(string.format("action '%s': expected table, got %s", tostring(name), type(t)))
-    end
-    -- `-` and `_` name the same action everywhere: the registry, `datamile x`
-    -- and `POST /api/x` all use the canonical form.
-    local canonical = name:gsub("%-", "_")
-    local existing = REGISTRY.actions[canonical]
-    if existing then
-        -- Name the spelling that needed canonicalizing, whichever declaration
-        -- carried it.
-        local source = name ~= canonical and name or existing.name
-        error(string.format(
-            "action '%s' is declared twice (canonicalized from '%s')",
-            canonical, source))
+        error(string.format("action '%s': expected table, got %s", name, type(t)))
     end
     if type(t.run) ~= "function" then
         error(string.format("action '%s': missing 'run' function", name))
     end
-    -- The declaration is stored raw: shape validation and the presentation
-    -- callbacks stay in Lua, which Rust cannot carry over.
-    REGISTRY.actions[canonical] = {
-        name = name,
-        media = t.media,
+    validate_action(name, t)
+
+    table.insert(REGISTRY.actions_order, name)
+    REGISTRY.actions[name] = {
         label = t.label,
         description = t.description,
         run = t.run
@@ -54,43 +62,37 @@ _G.datamile.action = function(name, t)
 end
 
 _G.datamile.filter = function(name, t)
-    if REGISTRY.filters[name] == nil then
-        table.insert(REGISTRY.filters_order, name)
-    end
+    __DATAMILE_DECLARE("d.filter", name, REGISTRY.filters)
+    table.insert(REGISTRY.filters_order, name)
     REGISTRY.filters[name] = t
 end
 
 _G.datamile.grouper = function(name, t)
-    if REGISTRY.groupers[name] == nil then
-        table.insert(REGISTRY.groupers_order, name)
-    end
+    __DATAMILE_DECLARE("d.grouper", name, REGISTRY.groupers)
+    table.insert(REGISTRY.groupers_order, name)
     REGISTRY.groupers[name] = t
 end
 
 _G.datamile.order = function(name, t)
-    if REGISTRY.orders[name] == nil then
-        table.insert(REGISTRY.orders_order, name)
-    end
+    __DATAMILE_DECLARE("d.order", name, REGISTRY.orders)
+    table.insert(REGISTRY.orders_order, name)
     REGISTRY.orders[name] = t
 end
 
 _G.datamile.library = function(name, t)
-    if REGISTRY.libraries[name] == nil then
-        table.insert(REGISTRY.libraries_order, name)
-    end
+    __DATAMILE_DECLARE("d.library", name, REGISTRY.libraries)
+    table.insert(REGISTRY.libraries_order, name)
     REGISTRY.libraries[name] = t
 end
 
 _G.datamile.shelf = function(name, t)
-    if REGISTRY.shelves[name] == nil then
-        table.insert(REGISTRY.shelves_order, name)
-    end
+    __DATAMILE_DECLARE("d.shelf", name, REGISTRY.shelves)
+    table.insert(REGISTRY.shelves_order, name)
     REGISTRY.shelves[name] = t
 end
 
 _G.datamile.cabinet = function(name, t)
-    if REGISTRY.cabinets[name] == nil then
-        table.insert(REGISTRY.cabinets_order, name)
-    end
+    __DATAMILE_DECLARE("d.cabinet", name, REGISTRY.cabinets)
+    table.insert(REGISTRY.cabinets_order, name)
     REGISTRY.cabinets[name] = t
 end

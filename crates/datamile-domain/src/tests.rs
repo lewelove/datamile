@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::compiler::compile_root;
-use crate::config::ActionDeclarations;
 use crate::deps::{MediaShared, UpdateScope};
 use crate::lua_vm::{EvaluatedDomainData, MediaVm};
 use crate::schema::{
@@ -46,7 +45,7 @@ fn engine_for(config_path: &Path) -> MediaVm {
 
 /// Validates a schema with no logic or action declarations attached.
 fn validate_schema_alone(media: &MediaManifest) -> anyhow::Result<()> {
-    validate_media_schema(media, &LogicManifest::default(), &ActionDeclarations::new())
+    validate_media_schema(media, &LogicManifest::default())
 }
 
 fn write(path: &Path, content: &str) {
@@ -165,8 +164,7 @@ fn fixture() -> Fixture {
 fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
     let (engine, evaluated) = engine_and_data(&f.config);
     let media = read_media_manifest(&engine).expect("media manifest");
-    validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)
-        .expect("schema");
+    validate_media_schema(&media, &evaluated.manifest).expect("schema");
     let roots = discover_roots(&engine, &media, f.config.parent().expect("dir"))
         .expect("discovery")
         .roots;
@@ -273,40 +271,9 @@ fn schema_rejects_unknown_logic_media() {
     let (engine, evaluated) = engine_and_data(&config);
     let media = read_media_manifest(&engine).expect("manifest");
 
-    let err = validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)
+    let err = validate_media_schema(&media, &evaluated.manifest)
         .expect_err("unknown media must fail");
     assert!(err.to_string().contains("movie"), "unexpected: {err}");
-}
-
-/// An action scoped to a media type that no Media root declares would never
-/// resolve, so the schema refuses it before discovery runs.
-#[test]
-fn schema_rejects_an_action_scoped_to_unknown_media() {
-    let dir = TempDir::new().expect("temp");
-    let config = dir.path().join("init.lua");
-    write(
-        &config,
-        r#"
-        d.media("album", {
-            init = "/tmp",
-            select = function() return {} end,
-            id = function() return "x" end
-        })
-        d.action("open_book", { media = "book", run = function(_ctx) end })
-        "#,
-    );
-    let (engine, evaluated) = engine_and_data(&config);
-    let media = read_media_manifest(&engine).expect("manifest");
-
-    let err = validate_media_schema(&media, &evaluated.manifest, &evaluated.actions)
-        .expect_err("unknown action media must fail");
-
-    let message = err.to_string();
-    assert!(
-        message.contains("declares unknown media type"),
-        "unexpected: {message}"
-    );
-    assert!(message.contains("book"), "unexpected: {message}");
 }
 
 /// A media manifest with two valid roots, for target-validation tests.
@@ -333,8 +300,8 @@ fn schema_rejects_an_unknown_library_target() {
     }))
     .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
-        .expect_err("an unknown target must fail");
+    let err =
+        validate_media_schema(&media, &logic).expect_err("an unknown target must fail");
     assert!(
         err.to_string().contains("unknown filter 'missing'"),
         "unexpected: {err}"
@@ -357,7 +324,7 @@ fn schema_rejects_a_cross_media_library_target() {
     }))
     .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
+    let err = validate_media_schema(&media, &logic)
         .expect_err("a cross-media target must fail");
     assert!(
         err.to_string().contains("does not declare media: book"),
@@ -381,8 +348,8 @@ fn schema_rejects_a_cross_media_cabinet_shelf() {
     }))
     .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
-        .expect_err("a cross-media shelf must fail");
+    let err =
+        validate_media_schema(&media, &logic).expect_err("a cross-media shelf must fail");
     assert!(
         err.to_string().contains("does not declare media: book"),
         "unexpected: {err}"
@@ -398,8 +365,8 @@ fn schema_rejects_a_logic_unit_without_media() {
     }))
     .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &logic, &ActionDeclarations::new())
-        .expect_err("an empty media list must fail");
+    let err =
+        validate_media_schema(&media, &logic).expect_err("an empty media list must fail");
     assert!(
         err.to_string()
             .contains("must declare at least one media type"),
@@ -410,16 +377,30 @@ fn schema_rejects_a_logic_unit_without_media() {
 /// Two roots with one name are refused, so the name stays a unique key.
 #[test]
 fn schema_rejects_duplicate_root_names() {
+    let media: MediaManifest = serde_json::from_value(json!({
+        "roots_order": ["album", "album"],
+        "roots": {
+            "album": { "init": "/tmp", "has_select": true, "has_id": true }
+        }
+    }))
+    .expect("media manifest");
+
+    let err = validate_schema_alone(&media).expect_err("duplicate names must fail");
+    let message = err.to_string();
+    assert!(message.contains("album"), "unexpected: {message}");
+    assert!(message.contains("twice"), "unexpected: {message}");
+}
+
+/// A declared node that no media root lists can never compile, so Phase 0
+/// refuses it instead of leaving a dead declaration in the config.
+#[test]
+fn schema_rejects_an_unattached_node() {
     let dir = TempDir::new().expect("temp");
     let config = dir.path().join("init.lua");
     write(
         &config,
         r#"
-        d.media("album", {
-            init = "/tmp",
-            select = function() return {} end,
-            id = function() return "x" end
-        })
+        d.node("orphan", { select = function() return {} end })
         d.media("album", {
             init = "/tmp",
             select = function() return {} end,
@@ -430,10 +411,38 @@ fn schema_rejects_duplicate_root_names() {
     let engine = engine_for(&config);
     let media = read_media_manifest(&engine).expect("manifest");
 
-    let err = validate_schema_alone(&media).expect_err("duplicate names must fail");
+    let err = validate_schema_alone(&media).expect_err("unattached node must fail");
     let message = err.to_string();
-    assert!(message.contains("album"), "unexpected: {message}");
-    assert!(message.contains("twice"), "unexpected: {message}");
+    assert!(message.contains("d.node 'orphan'"), "unexpected: {message}");
+    assert!(message.contains("not attached"), "unexpected: {message}");
+}
+
+/// Every declared node name reaches Rust, so Phase 0 can tell an attached
+/// node from a dead declaration.
+#[test]
+fn media_manifest_lists_every_declared_node() {
+    let dir = TempDir::new().expect("temp");
+    let config = dir.path().join("init.lua");
+    write(
+        &config,
+        r#"
+        d.node("track", { select = function() return {} end })
+        d.node("orphan", { select = function() return {} end })
+        d.media("album", {
+            init = "/tmp",
+            select = function() return {} end,
+            id = function() return "x" end,
+            nodes = { "track" }
+        })
+        "#,
+    );
+    let engine = engine_for(&config);
+    let media = read_media_manifest(&engine).expect("manifest");
+
+    assert_eq!(
+        media.declared_nodes,
+        vec!["orphan".to_string(), "track".to_string()]
+    );
 }
 
 /// One directory may be compiled by several media types at once; each type
@@ -1372,23 +1381,16 @@ fn discovery_allows_pruned_nested_roots() {
 /// restricted.
 #[test]
 fn schema_rejects_unsafe_media_type_names() {
-    let dir = TempDir::new().expect("temp");
-    let config = dir.path().join("init.lua");
-    write(
-        &config,
-        r#"
-        d.media("Albums/../x", {
-            init = "/tmp",
-            select = function() return {} end,
-            id = function() return "x" end
-        })
-        "#,
-    );
-    let engine = engine_for(&config);
-    let media = read_media_manifest(&engine).expect("manifest");
+    let media: MediaManifest = serde_json::from_value(json!({
+        "roots_order": ["Albums/../x"],
+        "roots": {
+            "Albums/../x": { "init": "/tmp", "has_select": true, "has_id": true }
+        }
+    }))
+    .expect("media manifest");
 
     let err = validate_schema_alone(&media).expect_err("unsafe names must fail");
-    assert!(err.to_string().contains("[a-z0-9_-]+"), "unexpected: {err}");
+    assert!(err.to_string().contains("[a-z0-9_]+"), "unexpected: {err}");
 }
 
 /// Phase 0 rejects a `sort` that is not a function, before any dir is scanned.

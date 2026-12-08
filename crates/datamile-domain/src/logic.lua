@@ -2,7 +2,7 @@
 -- default: the shared scope helper rejects nil, "" and {}. The validated list
 -- is written back onto the registry entry, so evaluation reads one shape.
 local function unit_media(kind, name, def)
-    def.media = __DATAMILE_SCOPE_MEDIA(kind .. " '" .. name .. "'", def.media, false)
+    def.media = __DATAMILE_SCOPE_MEDIA(kind .. " '" .. name .. "'", def.media)
     return def.media
 end
 

@@ -25,15 +25,19 @@ fails the load. `label` falls back to the interface name when it is missing or
 
 ## The name
 
-Use `_` in the name. The CLI replaces `-` with `_` before it looks the name up,
-and the declaration keeps the name as written. An interface declared as
-`my-ui` therefore cannot be found.
+The name must match `[a-z0-9_]+` and must contain at least one letter or
+underscore. An all-digit name is refused. A name outside this rule, such as
+`My-Ui`, fails the load.
+
+A name is unique. A second declaration with the same name fails the load.
+
+The CLI looks the name up as written. `datamile interface my-ui` does not match
+a declaration named `my_ui`.
 
 The lookup fails with `Interface '<name>' is not declared in configuration.`
 when no declaration matches.
 
-An action name works the other way. `d.action` canonicalizes `-` to `_`, so both
-spellings name one action. See [actions.md](actions.md).
+An action follows the same name rule. See [actions.md](actions.md).
 
 ## The run context
 

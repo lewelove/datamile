@@ -137,22 +137,28 @@ wider than the address width matches nothing, so a hand-built value cannot mean
 ### Actions and interfaces
 
 ```rust
-pub struct ActionPresentation {
-    pub label: String,
+pub struct ActionDef {
+    pub label: Option<String>,
     pub description: Option<String>,
 }
 
-pub struct ActionEntry {
-    pub label: String,
-    pub description: Option<String>,
-    pub media: Option<BTreeMap<String, ActionPresentation>>,
+pub type ActionMap = IndexMap<String, ActionDef>;
+
+pub struct ActionTarget {
+    pub media: String,
+    pub id: String,
+    pub path: Vec<PathStep>,
+    pub lock_index: usize,
 }
 
-pub type ActionMap = BTreeMap<String, ActionEntry>;
+pub struct ActionTargets {
+    pub locks: Vec<LockFile>,
+    pub targets: Vec<ActionTarget>,
+}
 
-pub struct ActionCtx {
-    pub lock: Option<serde_json::Value>,
-    pub media: Option<String>,
+pub struct ActionInput {
+    pub locks: Vec<LockFile>,
+    pub targets: Vec<ActionTarget>,
     pub options: Vec<String>,
     pub isatty: bool,
 }
@@ -163,11 +169,15 @@ pub struct InterfaceDef {
 }
 ```
 
-- A generic action carries `label` and `description` directly and leaves
-  `media` as `None`.
-- A scoped action carries one presentation per media type in `media`.
-- `ActionCtx` is the runtime table passed to `run`. `lock` and `media` are
-  `None` when the action runs targetless.
+- `ActionDef` is what a client shows. A field the config leaves out stays
+  absent.
+- `ActionMap` keeps declaration order.
+- `ActionTarget` names one target. `lock_index` is a 1-based index into the
+  `locks` list, so Lua reads it without a conversion.
+- `ActionTargets` is the `execute: false` answer: each lock once, and every
+  target in request order.
+- `ActionInput` is one run: the locks, the targets, the options and the terminal
+  flag.
 
 ## Loading
 
@@ -233,8 +243,7 @@ pub struct MediaVm { /* the Lua VM is private */ }
 
 impl MediaVm {
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> anyhow::Result<()>;
-    pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> anyhow::Result<()>;
-    pub fn execute_actions(&self, name: &str, targets: &[ActionCtx]) -> Vec<anyhow::Result<()>>;
+    pub fn execute_action(&self, name: &str, input: &ActionInput) -> anyhow::Result<()>;
     pub fn evaluate_logic<E: Serialize>(
         &self,
         media_type: &str,
@@ -249,10 +258,12 @@ can touch a Lua type.
 A caller never builds a `MediaVm`. `load_config_only`, `load_discovered` and
 `MediaEngine::load` return one.
 
-- `execute_interface` and `execute_action` run one registered entry by name.
-  An unknown name or a missing `run` function is an error that names the entry.
-- `execute_actions` runs one action for every target, in order, on this VM. A
-  failing target does not stop the rest. The caller gets one result per target.
+- `execute_interface` runs one registered interface by name.
+- `execute_action` runs one action once over every target in `input`. It builds
+  `ctx = { targets, options, isatty }`, converts each lock to one Lua table,
+  shares that table across targets of one entity, and sets `value` to the value
+  at `path`. An unknown name or a missing `run` function is an error that names
+  the entry.
 - `evaluate_logic` runs the logic hooks against one entity and returns the
   typed result.
 

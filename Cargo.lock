@@ -739,6 +739,7 @@ dependencies = [
  "datamile-mpd",
  "datamile-stdlib",
  "dirs",
+ "indexmap",
  "lofty",
  "log",
  "mlua",

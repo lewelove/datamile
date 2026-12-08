@@ -36,8 +36,9 @@ attach to it.
 | `sort` | function | Optional. Sorts this node's list. Must be a function. |
 | `nodes` | list of strings | Optional. Child node names, in output order. |
 
-A node name must be a non-empty string. A second node with the same name fails
-the load.
+A node name must match `[a-z0-9_]+` and must contain at least one letter or
+underscore. An all-digit name is refused. A second node with the same name
+fails the load. A node that no media root lists fails Phase 0.
 
 ## Registering a media root
 
@@ -64,9 +65,9 @@ attach to it.
 | `ctx` | function | Optional. Adds fields to the context. |
 | `nodes` | list of strings | Optional. Child node names, in output order. |
 
-The name becomes a path segment under the cache, so it must match
-`[a-z0-9_-]+`. A name that does not match fails the load. A name used twice
-fails the load.
+The name becomes a path segment under the cache, so it must match `[a-z0-9_]+`
+and must contain at least one letter or underscore. A name that does not match
+fails the load. A name used twice fails the load.
 
 The `init` path resolves against the configuration directory. A leading `~` expands.
 
@@ -336,7 +337,7 @@ stops the load.
 
 | Check | Error |
 | --- | --- |
-| the media root name matches `[a-z0-9_-]+` | the name must be safe as a path segment |
+| the media root name matches `[a-z0-9_]+` and is not all digits | the name must be safe as a path segment |
 | the media root name is unique | duplicate media root name |
 | `init` is a non-empty string | empty or missing `init` |
 | `select` is a function | missing select function |
@@ -346,6 +347,7 @@ stops the load.
 | a node does not contain itself | a node cycle |
 | every node has `select` | the node is missing a select function |
 | every node `sort` is a function | the sort must be a function |
+| every declared node is attached to a media root | the node is not attached to any media root |
 
 ## Phase 1 checks
 

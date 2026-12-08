@@ -2,14 +2,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use datamile_lock::PathStep;
 use datamile_logic::{EvaluatedEntity, LogicManifest, SortKey, SortSection};
 use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
 
-use crate::config::{
-    ActionCtx, ActionDeclarations, ActionMap, DomainConfig, InterfaceDef,
-};
+use crate::action::ActionInput;
+use crate::config::{ActionDef, ActionMap, DomainConfig, InterfaceDef};
 use crate::lua_state::{CompileGuard, EngineState};
 
 const LUA_CORE: &str = include_str!("core.lua");
@@ -29,9 +29,17 @@ pub struct MediaVm {
 pub(crate) struct EvaluatedDomainData {
     pub config: DomainConfig,
     pub interfaces: HashMap<String, InterfaceDef>,
-    pub actions: ActionDeclarations,
+    pub actions: ActionMap,
     pub dependencies: Vec<PathBuf>,
     pub manifest: LogicManifest,
+}
+
+/// One `d.action` declaration as the Lua registry reports it.
+#[derive(serde::Deserialize)]
+struct DeclaredAction {
+    name: String,
+    #[serde(flatten)]
+    def: ActionDef,
 }
 
 impl MediaVm {
@@ -97,7 +105,11 @@ impl MediaVm {
 
         let interfaces: HashMap<String, InterfaceDef> =
             self.call_global("__DATAMILE_GET_INTERFACES")?;
-        let actions: ActionDeclarations = self.call_global("__DATAMILE_GET_ACTIONS")?;
+        let declared: Vec<DeclaredAction> = self.call_global("__DATAMILE_GET_ACTIONS")?;
+        let actions = declared
+            .into_iter()
+            .map(|action| (action.name, action.def))
+            .collect();
         let mut manifest: LogicManifest =
             self.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
         manifest.normalize();
@@ -120,64 +132,92 @@ impl MediaVm {
     }
 
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> Result<()> {
-        self.run_registered("interfaces", "Interface", name, ctx)
+        let run_fn = self.run_function("interfaces", "Interface", name)?;
+        let lua_ctx = self.encode(ctx)?;
+
+        run_fn
+            .call::<()>(lua_ctx)
+            .with_context(|| format!("Error executing interface '{name}'"))?;
+
+        Ok(())
     }
 
-    pub fn execute_action(&self, name: &str, ctx: &ActionCtx) -> Result<()> {
-        self.run_registered("actions", "Action", name, ctx)
-    }
-
-    /// Runs one action for every target, in order, on this VM.
+    /// Runs one action once over every target in `input`.
     ///
-    /// One VM runs the whole batch, so `init.lua` is evaluated once for the
-    /// batch instead of once per target. A failing target does not stop the
-    /// rest: the caller gets one result per target, in the same order.
-    #[must_use]
-    pub fn execute_actions(&self, name: &str, targets: &[ActionCtx]) -> Vec<Result<()>> {
-        targets
-            .iter()
-            .map(|ctx| self.execute_action(name, ctx))
-            .collect()
+    /// Each lock becomes one Lua table, and each target keeps a reference to
+    /// that table, so two targets in one entity share one table.
+    pub fn execute_action(&self, name: &str, input: &ActionInput) -> Result<()> {
+        let run_fn = self.run_function("actions", "Action", name)?;
+        let ctx = self.action_context(input)?;
+
+        run_fn
+            .call::<()>(ctx)
+            .with_context(|| format!("Error executing action '{name}'"))?;
+
+        Ok(())
     }
 
-    /// Runs one registered interface or action by name.
-    fn run_registered<T: serde::Serialize>(
+    /// Builds the `ctx` table one action run receives.
+    ///
+    /// `value` walks the lock table along the target path. A path always starts
+    /// with the media type, so `value` is unwrapped past the lock envelope and
+    /// `d.get(target.lock, target.path) == target.value` holds.
+    fn action_context(&self, input: &ActionInput) -> Result<Table> {
+        let mut lock_tables = Vec::with_capacity(input.locks.len());
+        for lock in &input.locks {
+            let mlua::Value::Table(table) = self.encode(lock)? else {
+                anyhow::bail!("a lock must encode as a table");
+            };
+            lock_tables.push(table);
+        }
+
+        let targets = self.lua.create_table()?;
+        for (index, target) in input.targets.iter().enumerate() {
+            let lock = lock_table(&lock_tables, target.lock_index)?;
+
+            let path = self.lua.create_table()?;
+            for (step_index, step) in target.path.iter().enumerate() {
+                match step {
+                    PathStep::Key(key) => path.set(step_index + 1, key.clone())?,
+                    PathStep::Index(value) => path.set(step_index + 1, *value)?,
+                }
+            }
+
+            let value = walk_path(lock, &target.path)?;
+
+            let entry = self.lua.create_table()?;
+            entry.set("media", target.media.clone())?;
+            entry.set("id", target.id.clone())?;
+            entry.set("path", path)?;
+            entry.set("lock", lock.clone())?;
+            entry.set("value", value)?;
+            targets.set(index + 1, entry)?;
+        }
+
+        let ctx = self.lua.create_table()?;
+        ctx.set("targets", targets)?;
+        ctx.set("options", self.encode(&input.options)?)?;
+        ctx.set("isatty", input.isatty)?;
+
+        Ok(ctx)
+    }
+
+    /// The `run` function of one registered interface or action.
+    fn run_function(
         &self,
         registry_key: &str,
         label: &str,
         name: &str,
-        ctx: &T,
-    ) -> Result<()> {
+    ) -> Result<mlua::Function> {
         let registry = self.registry()?;
         let entries: Table = registry.get(registry_key)?;
         let entry: Table = entries.get(name).map_err(|_| {
             anyhow::anyhow!("{label} '{name}' is not declared in configuration.")
         })?;
-        let run_fn: mlua::Function = entry
+
+        entry
             .get("run")
-            .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))?;
-
-        let lua_ctx = self.encode(ctx)?;
-        run_fn.call::<()>(lua_ctx).with_context(|| {
-            format!("Error executing {} '{name}'", label.to_lowercase())
-        })?;
-
-        Ok(())
-    }
-
-    /// Builds the client-facing action map by evaluating every `label` and
-    /// `description` callback for each validated media type.
-    pub(crate) fn resolve_actions(
-        &self,
-        declarations: &ActionDeclarations,
-    ) -> Result<ActionMap> {
-        let resolve_fn: mlua::Function =
-            self.lua.globals().get("__DATAMILE_RESOLVE_ACTIONS")?;
-
-        let lua_declarations = self.encode(declarations)?;
-        let resolved: mlua::Value = resolve_fn.call(lua_declarations)?;
-
-        self.decode(resolved)
+            .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))
     }
 
     /// Runs `logic.lua` against one entity payload.
@@ -313,6 +353,39 @@ impl MediaVm {
     fn registry(&self) -> Result<Table> {
         Ok(self.lua.globals().get("REGISTRY")?)
     }
+}
+
+/// The lock table one target names. `lock_index` is 1-based, so Lua reads it
+/// without a conversion.
+fn lock_table(lock_tables: &[Table], lock_index: usize) -> Result<&Table> {
+    let index = lock_index
+        .checked_sub(1)
+        .context("action target lock index must be 1 or more")?;
+
+    lock_tables
+        .get(index)
+        .with_context(|| format!("action target lock index {lock_index} is out of range"))
+}
+
+/// Walks `path` from one lock table to the value a target selects.
+///
+/// A step that does not land gives `nil`, the same as `d.get`, so
+/// `d.get(target.lock, target.path) == target.value` always holds.
+fn walk_path(root: &Table, path: &[PathStep]) -> Result<mlua::Value> {
+    let mut current = mlua::Value::Table(root.clone());
+
+    for step in path {
+        let mlua::Value::Table(table) = &current else {
+            return Ok(mlua::Value::Nil);
+        };
+
+        current = match step {
+            PathStep::Key(key) => table.get(key.as_str())?,
+            PathStep::Index(index) => table.get(*index)?,
+        };
+    }
+
+    Ok(current)
 }
 
 /// One logic section, when the Lua result carries it.

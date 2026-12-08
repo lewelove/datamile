@@ -4,12 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use datamile_lock::{LockFile, PathStep};
 use datamile_logic::SortKey;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::config::{ActionCtx, ActionMap, AllowedOrigin};
+use crate::action::{ActionInput, ActionTarget};
+use crate::config::AllowedOrigin;
 use crate::lua_vm::MediaVm;
 
 /// Reads a global from the isolated config environment.
@@ -198,134 +199,205 @@ fn undeclared_interface_is_an_error() {
     );
 }
 
-/// Evaluates `init.lua` and resolves the declared actions into the map clients
-/// and endpoints consume.
-fn resolved_actions(engine: &MediaVm, path: &Path) -> Result<ActionMap> {
-    let eval = engine.evaluate_config(path)?;
-    engine.resolve_actions(&eval.actions)
+/// One parsed lock with a title tag, for the action context tests.
+fn album_lock() -> LockFile {
+    LockFile::from_json_str(
+        "album",
+        r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"tags":{"title":"Abbey Road"}}}"#,
+    )
+    .expect("lock")
 }
 
-/// `run` receives the whole action context: the parsed lock, the resolved
-/// media type, the trailing options and the terminal flag.
+/// `run` receives every target with its media type, id, path, shared lock and
+/// the value at that path.
 #[test]
-fn action_runs_with_the_action_context() {
+fn action_runs_with_the_target_context() {
     let (_dir, engine, path) = setup(
         r#"
         datamile.action("probe", {
             run = function(ctx)
-                _G.PROBE_LOCK = ctx.lock.album.title
-                _G.PROBE_MEDIA = ctx.media
+                local target = ctx.targets[1]
+                _G.PROBE_MEDIA = target.media
+                _G.PROBE_ID = target.id
+                _G.PROBE_PATH = table.concat(target.path, ".")
+                _G.PROBE_LOCK_TITLE = target.lock.album.tags.title
+                _G.PROBE_VALUE_TITLE = target.value
+                _G.PROBE_SHARED_LOCK = target.lock == ctx.targets[2].lock
+                _G.PROBE_ROOT_VALUE = ctx.targets[2].value == ctx.targets[2].lock.album
+                _G.PROBE_DGET_MATCH = d.get(target.lock, target.path) == target.value
+                _G.PROBE_ROOT_DGET_MATCH = d.get(ctx.targets[2].lock, ctx.targets[2].path)
+                    == ctx.targets[2].value
+                _G.PROBE_TARGETS = #ctx.targets
                 _G.PROBE_OPTIONS = table.concat(ctx.options, ",")
                 _G.PROBE_ISATTY = ctx.isatty
             end
         })
         "#,
     );
-
     engine.evaluate_config(&path).expect("evaluate config");
 
-    let ctx = ActionCtx {
-        lock: Some(json!({ "album": { "title": "Abbey Road" } })),
-        media: Some("album".to_string()),
+    let input = ActionInput {
+        locks: vec![album_lock()],
+        targets: vec![
+            ActionTarget {
+                media: "album".to_string(),
+                id: "x".to_string(),
+                path: vec![
+                    PathStep::Key("album".to_string()),
+                    PathStep::Key("tags".to_string()),
+                    PathStep::Key("title".to_string()),
+                ],
+                lock_index: 1,
+            },
+            ActionTarget {
+                media: "album".to_string(),
+                id: "x".to_string(),
+                path: vec![PathStep::Key("album".to_string())],
+                lock_index: 1,
+            },
+        ],
         options: vec!["--force".to_string(), "x".to_string()],
         isatty: true,
     };
+
     engine
-        .execute_action("probe", &ctx)
+        .execute_action("probe", &input)
         .expect("action must run");
 
-    let lock: String = env_value(&engine, "PROBE_LOCK");
     let media: String = env_value(&engine, "PROBE_MEDIA");
+    let id: String = env_value(&engine, "PROBE_ID");
+    let path: String = env_value(&engine, "PROBE_PATH");
+    let lock_title: String = env_value(&engine, "PROBE_LOCK_TITLE");
+    let value_title: String = env_value(&engine, "PROBE_VALUE_TITLE");
+    let shared_lock: bool = env_value(&engine, "PROBE_SHARED_LOCK");
+    let root_value: bool = env_value(&engine, "PROBE_ROOT_VALUE");
+    let dget_match: bool = env_value(&engine, "PROBE_DGET_MATCH");
+    let root_dget_match: bool = env_value(&engine, "PROBE_ROOT_DGET_MATCH");
+    let targets: usize = env_value(&engine, "PROBE_TARGETS");
     let options: String = env_value(&engine, "PROBE_OPTIONS");
     let isatty: bool = env_value(&engine, "PROBE_ISATTY");
 
-    assert_eq!(lock, "Abbey Road");
     assert_eq!(media, "album");
+    assert_eq!(id, "x");
+    assert_eq!(path, "album.tags.title");
+    assert_eq!(lock_title, "Abbey Road");
+    assert_eq!(value_title, "Abbey Road");
+    assert!(shared_lock, "one entity shares one lock table");
+    assert!(root_value, "the root path unwraps the lock envelope");
+    assert!(dget_match, "value matches d.get(lock, path)");
+    assert!(root_dget_match, "the root value matches d.get too");
+    assert_eq!(targets, 2);
     assert_eq!(options, "--force,x");
     assert!(isatty);
 }
 
-/// The canonical name is the identity of an action, so a second declaration
-/// that canonicalizes onto an existing one is a config error whichever
-/// spelling comes first.
+/// An action with no target still runs once, with an empty target list.
 #[test]
-fn action_duplicate_canonical_names_are_refused() {
-    for (first, second) in [
-        ("open-terminal", "open_terminal"),
-        ("open_terminal", "open-terminal"),
-    ] {
-        let (_dir, engine, path) = setup(&format!(
-            r#"
-            datamile.action("{first}", {{ media = "album", run = function(_ctx) end }})
-            datamile.action("{second}", {{ media = "movie", run = function(_ctx) end }})
-            "#
-        ));
+fn action_runs_targetless_with_an_empty_list() {
+    let (_dir, engine, path) = setup(
+        r#"
+        datamile.action("probe", {
+            run = function(ctx)
+                _G.PROBE_TARGETS = #ctx.targets
+            end
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
 
-        let err = engine
-            .evaluate_config(&path)
-            .expect_err("duplicate canonical names must fail");
+    let input = ActionInput {
+        locks: Vec::new(),
+        targets: Vec::new(),
+        options: Vec::new(),
+        isatty: false,
+    };
+    engine
+        .execute_action("probe", &input)
+        .expect("action must run");
 
-        // Declaration errors are raised while `init.lua` runs, so the Lua
-        // message sits in the error chain rather than on the outer context.
-        let message = format!("{err:#}");
-        assert!(message.contains("declared twice"), "unexpected: {message}");
-        assert!(message.contains("open_terminal"), "unexpected: {message}");
-        assert!(message.contains("open-terminal"), "unexpected: {message}");
-    }
+    let targets: usize = env_value(&engine, "PROBE_TARGETS");
+    assert_eq!(targets, 0);
 }
 
-/// `media` selects the action's scope; anything that is not a list of names
-/// fails the whole config instead of silently registering nothing.
+/// `d.action` accepts only `label`, `description` and `run`. A `media` key or
+/// any other field fails the load, because no other field is read.
 #[test]
-fn action_media_shape_is_validated() {
-    for declaration in [
-        "media = \"\"",
-        "media = {}",
-        "media = { \"\" }",
-        "media = { \"album\", \"\" }",
-        "media = 7",
+fn action_rejects_unknown_fields() {
+    for field in [
+        "media = \"album\"",
+        "config = {}",
+        "match = function() return true end",
     ] {
         let (_dir, engine, path) = setup(&format!(
-            "datamile.action(\"probe\", {{ {declaration}, run = function(_ctx) end }})"
+            "datamile.action(\"probe\", {{ {field}, run = function(_ctx) end }})"
         ));
 
-        let err = engine
-            .evaluate_config(&path)
-            .err()
-            .unwrap_or_else(|| panic!("{declaration} must be rejected"));
-
-        let message = format!("{err}");
+        let err = engine.evaluate_config(&path).unwrap_err();
+        let message = format!("{err:#}");
         assert!(
-            message.contains("'media' must be a non-empty string"),
-            "error for '{declaration}': {message}"
+            message.contains("unknown field"),
+            "error for {field}: {message}"
         );
     }
 }
 
-/// A repeated media type is one scope, not two entries of the same name.
+/// `label` and `description` are optional static text. A function, an empty
+/// string or any other type fails the load.
 #[test]
-fn action_media_is_deduplicated() {
+fn action_text_fields_are_static_non_empty_strings() {
+    for (field, value) in [
+        ("label", "function(_media) return \"x\" end"),
+        ("label", "\"\""),
+        ("label", "7"),
+        ("description", "function(_media) return \"x\" end"),
+        ("description", "\"\""),
+    ] {
+        let (_dir, engine, path) = setup(&format!(
+            "datamile.action(\"probe\", {{ {field} = {value}, run = function(_ctx) end }})"
+        ));
+
+        let err = engine.evaluate_config(&path).unwrap_err();
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(field),
+            "error for {field} = {value}: {message}"
+        );
+    }
+}
+
+/// The action map is flat and keeps declaration order. A missing label stays
+/// absent so a client can show its own fallback.
+#[test]
+fn action_map_is_flat_and_ordered() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.action("probe", {
-            media = { "album", "album", "movie" },
-            run = function(_ctx) end
-        })
+        datamile.action("second", { label = "Second", run = function(_ctx) end })
+        datamile.action("first", { description = "First action", run = function(_ctx) end })
         "#,
     );
 
-    let eval = engine.evaluate_config(&path).expect("evaluate config");
+    let actions = engine
+        .evaluate_config(&path)
+        .expect("evaluate config")
+        .actions;
+    let names: Vec<&str> = actions.keys().map(String::as_str).collect();
 
-    assert_eq!(eval.actions["probe"], vec!["album", "movie"]);
+    assert_eq!(names, ["second", "first"]);
+    assert_eq!(actions["second"].label.as_deref(), Some("Second"));
+    assert!(actions["second"].description.is_none());
+    assert!(actions["first"].label.is_none());
+    assert_eq!(
+        actions["first"].description.as_deref(),
+        Some("First action")
+    );
 }
 
-/// Every declaration needs a callable body; the old merge that borrowed `run`
-/// from an earlier declaration is gone.
+/// Every declaration needs a callable body.
 #[test]
 fn action_without_a_run_function_is_refused() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.action("probe", { media = "album", label = "Probe" })
+        datamile.action("probe", { label = "Probe" })
         "#,
     );
 
@@ -334,110 +406,6 @@ fn action_without_a_run_function_is_refused() {
         .expect_err("a missing run function must fail");
 
     assert!(format!("{err:#}").contains("run"), "unexpected: {err:#}");
-}
-
-/// Clients render actions by `label` and `description`; a generic action keeps
-/// the flat pair and ignores the unread `config` field.
-#[test]
-fn generic_action_keeps_its_label_and_description() {
-    let (_dir, engine, path) = setup(
-        r#"
-        datamile.action("probe", {
-            label = "Probe",
-            description = "Probe the payload",
-            config = { unused = true },
-            run = function(_ctx) end
-        })
-        "#,
-    );
-
-    let actions = resolved_actions(&engine, &path).expect("resolve actions");
-    let entry = &actions["probe"];
-
-    assert_eq!(entry.label, "Probe");
-    assert_eq!(entry.description.as_deref(), Some("Probe the payload"));
-    assert!(entry.media.is_none(), "a generic action has no media scope");
-}
-
-/// A scoped action carries one presentation per declared media type, built by
-/// calling `label`/`description` with that media type.
-#[test]
-fn scoped_action_resolves_presentation_per_media() {
-    let (_dir, engine, path) = setup(
-        r#"
-        datamile.action("open-terminal", {
-            media = { "album", "movie" },
-            label = function(media)
-                return media == "album" and "Open Album Terminal" or "Open Movie Terminal"
-            end,
-            description = function(media)
-                return "Open a terminal in the " .. media .. " directory"
-            end,
-            run = function(_ctx) end
-        })
-        "#,
-    );
-
-    let actions = resolved_actions(&engine, &path).expect("resolve actions");
-    let entry = &actions["open_terminal"];
-    let media = entry.media.as_ref().expect("scoped action has media");
-
-    assert_eq!(media["album"].label, "Open Album Terminal");
-    assert_eq!(
-        media["album"].description.as_deref(),
-        Some("Open a terminal in the album directory")
-    );
-    assert_eq!(media["movie"].label, "Open Movie Terminal");
-    assert_eq!(entry.label, "open_terminal");
-    assert!(entry.description.is_none());
-}
-
-/// A scoped action without a label still shows its canonical name.
-#[test]
-fn scoped_action_label_falls_back_to_its_name() {
-    let (_dir, engine, path) = setup(
-        r#"
-        datamile.action("probe", { media = "album", run = function(_ctx) end })
-        "#,
-    );
-
-    let actions = resolved_actions(&engine, &path).expect("resolve actions");
-    let media = actions["probe"].media.as_ref().expect("scoped action");
-
-    assert_eq!(media["album"].label, "probe");
-    assert!(media["album"].description.is_none());
-}
-
-/// A presentation callback that cannot produce text for a media type is a
-/// config error naming both the action and the media type.
-#[test]
-fn action_callback_failures_name_the_action_and_media() {
-    for callback in [
-        "function(_media) return nil end",
-        "function(_media) return \"\" end",
-        "function(_media) error(\"boom\") end",
-    ] {
-        let (_dir, engine, path) = setup(&format!(
-            r#"
-            datamile.action("probe", {{
-                media = "album",
-                label = {callback},
-                run = function(_ctx) end
-            }})
-            "#
-        ));
-
-        let err = resolved_actions(&engine, &path)
-            .expect_err("a failed label callback must fail config load");
-
-        let message = format!("{err}");
-        assert!(
-            message.contains("action 'probe'")
-                && message.contains("'label' callback failed")
-                && message.contains("media 'album'"),
-            "error for {callback}: {message}"
-        );
-    }
 }
 
 /// `server.host` is what the daemon binds, so anything but an address fails the
@@ -907,47 +875,78 @@ fn compile_guard_hides_locks_until_it_drops() {
     assert_eq!(text, "{}");
 }
 
-/// One VM runs a whole batch of action targets: the global the first run sets
-/// is still there for the second, and a failing target does not stop the rest.
-/// A fresh VM per target would reset the counter and turn the second run into a
-/// silent success.
+/// The declaration forms every `d.<unit>` registrar shares: one template per
+/// unit, with `{name}` standing in for the declared name.
+const NAME_UNITS: [(&str, &str); 10] = [
+    ("d.media", r"d.media({name}, {})"),
+    ("d.node", r"d.node({name}, {})"),
+    (
+        "d.action",
+        r"d.action({name}, { run = function(_ctx) end })",
+    ),
+    (
+        "d.interface",
+        r"d.interface({name}, { run = function(_ctx) end })",
+    ),
+    ("d.filter", r#"d.filter({name}, { media = "album" })"#),
+    ("d.grouper", r#"d.grouper({name}, { media = "album" })"#),
+    ("d.order", r#"d.order({name}, { media = "album" })"#),
+    ("d.library", r#"d.library({name}, { media = "album" })"#),
+    ("d.shelf", r#"d.shelf({name}, { media = "album" })"#),
+    ("d.cabinet", r#"d.cabinet({name}, { media = "album" })"#),
+];
+
+/// A declaration name is a lowercase identifier, because a dot path splits on
+/// `.` and a numeric segment reads as an array index. An all-digit name would
+/// therefore never resolve.
 #[test]
-fn execute_actions_runs_the_whole_batch_on_one_vm() {
-    let (_dir, engine, path) = setup(
-        r#"
-        datamile.action("count", {
-            run = function(ctx)
-                local seen = (_G.BATCH_SEEN or 0) + 1
-                _G.BATCH_SEEN = seen
-                if ctx.media == "second" then
-                    error("seen " .. seen)
-                end
-            end
-        })
-        "#,
-    );
-    engine.evaluate_config(&path).expect("evaluate config");
+fn declaration_names_reject_non_identifiers_and_all_digits() {
+    for (kind, template) in NAME_UNITS {
+        for name in ["Upper", "with-hyphen", "with.dot", "123", "a b", ""] {
+            let declaration = template.replace("{name}", &format!("{name:?}"));
+            let (_dir, engine, path) = setup(&declaration);
 
-    let target = |media: &str| ActionCtx {
-        lock: None,
-        media: Some(media.to_string()),
-        options: Vec::new(),
-        isatty: false,
-    };
-    let targets = [target("first"), target("second"), target("third")];
+            let err = engine.evaluate_config(&path).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(message.contains(kind), "error for {name:?}: {message}");
+            assert!(
+                name.is_empty() || message.contains(name),
+                "error for {name:?}: {message}"
+            );
+        }
+    }
+}
 
-    let results = engine.execute_actions("count", &targets);
+/// A lowercase identifier with a letter or underscore passes the name rule,
+/// even when it also carries digits.
+#[test]
+fn declaration_names_accept_lowercase_identifiers() {
+    for (kind, template) in NAME_UNITS {
+        for name in ["ambient50", "a_1", "track"] {
+            let declaration = template.replace("{name}", &format!("{name:?}"));
+            let (_dir, engine, path) = setup(&declaration);
 
-    assert_eq!(results.len(), targets.len(), "one result per target");
-    assert!(results[0].is_ok(), "{:?}", results[0]);
-    let error = results[1].as_ref().expect_err("the second target raises");
-    let message = format!("{error:#}");
-    assert!(
-        message.contains("Error executing action 'count'") && message.contains("seen 2"),
-        "the batch shares one VM: {message}"
-    );
-    assert!(
-        results[2].is_ok(),
-        "a failing target must not stop the batch"
-    );
+            engine
+                .evaluate_config(&path)
+                .unwrap_or_else(|err| panic!("{kind} {name}: {err:#}"));
+        }
+    }
+}
+
+/// One name is one declaration, so a second declaration with the same name is
+/// a config error instead of a silent overwrite.
+#[test]
+fn duplicate_declaration_names_are_refused() {
+    for (kind, template) in NAME_UNITS {
+        let declaration = template.replace("{name}", "\"probe\"");
+        let (_dir, engine, path) = setup(&format!("{declaration}\n{declaration}"));
+
+        let err = engine
+            .evaluate_config(&path)
+            .err()
+            .unwrap_or_else(|| panic!("{kind} duplicate must fail"));
+        let message = format!("{err:#}");
+        assert!(message.contains("declared twice"), "{kind}: {message}");
+        assert!(message.contains("probe"), "{kind}: {message}");
+    }
 }

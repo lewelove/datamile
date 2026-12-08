@@ -129,22 +129,17 @@ A **Shelf**'s ordered **Entity** ids, optionally re-sorted by an **Order**.
 **Daemon**:
 The long-running server process hosting the **Entity index**, **Hot reload** watcher, and HTTP/WebSocket API.
 
+**Target key**:
+The `[id, path]` pair addressing one exact subsection of a compiled **Lock**, using 1-based step arrays whose first step is always the **Media type**.
+
 **Action**:
-A named user-defined Lua operation invoked against resolved **Entity** targets (or targetlessly) with a runtime **Action context** and trailing **Options**.
+A named user-defined Lua operation invoked once over resolved **Target keys** (or targetlessly) with a runtime **Action context** and trailing **Options**.
 
 **Action context**:
-The runtime table passed to an **Action**: `{ lock, media, options, isatty }`, holding the target's parsed **Lock**, its **Media type**, the **Options**, and the terminal flag.
+The runtime table passed to an **Action**: `{ targets, options, isatty }`, holding every resolved target (`{ media, id, path, lock, value }`), the **Options**, and the terminal flag.
 
 **Action map**:
-The resolved set of **Actions** broadcast to clients, keyed by canonical name. A **Scoped action** carries one label and optional description per declared **Media type**; a **Generic action** carries one flat pair.
-
-**Generic action**:
-An **Action** with no **Media type** scope. It applies to every media type. A dir with exactly one indexed **Media type** resolves to that target; a dir with none runs targetless.
-_Avoid_: global action, untyped action
-
-**Scoped action**:
-An **Action** declaring one or more **Media types**. It is offered only for those types and needs a dir whose indexed **Media type** is in scope.
-_Avoid_: typed action, bound action
+The flat map of declared **Actions** broadcast to clients, keyed by name in declaration order, each holding an optional label and description.
 
 **Interface**:
 A named client launcher declared in configuration (such as the web app).
@@ -161,8 +156,8 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - A **Logic manifest** defines **Libraries**, **Filters**, **Groupers**, **Orders**, **Shelves**, and **Cabinets** scoped by **Media type**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
-- An **Action** receives an **Action context** resolved from the **Entity index**
-- An **Action map** lists **Generic actions** and **Scoped actions** for clients
+- An **Action** receives an **Action context** whose **Target keys** are resolved from the **Entity index**
+- An **Action map** lists declared **Actions** for clients
 
 ## Flagged ambiguities
 
@@ -171,3 +166,4 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - **Manifest**: overloaded between **Entity manifest** (`album.toml`) and **Logic manifest**. Always qualify it.
 - **Index**: overloaded between **Entity index** and **External index**. Always qualify it.
 - **ctx**: overloaded in Lua across **Compile** hooks, **Action context**, and **Interface** launchers. Always qualify in prose as compile context, **Action context**, or interface context.
+

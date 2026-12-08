@@ -5,6 +5,7 @@ _G.REGISTRY = {
     config = {},
     interfaces = {},
     actions = {},
+    actions_order = {},
     filters = {},
     filters_order = {},
     groupers = {},
@@ -30,18 +31,43 @@ function __DATAMILE_GET_INTERFACES()
     end
     return result
 end
+
+-- Every `d.<unit>(name, ...)` declaration shares one identifier rule. A name
+-- is a lowercase identifier and never all digits: a dot path splits on "."
+-- and a segment of digits reads as an array index, so an all-digit name would
+-- never resolve.
+local NAME_PATTERN = "^[a-z0-9_]+$"
+local LETTER_PATTERN = "[a-z_]"
+
+local function assert_name(kind, name)
+    if type(name) ~= "string" or name == "" then
+        error(string.format("%s: name must be a non-empty string", kind))
+    end
+    if not name:match(NAME_PATTERN) then
+        error(string.format("%s '%s': name must match [a-z0-9_]+", kind, name))
+    end
+    if not name:match(LETTER_PATTERN) then
+        error(string.format("%s '%s': name must not be all digits", kind, name))
+    end
+end
+
+-- Fails when a name is invalid or already declared. Every registrar calls
+-- this before it stores anything.
+function __DATAMILE_DECLARE(kind, name, registry)
+    assert_name(kind, name)
+    if registry[name] ~= nil then
+        error(string.format("%s '%s' is declared twice", kind, name))
+    end
+end
+
 local MEDIA_SCOPE_ERROR =
     "%s: 'media' must be a non-empty string or list of non-empty strings"
 
--- The one media-scope rule shared by actions and logic units: a string is one
--- type, a list is several, and both are normalized to a deduplicated list.
--- Empty names, empty lists and other types are declaration mistakes.
--- `allow_nil` is true only for an action, where nil means generic.
-function __DATAMILE_SCOPE_MEDIA(owner, media, allow_nil)
+-- The one media-scope rule every logic unit shares: a string is one type, a
+-- list is several, and both are normalized to a deduplicated list. Empty
+-- names, empty lists and other types are declaration mistakes.
+function __DATAMILE_SCOPE_MEDIA(owner, media)
     if media == nil then
-        if allow_nil then
-            return nil
-        end
         error(string.format(MEDIA_SCOPE_ERROR, owner))
     end
     if type(media) == "string" then
@@ -70,78 +96,17 @@ function __DATAMILE_SCOPE_MEDIA(owner, media, allow_nil)
     return list
 end
 
-local function validate_action_text(name, field, value)
-    if value == nil or type(value) == "function" then
-        return
-    end
-    if type(value) ~= "string" or value == "" then
-        error(string.format("action '%s': '%s' must be a non-empty string or function", name, field))
-    end
-end
-
+-- The client map, as a list in declaration order. A Lua map has no order, so
+-- Rust reads the list and builds the ordered map itself.
 function __DATAMILE_GET_ACTIONS()
     local result = {}
-    for name, action in pairs(REGISTRY.actions or {}) do
-        if type(action.run) ~= "function" then
-            error(string.format("action '%s': 'run' must be a function", name))
-        end
-        validate_action_text(name, "label", action.label)
-        validate_action_text(name, "description", action.description)
-        result[name] = __DATAMILE_SCOPE_MEDIA(
-            "action '" .. name .. "'", action.media, true) or {}
-    end
-    return result
-end
-
--- Evaluates a static string or a `function(media)` presentation callback; a
--- callback must return text, otherwise the config is broken.
-local function resolve_action_text(name, field, value, media)
-    if value == nil then
-        return nil
-    end
-    if type(value) == "string" then
-        return value
-    end
-
-    local ok, result = pcall(value, media)
-    if not ok or type(result) ~= "string" or result == "" then
-        if media == nil then
-            error(string.format("action '%s': '%s' callback failed", name, field))
-        end
-        error(string.format(
-            "action '%s': '%s' callback failed for media '%s'",
-            name, field, media))
-    end
-    return result
-end
-
--- `label` and `description` are either static text or a callback per media
--- type; the canonical name stands in when no label is declared.
-local function action_presentation(name, action, media)
-    return {
-        label = resolve_action_text(name, "label", action.label, media) or name,
-        description = resolve_action_text(name, "description", action.description, media)
-    }
-end
-
-function __DATAMILE_RESOLVE_ACTIONS(declarations)
-    local result = {}
-    for name, media_list in pairs(declarations) do
+    for _, name in ipairs(REGISTRY.actions_order or {}) do
         local action = REGISTRY.actions[name]
-        if action == nil then
-            error(string.format("action '%s' is not declared", name))
-        end
-        -- A generic action keeps the flat pair; a scoped one nests one pair per
-        -- media type under `media`.
-        if #media_list == 0 then
-            result[name] = action_presentation(name, action, nil)
-        else
-            local presentations = {}
-            for _, media in ipairs(media_list) do
-                presentations[media] = action_presentation(name, action, media)
-            end
-            result[name] = { label = name, media = presentations }
-        end
+        table.insert(result, {
+            name = name,
+            label = action.label,
+            description = action.description
+        })
     end
     return result
 end

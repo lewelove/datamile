@@ -5,7 +5,6 @@ use anyhow::{Context, Result, bail};
 use datamile_logic::LogicManifest;
 use serde::Deserialize;
 
-use crate::config::ActionDeclarations;
 use crate::lua_vm::MediaVm;
 
 /// Static schema for one nested node definition.
@@ -39,6 +38,9 @@ pub struct MediaManifest {
     pub(crate) roots_order: Vec<String>,
     #[serde(default)]
     pub(crate) roots: BTreeMap<String, MediaRootSchema>,
+    /// Every `d.node` name, whether or not a media root lists it.
+    #[serde(default)]
+    pub(crate) declared_nodes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,12 +50,27 @@ pub struct DiscoveredRoot {
     pub dir: PathBuf,
 }
 
+fn collect_node_names(
+    nodes: &BTreeMap<String, MediaNodeSchema>,
+    attached: &mut HashSet<String>,
+) {
+    for (name, node) in nodes {
+        attached.insert(name.clone());
+        collect_node_names(&node.nodes, attached);
+    }
+}
+
 fn validate_nodes(
     media_type: &str,
     prefix: &str,
     nodes: &BTreeMap<String, MediaNodeSchema>,
 ) -> Result<()> {
     for (name, node) in nodes {
+        if !valid_name(name) {
+            bail!(
+                "d.media '{media_type}' node '{prefix}{name}' must match [a-z0-9_]+ and must not be all digits"
+            );
+        }
         if !node.has_select {
             bail!(
                 "d.media '{media_type}' node '{prefix}{name}' is missing a select function"
@@ -71,27 +88,26 @@ fn validate_nodes(
     Ok(())
 }
 
-/// Media type names become path segments under the cache, so the character set
-/// is restricted to what is safe there.
-fn valid_media_type_name(name: &str) -> bool {
+/// A declaration name is a lowercase identifier and never all digits. A dot
+/// path splits on `.` and a segment of digits reads as an array index, so an
+/// all-digit name would never resolve.
+fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.chars().any(|c| c.is_ascii_lowercase() || c == '_')
 }
 
 /// Phase 0: validates the DSL before any `init` directory is touched.
 pub fn validate_media_schema(
     manifest: &MediaManifest,
     logic: &LogicManifest,
-    actions: &ActionDeclarations,
 ) -> Result<()> {
     let mut seen = HashSet::new();
     for name in &manifest.roots_order {
-        if !valid_media_type_name(name) {
-            bail!(
-                "d.media '{name}' must match [a-z0-9_-]+, so it is safe as a path segment"
-            );
+        if !valid_name(name) {
+            bail!("d.media '{name}' must match [a-z0-9_]+ and must not be all digits");
         }
         if !seen.insert(name.clone()) {
             bail!("d.media '{name}' is declared twice");
@@ -113,9 +129,21 @@ pub fn validate_media_schema(
         validate_nodes(name, "", &root.nodes)?;
     }
 
+    // A node no media root lists can never compile, so a dead declaration is
+    // a config error rather than a silently unused table.
+    let mut attached = HashSet::new();
+    for root in manifest.roots.values() {
+        collect_node_names(&root.nodes, &mut attached);
+    }
+    for name in &manifest.declared_nodes {
+        if !attached.contains(name) {
+            bail!("d.node '{name}' is not attached to any d.media");
+        }
+    }
+
     // Every logic unit must name at least one media type.
     let require = |name: &str, kind: &str, media: &[String]| {
-        require_media(name, kind, media, manifest, MediaPresence::Required)
+        require_media(name, kind, media, manifest)
     };
 
     for (name, def) in &logic.libraries {
@@ -137,29 +165,9 @@ pub fn validate_media_schema(
         require(name, "cabinet", &def.media)?;
     }
 
-    // A generic action declares no media; a scoped one names at least one.
-    for (name, media_types) in actions {
-        require_media(
-            name,
-            "action",
-            media_types,
-            manifest,
-            MediaPresence::Optional,
-        )?;
-    }
-
     logic.validate_targets()?;
 
     Ok(())
-}
-
-/// Whether a unit must declare at least one media type.
-#[derive(Clone, Copy)]
-enum MediaPresence {
-    /// Every logic unit: a unit without media would never apply.
-    Required,
-    /// An action: no media means a generic action.
-    Optional,
 }
 
 fn require_media(
@@ -167,9 +175,8 @@ fn require_media(
     kind: &str,
     media_types: &[String],
     manifest: &MediaManifest,
-    presence: MediaPresence,
 ) -> Result<()> {
-    if media_types.is_empty() && matches!(presence, MediaPresence::Required) {
+    if media_types.is_empty() {
         bail!("{kind} '{name}' must declare at least one media type");
     }
 

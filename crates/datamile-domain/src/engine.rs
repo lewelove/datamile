@@ -80,7 +80,7 @@ impl MediaEngine {
             state_root,
             dependencies,
         } = load_discovered(&config_path)?;
-        let actions = vm.resolve_actions(&evaluated.actions)?;
+        let actions = evaluated.actions;
 
         let watch_roots = state.init_dirs();
         let host = evaluated.config.server.host.clone();

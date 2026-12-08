@@ -46,9 +46,7 @@ local function attach_methods(def, owner)
 end
 
 local function register_root(name, def)
-    if type(name) ~= "string" or name == "" then
-        error("d.media: name must be a non-empty string")
-    end
+    __DATAMILE_DECLARE("d.media", name, REGISTRY.media_roots)
     if type(def) ~= "table" then
         error(string.format("d.media '%s': expected table, got %s", name, type(def)))
     end
@@ -59,14 +57,9 @@ local function register_root(name, def)
 end
 
 local function register_node(name, def)
-    if type(name) ~= "string" or name == "" then
-        error("d.node: name must be a non-empty string")
-    end
+    __DATAMILE_DECLARE("d.node", name, REGISTRY.media_nodes)
     if type(def) ~= "table" then
         error(string.format("d.node '%s': expected table, got %s", name, type(def)))
-    end
-    if REGISTRY.media_nodes[name] ~= nil then
-        error(string.format("d.node '%s' is already registered", name))
     end
 
     REGISTRY.media_nodes[name] = attach_methods(def, string.format("d.node '%s'", name))
@@ -136,9 +129,16 @@ function __DATAMILE_GET_MEDIA_MANIFEST()
             nodes = node_schema(def, string.format("d.media '%s'", name), {}),
         }
     end
+    local declared_nodes = {}
+    for name in pairs(REGISTRY.media_nodes or {}) do
+        table.insert(declared_nodes, name)
+    end
+    table.sort(declared_nodes)
+
     return {
         roots_order = REGISTRY.media_roots_order or {},
-        roots = roots
+        roots = roots,
+        declared_nodes = declared_nodes
     }
 end
 

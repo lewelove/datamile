@@ -63,6 +63,8 @@ in
     cargo-deny
     git
     ripgrep
+    hyperfine
+    curl
   ] ++ pythonActions;
 
   enterShell = ''
@@ -125,6 +127,15 @@ in
     (cd "$ROOT/interfaces/web-app" && bun run test && bun run lint)
   '';
 
+  scripts.bench.exec = ''
+    set -euo pipefail
+
+    ROOT=$(git rev-parse --show-toplevel)
+    cd "$ROOT"
+
+    bun "$ROOT/benchmarks/bench.ts" "$@"
+  '';
+
   scripts.format.exec = ''
     set -euo pipefail
 
@@ -140,6 +151,10 @@ in
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- --deny warnings
     (cd "$ROOT/interfaces/web-app" && bun run lint && bun run format:check)
+
+    # The benchmark scripts use the web app's TypeScript and Bun types.
+    "$ROOT/interfaces/web-app/node_modules/.bin/tsc" \
+      --noEmit -p "$ROOT/benchmarks/tsconfig.json"
 
     if rg -n --type rust '\bfn get_[a-z]' crates actions; then
       printf '\n' >&2

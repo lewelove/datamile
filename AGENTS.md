@@ -18,13 +18,14 @@ When trade-offs arise across any language in this repository, optimize for:
 No Rust toolchain in the ambient PATH; always go through devenv. Everything below is a script in `devenv.nix`, run as `devenv shell -- <script>`.
 
 - `devenv shell -- format` — `cargo fmt --all` over the workspace. Arguments pass through, so `devenv shell -- format --check` reports without rewriting.
-- `devenv shell -- lint` — the full gate before reporting work done. Six steps:
+- `devenv shell -- lint` — the full gate before reporting work done. Seven steps:
   1. `cargo fmt --all --check` — code must already be formatted.
   2. `cargo clippy --workspace --all-targets -- --deny warnings` — `all` and `pedantic` lints (with targeted cast and `implicit_hasher` allows), plus `cognitive_complexity`, `fn_params_excessive_bools`, `unwrap_used`, and `allow_attributes_without_reason` (every `#[allow]` needs `reason = "..."`).
   3. The web app's `bun run lint` (svelte-check, eslint, stylelint) and `bun run format:check` (prettier).
-  4. An `rg` check that rejects any `fn get_*` in `crates/` or `actions/` — name getters after the value (`album_json`, not `get_album_json`).
-  5. An `rg` check that rejects `#[allow(clippy::too_many_arguments)]` and `#[allow(clippy::cognitive_complexity)]` anywhere in `crates/` — split the function instead of suppressing the bound.
-  6. DAG guards: `datamile-domain` must not depend on `datamile-server`, `datamile-cache` must not depend on `datamile-lock` or `walkdir`, `datamile-logic` must not depend on `mlua` or `datamile-domain`, and the deleted `trait MediaBackend` must not return. Two more guards keep the crate split honest: `datamile-domain` must not depend on `tokio` or mention `LogicEngine`, and `crates/` must have no plain `pub` field typed as `RwLock` or `Mutex` (crate-internal `pub(crate)` fields are allowed).
+  4. `tsc --noEmit` over `benchmarks/tsconfig.json` for the benchmark scripts.
+  5. An `rg` check that rejects any `fn get_*` in `crates/` or `actions/` — name getters after the value (`album_json`, not `get_album_json`).
+  6. An `rg` check that rejects `#[allow(clippy::too_many_arguments)]` and `#[allow(clippy::cognitive_complexity)]` anywhere in `crates/` — split the function instead of suppressing the bound.
+  7. DAG guards: `datamile-domain` must not depend on `datamile-server`, `datamile-cache` must not depend on `datamile-lock` or `walkdir`, `datamile-logic` must not depend on `mlua` or `datamile-domain`, and the deleted `trait MediaBackend` must not return. Two more guards keep the crate split honest: `datamile-domain` must not depend on `tokio` or mention `LogicEngine`, and `crates/` must have no plain `pub` field typed as `RwLock` or `Mutex` (crate-internal `pub(crate)` fields are allowed).
 - `devenv shell -- check` — fast type check: `cargo check --workspace`, then the web app's `bun run check` (svelte-check) and `bun run lint:logic` (eslint).
 - `devenv shell -- tests` — `cargo test --workspace`, then `bun run test` (bun unit tests) and `bun run lint` for the web app (svelte-check, eslint, stylelint).
 - `devenv shell -- build` — artifacts only: `cargo build --release` for `datamile` and the action binaries, refresh the `actions/` python symlinks, then the web app's `vite build`. It runs no checks; use `lint`, `check` and `tests` for those.

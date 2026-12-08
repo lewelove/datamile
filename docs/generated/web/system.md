@@ -5,6 +5,7 @@
 | `POST` | `/api/state` | merge one object into the saved UI state |
 | `POST` | `/api/update` | run an Update pass and stream its events |
 | `GET` | `/api/identity` | what the Daemon serves |
+| `POST` | `/api/reload` | reload the configuration and Logic manifest |
 | `POST` | `/api/reset` | rebuild the Entity index from the Lock files |
 
 ## `POST /api/state`
@@ -105,6 +106,32 @@ longer matches.
 A failed reload keeps the previous configuration and VM, and stores the error
 here. The Daemon keeps serving, and every CLI refuses to delegate.
 
+## `POST /api/reload`
+
+Reloads the configuration and the Logic manifest on demand. The route runs the
+same steps as the Hot reload watcher, without the filesystem event and the
+debounce delay.
+
+1. Re-reads `init.lua` and runs Discovery.
+2. Re-evaluates every Logic manifest hook over the stored Locks.
+3. Rebuilds the Entity index caches and swaps the config and the
+   `Host`/`Origin` allowlist.
+4. Broadcasts `LOGIC_UPDATE` over `/ws` with the new manifest and action map.
+
+The body is empty. The response is `{ "status": "ok" }`.
+
+- A reload that changes `server.host` or `server.port` answers `200` and then
+  stops the Daemon. The next start binds the new address.
+- A reload that fails answers `500` with `{ "error": "<message>" }`. The
+  previous configuration and VM stay active, and `GET /api/identity` reports
+  the error in `reload_error`.
+
+| Code | When |
+| --- | --- |
+| `200` | The reload finished. |
+| `403` | The `Host` or `Origin` guard refused the request. |
+| `500` | The reload failed. The previous configuration still serves. |
+
 ## `POST /api/reset`
 
 Rebuilds the Entity index from every Lock file on disk.
@@ -137,4 +164,7 @@ curl -s http://127.0.0.1:8000/api/identity
 
 # Rebuild the Entity index after a manual Lock edit.
 curl -s -X POST http://127.0.0.1:8000/api/reset
+
+# Reload the config and the Logic manifest after an edit.
+curl -s -X POST http://127.0.0.1:8000/api/reload
 ```

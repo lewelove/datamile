@@ -2,6 +2,7 @@ mod api;
 mod instance;
 mod lua_actor;
 pub(crate) mod mpd_bridge;
+mod reload;
 mod state;
 mod update;
 mod watcher;

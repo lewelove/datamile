@@ -1,0 +1,134 @@
+//! `POST /api/reload` reloads the configuration and manifest on demand.
+//!
+//! These tests edit `init.lua` and call the route directly, so they never wait
+//! for the filesystem watcher's debounce.
+
+use anyhow::Result;
+use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT, action_status};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+/// A reload adds a new Action and Filter, and the open `/ws` client receives
+/// both in `LOGIC_UPDATE` before the next request sees them.
+#[tokio::test]
+async fn reload_adds_an_action_and_filter() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    let mut socket = TestSocket::connect(&server).await?;
+
+    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(init["type"], json!("INIT"));
+    assert_eq!(
+        action_status(&server, "reload_probe").await?,
+        StatusCode::NOT_FOUND
+    );
+
+    let mut config = std::fs::read_to_string(env.config_path())?;
+    config.push_str(
+        "\nd.action(\"reload_probe\", { label = \"Reload probe\", run = function(_ctx) return true end })\n\
+         d.filter(\"reload_filter\", { media = \"album\", label = \"Reload filter\", match = function(_album) return true end })\n",
+    );
+    env.write_config(&config)?;
+
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["status"], json!("ok"));
+
+    let event: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(
+        event["actions"]["reload_probe"]["label"],
+        json!("Reload probe")
+    );
+    assert_eq!(
+        event["manifest"]["filters"]["reload_filter"]["label"],
+        json!("Reload filter")
+    );
+
+    assert_ne!(
+        action_status(&server, "reload_probe").await?,
+        StatusCode::NOT_FOUND
+    );
+
+    drop(socket);
+    server.shutdown().await
+}
+
+/// An invalid `init.lua` answers `500`, records `reload_error`, and keeps the
+/// previous configuration serving.
+#[tokio::test]
+async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let before: Value = server.get("/api/media").await?.json().await?;
+    assert_eq!(before["types"]["album"], json!(1));
+    assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
+
+    env.write_config("d.config({")?;
+
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body: Value = response.json().await?;
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{body}"
+    );
+
+    let identity: Value = server.get("/api/identity").await?.json().await?;
+    assert!(
+        identity["reload_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{identity}"
+    );
+
+    let after: Value = server.get("/api/media").await?.json().await?;
+    assert_eq!(after["types"]["album"], json!(1));
+    assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
+
+    server.shutdown().await
+}
+
+/// A reload that changes the bound address answers `200` and stops the server.
+/// The guard refuses an untrusted `Host` or `Origin` before the handler runs.
+#[tokio::test]
+async fn reload_guards_requests_and_stops_on_bind_change() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let denied_host = server
+        .client()
+        .post(server.url("/api/reload"))
+        .header("host", "evil.example")
+        .send()
+        .await?;
+    assert_eq!(denied_host.status(), StatusCode::FORBIDDEN);
+
+    let denied_origin = server
+        .client()
+        .post(server.url("/api/reload"))
+        .header("origin", "http://evil.example")
+        .send()
+        .await?;
+    assert_eq!(denied_origin.status(), StatusCode::FORBIDDEN);
+
+    let config = std::fs::read_to_string(env.config_path())?.replace(
+        "server = { host = \"127.0.0.1\", port = 0 },",
+        "server = { host = \"0.0.0.0\", port = 9001 },",
+    );
+    env.write_config(&config)?;
+
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["status"], json!("ok"));
+
+    server.wait_stopped(WAIT).await
+}

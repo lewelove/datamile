@@ -1,14 +1,10 @@
 //! Hot reload against a real daemon: edits inside a root, external
 //! dependencies, a config reload, removals and the refused-entity retry.
 
-use std::time::Duration;
-
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer};
+use datamile_tests::{TestEnv, TestServer, WAIT, action_status};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-
-const WAIT: Duration = Duration::from_secs(5);
 
 /// The album count the daemon reports.
 async fn album_count(server: &TestServer) -> Result<u64> {
@@ -28,14 +24,6 @@ fn lock_bytes(env: &TestEnv, dir: &str) -> Result<Vec<u8>> {
     Ok(std::fs::read(
         env.path(&format!("library/{dir}/album.lock.json")),
     )?)
-}
-
-/// The status of one generic action call, used to see a config reload.
-async fn action_status(server: &TestServer, name: &str) -> Result<StatusCode> {
-    Ok(server
-        .post_json("/api/x", &json!({ "name": name, "execute": false }))
-        .await?
-        .status())
 }
 
 /// An edit inside a known root recompiles that root and refreshes the lock.

@@ -51,6 +51,21 @@ pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response 
     .into_response()
 }
 
+/// `POST /api/reload`: reload the configuration and Logic manifest on demand.
+pub(crate) async fn trigger_reload(State(state): State<Arc<ServerState>>) -> Response {
+    match crate::reload::reload_config(&state).await {
+        Ok(()) => Json(json!({"status": "ok"})).into_response(),
+        Err(error) => {
+            log::error!("Config reload failed: {error:?}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub(crate) async fn update_state(
     State(state): State<Arc<ServerState>>,
     Json(payload): Json<serde_json::Value>,

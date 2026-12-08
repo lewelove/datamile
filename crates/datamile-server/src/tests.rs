@@ -479,7 +479,7 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
         ("127.0.0.1", 0, "127.0.0.1", 8000),
     ] {
         assert_eq!(
-            crate::watcher::bind_change(old_host, old_port, new_host, new_port),
+            crate::reload::bind_change(old_host, old_port, new_host, new_port),
             None,
             "{old_host}:{old_port} -> {new_host}:{new_port} is the same bind"
         );
@@ -491,7 +491,7 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
         ("127.0.0.1", 8000, "127.0.0.1", 9000),
         ("::", 8000, "::1", 8000),
     ] {
-        let message = crate::watcher::bind_change(old_host, old_port, new_host, new_port)
+        let message = crate::reload::bind_change(old_host, old_port, new_host, new_port)
             .unwrap_or_else(|| panic!("{old_host}:{old_port} -> {new_host}:{new_port}"));
         assert!(message.contains("stopping"), "message: {message}");
     }

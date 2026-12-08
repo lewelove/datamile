@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use datamile_server::{Server, ShutdownSignal};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
 pub use ws::TestSocket;
@@ -369,4 +369,18 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.shutdown.request();
     }
+}
+
+/// The timeout the integration tests use for watcher and shutdown waits.
+pub const WAIT: Duration = Duration::from_secs(5);
+
+/// The status of one generic action call, used to see a config reload.
+pub async fn action_status(server: &TestServer, name: &str) -> Result<StatusCode> {
+    Ok(server
+        .post_json(
+            "/api/x",
+            &serde_json::json!({ "name": name, "execute": false }),
+        )
+        .await?
+        .status())
 }

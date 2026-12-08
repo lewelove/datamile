@@ -6,7 +6,6 @@
 //! the shutdown signal fires, so a test server leaves no `inotify` watch behind.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +14,8 @@ use datamile_domain::WatchOutcome;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::ForceMode;
 use crate::state::ServerState;
-use crate::{ForceMode, default_port};
 
 fn setup_watcher(tx: UnboundedSender<Vec<PathBuf>>) -> RecommendedWatcher {
     RecommendedWatcher::new(
@@ -117,7 +116,12 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
 
     match resolved {
         Ok(Ok(WatchOutcome::Ignore)) => {}
-        Ok(Ok(WatchOutcome::ReloadConfig)) => reload_config(state).await,
+        Ok(Ok(WatchOutcome::ReloadConfig)) => {
+            log::info!("Filesystem change: reloading config and logic...");
+            if let Err(error) = crate::reload::reload_config(state).await {
+                log::error!("Failed to reload config: {error:?}");
+            }
+        }
         Ok(Ok(WatchOutcome::RunUpdate(scope))) => {
             let result = crate::update::run_scope_update(
                 state,
@@ -135,60 +139,6 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
         Ok(Err(e)) => log::error!("Watcher resolution failed: {e}"),
         Err(e) => log::error!("Watcher resolution task failed: {e}"),
     }
-}
-
-/// Reloads config and manifest. A failure is remembered for `GET /api/identity`.
-async fn reload_config(server: &Arc<ServerState>) {
-    log::info!("Filesystem change: reloading config and logic...");
-
-    let (old_host, old_port) = server.bind_address().await;
-
-    // The reload evaluates the config on the actor thread and re-evaluates the
-    // logic hooks for every indexed entity. `reload_config` moves that work to
-    // a blocking thread and swaps the config only after it succeeds.
-    let snapshot = match server.reload_config().await {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            log::error!("Failed to reload config: {error:?}");
-            return;
-        }
-    };
-
-    let (new_host, new_port) = (snapshot.server.host.clone(), snapshot.server.port);
-
-    if let Some(message) = bind_change(&old_host, old_port, &new_host, new_port) {
-        log::error!("{message}");
-        server.shutdown.request();
-    }
-}
-
-/// The daemon cannot move its bound address in place, so a reload that changes
-/// it must stop the server: a CLI reading the new config would find nothing
-/// listening. Returns the log message that says why, or `None` when the bind is
-/// unchanged.
-pub(crate) fn bind_change(
-    old_host: &str,
-    old_port: u16,
-    new_host: &str,
-    new_port: u16,
-) -> Option<String> {
-    let bound = |host: &str, port: u16| {
-        let port = default_port(port);
-        let host = if host.is_empty() { "127.0.0.1" } else { host };
-
-        host.parse::<IpAddr>().map_or_else(
-            |_| format!("{host}:{port}"),
-            |ip| SocketAddr::new(ip, port).to_string(),
-        )
-    };
-    let old = bound(old_host, old_port);
-    let new = bound(new_host, new_port);
-
-    (old != new).then(|| {
-        format!(
-            "bound address changed from {old} to {new}; stopping so the next start binds it"
-        )
-    })
 }
 
 /// The watch calls that bring `active` in line with `needed`.

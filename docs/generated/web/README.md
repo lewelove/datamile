@@ -8,7 +8,7 @@ script or the CLI talks to it.
 | Media | `/api/media`, `/api/media/{type}`, `/api/media/{type}/{id}` | [media.md](media.md) |
 | Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
-| System | `/api/state`, `/api/update`, `/api/identity`, `/api/reset` | [system.md](system.md) |
+| System | `/api/state`, `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | Actions | `/api/x` | [x.md](x.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |
 
@@ -92,7 +92,7 @@ route serves the stored Lock text.
 The Entity index changes on three events:
 
 - an Update pass compiles an Entity,
-- a config reload re-runs the logic hooks,
+- a config reload (`POST /api/reload` or a watched config edit) re-runs the logic hooks,
 - `POST /api/reset` rebuilds the Entity index from the Lock files on disk.
 
 Each change broadcasts a frame on `/ws`, so a connected client stays current

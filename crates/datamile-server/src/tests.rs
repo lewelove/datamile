@@ -6,7 +6,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
 use datamile_lock::{PathStep, TargetKey};
 use datamile_logic::{
@@ -241,18 +243,20 @@ fn test_state_with_mpd(
         media,
         MpdEngine::new(tx),
         crate::ShutdownSignal::default(),
+        Arc::new(PoolCost::new()),
     ));
 
     TestState { state, root }
 }
 
-/// A small pass runs on the actor's warm VM, and a pass above the threshold
-/// runs on the worker pool. Both return one evaluation per request.
+/// A pass the pool cannot pay for runs on the actor, and a pass it can pay for
+/// runs on the worker pool. Both return one evaluation per request, in order.
 ///
-/// This catches a threshold that sends a small pass to a cold pool, or a large
-/// pass through one channel round-trip per entity.
+/// The gate is driven by measured cost, so the test sets the two numbers
+/// instead of guessing a count: an hour per VM open keeps the actor, and a free
+/// VM open pays for the pool.
 #[test]
-fn evaluate_requests_uses_the_actor_and_the_pool() {
+fn evaluate_requests_returns_one_result_per_request_on_both_paths() {
     let (_root, snapshot) = test_snapshot();
     let media = Arc::new(MediaEngine::new(snapshot.state.config_path.clone()));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
@@ -262,25 +266,30 @@ fn evaluate_requests_uses_the_actor_and_the_pool() {
         media_type: Arc::from("album"),
         raw_json: Arc::from(format!(r#"{{"album": {{"id": "{index}"}}}}"#)),
     };
+    let cost = PoolCost::new();
+    cost.record_per_item(Duration::from_millis(1));
 
+    cost.record_boot(Duration::from_secs(3600));
     let small = crate::evaluate::evaluate_requests(
         &actor,
         &snapshot.state.config_path,
         Some(4),
         vec![request(0)],
+        &cost,
     )
-    .expect("small batch");
+    .expect("actor pass");
     assert_eq!(small.len(), 1);
 
-    let count = crate::evaluate::PARALLEL_THRESHOLD + 1;
+    cost.record_boot(Duration::ZERO);
     let large = crate::evaluate::evaluate_requests(
         &actor,
         &snapshot.state.config_path,
         Some(4),
-        (0..count).map(request).collect(),
+        (0..32).map(request).collect(),
+        &cost,
     )
-    .expect("large batch");
-    assert_eq!(large.len(), count);
+    .expect("pool pass");
+    assert_eq!(large.len(), 32);
 }
 
 /// Target resolution reads the indexed `raw_json`, not the lock on disk. The

@@ -23,6 +23,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use datamile_domain::worker_pool::PoolCost;
 pub use datamile_domain::{
     ActionDef, ActionInput, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot,
     ForceMode, MediaEngine, UpdateScope, default_port,
@@ -124,10 +125,14 @@ impl Server {
 
         let loader = Arc::clone(&media);
         let startup_actor = actor.clone();
+        // The cost of a logic pass outlives startup: later reloads and resets
+        // reuse the measurement to choose between the actor and the pool.
+        let logic_cost = Arc::new(PoolCost::new());
+        let startup_cost = Arc::clone(&logic_cost);
         let startup = tokio::task::spawn_blocking(move || {
-            let snapshot = startup_actor
-                .reload()
-                .context("Failed to load application configuration")?;
+            let snapshot =
+                crate::evaluate::reload_and_record_boot(&startup_actor, &startup_cost)
+                    .context("Failed to load application configuration")?;
             create_directories(&snapshot.state.cache_root, &snapshot.state_root);
 
             let parsed: Vec<ParsedEntity> = loader.scan_locks()?.collect();
@@ -137,6 +142,7 @@ impl Server {
                 &snapshot.state.config_path,
                 snapshot.state.compiler_jobs(),
                 requests,
+                &startup_cost,
             )?;
 
             let mut logic = LogicEngine::new(
@@ -178,6 +184,7 @@ impl Server {
             Arc::clone(&media),
             mpd_engine,
             shutdown,
+            logic_cost,
         ));
 
         if mpd_enabled {

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
+use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
     ParsedEntity, PassOutcome, UpdateScope, UpdateSink,
@@ -221,6 +222,9 @@ pub struct ServerState {
     pub(crate) actor: LuaActor,
     /// One pass at a time; a request that arrives during a pass waits here.
     pub(crate) update_queue: UpdateQueue,
+    /// What a logic pass costs on this machine, measured across passes. It
+    /// decides between the actor's warm VM and a pool of worker VMs.
+    logic_cost: Arc<PoolCost>,
 }
 
 impl ServerState {
@@ -231,6 +235,7 @@ impl ServerState {
         media: Arc<MediaEngine>,
         mpd: MpdEngine,
         shutdown: ShutdownSignal,
+        logic_cost: Arc<PoolCost>,
     ) -> Self {
         let Startup {
             logic,
@@ -260,6 +265,7 @@ impl ServerState {
             media,
             actor,
             update_queue: UpdateQueue::default(),
+            logic_cost,
         }
     }
 
@@ -307,9 +313,11 @@ impl ServerState {
     async fn reload_snapshot(&self) -> Result<Arc<ConfigSnapshot>> {
         let actor = self.actor.clone();
         let logic = Arc::clone(&self.logic);
+        let cost = Arc::clone(&self.logic_cost);
 
         tokio::task::spawn_blocking(move || {
-            let snapshot = actor.reload()?;
+            let snapshot = crate::evaluate::reload_and_record_boot(&actor, &cost)?;
+
             let mut logic = logic.blocking_write();
             let inputs = logic.evaluation_inputs();
             let requests = crate::evaluate::requests_from_inputs(&inputs);
@@ -318,6 +326,7 @@ impl ServerState {
                 &snapshot.state.config_path,
                 snapshot.state.compiler_jobs(),
                 requests,
+                &cost,
             )?;
             let results = inputs
                 .into_iter()
@@ -745,6 +754,7 @@ impl ServerState {
             &state.config_path,
             state.compiler_jobs(),
             requests,
+            &self.logic_cost,
         )?;
         logic.clear();
 

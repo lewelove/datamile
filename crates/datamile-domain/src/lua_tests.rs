@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use datamile_lock::{LockFile, PathStep};
 use datamile_logic::SortKey;
@@ -12,8 +13,9 @@ use tempfile::TempDir;
 
 use crate::action::{ActionInput, ActionTarget};
 use crate::config::AllowedOrigin;
-use crate::evaluate::{EvaluationRequest, evaluate_batch};
+use crate::evaluate::{EvaluationRequest, evaluate_in_parallel};
 use crate::lua_vm::MediaVm;
+use crate::worker_pool::PoolCost;
 
 /// Reads a global from the isolated config environment.
 ///
@@ -696,12 +698,12 @@ fn evaluate_logic_json_rejects_a_bad_envelope() {
     assert!(ok.filters.contains("probe"));
 }
 
-/// A batch on one worker returns the same results as the same batch split
-/// across several workers.
+/// A batch on one worker returns the same results, in the same order, as the
+/// same batch split across several workers.
 ///
-/// This catches a worker split that drops, duplicates or reorders entities.
+/// This catches a shared cursor that drops, duplicates or reorders entities.
 #[test]
-fn evaluate_batch_matches_single_and_multi_worker_runs() {
+fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
     let (_dir, _engine, path) = setup(
         r#"
         datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })
@@ -716,8 +718,21 @@ fn evaluate_batch_matches_single_and_multi_worker_runs() {
         })
         .collect();
 
-    let single = evaluate_batch(&path, &requests, Some(1)).expect("single batch");
-    let multi = evaluate_batch(&path, &requests, Some(4)).expect("multi batch");
+    let cost = PoolCost::new();
+    let single = evaluate_in_parallel(
+        || crate::evaluate::open_logic_vm(&path),
+        &requests,
+        1,
+        &cost,
+    )
+    .expect("single worker");
+    let multi = evaluate_in_parallel(
+        || crate::evaluate::open_logic_vm(&path),
+        &requests,
+        4,
+        &cost,
+    )
+    .expect("multi worker");
 
     assert_eq!(single.len(), requests.len());
     assert_eq!(multi.len(), requests.len());
@@ -740,7 +755,7 @@ fn evaluate_batch_matches_single_and_multi_worker_runs() {
 
 /// A broken lock fails alone; its valid siblings still evaluate.
 #[test]
-fn evaluate_batch_isolates_a_failing_entity() {
+fn evaluate_in_parallel_isolates_a_failing_entity() {
     let (_dir, _engine, path) = setup(
         r#"datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })"#,
     );
@@ -764,12 +779,96 @@ fn evaluate_batch_isolates_a_failing_entity() {
         },
     ];
 
-    let results = evaluate_batch(&path, &requests, Some(2)).expect("batch");
+    let results = evaluate_in_parallel(
+        || crate::evaluate::open_logic_vm(&path),
+        &requests,
+        2,
+        &PoolCost::new(),
+    )
+    .expect("batch");
 
     assert!(results[0].as_ref().expect("first").filters.contains("odd"));
     assert!(results[1].is_err(), "the broken lock fails alone");
     assert!(results[2].as_ref().expect("third").filters.contains("odd"));
     assert!(results[3].as_ref().expect("fourth").filters.contains("odd"));
+}
+
+/// A pass opens at most one VM per worker thread, and a thread that claims no
+/// item opens none. Opening a VM runs the whole config, so a pool wider than the
+/// work must not pay that cost.
+///
+/// The count comes from the opener the test hands in, so it needs no child
+/// process and no sleeping hook. "At most one per thread" is the invariant a
+/// pool must hold; which thread gets which item is the scheduler's business.
+#[test]
+fn a_pass_opens_at_most_one_vm_per_worker_and_none_for_an_idle_thread() {
+    let (_dir, _engine, path) = setup(
+        r#"datamile.filter("all", { media = "album", match = function(_e) return true end })"#,
+    );
+
+    let requests: Vec<EvaluationRequest> = (0..8)
+        .map(|n| EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
+        })
+        .collect();
+    let cost = PoolCost::new();
+    let opened = AtomicUsize::new(0);
+
+    let results =
+        evaluate_in_parallel(counting_open(&path, &opened), &requests, 2, &cost)
+            .expect("two workers");
+    assert_eq!(results.len(), requests.len());
+    assert!(
+        opened.load(Ordering::Relaxed) <= 2,
+        "one VM per worker at most, got {}",
+        opened.load(Ordering::Relaxed)
+    );
+
+    opened.store(0, Ordering::Relaxed);
+    let one =
+        evaluate_in_parallel(counting_open(&path, &opened), &requests[..1], 4, &cost)
+            .expect("one item");
+    assert_eq!(one.len(), 1);
+    assert_eq!(
+        opened.load(Ordering::Relaxed),
+        1,
+        "a thread with no item opens nothing"
+    );
+}
+
+/// Opens a VM and counts the open.
+fn counting_open<'a>(
+    path: &'a Path,
+    opened: &'a AtomicUsize,
+) -> impl Fn() -> anyhow::Result<MediaVm> + Sync + 'a {
+    move || {
+        opened.fetch_add(1, Ordering::Relaxed);
+        crate::evaluate::open_logic_vm(path)
+    }
+}
+
+/// A worker that cannot open its VM fails the whole pass. A pass that evaluated
+/// part of the index on a missing configuration must not look like a success, so
+/// a caller cannot mistake a half-evaluated index for a complete one.
+#[test]
+fn a_failing_vm_open_fails_the_whole_pass() {
+    let (_dir, _engine, _path) = setup("d.config({})");
+    let requests: Vec<EvaluationRequest> = (0..4)
+        .map(|n| EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
+        })
+        .collect();
+
+    let result = evaluate_in_parallel(
+        || anyhow::bail!("the config is gone"),
+        &requests,
+        2,
+        &PoolCost::new(),
+    );
+
+    assert!(result.is_err(), "a failed VM open must fail the pass");
 }
 
 /// An extension loaded before `init.lua` can declare units the config sees.

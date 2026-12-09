@@ -33,7 +33,9 @@ pub use config::{
     ServerConfig, available_threads, default_port, validate_jobs,
 };
 pub use engine::{ConfigSnapshot, MediaEngine};
-pub use evaluate::{EvaluationRequest, evaluate_batch, evaluate_on_vm, worker_count};
+pub use evaluate::{
+    EvaluationRequest, evaluate_in_parallel, evaluate_on_vm, open_logic_vm,
+};
 pub use ingest::ParsedEntity;
 pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
 pub use lua_vm::MediaVm;

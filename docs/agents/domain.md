@@ -35,6 +35,17 @@ If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; 
 └── interfaces/
 ```
 
+## Glossary versus specs
+
+`GLOSSARY.md` describes the code that exists today. A spec under `specs/`
+describes a change that has not landed, so it may name concepts the glossary
+does not have and may contradict a term the code still uses. That is expected,
+not a drift.
+
+Update the glossary in the commit that lands the code change, never in the spec
+that proposes it. A ticket whose work changes a domain term carries a glossary
+line in its acceptance criteria, so the term and the code move together.
+
 ## Use the glossary's vocabulary
 
 When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.

@@ -143,8 +143,6 @@ difference: it returns a value instead of doing something.
 
 - **The sidebar.** Settled in `round2.md`: groups come back inside the same
   View response as positions in the returned list.
-- **The glossary.** **Formatter** and **Predicate** need entries, **Target** must
-  change from `[id, path]` to `{ path, id? }`, **View** must change from "ordered
-  Entity ids from a Library" to "ordered Targets from candidates, predicates and
-  an Order", and **Action** must sharpen "targetlessly" to "with an empty target
-  set".
+- **The glossary.** Not an open decision. `GLOSSARY.md` describes the code that
+  exists today, so it changes in the commit that lands each change, not here. The
+  landing tickets carry that line.

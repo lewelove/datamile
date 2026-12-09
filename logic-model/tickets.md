@@ -52,6 +52,7 @@ value at its target, but nothing is projected yet.
 - [ ] A Shelf with several match targets and a `sort` without `sort_targets` fails the load.
 - [ ] The manifest's **Media types** for a unit are the first segments of its targets.
 - [ ] The hook receives the value at its target, and `nil` when the **Lock** does not hold it.
+- [ ] `GLOSSARY.md` matches the code for every term this ticket changes.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---

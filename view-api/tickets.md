@@ -74,6 +74,7 @@ one entry per item, and `nil` or an empty value becomes `{}`.
 - [ ] A Formatter returning a table, or raising, fails the request with `500` naming it.
 - [ ] Two Formatters in one request both run over the same ordered targets.
 - [ ] `d.set` handles a string, a list, `nil` and an empty list.
+- [ ] `GLOSSARY.md` gains **Formatter** and **Predicate** entries in this commit.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---
@@ -96,6 +97,7 @@ Add `POST /api/view` with the request and response in the spec. Remove
 - [ ] The sidebar from `groups` matches the returned `targets` by construction.
 - [ ] The six WebSocket message types are gone and nothing references them.
 - [ ] The manifest lists filters, groupers, orders and formatters, and no libraries, cabinets or shelves.
+- [ ] `GLOSSARY.md` describes **View** as it now behaves, in this commit.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---
@@ -116,4 +118,5 @@ preset pairs them.
 - [ ] The three declaration functions are gone and a config that calls one fails the load.
 - [ ] The manifest no longer carries `libraries`, `cabinets` or `shelves`.
 - [ ] A view that used a shelf is expressible as a filter plus an order.
+- [ ] `GLOSSARY.md` drops **Library**, **Cabinet** and **Shelf**, in this commit.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.

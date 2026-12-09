@@ -19,6 +19,7 @@ An empty target list stays a valid empty set.
 - [ ] An empty path, an empty key step, an index of `0`, an index above the limit, a leading zero and a non-key first step are all rejected.
 - [ ] An id that is present but empty is rejected; an absent id and `"id": null` are accepted and mean the same.
 - [ ] An empty target list is accepted and resolves to nothing.
+- [ ] `GLOSSARY.md` describes the new target shape for the terms this ticket changes.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---

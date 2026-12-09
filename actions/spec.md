@@ -39,8 +39,9 @@ The target shape comes from `specs/target-definition`.
    can act on them together instead of once per call.
 3. As an action author, I want `ctx.targets` in the order the caller gave them,
    so that a batch command is reproducible and I can rely on position.
-4. As an action author, I want a bulk target expanded in place, so that
-   `-t album -t film` keeps every album before every film.
+4. As an action author, I want a bulk target expanded in place and duplicates
+   dropped at their first reference, so that `-t album -t film` keeps every
+   album before every film and one album named twice is not acted on twice.
 5. As an action author, I want each target entry to carry the full **Lock**
    envelope and the value at the path, so that I can act on the value and still
    walk up to the root.
@@ -103,15 +104,15 @@ The resolver turns the request's targets into concrete targets and calls
 `run(ctx)` **once**, with all of them in `ctx.targets`.
 
 Order is part of the contract. The request carries a list of targets; each is
-expanded in place, in the order it appears, and a bulk target expands in index
-order. So:
+expanded in place, in the order it appears, a bulk target expands in index
+order, and duplicates are dropped at their first reference. So:
 
 ```
 -t album -t film 'Stalker'
   → every album, then the film 'Stalker'
 
 -t album 'AFX - 2005 - Hangable Auto Bulb' -t album
-  → that album, then every album
+  → that album, then the rest of the albums
 ```
 
 A target that resolves to nothing contributes nothing and does not shift the
@@ -150,8 +151,9 @@ Resolution runs against the in-memory index, never against disk.
 - With an id: that **Entity**, or `404` when it is not indexed.
 - The path is walked on the stored **Lock** text. A step that does not land is a
   `400` naming the step and the **Entity**.
-- Two identical targets produce two entries, because the caller asked for two.
-  Locks stay deduplicated by `(Media type, id)` in the response.
+- Targets are deduplicated by `(Media type, id)` in first-reference order, so a
+  target a broader one already covers adds nothing. Each **Lock** is therefore
+  held once per **Entity**.
 
 ### 6. `POST /api/x`
 
@@ -191,7 +193,8 @@ datamile x <NAME> [-t PATH [ID]]... [-l FILE [PATH]]... [-- OPTION...]
 
 ### 8. The web app
 
-A click sends one target, `[[["album"], "<id>"]]`, with `execute: true`. The
+A click sends one target, `{ "path": ["album"], "id": "<id>" }`, with
+`execute: true`. The
 action map on `INIT` and `LOGIC_UPDATE` decides which buttons exist and what
 they are labelled.
 

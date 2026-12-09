@@ -19,7 +19,8 @@ shape that these targets are built from.
 
 **Acceptance criteria:**
 - [ ] `-t album -t film` reaches `ctx.targets` as every album, then every film.
-- [ ] `-t album '<id>' -t album` reaches `ctx.targets` as that album, then every album.
+- [ ] `-t album '<id>' -t album` reaches `ctx.targets` as that album, then the rest of the albums.
+- [ ] A target a broader target already covers adds no second entry.
 - [ ] `run(ctx)` is called exactly once per request, whatever the target count.
 - [ ] An empty target list calls `run(ctx)` once with `ctx.targets = {}`.
 - [ ] A raised error fails the request and nothing is reported as success.
@@ -30,16 +31,15 @@ shape that these targets are built from.
 ## #2: [ ] The web app sends the new target shape
 
 **What to build:**
-Update the action payload to `[[["album"], "<id>"]]`, which is a path first and
-an id second, and keep `execute: true`. The `api.test.ts` body assertion follows
-the shape.
+Update the action payload to `{ "path": ["album"], "id": "<id>" }` and keep
+`execute: true`. The `api.test.ts` body assertion follows the shape.
 
 **Blocked by:** `specs/target-definition` ticket #1
 
 **Status:** ready-for-agent
 
 **Acceptance criteria:**
-- [ ] A click posts one target as `[[["album"], "<id>"]]` with `execute: true`.
+- [ ] A click posts one target as `{ "path": ["album"], "id": "<id>" }` with `execute: true`.
 - [ ] `bun run test` and `bun run lint` pass in the web app.
 
 ---

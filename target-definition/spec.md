@@ -51,11 +51,12 @@ Nothing else needs to be defined per caller.
 4. As a CLI user, I want a path whose first segment is not a declared **Media
    type** to fail before anything runs, so that a typo cannot resolve to an
    empty set and look like a success.
-5. As a client developer, I want a target to be a JSON array of one or two
-   elements, so that "no id" needs no `null` placeholder and a one-element
-   target is unambiguous.
-6. As a client developer, I want the same target shape in `POST /api/x` and in
-   `POST /api/view`, so that one client type covers both.
+5. As a client developer, I want a target to be a JSON object with a required
+   path and an optional id, so that each field says what it is and an absent id
+   needs no placeholder.
+6. As a client developer, I want the same target shape in `POST /api/x`, in
+   `POST /api/view` and in a View response, so that one client type covers both
+   directions.
 7. As a client developer, I want an id that does not exist to be a `404` and a
    path that does not resolve to be a `400`, so that a missing **Entity** and a
    wrong path are told apart.
@@ -122,32 +123,34 @@ Selection is one rule, used by every caller:
 
 | Target | Set |
 | --- | --- |
-| `{ ["album"] }` | every album, whole **Lock** entity |
-| `{ ["album"], "Artist - Album" }` | one album, whole **Lock** entity |
-| `{ ["album", "tags", "genre"] }` | the genre of every album |
-| `{ ["album", "nodes", "track", 1] }` | the first track of every album |
+| `{ path = ["album"] }` | every album, whole **Lock** entity |
+| `{ path = ["album"], id = "Artist - Album" }` | one album, whole **Lock** entity |
+| `{ path = ["album", "tags", "genre"] }` | the genre of every album |
+| `{ path = ["album", "nodes", "track", 1] }` | the first track of every album |
 
 ### 3. The wire
 
-A target is a JSON array of one or two elements:
+A target is a JSON object:
 
 ```json
-["album"]
-[["album", "tags", "genre"]]
-[["album"], "Artist - Album"]
+{ "path": ["album"] }
+{ "path": ["album", "tags", "genre"] }
+{ "path": ["album"], "id": "AFX - 2005 - Hangable Auto Bulb" }
 ```
 
-The first element is the path, an array of strings and positive numbers. The
-optional second element is the id. Absence is expressed by the array length, so
-no `null` placeholder is needed and a one-element target is unambiguous.
+`path` is required and is an array of strings and positive numbers. `id` is
+optional, and absent or `null` both mean every **Entity** of the media type. A
+field the object does not declare is an error, so a typo fails by name instead
+of shifting a position.
 
 A request carries a list of targets. An empty list is a valid empty set: nothing
 is selected, and an action does nothing. That is the write default: an action
 changes nothing unless a target names it.
 
-The alternative, a JSON object `{"path": [...], "id": "..."}`, was rejected
-because it repeats two field names per target in every request and because the
-current wire is already an array. The array form keeps the break to a reorder.
+An array form, `[path]` or `[path, id]`, was considered and dropped. "No id"
+becomes a length the reader has to know, `[["album"]]` and `["album"]` are easy
+to confuse, and the object maps one-to-one onto the target a hook context
+carries.
 
 ### 4. The CLI
 
@@ -159,6 +162,8 @@ datamile x add_tag -t album 'AFX - 2005 - Hangable Auto Bulb'
 datamile x add_tag -t album -t film
 ```
 
+- The CLI keeps the positional form for typing and builds the object request,
+  so the wire has one shape and the shell has another.
 - One value is a path; two values are a path and an id.
 - `-t album film` therefore means path `album`, id `film`. Two targets are two
   `-t` flags, and the help text says so.
@@ -178,9 +183,10 @@ The resolver expands a target against the in-memory index, never against disk.
   `400` that names the step and the **Entity**.
 - The **Media type** must be one the configuration declares, else `400` before
   any lookup.
-- Locks are deduplicated by `(Media type, id)` in first-reference order, as
-  today, so one action call holds each **Lock** once however many targets point
-  into it.
+- Targets are deduplicated by `(Media type, id)` in first-reference order, so a
+  target that a broader target already covers adds nothing. `album`, then one
+  album, then `film` resolves to every album and every film, and each **Lock**
+  is held once per **Entity**.
 
 ### 6. Configuration carries paths, never ids
 
@@ -191,12 +197,15 @@ document for the path shape and define only their own use of it.
 
 ### 7. What this changes
 
-The code carries a target as the 2-tuple `[id, path]`, rejects an empty id, and
-orders the CLI flag as `-t <ID> <PATH>`. This document changes those three
-points. Everything else in the action contract stands: one `run(ctx)` per
-request with every resolved target in `ctx.targets` in the order given,
-resolution from the in-memory `raw_json`, deduplicated `ActionTargets`, the `-l`
-rules and the `cwd` fallback. See `specs/actions`.
+The code carries a target as the 2-tuple `[id, path]`, rejects an empty id,
+orders the CLI flag as `-t <ID> <PATH>`, and sends a target over the wire as
+that tuple. This document changes all four points: an object on the wire, the
+path first, an optional id, and `-t PATH [ID]`.
+
+Everything else in the action contract stands: one `run(ctx)` per request with
+every resolved target in `ctx.targets` in first-reference order, resolution from
+the in-memory `raw_json`, deduplicated `ActionTargets`, the `-l` rules and the
+`cwd` fallback. See `specs/actions`.
 
 ## Testing Decisions
 
@@ -206,7 +215,8 @@ rules and the `cwd` fallback. See `specs/actions`.
 - **Seam 1, the type itself.** The existing `datamile-lock` unit tests cover
   parsing and validation: an empty path, an empty key, an index of `0`, an index
   above the limit, a leading zero, a non-key first step, an empty id. They also
-  cover the wire round-trip for a one-element and a two-element target.
+  cover the wire round-trip of a target with an id, without an id, and with
+  `"id": null`.
 - **Seam 2, the CLI.** The existing `x_cli` end-to-end tests cover
   `-t PATH`, `-t PATH ID`, repeated `-t`, an unknown **Media type**, and the
   `-l` form. They assert the resolved ids, not the flag parsing.
@@ -241,7 +251,7 @@ rules and the `cwd` fallback. See `specs/actions`.
 - **The id is the only optional part.** Everything else is mandatory, so a
   malformed target cannot be half-valid.
 - **Bulk targets change the scale of an action.** `-t album` over 953 albums
-  resolves 953 concrete targets, and today's contract hands all of them to one
-  `run(ctx)`. That is the open question above, and it must be answered before
-  the CLI flag order changes, because the flag is what makes bulk targets easy
-  to ask for.
+  resolves 953 concrete targets, and the action contract hands all of them to one
+  `run(ctx)`. The action spec states that cost: one lock per **Entity**, in
+  memory for the Daemon and on the wire for the CLI, with no hidden batching and
+  no hidden cap.

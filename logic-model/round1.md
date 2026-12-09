@@ -1,8 +1,8 @@
-# The View decisions
+# Round 1: the View decisions
 
-Every decision taken while grilling the collision between the old `specs/logic`
-and the new Logic model. This record covers both rounds; nothing here is still
-open unless it says so.
+Decisions taken while grilling the collision between the old `specs/logic` and
+the new Logic model. Round 2 continues in `round2.md`, and the contract these
+records produce is written in `specs/view-api`.
 
 ## 1. The target, on every surface
 
@@ -141,11 +141,8 @@ difference: it returns a value instead of doing something.
 
 ## 10. What is still open
 
-- **The group endpoint.** The sidebar needs bucket counts under the same
-  predicates a View used. Today the group request takes a library and one filter,
-  which cannot match an arbitrary predicate list, so the group request needs the
-  same `targets` and `predicates` fields as a View. Its exact shape is the next
-  thing to settle.
+- **The sidebar.** Settled in `round2.md`: groups come back inside the same
+  View response as positions in the returned list.
 - **The glossary.** **Formatter** and **Predicate** need entries, **Target** must
   change from `[id, path]` to `{ path, id? }`, **View** must change from "ordered
   Entity ids from a Library" to "ordered Targets from candidates, predicates and

@@ -457,19 +457,19 @@ type**, so it never mixes them.
   about impure hooks.
 - Proving or sandboxing hook purity. One real config reads `os.date("%Y")`, so a
   cached result would freeze the year until the code changed.
-- The query and API redesign in the existing `logic` spec: bare-lock `(ctx)`,
-  `POST /api/view`, formatters, and removing `Library` and `Cabinet` from
-  configuration.
+- The View API, `POST /api/view`, the sidebar groups and the Formatters.
+  `specs/view-api` owns those.
 - The decode constant factors and the persistent worker VM pool.
-- Bulk action execution: how many targets one action call receives. Still open.
+- The action contract, which `specs/actions` owns, and the target shape, which
+  `specs/target-definition` owns.
 
 ## Further Notes
 
-- **The existing `logic` spec conflicts with this one on hook input.** It
-  describes every hook receiving the bare **Lock** with no unwrapping; this spec
-  gives the hook the value at its target. Both cannot be true. This spec is the
-  later decision for Logic input, and the earlier spec still owns the query and
-  API side.
+- **This spec owns Logic evaluation only.** The View API is `specs/view-api`,
+  the target shape is `specs/target-definition`, and the action contract is
+  `specs/actions`. The earlier `logic` spec was absorbed by those three: its
+  `d.set` and its query API live in `specs/view-api`, and its bare-**Lock** hook
+  contract is replaced by the target model here.
 - **Projection saving is all-or-nothing per Media type**, because the union is
   as broad as the coarsest target. One unit that names the root makes every unit
   of that type pay a full decode.

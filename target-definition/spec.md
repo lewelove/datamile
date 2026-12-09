@@ -121,6 +121,10 @@ Selection is one rule, used by every caller:
 - a step that does not land on a selected **Entity** is a `400`, not an empty
   set.
 
+A caller that selects **Entities** rather than values uses the entity-level
+target, whose path is the media type alone. `specs/view-api` is such a caller and
+rejects a deeper path, and `specs/actions` accepts any depth.
+
 | Target | Set |
 | --- | --- |
 | `{ path = ["album"] }` | every album, whole **Lock** entity |

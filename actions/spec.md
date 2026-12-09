@@ -140,6 +140,8 @@ ctx = {
   gives the entity and a leaf path gives the scalar.
 - `d.get(target.lock, target.path) == target.value` always holds.
 - `targets` is ordered as described above, and one entry per resolved target.
+- A **Formatter** receives this same context, with `isatty` false, because a
+  Formatter is an Action that returns a value. `specs/view-api` owns it.
 
 ### 5. Resolution
 

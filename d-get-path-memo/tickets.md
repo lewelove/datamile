@@ -1,4 +1,4 @@
-## #1: [ ] Remember parsed paths inside `d.get`
+## #1: [x] Remember parsed paths inside `d.get`
 
 **What to build:**
 Keep one table from path text to parsed steps inside the `d.get` module.
@@ -12,13 +12,13 @@ for a missing step all stay as they are.
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Acceptance criteria:**
-- [ ] The same path read twice returns the same value both times.
-- [ ] A malformed path fails on its first call and on its second call.
-- [ ] A path with numeric segments returns the same value on the second call.
-- [ ] A list path still works after a string path has been read.
-- [ ] Every existing `d.get` test passes without an edit.
-- [ ] A benchmark over one real collection records the before and after times in the benchmark report beside the spec.
-- [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
+- [x] The same path read twice returns the same value both times.
+- [x] A malformed path fails on its first call and on its second call.
+- [x] A path with numeric segments returns the same value on the second call.
+- [x] A list path still works after a string path has been read.
+- [x] Every existing `d.get` test passes without an edit.
+- [x] A benchmark over one real collection records the before and after times in the benchmark report beside the spec.
+- [x] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.

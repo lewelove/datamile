@@ -189,13 +189,14 @@ configuration target with a message that says a unit that applies to one
 **Entity** is a mistake. The action and Logic specs both reference this
 document for the path shape and define only their own use of it.
 
-### 7. What this supersedes
+### 7. What this changes
 
-The action spec currently defines `TargetKey` as the 2-tuple `[id, path]`,
-rejects an empty id, and orders the CLI flag as `-t <ID> <PATH>`. This document
-supersedes those three points. The rest of that spec — resolution from
-`raw_json`, deduplicated `ActionTargets`, `ctx.targets`, the `-l` rules and the
-`cwd` fallback — stands.
+The code carries a target as the 2-tuple `[id, path]`, rejects an empty id, and
+orders the CLI flag as `-t <ID> <PATH>`. This document changes those three
+points. Everything else in the action contract stands: one `run(ctx)` per
+request with every resolved target in `ctx.targets` in the order given,
+resolution from the in-memory `raw_json`, deduplicated `ActionTargets`, the `-l`
+rules and the `cwd` fallback. See `specs/actions`.
 
 ## Testing Decisions
 

@@ -1,81 +1,251 @@
+# The action contract: one run, every target, in the order given
+
 ## Problem Statement
 
-Actions in Datamile currently target only whole entity directories (`dirs` + `media`) by reading `<dir>/<media>.lock.json` off disk and running `run(ctx)` separately once per directory. Callers cannot address arbitrary subsections of a compiled Lock (such as a track, an image entry, or a tag), cannot batch multiple targets into one action run, and force clients like the web app to know filesystem paths just to invoke an action. Meanwhile, `d.action` carries per-media `label`/`description` callback machinery and nested `ActionPresentation` maps, declaration names allow characters that conflict with dot-separated path addressing, `d.get` mixes varargs with permissive dot-splitting and silent `nil` on malformed paths, and `datamile x` splits target resolution across `--dir` and `--media` flags.
+An action is a Lua function that the **Daemon** or the CLI runs over a set of
+resolved **Targets**. The contract is implemented and works: one `run(ctx)` per
+request, with every resolved target in `ctx.targets`.
+
+Two things are wrong, and neither is the run rule.
+
+**The target shape cannot name a whole Media type.** A target is `[id, path]`
+with a mandatory id, so "every album" is not expressible. `specs/target-definition`
+replaces the shape with `{ path, id? }`, and this contract follows it.
+
+**The previous spec for this area mixed three finished redesigns with the
+contract**, so a reader could not tell what is decided and what is history. This
+document states the contract only.
 
 ## Solution
 
-Replace directory-based action targeting with a unified WYSIWYG `TargetKey` (`[id, path]`) addressing model over in-memory Locks using 1-based `PathStep` arrays (`["album", "nodes", "track", 1]`) shared identically across the HTTP wire, Rust, `d.get`, and Lua `ctx.targets`. Standardize `d.get(target, path?)` on strict string-or-array path validation, restrict all `d.<unit>(name, ...)` declaration names to unique non-all-digit `[a-z0-9_]+` identifiers (and forbid unattached `d.node`s), upgrade `datamile x` to repeatable and interleaved `-t`/`--target` and `-l`/`--lock` flags with a `cwd` `*.lock.json` fallback, run every action once over all resolved targets in a single `ctx`, and simplify `d.action` to `{ label?, description?, run }` with a flat `ActionMap`.
+Keep the run rule exactly as it is, and say why it differs from Logic:
+
+> **One `run(ctx)` per request, with every resolved target in `ctx.targets`, in
+> the order the caller gave them.**
+
+Logic evaluates one **Entity** at a time: it is a pure function of one **Lock**,
+it is cached per **Entity**, and its result is a contribution to an index. An
+action is one side-effecting command over a set: it may want to see every target
+at once, act on them together, and depend on their order. Those are different
+jobs, so they get different run rules.
+
+The target shape comes from `specs/target-definition`.
 
 ## User Stories
 
-1. As a Datamile user, I want every `d.<unit>(name, ...)` declaration name restricted to unique `[a-z0-9_]+` identifiers (never all digits) and every `d.node` attached to a `d.media`, so that dot-separated path notation never collides with numeric indices and dead or duplicate declarations fail at config load.
-2. As a configuration author, I want `d.get(target, path?)` to accept either a dot-separated string or an array of string/positive-integer steps and return `target` on a nil or empty path, so that `d.get` shares one path model with actions.
-3. As a configuration author, I want `d.get` to fail loudly whenever `path` has invalid syntax (empty segments, consecutive dots, non-positive indices, non-sequence tables), even when `target` is `nil`, so that typos never hide behind silent `nil` returns.
-4. As a configuration author, I want `d.get` dot-strings to continue accepting hyphens in key names, so that external JSON documents like MusicBrainz (`release-group.id`) work naturally while arbitrary keys with dots use array paths.
-5. As an action author or caller, I want `TargetKey` (`[id, path]`) to address any valid subsection of a compiled Lock—an entity (`["album"]`), a node (`["album", "nodes", "track", 1]`), a node list (`["album", "nodes", "track"]`), a tag, or an image entry—with no wildcard syntax or hidden translations.
-6. As a client developer, I want wire `path` arrays to use WYSIWYG 1-based Lua indices (`["album", "nodes", "track", 1]`) with zero `0 <-> 1` conversion on the server, so that every layer speaks one path coordinate system and clients explicitly honor the API contract.
-7. As an action author, I want `run(ctx)` invoked once per action request with `ctx = { targets, options, isatty }`, so that batch operations can process or spawn one command across multiple targets at once.
-8. As an action author, I want each entry in `ctx.targets` to expose `{ media, id, path, lock, value }`, where `lock` is a shared Lua table reference to the full Lock (`{ [media] = ... }`) and `value` is the direct Lua reference or value at `d.get(lock, path)` (always unwrapped past the top media key), so that actions can act on the selected subsection directly or walk up to parent/root context.
-9. As a configuration author, I want `d.action` simplified to `{ label?, description?, run }` with strict key validation, optional static string `label`/`description`, and no `media` clause, callback machinery, or `-`/`_` canonicalization, so that actions have one minimal contract.
-10. As a client developer, I want `INIT` and `LOGIC_UPDATE` on `/ws` to carry a flat `ActionMap` (`{ [name]: { label?, description? } }`), so that clients know which actions exist and can display configured labels on hover without nested per-media structures.
-11. As a client developer, I want `POST /api/x` to accept `{ name, targets, options, execute }` with `execute` defaulting to `true` and `options` accepting `string[]` or `null`, so that UI buttons and scripts can invoke actions against one or more `TargetKey`s without knowing filesystem paths.
-12. As a CLI user, I want `datamile x <NAME>` to accept repeatable, interleaved `-t`/`--target <ID> <PATH>` and `-l`/`--lock <FILE> [<PATH>]` flags plus `-- <OPTION>...`, falling back to `*.lock.json` in `cwd` when neither flag is passed, so that CLI target selection is concise while the server remains the sole authority for validating targets.
-13. As a CLI user, I want `datamile x` to send `execute: false` and receive deduplicated Locks plus target coordinates (`ActionTargets`) from the daemon, so that interactive terminal actions run in my TTY without transferring duplicate Locks over HTTP.
+1. As an action author, I want `run(ctx)` called once per request, so that one
+   command can cover every target the caller selected.
+2. As an action author, I want every resolved target in `ctx.targets`, so that I
+   can act on them together instead of once per call.
+3. As an action author, I want `ctx.targets` in the order the caller gave them,
+   so that a batch command is reproducible and I can rely on position.
+4. As an action author, I want a bulk target expanded in place, so that
+   `-t album -t film` keeps every album before every film.
+5. As an action author, I want each target entry to carry the full **Lock**
+   envelope and the value at the path, so that I can act on the value and still
+   walk up to the root.
+6. As an action author, I want `d.get(target.lock, target.path) == target.value`
+   to hold, so that the two ways of reading the same place agree.
+7. As an action author, I want `ctx.options` to be the words after `--`, so that
+   a CLI caller passes arguments without a second syntax.
+8. As an action author, I want `ctx.isatty` to say whether standard input is a
+   terminal, so that an interactive action can refuse to run in a pipe.
+9. As an action author, I want a raised error to fail the whole request, so that
+   a half-applied change is never reported as success.
+10. As an action author, I want `d.action(name, { label?, description?, run })`
+    with strict keys, so that a typo fails the config load.
+11. As a config author, I want the action name to be a unique `[a-z0-9_]+`
+    identifier, so that it never collides with the dot-path notation.
+12. As a client developer, I want `INIT` and `LOGIC_UPDATE` to carry a flat
+    `ActionMap`, so that a UI knows which actions exist and what to label them.
+13. As a client developer, I want `POST /api/x` to take
+    `{ name, targets, options?, execute }`, so that one request covers both
+    "run it here" and "resolve it for me".
+14. As a client developer, I want `execute: false` to return the resolved locks
+    and coordinates, so that a CLI can run the action in the caller's terminal.
+15. As a client developer, I want an unknown action to be `404` and a browser
+    request with `execute: false` to be `400`, so that a client mistake and a
+    security rule are told apart.
+16. As a CLI user, I want `-t PATH [ID]`, so that `-t album` names every album
+    and `-t album <id>` names one.
+17. As a CLI user, I want `-l FILE [PATH]`, so that a lock file on disk is a
+    target without me knowing its id.
+18. As a CLI user, I want repeated `-t` and `-l` to keep their written order, so
+    that the targets reach the action exactly as I typed them.
+19. As a CLI user, I want the action to run in my terminal, so that interactive
+    actions keep my working directory and standard input.
+20. As a Daemon maintainer, I want resolution to read the in-memory index and
+    never disk, so that a target cannot disagree with what the index serves.
+21. As a Daemon maintainer, I want one target to cost one lock, so that a bulk
+    target costs memory proportional to the number of **Entities** and no more.
 
 ## Implementation Decisions
 
-- **Naming and schema validation:**
-  - All `d.*(name, ...)` declarations (`d.media`, `d.node`, `d.action`, `d.interface`, `d.filter`, `d.grouper`, `d.order`, `d.library`, `d.shelf`, `d.cabinet`) enforce non-empty ASCII `[a-z0-9_]+` with at least one non-digit (`[a-z_]`) and ban duplicate names. Dash-to-underscore canonicalization is removed everywhere (including `datamile interface`).
-  - Unattached `d.node` declarations (not reachable from any `d.media`) fail Phase 0 schema validation.
-- **Standardized `d.get(target, path?)`:**
-  - Accepts at most two arguments (`target`, optional `path`). Varargs are removed.
-  - `path` may be `nil`, a string, or a contiguous 1-based array of non-empty strings and finite positive integers (`>= 1`). Any other value or malformed syntax (including `""`, leading/trailing dots, `..`, index `<= 0`, leading-zero numeric segments like `01`, or non-list tables) fails loudly before inspecting `target`.
-  - When `path` is `nil` or `{}`, `d.get` returns `target`. String paths split on `.` and convert positive integer segments to `number` (leaving hyphenated keys like `release-group` intact); array paths index each key/integer literally with no fallback between integer and string keys.
-- **WYSIWYG `PathStep`, `TargetKey`, and Lock resolution:**
-  - `PathStep` is `Key(String) | Index(usize)`, serialized untagged in JSON and Lua as `["album", "nodes", "track", 1]`. Indices are 1-based everywhere (`0` is rejected loudly).
-  - `TargetKey` serializes as a 2-tuple `[id, path]`, rejecting an empty `id`, an empty `path`, `path[0]` not being a `Key(media)`, empty keys, or `Index(0)`. `EntityKey` (`{ media_type, dir }`) remains in `datamile-lock` for discovery, state tracking, watcher invalidation, and image cache ownership.
-  - No wildcards (`*`): every `TargetKey` resolves one exact subsection in the compiled Lock.
-  - Server-side target resolution reads `raw_json` strictly from `LogicEngine` in memory (never from disk), verifies `path[0]` is a registered media type in `MediaManifest`, looks up `(media, id)` (`404 Not Found` if missing), parses `LockFile`, and walks `path` across the Lock (`400 Bad Request` if missing or out of bounds).
-- **`d.action` and `ActionMap`:**
-  - `d.action(name, { label?, description?, run })` rejects duplicate names, rejects any key outside `{ label, description, run }`, requires `run` to be a function, and validates optional `label` and `description` as non-empty static strings.
-  - `ActionMap` is a flat map `{ [name]: ActionDef }` where `ActionDef` is `{ label?, description? }`. `INIT` and `LOGIC_UPDATE` broadcast `actions` as this flat `ActionMap`.
-- **Runtime action `ctx` (`ActionTarget`, `ActionTargets`, `ActionInput`):**
-  - `ActionTarget` carries `{ media, id, path, lock_index }` (shared between `ActionTargets` over HTTP and `ActionInput` in `datamile-domain`, re-exported by `datamile-server`).
-  - `MediaVm::execute_action(name, input)` converts each unique `LockFile` in `input.locks` once into a Lua table `{ [media_type] = EntityLock }`, resolves each target's `value` by walking `target.path` on that Lua table, and invokes `run(ctx)` once with `ctx = { targets, options, isatty }`.
-  - Each entry in `ctx.targets` exposes `{ media, id, path, lock, value }`. Because `path[1]` is always `media_type`, `value` is always unwrapped past the top `{ [media] = ... }` envelope (so root `["album"]` gives `EntityLock`, and `d.get(target.lock, target.path) == target.value` always holds). Targetless calls pass `targets = {}`.
-- **`POST /api/x`:**
-  - `XRequest` accepts strictly `{ name, targets?, options?, execute? }` (`deny_unknown_fields`), with `targets` defaulting to `[]`, `options` accepting `string[] | null` (optional, defaulting to `[]`), and `execute` defaulting to `true`.
-  - Unknown actions (`404`) and browser `execute: false` requests (`400`) are rejected before resolution.
-  - When `execute` is `true`, executes `run(ctx)` once on `LuaActor` and returns `{ "status": "ok" }` (or `500` `{ "error": "..." }` if `run(ctx)` raises).
-  - When `execute` is `false`, returns `ActionTargets` (`{ locks, targets }`) with `locks` deduplicated by `(media, id)` in order of first reference.
-- **CLI (`datamile x`):**
-  - Syntax: `datamile x <NAME> [-t/--target <ID> <PATH>]... [-l/--lock <FILE> [<PATH>]]... [-- <OPTION>...]`, with `<NAME>` first so `-l`'s optional second argument is unambiguous.
-  - Preserves exact interleaved order of `-t` and `-l` occurrences.
-  - Parses string paths using the exact same `string -> Vec<PathStep>` syntax parser as `d.get` without validating against schema or daemon state locally.
-  - `-l <FILE> [PATH]` expands `~`, reads `<FILE>`, strips `.lock.json` to get `<name>`, reads `json[name].id` as a non-empty string, and builds `TargetKey { id, path }` using `[PATH]` if given or `<name>` otherwise.
-  - When neither `-t` nor `-l` is passed, scans `cwd` for `*.lock.json`: `1` file converts via the `-l` rule; `> 1` files fails requiring `-t` or `-l`; `0` files sends `targets = []`.
-  - Sends `execute: false` to `/api/x` and executes `run(ctx)` once locally on `MediaVm`.
-- **Web app alignment:**
-  - Consumes `actions: ActionMap` on `INIT`/`LOGIC_UPDATE`, displays `actions[name]?.label` on hover (`title`) over action buttons (falling back to built-in button labels when `label` is absent), checks `hasAction(name)`, and sends `[[albumId, ["album"]]]` or `[]` `TargetKey` payloads to `POST /api/x`.
+### 1. Declaration
+
+`d.action(name, { label?, description?, run })`. The name is a unique
+`[a-z0-9_]+` identifier that is not all digits. Unknown keys are rejected.
+`label` and `description` are static non-empty strings. `run` is required and
+must be a function. The `ActionMap` broadcast on `INIT` and `LOGIC_UPDATE` is a
+flat `{ [name]: { label?, description? } }`.
+
+This is what the code does today and it does not change.
+
+### 2. The target
+
+A **Target** is defined by `specs/target-definition`: `{ path, id? }`, the path
+mandatory with its first step naming the **Media type**, the id optional and
+narrowing to one **Entity**. This document does not restate the shape.
+
+### 3. One run, every target
+
+The resolver turns the request's targets into concrete targets and calls
+`run(ctx)` **once**, with all of them in `ctx.targets`.
+
+Order is part of the contract. The request carries a list of targets; each is
+expanded in place, in the order it appears, and a bulk target expands in index
+order. So:
+
+```
+-t album -t film 'Stalker'
+  → every album, then the film 'Stalker'
+
+-t album 'AFX - 2005 - Hangable Auto Bulb' -t album
+  → that album, then every album
+```
+
+A target that resolves to nothing contributes nothing and does not shift the
+others. An empty target list is an empty `ctx.targets`, and the action still
+runs, because an action may legitimately do something without a target, such as
+open a fixed directory.
+
+A raised error fails the whole request. There is no partial success.
+
+### 4. `ctx`
+
+```
+ctx = {
+  targets = { { media, id, path, lock, value }, ... },
+  options = { "..." },
+  isatty  = true | false,
+}
+```
+
+- `media` is `path[0]`, kept on the entry so a hook does not read the path to
+  learn its own **Media type**.
+- `lock` is the full **Lock** envelope, `{ [media] = ... }`, shared by every
+  target of the same **Entity**.
+- `value` is the value at `path`, unwrapped past the envelope, so a root path
+  gives the entity and a leaf path gives the scalar.
+- `d.get(target.lock, target.path) == target.value` always holds.
+- `targets` is ordered as described above, and one entry per resolved target.
+
+### 5. Resolution
+
+Resolution runs against the in-memory index, never against disk.
+
+- The **Media type** must be one the configuration declares, else `400` before
+  any lookup.
+- No id: every **Entity** of that **Media type**, in index order.
+- With an id: that **Entity**, or `404` when it is not indexed.
+- The path is walked on the stored **Lock** text. A step that does not land is a
+  `400` naming the step and the **Entity**.
+- Two identical targets produce two entries, because the caller asked for two.
+  Locks stay deduplicated by `(Media type, id)` in the response.
+
+### 6. `POST /api/x`
+
+```
+{ name, targets?, options?, execute? }
+```
+
+`targets` defaults to an empty list, `options` accepts a list of strings or
+`null`, and `execute` defaults to `true`. Unknown fields are rejected.
+
+- Unknown action: `404`.
+- A browser request with `execute: false`: `400`. Resolving for a browser would
+  hand a lock to code that must not run it.
+- `execute: true`: resolve, then run once with every target, then answer
+  `{ "status": "ok" }`, or `500` with the action's error.
+- `execute: false`: resolve and return `ActionTargets`, the deduplicated locks
+  plus the target coordinates in order, so the caller runs the action itself.
+- An empty target list resolves to nothing and still runs the action.
+
+### 7. The CLI
+
+```
+datamile x <NAME> [-t PATH [ID]]... [-l FILE [PATH]]... [-- OPTION...]
+```
+
+- `<NAME>` comes first so `-l`'s optional second value is unambiguous.
+- `-t` takes one or two values: a path, or a path and an id. Repeated `-t` is
+  repeated targets, and the help says that `-t album film` is a path and an id,
+  not two paths.
+- `-l` reads a lock file, takes the **Media type** from the envelope and the id
+  from the lock, and uses the optional value as the path.
+- Neither flag: one `*.lock.json` in the working directory is the target, none
+  means an empty target list, several are ambiguous and fail.
+- The CLI sends `execute: false`, receives the resolved targets in order, and
+  runs the action once with all of them in its own process, so the action keeps
+  the caller's terminal and working directory. A failure exits non-zero.
+
+### 8. The web app
+
+A click sends one target, `[[["album"], "<id>"]]`, with `execute: true`. The
+action map on `INIT` and `LOGIC_UPDATE` decides which buttons exist and what
+they are labelled.
+
+### 9. Cost
+
+A bulk target costs one lock per matching **Entity**, in memory for the Daemon
+and on the wire for the CLI, and one entry in `ctx.targets`. That cost is the
+size of the set the caller asked for; narrowing the target narrows the cost.
+There is no hidden batching and no hidden cap.
 
 ## Testing Decisions
 
-Tests verify observable behavior at crate, Lua VM, HTTP/WebSocket, CLI, and web-app seams without mocking internal state. Obsolete tests covering removed behavior (`media` scoping on actions, `ActionPresentation` callbacks, `-`/`_` canonicalization, varargs `d.get`, `--dir`/`--media` on CLI, `dirs`/`media` on `/api/x`) are removed or rewritten:
-
-- **Lock path & stdlib seam (`datamile-lock`, `datamile-stdlib`):** Unit tests for `PathStep` and `TargetKey` 2-tuple serialization, shared `parse_path` rules (positive 1-based indices, rejecting `0`/leading zeros/empty segments, allowing `-`), `LockFile::validate_path` across root/nodes/tags/objects/images, and rigid `d.get(target, path?)` (empty/nil identity, syntax errors before `target` check, literal array keys, hyphenated string keys).
-- **Lua VM & schema seam (`datamile-domain`):** Unit tests for non-all-digit `[a-z0-9_]+` and duplicate-name rejection across all `d.*` declarations, unattached `d.node` rejection, simplified `d.action` (`{ label?, description?, run }`), and `MediaVm::execute_action` `ctx.targets` shape (shared `lock` ref, unwrapped `value` ref, WYSIWYG `path`, empty `targets`).
-- **HTTP & WebSocket seam (`datamile-tests`):** Live `TestServer` tests covering `POST /api/x` (in-memory `raw_json` resolution, root/node/tag/object/image targets, `options` as `string[] | null`, rejecting invalid `TargetKey`s / unknown keys / browser `execute: false`, deduplicated `ActionTargets` on `execute: false`, error status codes) and flat `ActionMap` on `INIT` / `LOGIC_UPDATE`.
-- **CLI seam (`datamile` E2E):** `x_cli` tests covering `-t`/`--target`, `-l`/`--lock` (relative, `~`-expanded, optional `[PATH]`, interleaved with `-t`), `-- <OPTION>...`, `cwd` `*.lock.json` heuristic (`0`, `1`, `> 1` locks), server-side rejection of invalid targets constructed from forged `-l`, and rejection of removed `--dir`/`--media` flags.
-- **Web app seam (`interfaces/web-app`):** `bun test` and `bun run lint` covering flat `ActionMap` helpers (`hasAction`, `actionLabel`), hover `title` rendering, and `executeAction` `TargetKey` payloads.
+- **What makes a good test:** a real action over a real index, asserting what
+  the action observed and what the caller got back. A test never inspects the
+  resolver's internals.
+- **Seam 1, the run contract.** The existing `datamile-domain` tests for
+  `MediaVm::execute_action`: every target present, their order preserved, the
+  shared `lock` reference, the unwrapped `value`, the `d.get` identity, and
+  `options` and `isatty` passed through.
+- **Seam 2, the Daemon.** The existing `TestServer` tests for `POST /api/x`:
+  root, node, tag and image targets, `404` for an unknown action or id, `400`
+  for a bad path and for a browser `execute: false`, deduplicated
+  `ActionTargets` on `execute: false`, target order preserved across a bulk and
+  a single target, and an empty target list running once with no targets.
+- **Seam 3, the CLI.** The existing `x_cli` end-to-end tests: `-t PATH`,
+  `-t PATH ID`, repeated `-t`, `-l` with and without a path, the working
+  directory fallback, `--` options, written order preserved, and a failed run
+  exiting non-zero.
+- **Seam 4, the web app.** The existing `api.test.ts`: the posted body carries
+  the new target shape and `execute: true`.
+- **No new seams.** All four exist.
 
 ## Out of Scope
 
-- `d.x` (in-Lua action invocation).
-- Wildcard expansion (`*` / `[]`) on `TargetKey` or `d.get`.
-- `d.mpv`, `d.on`, `d.remote`, session management, and replacing `datamile-mpd`.
-- Configurable UI button-binding editor menus in the web app.
-- Changing `MPD_STATUS.node_index` from 0-based to 1-based.
+- Batching, in the sense of one run per target or one run per batch. The
+  contract is one run with every target, and it stays that way.
+- Streaming or paginated resolution for a bulk target. Today a bulk target
+  resolves in one pass and one response.
+- Coordinate-only resolution, where the CLI reads each lock from disk instead of
+  receiving it.
+- `d.x`, invoking an action from Lua configuration.
+- Wildcards in a target. "Every element of a list" is expressed by naming the
+  list.
+- The query and view API in the `logic` spec.
 
 ## Further Notes
 
-- Existing user configs (such as `~/.config/datamile/actions.lua`, `libraries/experimental.lua`) that use `Experimental` (uppercase), `ctx.lock` / `ctx.media`, `d.action(..., { media = ... })`, or vararg `d.get(ctx.lock, ctx.media, "location", "path")` will need updating after this lands (`ambient50` remains valid under `[a-z0-9_]+`).
+- **Logic and actions deliberately differ.** Logic is per **Entity**, pure, and
+  cached; actions are per request, side-effecting, and ordered. Do not unify the
+  two run rules.
+- **An action that only reads `ctx.targets[1]`** is a single-target action. It is
+  correct when the caller sends one target, and it ignores the rest when the
+  caller sends many. That is the author's choice under this contract, not a bug
+  the engine can catch.
+- **The `-` to `_` rewrite of an action name** is still in the CLI. It is the
+  last trace of the old name canonicalisation and should go, so a name with a
+  dash fails instead of silently reaching a different action.

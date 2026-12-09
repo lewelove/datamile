@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use datamile_domain::{
     DiscoveredRoot, DiscoveredStandalone, MediaState, MediaVm, load_config_only,
-    load_discovered, preview_root,
+    load_discovered, preview_root, validate_jobs, worker_pool,
 };
 use datamile_fs::expand_path;
 use serde_json::Value;
@@ -54,6 +54,10 @@ struct OutputFormat {
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
     pub(crate) fn run(self, config_path: &Path) -> Result<()> {
+        // A request that can never run should fail before the config is loaded
+        // and the library is walked.
+        validate_jobs(self.jobs).map_err(anyhow::Error::msg)?;
+
         let loaded = load_discovered(config_path)?;
         let expanded = expand_path(&self.path);
         // A path that does not exist yet has no canonical form. Keep the
@@ -78,7 +82,10 @@ impl CompileArgs {
             },
         };
         let stream = OrderedLocks::new(format);
-        let workers = worker_count(self.jobs, loaded.state.compiler_jobs(), roots.len());
+        let workers = worker_pool::thread_count(
+            self.jobs.or(loaded.state.compiler_jobs()),
+            roots.len(),
+        );
 
         if workers == 1 {
             render_serially(&loaded, &roots, &stream);
@@ -88,22 +95,6 @@ impl CompileArgs {
 
         stream.finish()
     }
-}
-
-/// Clamps the worker count so a run never opens more workers than roots and
-/// never falls below one.
-fn worker_count(
-    requested: Option<usize>,
-    configured: Option<usize>,
-    roots: usize,
-) -> usize {
-    let available =
-        std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-
-    requested
-        .or(configured)
-        .unwrap_or(available)
-        .clamp(1, roots.max(1))
 }
 
 /// Renders every matched root on the VM that already evaluated `init.lua`.
@@ -129,16 +120,14 @@ fn render_in_parallel(
     workers: usize,
     stream: &OrderedLocks,
 ) -> Result<()> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .context("failed to build the compile pool")?;
     let next = AtomicUsize::new(0);
     // `state` alone is shared with the workers: the loaded VM stays on this
     // thread, because every worker opens its own config-only VM.
     let state = &loaded.state;
 
-    pool.broadcast(|_| render_worker(config_path, state, roots, &next, stream));
+    worker_pool::run_on_each_thread(workers, || {
+        render_worker(config_path, state, roots, &next, stream);
+    })?;
 
     Ok(())
 }

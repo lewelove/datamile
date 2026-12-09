@@ -6,8 +6,8 @@ d.config({
     storage = { cache = "../cache", state = "../state" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
-    -- A fixed job count keeps the render tests independent of host cores.
-    compiler = { jobs = 4 },
+    -- No fixed worker count: a count this machine cannot run is a config
+    -- error, and the render tests check output, not timing.
 })
 
 -- The named file under `dir`, or nil when it is missing.

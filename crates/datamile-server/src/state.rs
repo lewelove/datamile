@@ -110,15 +110,15 @@ impl Drop for ImageTaskGuard {
 /// This is the same budget the update pass uses for compiling, so a burst of
 /// image requests cannot starve a compile or the other way round. The count is
 /// read once, when the daemon starts: a config reload that changes
-/// `compiler.jobs` leaves the render budget as it was. A configured
-/// `compiler.jobs` of `0` still leaves one slot, because a render that can
-/// never start would hang the request that asked for it.
+/// `compiler.jobs` leaves the render budget as it was. A loaded config always
+/// names a runnable count, so this never needs a floor of its own. A machine
+/// that cannot report its thread count gets one render slot, which is the only
+/// count it is known to run.
 fn render_slots(config: &ConfigSnapshot) -> usize {
-    let jobs = config.state.compiler_jobs().unwrap_or_else(|| {
-        std::thread::available_parallelism().map_or(4, std::num::NonZero::get)
-    });
-
-    jobs.max(1)
+    config
+        .state
+        .compiler_jobs()
+        .unwrap_or_else(datamile_domain::available_threads)
 }
 
 /// The stop signal the server loop waits on.

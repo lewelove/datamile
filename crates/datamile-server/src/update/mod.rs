@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Result, anyhow};
 use datamile_domain::{
     ForceMode, LogSink, ParsedEntity, PassOutcome, PassResult, RootChange, UpdateEvent,
-    UpdateScope, UpdateSink,
+    UpdateScope, UpdateSink, validate_jobs,
 };
 use datamile_lock::EntityKey;
 use datamile_logic::{EvaluatedEntity, LogicEngine};
@@ -358,6 +358,8 @@ pub(crate) async fn run_scope_update(
     jobs: Option<usize>,
     event_txs: Vec<Sender<String>>,
 ) -> Result<UpdateOutcome> {
+    validate_jobs(jobs).map_err(anyhow::Error::msg)?;
+
     let pending = PendingUpdate {
         scope,
         force: force == ForceMode::Force,

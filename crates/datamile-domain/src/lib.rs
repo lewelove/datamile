@@ -18,6 +18,7 @@ mod stat;
 pub mod state;
 pub mod update;
 mod watcher;
+pub mod worker_pool;
 
 #[cfg(test)]
 mod lua_tests;
@@ -29,7 +30,7 @@ pub use action::{ActionInput, ActionTarget, ActionTargets};
 pub use compiler::preview_root;
 pub use config::{
     ActionDef, ActionMap, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef,
-    ServerConfig, default_port,
+    ServerConfig, available_threads, default_port, validate_jobs,
 };
 pub use engine::{ConfigSnapshot, MediaEngine};
 pub use evaluate::{EvaluationRequest, evaluate_batch, evaluate_on_vm, worker_count};

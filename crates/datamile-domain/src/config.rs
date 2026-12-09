@@ -271,6 +271,49 @@ pub struct CompilerConfig {
     pub jobs: Option<usize>,
 }
 
+impl CompilerConfig {
+    /// Rejects a worker count this machine cannot run.
+    ///
+    /// A count above the available parallelism cannot be honoured: the pass
+    /// would run at the machine's limit while the config says otherwise, and
+    /// nothing would report the difference. Rejecting it keeps the config and
+    /// the run in agreement.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_jobs(self.jobs)
+    }
+}
+
+/// The number of threads this machine runs at once.
+#[must_use]
+pub fn available_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+/// Rejects a requested worker count that this machine cannot run.
+///
+/// The config and every command-line override go through this one rule, so a
+/// count is either runnable or reported, never quietly reduced.
+pub fn validate_jobs(jobs: Option<usize>) -> Result<(), String> {
+    let Some(jobs) = jobs else {
+        return Ok(());
+    };
+
+    let available = available_threads();
+    if jobs == 0 {
+        return Err(format!(
+            "jobs is 0, but a pass needs at least 1 of this machine's {available} threads"
+        ));
+    }
+
+    if jobs > available {
+        return Err(format!(
+            "jobs is {jobs}, but this machine runs {available} threads at once"
+        ));
+    }
+
+    Ok(())
+}
+
 /// What a client shows for one action. A missing field means the client keeps
 /// its own fallback text.
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]

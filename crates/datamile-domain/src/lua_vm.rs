@@ -99,6 +99,7 @@ impl MediaVm {
         let mut config: DomainConfig = self.call_global("__DATAMILE_GET_CONFIG")?;
         config.mpd = config.mpd.with_env_overrides();
         config.server.validate().map_err(anyhow::Error::msg)?;
+        config.compiler.validate().map_err(anyhow::Error::msg)?;
 
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
         self.set_cache_root(config.storage.cache_root(config_dir));

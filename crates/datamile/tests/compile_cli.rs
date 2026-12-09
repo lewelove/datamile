@@ -16,6 +16,18 @@ use tempfile::TempDir;
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
 
+/// A worker count this machine can run.
+///
+/// A count above the available parallelism is a configuration error, so a test
+/// that asked for a fixed number would fail on a smaller machine. One core still
+/// runs every case, just without the parallel path.
+fn parallel_jobs() -> String {
+    let available =
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    available.min(2).to_string()
+}
+
 struct Fixture {
     root: TempDir,
     config_dir: PathBuf,
@@ -290,7 +302,7 @@ fn compile_prints_identical_locks_for_any_job_count() {
     );
 
     let serial = fixture.compile(&fixture.library, &["-j", "1"]);
-    let parallel = fixture.compile(&fixture.library, &["-j", "4"]);
+    let parallel = fixture.compile(&fixture.library, &["-j", &parallel_jobs()]);
     let default = fixture.compile(&fixture.library, &[]);
 
     for output in [&serial, &parallel, &default] {
@@ -376,7 +388,7 @@ fn compile_keeps_pretty_locks_apart_with_nul() {
 #[test]
 fn compile_stops_cleanly_when_the_reader_closes() {
     let fixture = Fixture::new(&["Alpha", "Slow"]);
-    let mut child = fixture.spawn_compile(&["-j", "2"]);
+    let mut child = fixture.spawn_compile(&["-j", &parallel_jobs()]);
     let stdout = child.stdout.take().expect("compile stdout");
     let (sender, receiver) = mpsc::channel();
 
@@ -412,9 +424,9 @@ fn compile_stops_cleanly_when_the_reader_closes() {
 /// line arrives while the `Slow` album still waits on standard input.
 #[test]
 fn compile_streams_locks_before_the_run_ends() {
-    for jobs in ["1", "2"] {
+    for jobs in ["1".to_string(), parallel_jobs()] {
         let fixture = Fixture::new(&["Alpha", "Slow"]);
-        let streamed = fixture.compile_streaming(&["-j", jobs]);
+        let streamed = fixture.compile_streaming(&["-j", &jobs]);
 
         assert!(streamed.status.success(), "jobs {jobs}: {}", streamed.error);
         assert_eq!(line_id(&streamed.first), "Alpha", "jobs {jobs}");
@@ -434,7 +446,7 @@ fn compile_fails_when_one_entity_fails() {
     let fixture = Fixture::new(&["Alpha", "Broken"]);
     write(&fixture.album_dir("Broken").join("album.toml"), "name =\n");
 
-    let output = fixture.compile(&fixture.library, &["-j", "2"]);
+    let output = fixture.compile(&fixture.library, &["-j", &parallel_jobs()]);
 
     assert!(!output.status.success(), "expected a non-zero exit");
     let error = stderr(&output);

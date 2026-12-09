@@ -5,7 +5,9 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Args;
-use datamile_domain::{ForceMode, LogSink, load_config_only, load_discovered};
+use datamile_domain::{
+    ForceMode, LogSink, load_config_only, load_discovered, validate_jobs,
+};
 use datamile_fs::expand_path;
 use datamile_server::{InstanceError, InstanceLock, UpdateRequest};
 
@@ -25,6 +27,10 @@ pub(crate) struct UpdateArgs {
 
 impl UpdateArgs {
     pub(crate) async fn run(self, config_path: PathBuf) -> Result<ExitCode> {
+        // The daemon and the local pass both check this again, but a request
+        // that can never run should fail before it is sent or started.
+        validate_jobs(self.jobs).map_err(anyhow::Error::msg)?;
+
         let force = ForceMode::from(self.force);
         let path = self.path.map(|p| {
             let expanded = expand_path(&p);

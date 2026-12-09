@@ -103,7 +103,7 @@ fn config_reads_every_declared_section() {
         datamile.config({
             storage = { cache = "/tmp/cache", state = "/tmp/state" },
             server = { host = "0.0.0.0", port = 9000 },
-            compiler = { jobs = 3 }
+            compiler = { jobs = 1 }
         })
         "#,
     );
@@ -114,7 +114,53 @@ fn config_reads_every_declared_section() {
     assert_eq!(eval.config.storage.state, "/tmp/state");
     assert_eq!(eval.config.server.host, "0.0.0.0");
     assert_eq!(eval.config.server.port, 9000);
-    assert_eq!(eval.config.compiler.jobs, Some(3));
+    assert_eq!(eval.config.compiler.jobs, Some(1));
+}
+
+/// A worker count this machine cannot run fails the config load.
+///
+/// The alternative is a quiet reduction: the pass runs at the machine's limit
+/// while the config says otherwise, and nothing reports the difference. The
+/// message must name the count and the limit, so the user can fix the config
+/// without guessing which machine limit was hit.
+#[test]
+fn a_worker_count_above_this_machine_fails_config_load() {
+    let too_many = crate::config::available_threads() + 1;
+    let (_dir, engine, path) = setup(&format!(
+        "datamile.config({{ compiler = {{ jobs = {too_many} }} }})"
+    ));
+
+    let err = engine
+        .evaluate_config(&path)
+        .err()
+        .unwrap_or_else(|| panic!("jobs = {too_many} must fail"));
+    let message = format!("{err:#}");
+
+    assert!(message.contains(&too_many.to_string()), "{message}");
+    assert!(
+        message.contains(&crate::config::available_threads().to_string()),
+        "{message}"
+    );
+}
+
+/// Zero workers is a count no pool can run, so the config is refused instead of
+/// leaving a pass that can never start. The message names the count and the
+/// machine's limit, the same way a count above the limit does.
+#[test]
+fn a_worker_count_of_zero_fails_config_load() {
+    let (_dir, engine, path) = setup("datamile.config({ compiler = { jobs = 0 } })");
+
+    let err = engine
+        .evaluate_config(&path)
+        .err()
+        .unwrap_or_else(|| panic!("jobs = 0 must fail"));
+    let message = format!("{err:#}");
+
+    assert!(message.contains("jobs is 0"), "{message}");
+    assert!(
+        message.contains(&crate::config::available_threads().to_string()),
+        "{message}"
+    );
 }
 
 /// `d.config` is closed: an option it does not declare is a typo, and the whole
@@ -129,7 +175,7 @@ fn config_rejects_unknown_options() {
         ),
         ("server = { host = \"0.0.0.0\", tls = true }", "tls"),
         ("mpd = { port = 6600, password = \"x\" }", "password"),
-        ("compiler = { jobs = 3, threads = 3 }", "threads"),
+        ("compiler = { jobs = 1, threads = 3 }", "threads"),
         ("manifest = { audio_extensions = { \"flac\" } }", "manifest"),
     ] {
         let (_dir, engine, path) =

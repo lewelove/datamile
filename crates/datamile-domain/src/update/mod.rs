@@ -397,6 +397,8 @@ pub fn run_local(
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
 ) -> Result<PassResult> {
+    crate::config::validate_jobs(jobs).map_err(anyhow::Error::msg)?;
+
     let state = loaded_state(shared)?;
     let discovery = Discovery {
         roots: state.roots.clone(),

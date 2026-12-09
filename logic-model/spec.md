@@ -27,9 +27,10 @@ applies only because someone remembered to add it.
 
 ## Solution
 
-Give every Logic unit an explicit set of **targets**. A target is one path in
-the notation the **Daemon** already uses for action targeting and for `d.get`,
-and its first segment names the **Media type**.
+Give every Logic unit an explicit set of **targets**. A **Target** is defined by
+`specs/target-definition`: a path whose first step names the **Media type**, plus
+an optional id. This spec uses that type and defines only what Logic does with
+it.
 
 - A unit makes **one run per Entity per applicable target**, and the hook
   receives the unwrapped value at that path.
@@ -109,29 +110,19 @@ and its first segment names the **Media type**.
 
 ### 1. The target
 
-A target is one path. A path is a dot-separated string whose first segment is a
-**Media type** and whose later segments are sections, names and 1-based indexes:
+A **Target** is defined by `specs/target-definition`. That document owns the
+shape, the wire form, the CLI grammar, the path rules and the resolution
+semantics. This spec uses the type in one place only: configuration.
 
-```
-album
-album.tags.genre
-album.nodes.track.1.location.mtime
-film.tags.director
-```
-
-The same path type already serves `d.get`, action targeting and the wire. No
-new notation is introduced.
-
-In configuration a target is a string, or a list of strings:
+In configuration a target is a path string, or a list of path strings:
 
 ```lua
 targets = "album.tags.genre"
 targets = { "album.tags.genre", "film.tags.genre" }
 ```
 
-In a CLI or API request a target is a path plus an optional id. The id narrows
-the set to one **Entity**. Configuration never carries an id: a unit that
-applies to one **Entity** is a bug, and the loader rejects the field.
+Configuration never carries an id. A unit that applies to one **Entity** is a
+mistake, and the loader rejects the field with that message.
 
 ### 2. Selection and runs
 
@@ -264,14 +255,10 @@ the projection; a **Reload** that changes a target path rebuilds it.
 
 ### 9. The CLI and the wire
 
-`-t PATH [ID]`, repeatable. `-t album` is every album; `-t album 'Artist -
-Album'` is one. A bare id is not expressible, because a target always names its
-**Media type** first. A request with no target is an error, and the message
-explains that a Logic unit without targets applies to nothing because it cannot
-be declared at all.
-
-The wire carries the same pair, so a client and a config spell a path the same
-way.
+Both follow `specs/target-definition`. This spec adds one rule that belongs to
+Logic: a unit with no targets fails the load, so no request can ask for "all
+Logic units with no target". An empty target list in a request is still a valid
+empty set, because it selects nothing rather than everything.
 
 ## Examples of use
 

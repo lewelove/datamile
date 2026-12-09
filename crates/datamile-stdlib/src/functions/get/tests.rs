@@ -82,6 +82,60 @@ fn dot_strings_read_keys_and_positive_indexes() {
     assert_eq!(hyphen, "mbid");
 }
 
+/// The same path text reads the same value every time it is used. The second
+/// read reuses the steps the first read parsed, so a mistake there would return
+/// a different value or `nil` instead of the field.
+#[test]
+fn the_same_path_reads_the_same_value_twice() {
+    let lua = lua();
+    let chunk = format!("{SAMPLE}\nreturn d.get(sample, 'metadata.tracks.2.title')");
+
+    for read in 1..=2 {
+        let title: String = lua.load(&chunk).eval().expect("dot path");
+        assert_eq!(title, "Tha", "read {read}");
+    }
+}
+
+/// A malformed path fails on every call, not just the first. A remembered bad
+/// path would turn a loud error into a silent `nil` the second time a hook ran.
+#[test]
+fn a_malformed_path_keeps_failing() {
+    let lua = lua();
+    let chunk = format!("{SAMPLE}\nreturn d.get(sample, 'a..b')");
+
+    for call in 1..=2 {
+        let err = lua
+            .load(&chunk)
+            .eval::<mlua::Value>()
+            .expect_err("a bad path must fail on every call");
+        assert!(err.to_string().contains("d.get"), "call {call}: {err}");
+    }
+}
+
+/// A list path keeps working after a string path has been read. The two forms
+/// share one reader, so a memo for the string form must not touch the list
+/// form.
+#[test]
+fn a_list_path_still_works_after_a_string_path() {
+    let lua = lua();
+
+    let from_string: String = lua
+        .load(format!(
+            "{SAMPLE}\nreturn d.get(sample, 'metadata.tracks.2.title')"
+        ))
+        .eval()
+        .expect("string path");
+    assert_eq!(from_string, "Tha");
+
+    let from_list: String = lua
+        .load(format!(
+            "{SAMPLE}\nreturn d.get(sample, {{ 'metadata', 'tracks', 2, 'title' }})"
+        ))
+        .eval()
+        .expect("list path");
+    assert_eq!(from_list, "Tha");
+}
+
 /// A numeric dot segment reads the array key only. It never falls back to the
 /// string key, so `"1"` and `1` stay two different keys.
 #[test]

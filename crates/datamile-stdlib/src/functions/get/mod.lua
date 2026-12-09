@@ -51,6 +51,29 @@ local function parse_string(path)
     return steps
 end
 
+-- The steps of every path text this VM has read.
+--
+-- A hook reads the same handful of paths once per Entity, so the same text
+-- arrives again and again and always parses the same way. Remembering the
+-- steps turns a parse into a table lookup. The table is a module local, so it
+-- lives in one VM and dies with it; nothing is shared between workers.
+--
+-- Only a text that parsed is stored, and the steps are only ever read, so a
+-- remembered path cannot answer differently from a fresh parse.
+local parsed = {}
+
+local function steps_for(path)
+    local remembered = parsed[path]
+    if remembered then
+        return remembered
+    end
+
+    local steps = parse_string(path)
+    parsed[path] = steps
+
+    return steps
+end
+
 local function parse_list(path)
     if not H.islist(path) then
         invalid("path must be a string, list, or nil")
@@ -83,7 +106,7 @@ return function(target, ...)
     if path == nil then
         steps = {}
     elseif type(path) == "string" then
-        steps = parse_string(path)
+        steps = steps_for(path)
     elseif type(path) == "table" then
         steps = parse_list(path)
     else

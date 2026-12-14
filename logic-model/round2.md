@@ -1,5 +1,9 @@
 # Round 2: the sidebar inside the View
 
+> Superseded in part. The current contract is `specs/view-api`. Groups as
+> positions stay; Formatters are deferred, so a response carries only `targets`
+> and `groups`.
+
 Decisions taken after round 1. The contract they produce is written in
 `specs/view-api`; this file records why.
 

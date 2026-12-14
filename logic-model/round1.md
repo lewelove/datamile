@@ -1,5 +1,10 @@
 # Round 1: the View decisions
 
+> Superseded in part. The current contract is `specs/target-definition`,
+> `specs/actions`, `specs/logic-model` and `specs/view-api`. In particular, the
+> target shape is now `{ media, id?, steps? }`, Logic units declare `reads`
+> (locators), and Formatters are deferred.
+
 Decisions taken while grilling the collision between the old `specs/logic` and
 the new Logic model. Round 2 continues in `round2.md`, and the contract these
 records produce is written in `specs/view-api`.

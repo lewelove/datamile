@@ -22,6 +22,10 @@ about 660 ns each, which is roughly a quarter of the time the Lua hooks spend.
 the rest of the VM's life. Every later call with the same text walks the
 already-parsed steps.
 
+The string argument of `d.get` is a **Locator** in the sense of
+`specs/target-definition`: a generic chain of steps into any table. It has no
+media-type requirement and is not tied to locks.
+
 Nothing a config author writes changes. The same paths return the same values,
 a malformed path still fails, and a list path still works as it does today.
 

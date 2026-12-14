@@ -1,4 +1,4 @@
-# The Logic evaluation model: one target, one run, one contribution
+# The Logic evaluation model: one read, one run, one contribution
 
 ## Problem Statement
 
@@ -11,8 +11,8 @@ configuration does not say which parts a hook touches. A full-index pass over
 one real collection spends most of its decode time building tables no hook
 reads.
 
-**Media and reads can disagree.** A unit declares `media = "album"` and is free
-to read `book` fields. It gets `nil`, and nothing reports it.
+**Media and reads can disagree.** A unit declares a **Media type** and is free
+to read another type's fields. It gets `nil`, and nothing reports it.
 
 **Return shapes are loose.** A `match` returning a string is treated as true, a
 `select` returning a scalar is wrapped into a bucket, and a `sort` returning a
@@ -27,134 +27,124 @@ applies only because someone remembered to add it.
 
 ## Solution
 
-Give every Logic unit an explicit set of **targets**. A **Target** is defined by
-`specs/target-definition`: a path whose first step names the **Media type**, plus
-an optional id. This spec uses that type and defines only what Logic does with
-it.
+Give every Logic unit an explicit set of **reads**. A **Locator** is defined by
+`specs/target-definition`: a chain of steps into any table, written as a dotted
+string. In configuration, a read is a lock-rooted locator whose first step names
+the **Media type**, for example `album.tags.genre`.
 
-- A unit makes **one run per Entity per applicable target**, and the hook
-  receives the unwrapped value at that path.
+- A unit makes **one run per Entity per applicable read**, and the hook receives
+  the unwrapped value at that locator's steps.
 - Each run's return value is checked strictly against the unit's contract, and
-  anything else is an error that names the unit, the target and the type it got.
+  anything else is an error that names the unit, the locator and the type it
+  got.
 - Each run contributes on its own. There is no combining, no priority and no
   merge.
-- The engine builds only the union of the declared paths per **Media type**,
+- The engine builds only the union of the declared locators per **Media type**,
   once per **Entity**, and caches that projection by the **Lock** text.
 - A sort key carries the **Entity**'s identity inside it, so the comparator has
   no tiebreak step and the order is a function of the data alone.
 
 ## User Stories
 
-1. As a config author, I want to declare what a Logic unit reads as a path, so
+1. As a config author, I want to declare what a Logic unit reads as a locator, so
    that the declaration and the code cannot disagree.
-2. As a config author, I want the **Media type** to come from the first segment
-   of the target, so that I cannot declare one type and read another.
-3. As a config author, I want a typo in a target path to fail the config load,
-   so that a broken unit never reaches a **Reload**.
-4. As a config author, I want a unit with no targets to fail the config load, so
+2. As a config author, I want the **Media type** to come from the locator's first
+   segment, so that I cannot declare one type and read another.
+3. As a config author, I want a typo in a read to fail the config load, so that a
+   broken unit never reaches a **Reload**.
+4. As a config author, I want a unit with no reads to fail the config load, so
    that nothing applies to the whole library by accident.
 5. As a config author, I want the hook to receive the value itself rather than
    the whole **Lock**, so that the body reads as one expression instead of a
    `d.get` call.
-6. As a config author, I want several targets on a Filter, Grouper, Library or
-   Shelf match, so that one unit can bucket by genre and by style without
-   writing a branch.
-7. As a config author, I want each target to be its own run, so that I never
-   have to reason about which target won.
+6. As a config author, I want several reads on a Filter or Grouper, so that one
+   unit can bucket by genre and by style without writing a branch.
+7. As a config author, I want each read to be its own run, so that I never have
+   to reason about which read won.
 8. As a config author, I want `match` to accept only `true`, `false` or `nil`, so
    that a hook returning a string is an error instead of a silent true.
 9. As a config author, I want `select` to return a set of bucket names, so that
    one run can contribute several buckets and `false` can mean "not this one".
 10. As a config author, I want `sort` to return one key or a homogeneous list of
     keys, so that multi-key sorting needs no extra engine feature.
-11. As a config author, I want an Order to take exactly one target, so that "one
-    key per **Entity**" is a rule instead of a guess about which target wins.
+11. As a config author, I want an Order to take exactly one read, so that "one
+    key per **Entity**" is a rule instead of a guess about which read wins.
 12. As a config author, I want a fallback chain written inside one hook over a
-    parent target, so that `custom_albumartist or albumartist` stays one
+    parent read, so that `custom_albumartist or albumartist` stays one
     expression.
-13. As a config author, I want a Shelf to declare its match targets and its sort
-    target separately, so that matching on one field and sorting by another is
-    expressible.
-14. As a config author, I want a hook that reads two distant fields to declare
+13. As a config author, I want a hook that reads two distant fields to declare
     the root and keep working, so that the strict rules never block a real unit.
-15. As a collector, I want a **Reload** to decode only the parts my units read,
+14. As a collector, I want a **Reload** to decode only the parts my units read,
     so that editing a **Filter** stays fast as the library grows.
-16. As a collector, I want the same sort order after every **Reload** and
-    **Reset**, even when two **Entities** have equal keys, so that a shelf never
+15. As a collector, I want the same sort order after every **Reload** and
+    **Reset**, even when two **Entities** have equal keys, so that a list never
     reshuffles on its own.
-17. As a collector, I want a keyless **Entity** to stay at the end of an order,
+16. As a collector, I want a keyless **Entity** to stay at the end of an order,
     so that an incomplete **Lock** does not jump to the top.
-18. As a collector with more than one **Media type**, I want one unit to cover
+17. As a collector with more than one **Media type**, I want one unit to cover
     albums and films, so that a shared vocabulary such as genre is declared once.
-19. As a collector, I want a multi-target Grouper to place one **Entity** in
+18. As a collector, I want a multi-read Grouper to place one **Entity** in
     several buckets of the same Grouper, so that "genre or style" is one
     sidebar.
-20. As a plugin author, I want the same target notation in configuration, in
-    `d.get`, in `datamile x` and on the wire, so that one path spelling works
+19. As a plugin author, I want the same locator notation in configuration, in
+    `d.get`, in `datamile x` and in the docs, so that one spelling works
     everywhere.
-21. As a CLI user, I want `-t album` to mean every album and `-t album <id>` to
-    mean one, so that I state the **Media type** instead of letting the resolver
-    search for it.
-22. As a CLI user, I want a request with no target to fail, so that a write
-    action never runs over the library by accident.
-23. As a Daemon maintainer, I want one run per **Entity** per target, so that
-    the cost of a unit is visible in its declaration.
-24. As a Daemon maintainer, I want the projection cached by **Lock** text, so
+20. As a Daemon maintainer, I want one run per **Entity** per read, so that the
+    cost of a unit is visible in its declaration.
+21. As a Daemon maintainer, I want the projection cached by **Lock** text, so
     that an unchanged **Entity** costs no decode on the next pass.
-25. As a Daemon maintainer, I want the comparator to compare finished keys with
+22. As a Daemon maintainer, I want the comparator to compare finished keys with
     no lookup, so that building an order does not hash ids per comparison.
-26. As a Daemon maintainer, I want an error to name the unit, the target and the
+23. As a Daemon maintainer, I want an error to name the unit, the locator and the
     received type, so that a broken hook is one log line away from its fix.
 
 ## Implementation Decisions
 
-### 1. The target
+### 1. The read
 
-A **Target** is defined by `specs/target-definition`. That document owns the
-shape, the wire form, the CLI grammar, the path rules and the resolution
-semantics. This spec uses the type in one place only: configuration.
+A **Read** is a lock-rooted locator: a locator whose first step is the **Media
+type**, followed by steps inside the entity. `specs/target-definition` owns the
+locator syntax and the separate pure `expand_locator` function that splits a
+lock-rooted locator into `media` and `steps`.
 
-In configuration a target is a path string, or a list of path strings:
+In configuration the field is `reads`. It takes one locator string or a list:
 
 ```lua
-targets = "album.tags.genre"
-targets = { "album.tags.genre", "film.tags.genre" }
+reads = "album.tags.genre"
+reads = { "album.tags.genre", "film.tags.genre" }
 ```
 
-Configuration never carries an id. A unit that applies to one **Entity** is a
-mistake, and the loader rejects the field with that message.
+The loader rejects an id because a locator has no id slot. A unit that applies
+to one **Entity** is a mistake, and the loader says so.
 
 ### 2. Selection and runs
 
-A target covers an **Entity** when its first segment equals the **Entity**'s
-**Media type**, and, when an id is present, the id matches.
+A read covers an **Entity** when its first segment equals the **Entity**'s
+**Media type**.
 
-A unit makes one run per **Entity** per covering target. The run receives the
-value at `path[1..]`, or `nil` when the **Lock** does not hold it. A unit with
-two album targets runs twice for every album; a unit with one album target and
-one film target runs once for each **Entity**, because only one target covers it.
+A unit makes one run per **Entity** per covering read. The run receives the
+value at that read's steps, or `nil` when the **Lock** does not hold it. A unit
+with two album reads runs twice for every album; a unit with one album read and
+one film read runs once for each **Entity**, because only one read covers it.
 
 ### 3. The per-run contract
 
 | Unit | Accepts | One run does | Anything else |
 | --- | --- | --- | --- |
 | Filter `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
-| Library `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
-| Shelf `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
 | Grouper `select` | `{ [name] = true \| false }`, `nil` | each `true` adds that bucket | error |
 | Order `sort` | a string, a number, a homogeneous list, `nil` | sets the key | error |
-| Shelf `sort` | same as Order | sets the key | error |
 
 `false` and an absent key are the same in a Grouper set, which lets a hook write
 `{ [name] = condition }`.
 
 The check happens in the Lua logic layer, next to the call, because that is the
-one place that knows the unit name and the target. The error names all three:
+one place that knows the unit name and the locator. The error names all three:
 
 ```
-filter 'noise' target 'album.tags.genre': match returned a table, expected true, false or nil
-grouper 'genre' target 'album.tags.styles': select returned a number, expected a table of bucket names
-order 'albumartist' target 'album.tags': sort returned a list with mixed types, expected all strings or all numbers
+filter 'noise' locator 'album.tags.genre': match returned a table, expected true, false or nil
+grouper 'genre' locator 'album.tags.styles': select returned a number, expected a table of bucket names
+order 'albumartist' locator 'album.tags': sort returned a list with mixed types, expected all strings or all numbers
 ```
 
 A Lua error inside a hook is separate: it fails that **Entity**, which is logged
@@ -167,24 +157,24 @@ There is nothing to merge, because every contribution is applied directly:
 - a `true` inserts the uid into the Filter's bitmap, and inserting twice equals
   inserting once;
 - a bucket name inserts the uid into that bucket, and the same name from two
-  targets inserts once;
+  reads inserts once;
 - a sort key writes the **Entity**'s key.
 
-### 5. Single-valued units take exactly one target
+### 5. Single-valued units take exactly one read
 
-An Order, and a Shelf's `sort`, produce one position per **Entity**. Two runs
-that each return a key have no independent meaning, so the loader requires
-exactly one target for them and says why:
+An Order produces one position per **Entity**. Two runs that each return a key
+have no independent meaning, so the loader requires exactly one read for it and
+says why:
 
 ```
-order 'albumartist': an order produces one key per entity, so it takes exactly one target
+order 'albumartist': an order produces one key per entity, so it takes exactly one read
 ```
 
 The fallback chain stays expressible by naming a parent and reading inside it:
 
 ```lua
 datamile.order("albumartist", {
-  targets = "album.tags",
+  reads = "album.tags",
   sort = function(t) return t.custom_albumartist or t.albumartist end,
 })
 ```
@@ -231,34 +221,30 @@ the tuple.
 ### 7. Projection
 
 The engine builds one projection per **Entity**: one JSON walk that builds the
-union of every target path that any unit declares for that **Entity**'s **Media
+union of every locator that any unit declares for that **Entity**'s **Media
 type**, and nothing else. Each run reads its value from that projection, so two
-targets cost one walk, not two.
+reads cost one walk, not two.
 
-The projection is a pure function of the **Lock** text and the path set, so it
-is cached by `(Lock text, Media type, sorted path set)` and reused across
-passes. A **Reload** that changes only a hook body keeps the path set and reuses
-the projection; a **Reload** that changes a target path rebuilds it.
+The projection is a pure function of the **Lock** text and the locator set, so
+it is cached by `(Lock text, Media type, sorted locator set)` and reused across
+passes. A **Reload** that changes only a hook body keeps the locator set and
+reuses the projection; a **Reload** that changes a read locator rebuilds it.
 
 ### 8. Load-time rules
 
-- A unit with no targets is an error. There is no default, for Logic or for
-  actions.
-- Every path must parse, and must resolve against the schema: a declared
-  **Media type**, then a real section, then a declared **Tag**, **Object** or
-  **Node**, with 1-based indexes where a **Node** list is named.
-- An Order, and a Shelf's `sort`, takes exactly one target.
-- A Shelf declares `targets` for its `match`. When it also has a `sort`, it
-  declares `sort_targets`; a Shelf with one target uses it for both hooks,
-  because that is unambiguous.
-- Duplicate paths inside one unit are an error.
+- A unit with no reads is an error. There is no default.
+- Every locator must parse, and its steps must resolve against the schema: a
+  declared **Media type**, then a real section, then a declared **Tag**,
+  **Object** or **Node**, with 1-based indexes where a **Node** list is named.
+- An Order takes exactly one read.
+- Duplicate locators inside one unit are an error.
 
-### 9. The CLI and the wire
+### 9. Configuration and the wire
 
-Both follow `specs/target-definition`. This spec adds one rule that belongs to
-Logic: a unit with no targets fails the load, so no request can ask for "all
-Logic units with no target". An empty target list in a request is still a valid
-empty set, because it selects nothing rather than everything.
+The locator spelling and the wire target shape follow
+`specs/target-definition`. A Logic unit declares lock-rooted locators under
+`reads`; it never declares a wire target and never carries an id. A unit with no
+reads fails the load.
 
 ## Examples of use
 
@@ -270,7 +256,7 @@ section.
 
 ```lua
 datamile.filter("noise", {
-  targets = "album.tags.genre",
+  reads = "album.tags.genre",
   match = function(g) return g == "Noise" end,
 })
 ```
@@ -297,11 +283,11 @@ match = function(g)
 end
 ```
 
-### A Grouper that contributes from two targets
+### A Grouper that contributes from two reads
 
 ```lua
 datamile.grouper("genre_or_style", {
-  targets = { "album.tags.genre", "album.tags.styles" },
+  reads = { "album.tags.genre", "album.tags.styles" },
   select = function(v)
     if type(v) == "table" then
       local set = {}
@@ -319,14 +305,14 @@ datamile.grouper("genre_or_style", {
 | `Hijokaidan - 1997 - Ferocity Of Practical Life` | `{ Noise = true }` | `{ Noise = true }` | Noise, once |
 | `Aphex Twin - 1996 - Richard D. James Album` | `{ Electronic = true }` | `nil` | Electronic |
 
-The second row is the deduplication case: two targets contribute the same
-bucket name, and the **Entity** appears in it once.
+The second row is the deduplication case: two reads contribute the same bucket
+name, and the **Entity** appears in it once.
 
 ### An Order with a fallback
 
 ```lua
 datamile.order("albumartist", {
-  targets = "album.tags",
+  reads = "album.tags",
   sort = function(t) return t.custom_albumartist or t.albumartist end,
 })
 ```
@@ -346,7 +332,7 @@ internal uid of both **Entities**.
 
 ```lua
 datamile.order("year_then_album", {
-  targets = "album.tags",
+  reads = "album.tags",
   sort = function(t)
     return { t.date and t.date:sub(1, 4) or "", t.album or "" }
   end,
@@ -363,47 +349,30 @@ datamile.order("year_then_album", {
 Result order: 1996, 2005, 2006, 2009. The `1996-11` date becomes `1996` through
 `sub(1, 4)`, which is why a real date with a month still sorts by year.
 
-### A Shelf with a different sort target
-
-```lua
-datamile.shelf("noise_by_addition", {
-  targets = { "album.tags.genre", "album.tags.styles" },
-  sort_targets = "album.tags.date_added",
-  match = function(v) return v ~= nil end,
-  sort = function(added) return added end,
-})
-```
-
-`match` runs twice per album, once for genre and once for styles. `sort` runs
-once, on the addition date. Two fields, because one target cannot serve both
-hooks.
-
 ### The unit that forces a full decode
 
 ```lua
-datamile.shelf("added_this_year_real", {
-  targets = "album",
-  sort_targets = "album.tags.date_added",
+datamile.filter("added_this_year_real", {
+  reads = "album",
   match = function(a)
     local added = a.tags and a.tags.date_added
     return added and added:sub(1, 4) == os.date("%Y")
       and a.objects and a.objects.info and a.objects.info.virtual == false
   end,
-  sort = function(added) return added end,
 })
 ```
 
-This shelf reads `tags.date_added` and `objects.info.virtual`. Their only common
+This reads `tags.date_added` and `objects.info.virtual`. Their only common
 parent is the root, so it declares `album` and keeps working. It also makes the
-album projection the whole **Entity**: the projection is the union of every
-target for a **Media type**, so one root target removes the saving for every
-album unit. Narrowing the units is therefore all-or-nothing per **Media type**.
+album projection the whole **Entity**: the projection is the union of every read
+for a **Media type**, so one root read removes the saving for every album unit.
+Narrowing the units is therefore all-or-nothing per **Media type**.
 
 ### One Grouper across two Media types
 
 ```lua
 datamile.grouper("genre", {
-  targets = { "album.tags.genre", "film.tags.genre" },
+  reads = { "album.tags.genre", "film.tags.genre" },
   select = function(v)
     return v and { [v] = true } or nil
   end,
@@ -429,21 +398,21 @@ type**, so it never mixes them.
   shape or the internal key representation, because those can change without
   changing what a user sees.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
-  run a real `init.lua` from a temporary directory. They cover: a target path
-  that does not resolve, a unit with no targets, an Order with two targets, a
-  duplicate path, and the derived **Media types**.
+  run a real `init.lua` from a temporary directory. They cover: a read locator
+  that does not resolve, a unit with no reads, an Order with two reads, a
+  duplicate locator, and the derived **Media types**.
 - **Seam 2, one evaluation.** The existing `MediaVm` logic tests run a real
   **Lock** against a real config. They cover: each return contract, a wrong type
-  naming the unit and the target, `nil` for an absent path, a list value, two
-  targets contributing twice, and a throwing hook failing one **Entity**.
+  naming the unit and the locator, `nil` for an absent field, a list value, two
+  reads contributing twice, and a throwing hook failing one **Entity**.
 - **Seam 3, the finished order.** The existing `datamile-logic` tests build an
   index and assert the resolved order. They cover: equal keys ordered by id,
   a keyless **Entity** last, a tuple key, and the same order after a recompile
   that changes uids.
 - **Seam 4, the Daemon.** One `TestServer` test drives `/api/reload` and
-  `/api/reset` with a real config and asserts a view and a shelf. This is the
-  highest seam and the slowest, so it carries one scenario, not the contract
-  details.
+  `/api/reset` with a real config and asserts a view and a filter membership.
+  This is the highest seam and the slowest, so it carries one scenario, not the
+  contract details.
 - **No new seams.** Every behaviour above is visible at one of these four, and
   three of them already exist.
 - **Prior art:** `crates/datamile-domain/src/lua_tests.rs`,
@@ -453,34 +422,34 @@ type**, so it never mixes them.
 ## Out of Scope
 
 - The content-addressed result cache: keying a unit's result by its code hash
-  and its input value. It needs the target model first, and it needs a decision
+  and its input value. It needs the read model first, and it needs a decision
   about impure hooks.
 - Proving or sandboxing hook purity. One real config reads `os.date("%Y")`, so a
   cached result would freeze the year until the code changed.
-- The View API, `POST /api/view`, the sidebar groups and the Formatters.
-  `specs/view-api` owns those.
+- The View API, `POST /api/view` and the sidebar groups. `specs/view-api` owns
+  those. The View API returns no computed values for now.
 - The decode constant factors and the persistent worker VM pool.
-- The action contract, which `specs/actions` owns, and the target shape, which
-  `specs/target-definition` owns.
+- The action contract, which `specs/actions` owns, and the locator and target
+  shapes, which `specs/target-definition` owns.
 
 ## Further Notes
 
 - **This spec owns Logic evaluation only.** The View API is `specs/view-api`,
-  the target shape is `specs/target-definition`, and the action contract is
-  `specs/actions`. The earlier `logic` spec was absorbed by those three: its
-  `d.set` and its query API live in `specs/view-api`, and its bare-**Lock** hook
-  contract is replaced by the target model here.
+  the locator and target shapes are `specs/target-definition`, and the action
+  contract is `specs/actions`. The earlier `logic` spec was absorbed by those
+  three: its `d.set` and its query API live in `specs/view-api`, and its
+  bare-**Lock** hook contract is replaced by the read model here.
 - **Projection saving is all-or-nothing per Media type**, because the union is
-  as broad as the coarsest target. One unit that names the root makes every unit
+  as broad as the coarsest read. One unit that names the root makes every unit
   of that type pay a full decode.
-- **A parent target makes `d.get` inside a hook unchecked.** A leaf target is
+- **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is
   validated against the schema and leaves the hook nothing else to read. A
-  parent target lets the hook read anything under it, and a typo there is `nil`
-  at runtime. Leaf targets are the form to prefer, and the docs should say so.
+  parent read lets the hook read anything under it, and a typo there is `nil`
+  at runtime. Leaf locators are the form to prefer, and the docs should say so.
 - **Hooks must tolerate the shape the **Lock** holds**, not the shape the schema
   suggests. `genre` is a string on 47 albums of one collection and a one-element
-  list on 4. A leaf target exposes that difference directly.
+  list on 4. A leaf locator exposes that difference directly.
 - **The first measurement to take** before the projection is built: for every
-  unit, the share of a **Lock** its target covers, and how many units would have
+  unit, the share of a **Lock** its read covers, and how many units would have
   to name the root. That number decides whether the projection is worth the
   configuration migration.

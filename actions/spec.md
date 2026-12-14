@@ -10,7 +10,7 @@ Two things are wrong, and neither is the run rule.
 
 **The target shape cannot name a whole Media type.** A target is `[id, path]`
 with a mandatory id, so "every album" is not expressible. `specs/target-definition`
-replaces the shape with `{ path, id? }`, and this contract follows it.
+replaces the shape with `{ media, id?, steps? }`, and this contract follows it.
 
 **The previous spec for this area mixed three finished redesigns with the
 contract**, so a reader could not tell what is decided and what is history. This
@@ -43,10 +43,11 @@ The target shape comes from `specs/target-definition`.
    dropped at their first reference, so that `-t album -t film` keeps every
    album before every film and one album named twice is not acted on twice.
 5. As an action author, I want each target entry to carry the full **Lock**
-   envelope and the value at the path, so that I can act on the value and still
+   envelope and the value at `steps`, so that I can act on the value and still
    walk up to the root.
-6. As an action author, I want `d.get(target.lock, target.path) == target.value`
-   to hold, so that the two ways of reading the same place agree.
+6. As an action author, I want the resolved value at `steps` to be `nil` when
+   the **Lock** holds nothing there, so that a sparse **Entity** still produces
+   a target I can skip or report.
 7. As an action author, I want `ctx.options` to be the words after `--`, so that
    a CLI caller passes arguments without a second syntax.
 8. As an action author, I want `ctx.isatty` to say whether standard input is a
@@ -67,9 +68,9 @@ The target shape comes from `specs/target-definition`.
 15. As a client developer, I want an unknown action to be `404` and a browser
     request with `execute: false` to be `400`, so that a client mistake and a
     security rule are told apart.
-16. As a CLI user, I want `-t PATH [ID]`, so that `-t album` names every album
-    and `-t album <id>` names one.
-17. As a CLI user, I want `-l FILE [PATH]`, so that a lock file on disk is a
+16. As a CLI user, I want `-t LOCATOR [ID]`, so that `-t album` names every
+    album, `-t album <id>` names one, and `-t album.tags.genre` names a value.
+17. As a CLI user, I want `-l FILE [LOCATOR]`, so that a lock file on disk is a
     target without me knowing its id.
 18. As a CLI user, I want repeated `-t` and `-l` to keep their written order, so
     that the targets reach the action exactly as I typed them.
@@ -94,9 +95,11 @@ This is what the code does today and it does not change.
 
 ### 2. The target
 
-A **Target** is defined by `specs/target-definition`: `{ path, id? }`, the path
-mandatory with its first step naming the **Media type**, the id optional and
-narrowing to one **Entity**. This document does not restate the shape.
+A **Target** is defined by `specs/target-definition`: `{ media, id?, steps? }`.
+`media` names the **Media type**, `id` optionally narrows to one **Entity**, and
+`steps` optionally names a value inside each selected entity. A target with no
+`steps` is an **entity target**; one with `steps` is a **value target**. This
+document does not restate the shape.
 
 ### 3. One run, every target
 
@@ -116,9 +119,12 @@ order, and duplicates are dropped at their first reference. So:
 ```
 
 A target that resolves to nothing contributes nothing and does not shift the
-others. An empty target list is an empty `ctx.targets`, and the action still
-runs, because an action may legitimately do something without a target, such as
-open a fixed directory.
+others. A wildcard target expands to every matching **Entity**; a target with
+`id` resolves to that one entity. Expanded targets are deduplicated by
+`(media, id, steps)`, and each **Lock** is held once per `(media, id)`. An empty
+target list is an empty `ctx.targets`, and the action still runs, because an
+action may legitimately do something without a target, such as open a fixed
+directory.
 
 A raised error fails the whole request. There is no partial success.
 
@@ -126,22 +132,26 @@ A raised error fails the whole request. There is no partial success.
 
 ```
 ctx = {
-  targets = { { media, id, path, lock, value }, ... },
+  targets = { { media, id, steps, lock, value }, ... },
   options = { "..." },
   isatty  = true | false,
 }
 ```
 
-- `media` is `path[0]`, kept on the entry so a hook does not read the path to
-  learn its own **Media type**.
+- `media` is the **Media type** the target names.
+- `id` is the resolved **Entity** id. It is always present in `ctx`, because
+  resolution expands wildcard targets.
+- `steps` is the wire `steps` list inside the entity, or `nil` for an entity
+  target.
 - `lock` is the full **Lock** envelope, `{ [media] = ... }`, shared by every
   target of the same **Entity**.
-- `value` is the value at `path`, unwrapped past the envelope, so a root path
-  gives the entity and a leaf path gives the scalar.
-- `d.get(target.lock, target.path) == target.value` always holds.
+- `value` is the value at `steps` inside `lock[media]`, or `nil` when the lock
+  holds nothing there. For an entity target `steps` is `nil` and `value` is the
+  whole entity.
+- There is no `locator` field in `ctx`. The compact locator string is a text
+  form; `ctx` carries the structured `media`, `id` and `steps` that came from
+  the wire.
 - `targets` is ordered as described above, and one entry per resolved target.
-- A **Formatter** receives this same context, with `isatty` false, because a
-  Formatter is an Action that returns a value. `specs/view-api` owns it.
 
 ### 5. Resolution
 
@@ -149,13 +159,15 @@ Resolution runs against the in-memory index, never against disk.
 
 - The **Media type** must be one the configuration declares, else `400` before
   any lookup.
+- `steps` must be well formed and resolve against the schema of that **Media
+  type**, else `400` before any entity is read.
 - No id: every **Entity** of that **Media type**, in index order.
 - With an id: that **Entity**, or `404` when it is not indexed.
-- The path is walked on the stored **Lock** text. A step that does not land is a
-  `400` naming the step and the **Entity**.
-- Targets are deduplicated by `(Media type, id)` in first-reference order, so a
+- `steps` never filters entities. A step that does not land gives `value = nil`
+  for that entity; the entity still produces a target.
+- Targets are deduplicated by `(media, id, steps)` in first-reference order, so a
   target a broader one already covers adds nothing. Each **Lock** is therefore
-  held once per **Entity**.
+  held once per `(media, id)`.
 
 ### 6. `POST /api/x`
 
@@ -178,15 +190,19 @@ Resolution runs against the in-memory index, never against disk.
 ### 7. The CLI
 
 ```
-datamile x <NAME> [-t PATH [ID]]... [-l FILE [PATH]]... [-- OPTION...]
+datamile x <NAME> [-t LOCATOR [ID]]... [-l FILE [LOCATOR]]... [-- OPTION...]
 ```
 
 - `<NAME>` comes first so `-l`'s optional second value is unambiguous.
-- `-t` takes one or two values: a path, or a path and an id. Repeated `-t` is
-  repeated targets, and the help says that `-t album film` is a path and an id,
-  not two paths.
+- `-t` takes one or two values: a lock-rooted locator, or a locator and an id.
+  Repeated `-t` is repeated targets, and the help says that `-t album film` is a
+  locator and an id, not two locators.
+- The pure `expand_locator` turns the locator into `media` and `steps`. The CLI
+  does not load the config or know which media types exist; an unknown media
+  type or a schema-invalid steps list comes back as a server `400`. There is no
+  `path` in the wire request.
 - `-l` reads a lock file, takes the **Media type** from the envelope and the id
-  from the lock, and uses the optional value as the path.
+  from the lock, and uses the optional value as the lock-rooted locator.
 - Neither flag: one `*.lock.json` in the working directory is the target, none
   means an empty target list, several are ambiguous and fail.
 - The CLI sends `execute: false`, receives the resolved targets in order, and
@@ -195,7 +211,7 @@ datamile x <NAME> [-t PATH [ID]]... [-l FILE [PATH]]... [-- OPTION...]
 
 ### 8. The web app
 
-A click sends one target, `{ "path": ["album"], "id": "<id>" }`, with
+A click sends one target, `{ "media": "album", "id": "<id>" }`, with
 `execute: true`. The
 action map on `INIT` and `LOGIC_UPDATE` decides which buttons exist and what
 they are labelled.
@@ -213,16 +229,17 @@ There is no hidden batching and no hidden cap.
   the action observed and what the caller got back. A test never inspects the
   resolver's internals.
 - **Seam 1, the run contract.** The existing `datamile-domain` tests for
-  `MediaVm::execute_action`: every target present, their order preserved, the
-  shared `lock` reference, the unwrapped `value`, the `d.get` identity, and
-  `options` and `isatty` passed through.
+  `MediaVm::execute_action`: every target present with `media`, `id`, `steps`,
+  `lock` and `value`, their order preserved, the shared `lock` reference, the
+  value at `steps` (or `nil` when absent), and `options` and `isatty` passed
+  through.
 - **Seam 2, the Daemon.** The existing `TestServer` tests for `POST /api/x`:
-  root, node, tag and image targets, `404` for an unknown action or id, `400`
-  for a bad path and for a browser `execute: false`, deduplicated
+  entity and value targets, `404` for an unknown action or id, `400` for a
+  schema-invalid steps list and for a browser `execute: false`, deduplicated
   `ActionTargets` on `execute: false`, target order preserved across a bulk and
   a single target, and an empty target list running once with no targets.
-- **Seam 3, the CLI.** The existing `x_cli` end-to-end tests: `-t PATH`,
-  `-t PATH ID`, repeated `-t`, `-l` with and without a path, the working
+- **Seam 3, the CLI.** The existing `x_cli` end-to-end tests: `-t LOCATOR`,
+  `-t LOCATOR ID`, repeated `-t`, `-l` with and without a locator, the working
   directory fallback, `--` options, written order preserved, and a failed run
   exiting non-zero.
 - **Seam 4, the web app.** The existing `api.test.ts`: the posted body carries

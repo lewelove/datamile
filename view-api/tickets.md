@@ -2,12 +2,12 @@
 
 **What to build:**
 One query that takes candidates, predicates and an order, and returns the ordered
-targets. Candidates are the whole index or the given entity-level targets,
-deduplicated by `(Media type, id)` in first-reference order. Predicates are
+targets. Candidates are the whole index or the given entity targets,
+deduplicated by `(media, id)` in first-reference order. Predicates are
 **Filter** names and pinned **Grouper** buckets, intersected as bitmaps. An
 unknown **Filter**, **Grouper**, **Order**, a **Grouper** without a `key`, a
-`filter` with a `key`, and a target path deeper than the media type are all
-rejected with the field named.
+`filter` with a `key`, and a target with `steps` are all rejected with the field
+named.
 
 The built-in `default` order is the identity order, and a declared **Order**
 named `default` replaces it. The same for a declared **Filter** named `default`,
@@ -23,7 +23,8 @@ target shape and the resolution this query consumes.
 - [ ] Filters and pinned buckets intersect, and a predicate that does not cover a **Media type** contributes no entities for it.
 - [ ] An unknown name is rejected and the message names the field.
 - [ ] A declared `default` **Order** and `default` **Filter** replace the built-in behaviour.
-- [ ] A target path deeper than the media type is rejected.
+- [ ] A target with `steps` is rejected with `400`, whether or not it carries an `id`.
+- [ ] A response target is `{ "media", "id" }` with no `steps`.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---
@@ -52,29 +53,19 @@ every level's positions point at the top-level list.
 
 ---
 
-## #3: [ ] Formatters, and `d.set`
+## #3: [ ] `d.set`
 
 **What to build:**
-`d.formatter(name, { label?, format })`. `format(ctx)` receives the Action
-context with `isatty` false and the View's ordered targets, and returns a string,
-a number, a boolean or `nil`. Anything else, or a raised error, fails the request
-with `500` naming the Formatter, and is logged. Several Formatters run over one
-lock conversion. A Formatter declares no targets.
+Add `d.set(value)`: a scalar becomes `{ [value] = true }`, a list becomes one
+entry per item, and `nil` or an empty value becomes `{}`. It is the idiom a
+**Grouper** hook uses to return a bucket set.
 
-Also add `d.set(value)`: a scalar becomes `{ [value] = true }`, a list becomes
-one entry per item, and `nil` or an empty value becomes `{}`.
-
-**Blocked by:** `#1`
+**Blocked by:** None.
 
 **Status:** ready-for-agent
 
 **Acceptance criteria:**
-- [ ] A Formatter returns a scalar and it appears under its name in `formatters`.
-- [ ] A Formatter returning `nil` appears as `null`; an unrequested Formatter does not appear.
-- [ ] A Formatter returning a table, or raising, fails the request with `500` naming it.
-- [ ] Two Formatters in one request both run over the same ordered targets.
 - [ ] `d.set` handles a string, a list, `nil` and an empty list.
-- [ ] `GLOSSARY.md` gains **Formatter** and **Predicate** entries in this commit.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 
 ---
@@ -85,18 +76,18 @@ one entry per item, and `nil` or an empty value becomes `{}`.
 Add `POST /api/view` with the request and response in the spec. Remove
 `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`, `GROUP_RESULT`, `SHELF_REQUEST` and
 `SHELF_DATA`. The manifest on `INIT` and `LOGIC_UPDATE` carries `filters`,
-`groupers`, `orders` and `formatters`, and no longer carries `libraries`,
-`cabinets` or precomputed shelf lists.
+`groupers` and `orders`, and no longer carries `libraries`, `cabinets` or
+precomputed shelf lists.
 
 **Blocked by:** `#1`, `#2`, `#3`
 
 **Status:** ready-for-agent
 
 **Acceptance criteria:**
-- [ ] One request returns the list, the groups and the formatter values together.
+- [ ] One request returns the list and the groups together.
 - [ ] The sidebar from `groups` matches the returned `targets` by construction.
 - [ ] The six WebSocket message types are gone and nothing references them.
-- [ ] The manifest lists filters, groupers, orders and formatters, and no libraries, cabinets or shelves.
+- [ ] The manifest lists filters, groupers and orders, and no libraries, cabinets or shelves.
 - [ ] `GLOSSARY.md` describes **View** as it now behaves, in this commit.
 - [ ] `devenv shell -- lint`, `devenv shell -- tests` and `devenv shell -- build` pass.
 

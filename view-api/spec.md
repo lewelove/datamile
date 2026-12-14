@@ -1,21 +1,17 @@
-# One View: candidates, predicates, an order, groups and formatters
+# One View: candidates, predicates, an order and groups
 
 ## Problem Statement
 
-A client builds one screen from three separate WebSocket requests:
-`VIEW_REQUEST` for the list, `GROUP_REQUEST` for the sidebar, `SHELF_REQUEST`
-for a saved selection. The client stitches the three, and they can disagree,
-because each one is a separate query with its own inputs.
+A client builds one screen from separate WebSocket requests: `VIEW_REQUEST` for
+the list, `GROUP_REQUEST` for the sidebar and `SHELF_REQUEST` for a saved
+selection. The client stitches them, and they can disagree, because each one is
+a separate query with its own inputs.
 
-Three more things are missing.
+Two more things are missing.
 
 **Composition is pre-declared.** What a client may ask for is fixed by the
 **Libraries** in configuration. A client cannot say "these two filters and this
-pinned bucket" unless someone already wrote a Library for it.
-
-**There is no way to ask for a value.** A UI that wants the total duration of
-what it is showing must either walk the entities it already holds or rely on a
-Lua hook per group. Neither gives the answer in the same round trip as the list.
+pinned bucket" unless someone already wrote a Library for them.
 
 **A typo looks like a result.** An unknown `order` name falls back to hash-map
 order, so the list is silently unordered. An unknown pinned **Grouper** name is
@@ -33,17 +29,18 @@ response:
 - **An Order**: the order the result is walked in.
 - **Groups**: zero or more **Groupers**, chained, returned as lists of positions
   in the result.
-- **Formatters**: zero or more named hooks, each returning one scalar over the
-  result.
+
+A View returns no derived values and runs no Lua. It is a query over the index:
+candidates, predicate intersections, one precomputed order and one walk for the
+groups. Computed header values are deferred to a later spec.
 
 Groups are computed from the returned list itself, so the sidebar and the list
 cannot disagree. Every unknown name is a `400` that names the field.
 
 ## User Stories
 
-1. As a client developer, I want one request that returns the ordered list, the
-   sidebar and the computed values, so that one screen cannot show three
-   answers that disagree.
+1. As a client developer, I want one request that returns the ordered list and
+   the sidebar, so that one screen cannot show two answers that disagree.
 2. As a client developer, I want to send an arbitrary list of **Filters** and
    pinned **Grouper** buckets, so that I do not need a **Library** for every
    combination.
@@ -64,34 +61,21 @@ cannot disagree. Every unknown name is a `400` that names the field.
 10. As a client developer, I want an entity to appear in every group its
     **Grouper** selected, so that a "genre or style" sidebar shows it under both.
 11. As a client developer, I want empty groups omitted, so that a sidebar does
-    not render rows with nothing behind them.
-12. As a client developer, I want a **Formatter** value in the same response, so
-    that a total is computed once on the daemon instead of in every client.
-13. As a client developer, I want several **Formatters** in one request, so that
-    a header with a count and a duration costs one round trip.
-14. As a client developer, I want a **Formatter** that returns `nil` to appear as
-    `null`, so that "computed to nothing" and "not requested" stay different.
-15. As a client developer, I want a **Formatter** failure to fail the request, so
-    that a wrong total is never shown as a right one.
-16. As a client developer, I want `INIT` and `LOGIC_UPDATE` to list the
-    **Filters**, **Groupers**, **Orders** and **Formatters** with their labels,
-    so that a UI can offer them without a config file.
-17. As a config author, I want a **Filter** named `default` and an **Order**
+    not render rows with nothing behind it.
+12. As a client developer, I want `INIT` and `LOGIC_UPDATE` to list the
+    **Filters**, **Groupers** and **Orders** with their labels, so that a UI can
+    offer them without a config file.
+13. As a config author, I want a **Filter** named `default` and an **Order**
     named `default` to replace what an omitted field means, so that a client
     that says nothing gets my choice.
-18. As a config author, I want `d.set` to turn a scalar or a list into a bucket
+14. As a config author, I want `d.set` to turn a scalar or a list into a bucket
     set, so that a **Grouper** hook stays one line.
-19. As a config author, I want a **Formatter** to be shaped like an **Action**,
-    so that I write one kind of hook with one kind of context.
-20. As a Daemon maintainer, I want a View to be bitmap intersections and one
-    walk over a precomputed sorted list, so that a request never runs Lua except
-    for the **Formatters** I asked for.
-21. As a Daemon maintainer, I want the sidebar computed from the result I am
+15. As a Daemon maintainer, I want a View to be bitmap intersections and one
+    walk over a precomputed sorted list, so that a request never runs Lua.
+16. As a Daemon maintainer, I want the sidebar computed from the result I am
     already returning, so that the two cannot drift and the cost is one walk.
-22. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
+17. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
     configuration, so that one composition model replaces three.
-23. As a user of a collection, I want a total duration for what I am looking at,
-    so that a header shows a real number instead of a guess.
 
 ## Implementation Decisions
 
@@ -99,36 +83,50 @@ cannot disagree. Every unknown name is a `400` that names the field.
 
 ```json
 {
-  "targets": [ { "path": ["album"], "id": "AFX - 2005 - Hangable Auto Bulb" } ],
+  "targets": [ { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" } ],
   "predicates": [
     { "filter": "owned" },
     { "grouper": "genre", "key": "Noise" }
   ],
   "order": "year",
-  "groupers": ["decade", "year"],
-  "formatters": ["total_duration"],
-  "options": ["ms"]
+  "groupers": ["decade", "year"]
 }
 ```
 
 Every field is optional. `targets` omitted means every **Entity**. `predicates`
 omitted means the `default` **Filter**. `order` omitted means the `default`
-**Order**. `groupers` and `formatters` omitted mean none. `options` reaches every
-**Formatter**.
+**Order**. `groupers` omitted means none.
 
 `predicates` is one uniform shape: an object with `filter`, or an object with
 `grouper` and `key`. No string shorthand, because two shapes in one array is a
 rule that grows.
 
-### 2. Candidates
+### 2. Candidates: the targets matrix
 
-Candidates are every indexed **Entity**, or the targets the request names.
+Candidates are every indexed **Entity**, or the targets the request names. A
+View selects entities, so it accepts only **entity targets**: a target with no
+`steps`. The two optional fields and what they cause in a View:
 
-A target in a View is entity-level: its path is the media type alone, and a
-deeper path is a `400`, because a View selects **Entities**, not values. Targets
-are resolved against the in-memory index and deduplicated by
-`(Media type, id)` in first-reference order, so a glob that already covers a
-specific id adds nothing.
+| `id` | `steps` | A View request | Why |
+| --- | --- | --- | --- |
+| absent | absent | accepted: every **Entity** of `media` | a bulk candidate set |
+| present | absent | accepted: that one **Entity**, or `404` | a concrete candidate |
+| absent | present | `400` | a View returns entities, not values; `steps` never filters candidates |
+| present | present | `400` | same rule; naming one entity does not make a value selectable |
+
+- `media` is required and must be a declared **Media type**, else `400`.
+- `steps` present is always `400`, with "a view target has no steps; it selects
+  entities". It is not ignored and it does not narrow candidates.
+- An `id` present must be indexed, else `404`. An absent `id` is a wildcard over
+  every **Entity** of that **Media type**.
+- Targets are resolved against the in-memory index and deduplicated by
+  `(media, id)` in first-reference order, so a wildcard that already covers a
+  specific id adds nothing.
+- The response always contains **concrete entity targets**: `media` plus `id`,
+  never `steps`.
+
+One rule, no path length and no first-element special case: a View target is a
+target with no `steps`.
 
 ### 3. Predicates
 
@@ -162,26 +160,26 @@ returned hash-map order and looked like a valid result.
 
 ```json
 {
-  "targets": [ { "path": ["album"], "id": "Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11" } ],
+  "targets": [ { "media": "album", "id": "Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11" } ],
   "groups": [
     { "key": "2000s", "indices": [0, 3] },
     { "key": "1990s", "indices": [1, 2] }
-  ],
-  "formatters": { "total_duration": 2089757 }
+  ]
 }
 ```
 
-`targets` is always present and ordered. `groups` is present only when
-`groupers` was requested. `formatters` is present only when `formatters` was
-requested, with `null` for a **Formatter** that returned `nil`.
+`targets` is always present and ordered, and every entry is a concrete entity
+target: `media` and `id`, no `steps`. `groups` is present only when `groupers`
+was requested. A View returns no derived values, so there is no `formatters`
+field and no `options` field.
 
 ### 6. Groups
 
 A group is a key and a list of **positions in the `targets` array**:
 
 - positions are **0-based**, because they index a JSON response array and a
-  client writes `targets[i]`. This is not the 1-based path convention, which
-  indexes a **Lock** array;
+  client writes `targets[i]`. This is not the 1-based step index convention,
+  which indexes a **Lock** array;
 - positions are ascending, so a group is already in the View's order;
 - a group's count is `indices.length`, so no count field is needed;
 - empty groups are omitted;
@@ -221,33 +219,14 @@ A chain is a cross-tabulation: an **Entity** appears in the leaf for every
 combination of buckets its **Groupers** selected. Nesting multiplies entries when
 a **Grouper** returns several buckets per **Entity**, and that is correct.
 
-### 8. Formatters
+### 8. The manifest
 
-A **Formatter** is a named Lua hook shaped exactly like an **Action**, with one
-difference: it returns a value instead of doing something.
+`INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
+map of name to `{ label? }`, plus the media types a name covers. **Library**,
+**Cabinet** and **Shelf** are gone, so the manifest no longer carries
+`libraries`, `cabinets`, or precomputed shelf lists.
 
-- It receives the Action context defined by `specs/actions`, `{ targets, options,
-  isatty }`, with `path` at the entity level. `isatty` is always false.
-- The targets arrive in the View's final order.
-- It returns a scalar: a string, a number or a boolean, or `nil`.
-- Anything else, or a raised error, fails the whole request with `500` naming the
-  Formatter, and is logged.
-- The daemon runs it. The CLI asks the daemon for the value rather than running
-  Formatters locally.
-- A Formatter declares no targets. Its input is the View's result.
-- A View may request several; each runs over the same result, and the locks are
-  converted to Lua once for all of them.
-- There is no cap. A Formatter over a large set holds the whole set, which is the
-  same price a bulk Action pays.
-
-### 9. The manifest
-
-`INIT` and `LOGIC_UPDATE` carry `filters`, `groupers`, `orders` and `formatters`,
-each a flat map of name to `{ label? }`, plus the media types a name covers.
-**Library**, **Cabinet** and **Shelf** are gone, so the manifest no longer
-carries `libraries`, `cabinets`, or precomputed shelf lists.
-
-### 10. What is removed
+### 9. What is removed
 
 - `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`, `GROUP_RESULT`, `SHELF_REQUEST`
   and `SHELF_DATA` leave the WebSocket API. `POST /api/view` replaces them.
@@ -257,7 +236,7 @@ carries `libraries`, `cabinets`, or precomputed shelf lists.
 - The grouped response of the old View, which returned entities inside groups,
   is replaced by groups of positions.
 
-### 11. `d.set`
+### 10. `d.set`
 
 `d.set(value)` turns a scalar or a list into a bucket set: a string becomes
 `{ [value] = true }`, a list becomes one entry per item, and `nil` or an empty
@@ -266,35 +245,32 @@ contract requires a set:
 
 ```lua
 datamile.grouper("genre", {
-  targets = { "album.tags.genre", "album.tags.styles" },
+  reads = { "album.tags.genre", "album.tags.styles" },
   select = function(v) return d.set(v) end,
 })
 ```
 
-### 12. Cost
+### 11. Cost
 
 Candidates are resolved from the index, predicates are bitmap intersections, and
 the order is a walk over a precomputed sorted list. The sidebar is one extra walk
-over the result. Only the **Formatters** run Lua, and only the ones asked for.
-The response always carries `targets`, even when the caller only wanted the
-sidebar.
+over the result. A View runs no Lua at all. The response always carries
+`targets`, even when the caller only wanted the sidebar.
 
 ## Testing Decisions
 
 - **What makes a good test:** a real request against a real index, asserting the
-  returned `targets`, `groups` and `formatters`, and the status and message of a
-  rejected request. A test never inspects bitmaps or caches.
+  returned `targets` and `groups`, and the status and message of a rejected
+  request. A test never inspects bitmaps or caches.
 - **Seam 1, the query engine.** The existing `datamile-logic` tests: candidates
   from targets and from the whole index, predicate intersections, the `default`
   order, an unknown name rejected, and groups as positions with the right counts
   and order.
-- **Seam 2, the Lua boundary.** The existing `datamile-domain` tests: `d.set`, and
-  a **Formatter** receiving the Action context and returning a scalar, with a
-  non-scalar rejected.
+- **Seam 2, the Lua boundary.** The existing `datamile-domain` tests: `d.set`.
 - **Seam 3, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
-  returning list, groups and values together, chained groupers, a `400` naming an
-  unknown field, a `500` naming a failing **Formatter**, and the manifest without
-  libraries, cabinets or shelves.
+  returning targets and groups, chained groupers, a `400` naming an unknown
+  field, a `400` for a target with `steps`, and the manifest without libraries,
+  cabinets or shelves.
 - **Seam 4, the web app.** The existing `bun test` suite: one request per screen,
   and groups resolved through the returned list.
 - **No new seams.** All four exist.
@@ -304,7 +280,9 @@ sidebar.
 - Pagination and limits on a View.
 - `OR` and negation in predicates. `AND` only.
 - Sorting groups by count. The group order is the **Grouper**'s own.
-- Caching a **Formatter** result.
+- Computed values and Formatters. A View returns no derived scalars; a client
+  computes a header from data it already holds, or a later spec defines a
+  separate read.
 - Migrating the web app's Libraries and Cabinets views to client presets.
 - The Logic evaluation model, which `specs/logic-model` owns.
 - The target shape, which `specs/target-definition` owns.
@@ -312,13 +290,16 @@ sidebar.
 
 ## Further Notes
 
-- **Two indexing rules, each in its own domain.** A path step is 1-based because
-  it indexes a **Lock** array that Lua also reads. A group position is 0-based
-  because it indexes a JSON response array the client already holds. Neither
-  layer converts the other's numbers.
+- **A View target is a target with no `steps`.** That is the whole rule. The
+  optional `steps` key is what turns a target into a value selector, and a View
+  never deals in values.
+- **Two indexing rules, each in its own domain.** A step index is 1-based
+  because it indexes a **Lock** array that Lua also reads. A group position is
+  0-based because it indexes a JSON response array the client already holds.
+  Neither layer converts the other's numbers.
 - **The old `logic` spec is absorbed.** Its `d.set` is here, its query API is
   here, its manifest is here, and its bare-**Lock** hook contract is replaced by
-  the target model in `specs/logic-model`.
-- **One shape, both directions.** A View returns the same target shape a request
-  accepts, so a result chains into `/api/x` and back into `/api/view` without a
-  translation.
+  the read model in `specs/logic-model`.
+- **One shape, both directions.** A View returns the same entity target shape a
+  request accepts, so a result chains into `/api/x` and back into `/api/view`
+  without a translation.

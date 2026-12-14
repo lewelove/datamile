@@ -11,6 +11,7 @@ actions/*
 
 notes/
 specs/
+exp/
 spec.md
 
 interfaces/web-app/config.json

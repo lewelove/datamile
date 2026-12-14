@@ -1,0 +1,14 @@
+# A research harness, not part of the datamile workspace. The empty
+# [workspace] table stops cargo from walking up into the repo workspace, and the
+# path dependencies reach back into the real crates so the harness measures the
+# production code and not a copy of it.
+[workspace]
+
+[package]
+name = "hooktime"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+datamile-domain = { path = "../../../../../crates/datamile-domain" }
+anyhow = "1"

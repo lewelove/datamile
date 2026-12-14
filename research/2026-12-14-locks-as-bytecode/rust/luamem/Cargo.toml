@@ -1,0 +1,16 @@
+# A research harness, not part of the datamile workspace. The empty
+# [workspace] table stops cargo from walking up into the repo workspace.
+[workspace]
+
+[package]
+name = "luamem"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luajit", "vendored", "serialize"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde = "=1.0.229"
+
+[profile.release]
+debug = false

@@ -36,13 +36,15 @@ After all work is finalized (code committed, `lint` and `tests` pass), run
 `devenv shell -- build`. This step is mandatory: you use the built binaries and
 the built web app, so a finished change must leave a fresh build behind.
 
-## Specs and notes branches
+## Specs, notes, and exp branches
 
-`specs/` and `notes/` are two branches with no shared history with the code branches (`main`, `fast-logic`, and others). They hold documents only: specs, tickets, benchmarks, and working notes. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
+`specs/`, `notes/`, and `exp/` are three branches with no shared history with the code branches. They hold documents and experiment code, never product code. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
 
-The code branch ignores both folders (see `.gitignore`). A commit on `main` or `fast-logic` never includes a document. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
+The code branch ignores all three folders (see `.gitignore`). A commit on a code branch never includes a document or a harness. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
 
-The branch root maps to the folder. The branch `specs` stores `logic-model/spec.md`. The path on disk is `specs/logic-model/spec.md`.
+The branch root maps to the folder. A path in the branch is the same path inside the worktree folder.
+
+`exp` is an **orphan** branch: it was created with `git worktree add --orphan -b exp exp`, so it has no parent commit and nothing to merge. After the first push it behaves like the other two.
 
 ### Set up the worktrees on a fresh clone
 
@@ -50,9 +52,10 @@ The branch root maps to the folder. The branch `specs` stores `logic-model/spec.
 2. Run `git fetch origin`.
 3. Run `git worktree add --track -b specs specs origin/specs`.
 4. Run `git worktree add --track -b notes notes origin/notes`.
-5. Run `git worktree list` and make sure that three entries appear.
+5. Run `git worktree add --track -b exp exp origin/exp`.
+6. Run `git worktree list` and make sure that four entries appear.
 
-Step 3 and step 4 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
+Steps 3 to 5 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
 
 ### Work in a worktree
 
@@ -60,19 +63,29 @@ Step 3 and step 4 need the folder to be absent. If a plain copy of the files is 
 
 ```fish
 cd specs
-git add logic-model/spec.md
+git add path/to/file.md
 git commit -m "docs(specs): ..."
 git push origin specs
 ```
 
-`cd notes` works the same way with the `notes` branch.
+`cd notes` works the same way with the `notes` branch, and `cd exp` with the `exp` branch.
+
+### Research harnesses in `exp`
+
+A harness measures the real code, so it depends on the real crates by path and is not a member of the workspace. Two things follow.
+
+- Every harness `Cargo.toml` needs an empty `[workspace]` table. Without it cargo walks up from `exp/` into the repo workspace and refuses to build.
+- A harness builds offline, so it needs the workspace `Cargo.lock`. Copy it in rather than committing it; `exp/.gitignore` already ignores `Cargo.lock` and `target/`.
+
+Because the harnesses sit outside the workspace, `devenv shell -- lint` and `devenv shell -- tests` do not see them. A research folder records how it was run, so a reader can reproduce the numbers without guessing the command.
 
 ### Rules
 
 - Commit a document on the branch that owns its folder. Do not copy it into a code branch.
-- Do not merge `specs` or `notes` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
-- Keep the `.gitignore` lines that name `specs/`, `notes/`, and `spec.md`. They keep the code branch clean.
-- Run `git worktree remove specs` to drop a worktree and keep its branch.
+- Do not merge `specs`, `notes` or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
+- Keep the `.gitignore` lines that name `specs/`, `notes/`, `exp/` and `spec.md`. They keep the code branch clean.
+- Run `git worktree remove specs` to drop a worktree and keep its branch. The same works for `notes` and `exp`.
+- A finding is not a spec. `exp` records what was measured and what it suggests; a decision belongs in `specs` or in `docs/adr/`.
 
 ## Agent skills
 

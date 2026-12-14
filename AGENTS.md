@@ -36,6 +36,44 @@ After all work is finalized (code committed, `lint` and `tests` pass), run
 `devenv shell -- build`. This step is mandatory: you use the built binaries and
 the built web app, so a finished change must leave a fresh build behind.
 
+## Specs and notes branches
+
+`specs/` and `notes/` are two branches with no shared history with the code branches (`main`, `fast-logic`, and others). They hold documents only: specs, tickets, benchmarks, and working notes. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
+
+The code branch ignores both folders (see `.gitignore`). A commit on `main` or `fast-logic` never includes a document. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
+
+The branch root maps to the folder. The branch `specs` stores `logic-model/spec.md`. The path on disk is `specs/logic-model/spec.md`.
+
+### Set up the worktrees on a fresh clone
+
+1. Clone the repo and go to its root.
+2. Run `git fetch origin`.
+3. Run `git worktree add --track -b specs specs origin/specs`.
+4. Run `git worktree add --track -b notes notes origin/notes`.
+5. Run `git worktree list` and make sure that three entries appear.
+
+Step 3 and step 4 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
+
+### Work in a worktree
+
+`git status` in the repo root does not show these folders. Run git inside the folder that owns the branch:
+
+```fish
+cd specs
+git add logic-model/spec.md
+git commit -m "docs(specs): ..."
+git push origin specs
+```
+
+`cd notes` works the same way with the `notes` branch.
+
+### Rules
+
+- Commit a document on the branch that owns its folder. Do not copy it into a code branch.
+- Do not merge `specs` or `notes` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
+- Keep the `.gitignore` lines that name `specs/`, `notes/`, and `spec.md`. They keep the code branch clean.
+- Run `git worktree remove specs` to drop a worktree and keep its branch.
+
 ## Agent skills
 
 ### Inline documentation & comments
@@ -44,7 +82,7 @@ the built web app, so a finished change must leave a fresh build behind.
 
 ### Issue tracker
 
-None configured yet; specs and runbooks live locally in `specs/`. See `docs/agents/issue-tracker.md`.
+None configured yet; specs and runbooks live locally in `specs/`. See `docs/agents/issue-tracker.md` for the file layout, and `Specs and notes branches` above for the git setup.
 
 ### Domain docs
 

@@ -1,8 +1,8 @@
 # `datamile-images`
 
-Image probing, resizing, QOI masters and derivative encoding. The crate depends
+Image probing, resizing, QOI masters, and derivative encoding. The crate depends
 on `datamile-cache` for the probe cache and `datamile-fs` for the atomic write.
-It knows no entity, no lock and no media type.
+It knows no entity, no lock, and no media type.
 
 ## Limits and enums
 
@@ -27,7 +27,7 @@ pub enum ImageWireFormat {
 - `FitMode::Crop` fills the target box and cuts the overflow. `FitMode::Inside`
   fits the source inside the box and keeps its aspect ratio.
 - `ImageWireFormat::mime_type()` returns the HTTP type: `image/x-qoi`,
-  `image/bmp`, `image/png` or `image/jpeg`.
+  `image/bmp`, `image/png`, or `image/jpeg`.
 
 `FilterType` is re-exported from the `fast_image_resize` crate. It is the
 resampling filter a caller passes to the render calls.
@@ -68,7 +68,7 @@ the layout is written down.
 
 The address is a blake3 digest over the canonical spec and the source bytes,
 encoded as base64url without padding and cut to 16 characters. The spec covers
-the fit mode, the target size and the filter name.
+the fit mode, the target size, and the filter name.
 
 - Two spellings of one filter, such as `Lanczos` and `lanczos`, produce one
   address.

@@ -1,7 +1,7 @@
 # `datamile-logic`
 
 The query index: one bitmap index per media type, the logic manifest, and the
-view, shelf and group requests the daemon answers. The crate depends on
+view, shelf, and group requests the daemon answers. The crate depends on
 `datamile-lock` for the lock types.
 
 It must not depend on `mlua` or `datamile-domain`. The index holds typed data and
@@ -94,7 +94,7 @@ pub struct LogicEngine {
 }
 ```
 
-The engine holds one index per media type. Ids, paths, bitmaps and Lua results
+The engine holds one index per media type. Ids, paths, bitmaps, and Lua results
 never leak across types.
 
 ### Build and reload
@@ -120,7 +120,7 @@ pub fn build_cache(&mut self);
   each record from its stored `raw_json` once and hands it to `evaluate` as a
   typed entity. A failing entity is skipped, so one broken lock cannot take the
   whole index down.
-- `clear` drops every entity, lookup and counter. The next entity starts at id
+- `clear` drops every entity, lookup, and counter. The next entity starts at id
   `1` again.
 - `build_cache` rebuilds the per-type bitmaps and orders from the stored
   evaluations. Call it after a batch of `upsert_entity` calls. `reload_manifest`
@@ -154,7 +154,7 @@ pub fn remove_entity_by_type_and_path(
 - An image address that already exists was rendered with the same parameters,
   so only its owner list grows.
 
-`remove_entity_by_type_and_path` canonicalizes the path, removes the entity and
+`remove_entity_by_type_and_path` canonicalizes the path, removes the entity, and
 returns the id it had. It returns `None` when no entity matches.
 
 ### Reading the entity index
@@ -173,7 +173,7 @@ pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>>;
 - `media_types` returns each media type with its entity count, sorted by name.
 - `entity_keys` returns every indexed entity as its key. A watcher compares
   changed paths against these keys instead of holding the whole index.
-- `entity_dict` returns the entity surface: id, path, tags, objects and images.
+- `entity_dict` returns the entity surface: id, path, tags, objects, and images.
 - `entity_json` returns the verbatim lock text.
 - A lookup by path canonicalizes the path before it compares.
 
@@ -192,7 +192,7 @@ pub struct ViewParams<'a> {
 }
 ```
 
-One library view request: which media, which library, how filtered and how
+One library view request: which media, which library, how filtered, and how
 sorted.
 
 ### `request_view`
@@ -273,7 +273,7 @@ pub fn find_ids(&self, media_type: &str, query_str: &str) -> Vec<String>;
 Resolves a query string to entity ids.
 
 - An empty query, after trim, returns every id of the media type.
-- A query that names a library, a filter or a shelf returns that unit's ids.
+- A query that names a library, a filter, or a shelf returns that unit's ids.
 - Any other query is a case-insensitive substring search over the entity id and
   its search texts.
 
@@ -392,7 +392,7 @@ pub struct EvaluatedEntity {
 One entity's logic hook results, already typed. The caches are built from these
 fields, so a hook result never travels as a JSON map.
 
-- A library, filter or shelf appears only when its hook returned `true`.
+- A library, filter, or shelf appears only when its hook returned `true`.
 - `groupers` holds the bucket names each grouper returned, in hook order.
 
 ## Sort keys

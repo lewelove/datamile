@@ -16,7 +16,7 @@ What is left for a pass is sizing, not fixing: a thread with no item has nothing
 
 `broadcast` gives exactly one closure call per thread, so one VM per thread is a property of the shape, not a rule the caller must remember. A shared cursor over the work lets a fast thread take more items while a slow one is still busy, which a fixed chunk split cannot do.
 
-The VM never leaves the thread that opened it. `mlua::Lua` is neither `Send` nor `Sync`, so a VM cannot be moved to another thread or shared between them. Opening it inside the worker keeps ownership on one stack and needs no `thread_local`, no generation counter and no rebuild protocol.
+The VM never leaves the thread that opened it. `mlua::Lua` is neither `Send` nor `Sync`, so a VM cannot be moved to another thread or shared between them. Opening it inside the worker keeps ownership on one stack and needs no `thread_local`, no generation counter, and no rebuild protocol.
 
 The helper takes a worker closure, which the no-go rule against closure inversion would otherwise flag. A thread pool has no other shape: the work has to arrive as a closure. The rule exists to stop a linear load, mutate, save sequence from being hidden inside a callback, and this is not that.
 

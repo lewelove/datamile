@@ -10,7 +10,7 @@ Runs the Daemon in the foreground. The command takes no arguments.
 
 1. Takes the instance lock at `~/.local/state/datamile/instance.lock`. A busy
    lock is an error that names the holder.
-2. Loads the configuration, the schema and the discovered root Entities.
+2. Loads the configuration, the schema, and the discovered root Entities.
 3. Creates the cache and state directories.
 4. Reads every Lock on disk into the Entity index.
 5. Reads the saved UI state from `<state_root>/state.json`.
@@ -48,15 +48,15 @@ The command runs until the process stops. There is no stop subcommand.
 - A startup failure prints `Error: <message>` and exits with `1`.
 
 A startup failure covers a missing `init.lua`, a configuration error, a
-discovery failure and a bind failure.
+discovery failure, and a bind failure.
 
 ## What it serves
 
 The HTTP and WebSocket routes are documented in `../web/`. In short:
 
-- `/api/*` answers media, playback, images, state and the update stream.
-- `/ws` pushes the Entity index, logic updates and MPD status.
-- `/api/identity` reports the configuration path, the version and the last
+- `/api/*` answers media, playback, images, state, and the update stream.
+- `/ws` pushes the Entity index, logic updates, and MPD status.
+- `/api/identity` reports the configuration path, the version, and the last
   reload error. Every delegating command compares it before it sends work.
 
 ## Related configuration
@@ -66,6 +66,6 @@ The HTTP and WebSocket routes are documented in `../web/`. In short:
 | `server.host` | The bind address. Must be an IP address. |
 | `server.port` | The bind port. `0` means `8000`. |
 | `server.allowed_origins` | Extra hosts and ranges allowed to reach the Daemon. |
-| `storage.cache` | Objects, image masters and state files. |
+| `storage.cache` | Objects, image masters, and state files. |
 | `storage.state` | The saved UI state. |
 | `mpd` | The MPD connection, or `enabled = false` for no actor. |

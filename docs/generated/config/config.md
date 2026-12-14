@@ -19,7 +19,7 @@ call at all, uses every default.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `cache` | `~/.cache/datamile` | Parsed objects, image masters and state files. |
+| `cache` | `~/.cache/datamile` | Parsed objects, image masters, and state files. |
 | `state` | `~/.local/share/datamile` | The saved UI state. |
 
 Resolution rules for both paths:
@@ -44,7 +44,7 @@ file that is already on disk.
 
 ### `server.host`
 
-The value must parse as an IP address. A hostname, an empty string or an
+The value must parse as an IP address. A hostname, an empty string, or an
 address with a port fails the load.
 
 A wildcard bind is not a destination. A client that reads the configuration

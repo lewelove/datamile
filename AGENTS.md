@@ -28,7 +28,7 @@ No Rust toolchain in the ambient PATH; always go through devenv. Everything belo
   7. DAG guards: `datamile-domain` must not depend on `datamile-server`, `datamile-cache` must not depend on `datamile-lock` or `walkdir`, `datamile-logic` must not depend on `mlua` or `datamile-domain`, and the deleted `trait MediaBackend` must not return. Two more guards keep the crate split honest: `datamile-domain` must not depend on `tokio` or mention `LogicEngine`, and `crates/` must have no plain `pub` field typed as `RwLock` or `Mutex` (crate-internal `pub(crate)` fields are allowed).
 - `devenv shell -- check` — fast type check: `cargo check --workspace`, then the web app's `bun run check` (svelte-check) and `bun run lint:logic` (eslint).
 - `devenv shell -- tests` — `cargo test --workspace`, then `bun run test` (bun unit tests) and `bun run lint` for the web app (svelte-check, eslint, stylelint).
-- `devenv shell -- build` — artifacts only: `cargo build --release` for `datamile` and the action binaries, refresh the `actions/` python symlinks, then the web app's `vite build`. It runs no checks; use `lint`, `check` and `tests` for those.
+- `devenv shell -- build` — artifacts only: `cargo build --release` for `datamile` and the action binaries, refresh the `actions/` python symlinks, then the web app's `vite build`. It runs no checks; use `lint`, `check`, and `tests` for those.
 
 Use `devenv shell -- lint` as the full suite before reporting work done. While iterating, scope clippy to one crate with `devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`, then finish with the full `lint`. If `lint` fails, fix the code. Do not relax the lint.
 
@@ -82,8 +82,8 @@ Because the harnesses sit outside the workspace, `devenv shell -- lint` and `dev
 ### Rules
 
 - Commit a document on the branch that owns its folder. Do not copy it into a code branch.
-- Do not merge `specs`, `notes` or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
-- Keep the `.gitignore` lines that name `specs/`, `notes/`, `exp/` and `spec.md`. They keep the code branch clean.
+- Do not merge `specs`, `notes`, or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
+- Keep the `.gitignore` lines that name `specs/`, `notes/`, `exp/`, and `spec.md`. They keep the code branch clean.
 - Run `git worktree remove specs` to drop a worktree and keep its branch. The same works for `notes` and `exp`.
 - A finding is not a spec. `exp` records what was measured and what it suggests; a decision belongs in `specs` or in `docs/adr/`.
 

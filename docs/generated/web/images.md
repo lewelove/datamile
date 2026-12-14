@@ -8,7 +8,7 @@
 An Image address names the master pixels. The address covers the source bytes
 and the resize, so one source with one resize always points at one master.
 
-A derivative is one rendered copy of a master for one request size, filter and
+A derivative is one rendered copy of a master for one request size, filter, and
 format. The daemon keeps it in memory, or on disk when the request asks for it.
 
 ## `GET` and `HEAD` `/api/images/{file}`
@@ -23,7 +23,7 @@ format. The daemon keeps it in memory, or on disk when the request asks for it.
 | `cache` | `false` | `true` saves a rendered derivative on disk. |
 
 A filter name is one of `box`, `bilinear`, `catmullrom`, `gaussian`, `hamming`,
-`lanczos` or `mitchell`. A format is one of `qoi`, `bmp`, `png`, `jpg` or
+`lanczos`, or `mitchell`. A format is one of `qoi`, `bmp`, `png`, `jpg`, or
 `jpeg`. A `cache` value that is not `true` or `false` answers `400`.
 
 ### What each method does
@@ -58,7 +58,7 @@ exists and to read its `ETag`.
 
 | Header | Value |
 | --- | --- |
-| `Content-Type` | `image/x-qoi`, `image/bmp`, `image/png` or `image/jpeg` |
+| `Content-Type` | `image/x-qoi`, `image/bmp`, `image/png`, or `image/jpeg` |
 | `Cache-Control` | `public, max-age=31536000, immutable` |
 | `ETag` | the derivative file name, in quotes |
 | `Access-Control-Allow-Origin` | `*` |

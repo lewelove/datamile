@@ -14,7 +14,7 @@ d.system.isatty(fd?)
 - A list of strings, such as `{ "echo", "hello" }`.
 - A string, which runs through `sh -c`, such as `"ls | wc -l"`.
 
-An empty command, an empty first argument, a nested table or a non-string
+An empty command, an empty first argument, a nested table, or a non-string
 argument raises an error.
 
 ### Options
@@ -34,7 +34,7 @@ Every key is optional. An unknown key raises an error.
 | `timeout` | number | none | Kill the child after this many milliseconds. |
 | `detach` | boolean | `false` | Return at once and let the child run. |
 
-A mode is `"pipe"`, `"inherit"` or `"null"`. The value `true` means `"pipe"` and
+A mode is `"pipe"`, `"inherit"`, or `"null"`. The value `true` means `"pipe"` and
 `false` means `"null"`.
 
 Data in `stdin` implies `"pipe"`. Data with an explicit mode that is not
@@ -86,7 +86,7 @@ d.system({ "alacritty" }, { detach = true, cwd = "~" }).pid
 
 Returns `true` when the descriptor is a terminal.
 
-`fd` is `0`, `1` or `2`. It defaults to `0`. Any other descriptor raises an
+`fd` is `0`, `1`, or `2`. It defaults to `0`. Any other descriptor raises an
 error, because the library cannot know whether it points at a terminal.
 
 ```lua

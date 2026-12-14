@@ -4,7 +4,7 @@ Shared helpers for the action binaries under `actions/`. The crate depends on
 `datamile-lock` and on no engine or server crate, so an action never starts a
 daemon or a Lua VM.
 
-The crate has five public modules: `color`, `discogs`, `fs`, `lock` and `paths`.
+The crate has five public modules: `color`, `discogs`, `fs`, `lock`, and `paths`.
 An action binary calls the helpers it needs and keeps its own `main`.
 
 ## `color`
@@ -76,7 +76,7 @@ pub fn parse_discogs_url(opts: &str) -> Option<TargetUrl>;
 ```
 
 Reads a Discogs URL and returns its kind and id. The text is trimmed first. The
-id ends at the first `/`, `?` or `-`. Anything that is not a master or release
+id ends at the first `/`, `?`, or `-`. Anything that is not a master or release
 URL returns `None`.
 
 ```rust
@@ -87,7 +87,7 @@ pub async fn fetch_discogs_release(id: u64) -> anyhow::Result<Release>;
 ```
 
 `build_client` uses the default user agent and adds the token when one is set.
-The two fetches build a client, request one document and return its data.
+The two fetches build a client, request one document, and return its data.
 
 ```rust
 pub async fn download_discogs_cover(url: &str, dest: &Path) -> anyhow::Result<()>;

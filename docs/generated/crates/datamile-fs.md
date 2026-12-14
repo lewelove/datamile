@@ -1,8 +1,8 @@
 # `datamile-fs`
 
-Paths, file stats, atomic writes and a TOML-to-JSON conversion. The crate
+Paths, file stats, atomic writes, and a TOML-to-JSON conversion. The crate
 depends on nothing else in the workspace. It owns no domain concept: it knows
-no lock, no entity and no cache.
+no lock, no entity, and no cache.
 
 ## `FileMeta`
 

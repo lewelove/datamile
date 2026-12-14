@@ -1,10 +1,10 @@
 # `datamile-domain`
 
 `datamile-domain` builds the media engine: one `init.lua`, the media roots it
-declares, discovery, the compile pass, the state files and the watcher.
+declares, discovery, the compile pass, the state files, and the watcher.
 
 The crate depends on `datamile-cache`, `datamile-fs`, `datamile-images`,
-`datamile-lock`, `datamile-logic`, `datamile-stdlib` and `datamile-mpd`.
+`datamile-lock`, `datamile-logic`, `datamile-stdlib`, and `datamile-mpd`.
 
 Two rules shape the whole crate:
 
@@ -122,7 +122,7 @@ Rules:
 
 - An empty entry is an error.
 - A prefix above the address width is an error.
-- A hostname holds only ASCII letters, digits, `.`, `-` and `_`.
+- A hostname holds only ASCII letters, digits, `.`, `-`, and `_`.
 - A port never belongs in an entry. The request guard strips request ports
   before it compares.
 
@@ -176,7 +176,7 @@ pub struct InterfaceDef {
   `locks` list, so Lua reads it without a conversion.
 - `ActionTargets` is the `execute: false` answer: each lock once, and every
   target in request order.
-- `ActionInput` is one run: the locks, the targets, the options and the terminal
+- `ActionInput` is one run: the locks, the targets, the options, and the terminal
   flag.
 
 ## Loading
@@ -209,13 +209,13 @@ command that can delegate to a running daemon needs nothing more.
 pub struct DiscoveredStandalone {
     pub vm: MediaVm,
     pub state: MediaState,
-    /* the evaluated config, state root and dependencies are crate-private */
+    /* the evaluated config, state root, and dependencies are crate-private */
 }
 
 pub fn load_discovered(config_path: &Path) -> anyhow::Result<DiscoveredStandalone>;
 ```
 
-Loads `init.lua`, validates the media schema (Phase 0) and discovers every root
+Loads `init.lua`, validates the media schema (Phase 0), and discovers every root
 (Phase 1). It touches no shared lock, so a reload can run it in a blocking task
 before it swaps anything. The first discovery failure is returned as an error.
 
@@ -255,7 +255,7 @@ impl MediaVm {
 The one Lua host. It owns the `mlua::Lua` privately: nothing outside the crate
 can touch a Lua type.
 
-A caller never builds a `MediaVm`. `load_config_only`, `load_discovered` and
+A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
 `MediaEngine::load` return one.
 
 - `execute_interface` runs one registered interface by name.
@@ -306,15 +306,15 @@ impl MediaEngine {
 }
 ```
 
-The concrete engine. It knows nothing about HTTP, WebSocket payloads or the
+The concrete engine. It knows nothing about HTTP, WebSocket payloads, or the
 entity index.
 
 - `new` stores the `init.lua` path. A reload re-reads exactly this file.
 - `shared` returns the shared slot that holds the loaded state and the external
   index. The type is opaque. Keep the `Arc` and pass it back.
-- `load` re-reads the config, re-runs discovery and swaps the media state. It
+- `load` re-reads the config, re-runs discovery, and swaps the media state. It
   returns the snapshot and the VM that already evaluated `init.lua`. The caller
-  keeps that VM for logic, discovery and actions, so the config runs once.
+  keeps that VM for logic, discovery, and actions, so the config runs once.
 - `state` returns the state the last load installed. It fails when nothing is
   loaded.
 - `scan_locks` parses every lock on disk, one at a time. A missing or unreadable
@@ -358,7 +358,7 @@ pub struct MediaState {
     pub config_path: PathBuf,
     pub cache_root: PathBuf,
     pub roots: Vec<DiscoveredRoot>,
-    /* the manifest, the mpd block and the job count are crate-private */
+    /* the manifest, the mpd block, and the job count are crate-private */
 }
 
 impl MediaState {

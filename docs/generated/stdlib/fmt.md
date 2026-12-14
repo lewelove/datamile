@@ -8,7 +8,7 @@ d.fmt.bytes(n)
 ```
 
 Both functions accept only a finite number that is zero or more. A negative
-number, `NaN`, an infinity or a non-number raises an error. The error names the
+number, `NaN`, an infinity, or a non-number raises an error. The error names the
 bad input, so invalid math never becomes a string such as `-1:59`.
 
 ## `d.fmt.duration(ms)`
@@ -28,7 +28,7 @@ d.fmt.duration(0 / 0)    -- error
 
 ## `d.fmt.bytes(n)`
 
-Formats a byte count with one of `B`, `KB`, `MB`, `GB` or `TB`.
+Formats a byte count with one of `B`, `KB`, `MB`, `GB`, or `TB`.
 
 A count below 1024 must be a whole number. The call writes it without a
 fraction, and a fraction raises an error. A count of 1024 or more is divided by

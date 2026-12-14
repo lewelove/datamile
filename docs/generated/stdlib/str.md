@@ -57,7 +57,7 @@ d.str.pesc("100% [FLAC] (2024)") -- "100%% %[FLAC%] %(2024%)"
 ## `d.str.uri_encode(s)`
 
 Percent-encodes every byte outside the RFC 3986 unreserved set: `A-Z`, `a-z`,
-`0-9`, `-`, `.`, `_` and `~`.
+`0-9`, `-`, `.`, `_`, and `~`.
 
 The function works byte by byte. One multi-byte UTF-8 character becomes one
 escape per byte.

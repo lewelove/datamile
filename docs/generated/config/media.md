@@ -26,7 +26,7 @@ track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.pat
 
 A node is registered once and is global. Two roots can list the same node.
 
-`d.node` returns the definition table, so `tag`, `object` and `image`
+`d.node` returns the definition table, so `tag`, `object`, and `image`
 attach to it.
 
 | Field | Type | Meaning |
@@ -54,7 +54,7 @@ album.tag("album", function(ctx)
 end)
 ```
 
-`d.media` returns the definition table, so `tag`, `object` and `image`
+`d.media` returns the definition table, so `tag`, `object`, and `image`
 attach to it.
 
 | Field | Type | Meaning |
@@ -171,7 +171,7 @@ The hook returns one tag value or `nil`.
 
 | Return | Result |
 | --- | --- |
-| a string, number or boolean | one scalar tag |
+| a string, number, or boolean | one scalar tag |
 | a list of scalars | one list tag |
 | `nil` | the tag is left out |
 | `""` or `{}` | the tag is left out |
@@ -199,7 +199,7 @@ The hook returns any value that JSON can hold. `nil` leaves the object out.
 album.object("info", function(_ctx) return { owned = true } end)
 ```
 
-- An empty string, `null`, an empty object and an empty array are dropped at
+- An empty string, `null`, an empty object, and an empty array are dropped at
   every depth.
 - Object keys are sorted, so two equal objects produce equal bytes.
 - A hook can read another object through `ctx.objects.<name>`. The engine
@@ -245,7 +245,7 @@ source. With it, the source is resized.
 
 A fit mode is `"crop"` or `"inside"`. A dimension must be a whole number from
 `1` to `4096`. A filter name is one of `box`, `bilinear`, `catmullrom`,
-`gaussian`, `hamming`, `lanczos` or `mitchell`.
+`gaussian`, `hamming`, `lanczos`, or `mitchell`.
 
 A malformed specification fails the compile and names the image. That covers:
 
@@ -281,7 +281,7 @@ The engine sorts a node list when its node declares `sort`. The order is:
 
 A `nil` sort value sorts last. A sort value that JSON cannot hold fails the
 compile and names the node. That covers a nested table, a map, an index below
-1, a non-finite number, a function and a thread.
+1, a non-finite number, a function, and a thread.
 
 ## The engine readers
 
@@ -313,7 +313,7 @@ Returns the tags and the stream facts of one audio file.
   becomes one `_`, and the ends are trimmed.
 - One tag value is a string. A repeated tag with distinct values becomes a list
   of strings.
-- A missing file, an unreadable file and a file that is not audio raise an
+- A missing file, an unreadable file, and a file that is not audio raise an
   error.
 - The result is cached per file.
 
@@ -325,7 +325,7 @@ Returns the header of one image.
 { width = 8, height = 8, format = "png" }
 ```
 
-- A missing file, a directory and a file that does not decode return `nil`.
+- A missing file, a directory, and a file that does not decode return `nil`.
 - `format` is the lowercased format name.
 - The result is cached per file, and an image render of the same file reuses
   it.
@@ -379,7 +379,7 @@ the media type. The value has these fields:
 | `nodes` | one list per node name |
 
 An empty section is left out. A node holds `location`, `tags`, `objects`,
-`images` and `nodes`, and leaves out what is empty.
+`images`, and `nodes`, and leaves out what is empty.
 
 One image entry holds:
 

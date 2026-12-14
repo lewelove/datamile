@@ -18,7 +18,7 @@ Renders one or more Locks and prints them. It never writes a Lock file.
 
 ## What it does
 
-1. Loads the configuration, validates the media schema and runs discovery.
+1. Loads the configuration, validates the media schema, and runs discovery.
 2. Expands `~` in `PATH`, then canonicalizes it when the path exists.
 3. Keeps every root Entity whose directory overlaps `PATH` in either
    direction. A path inside a root Entity matches it, and a path above several
@@ -58,7 +58,7 @@ The command prints nothing when no root Entity matches. That case is an error.
 | Code | When |
 | --- | --- |
 | `0` | Every kept root Entity rendered. |
-| `1` | A load, a discovery or a Compile failed, or no root Entity matches. |
+| `1` | A load, a discovery, or a Compile failed, or no root Entity matches. |
 | `2` | The arguments did not parse, for example a missing `<PATH>`. |
 
 A path with no matching root Entity fails with `no media root matches <path>`.

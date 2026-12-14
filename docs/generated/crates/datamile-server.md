@@ -1,8 +1,8 @@
 # `datamile-server`
 
 The daemon: the HTTP and WebSocket API, the entity index, the Lua actor thread,
-the update queue and the watcher. The crate depends on `datamile-fs`,
-`datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain` and
+the update queue, and the watcher. The crate depends on `datamile-fs`,
+`datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain`, and
 `datamile-mpd`.
 
 This crate owns the only async runtime in the workspace. The media engine is
@@ -72,7 +72,7 @@ impl InstanceLock {
 
 An exclusive, kernel-held lock for the whole life of the holder. The lock lives
 at `~/.local/state/datamile/instance.lock`, resolved from `$HOME` only, so cron,
-systemd, SSH and a desktop session all see one lock.
+systemd, SSH, and a desktop session all see one lock.
 
 - `acquire` takes the lock or reports who holds it. Liveness is the lock
   itself. The pid in the file is only there for the error message.
@@ -89,7 +89,7 @@ pub enum InstanceError {
 ```
 
 `Busy` carries a description of the holder, such as `pid 4242`. `Io` covers a
-lock path that cannot be created, opened or locked.
+lock path that cannot be created, opened, or locked.
 
 ## Identity
 
@@ -222,7 +222,7 @@ A caller that builds a daemon needs only `datamile-server` and its re-exports.
 ## Thread rules
 
 - The Lua actor owns one `MediaVm` for its whole life. Config reload, discovery,
-  watch resolution and action batches all run on that one thread, so `init.lua`
+  watch resolution, and action batches all run on that one thread, so `init.lua`
   runs once per reload instead of once per request.
 - The async side never touches a Lua value. It sends one typed command to the
   actor and blocks one blocking task until the answer arrives. The actor never

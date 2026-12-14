@@ -35,7 +35,7 @@ spelling. `datamile x` replaces `-` with `_` before lookup, so
 A body without a `run` function fails the load. A field outside the three names
 fails the load, so a typo is not carried along unused.
 
-`label` and `description` are optional static text. A function, an empty string
+`label` and `description` are optional static text. A function, an empty string,
 or any other type fails the load.
 
 ## The run context

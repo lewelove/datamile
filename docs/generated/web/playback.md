@@ -10,7 +10,7 @@
 | `POST` | `/api/playback/prev` | move one song back |
 | `POST` | `/api/playback/stop` | stop playback |
 | `POST` | `/api/playback/clear` | clear the queue |
-| `POST` | `/api/playback/toggle-pause` | pause, resume or start the current song |
+| `POST` | `/api/playback/toggle-pause` | pause, resume, or start the current song |
 
 Every route answers `{ "status": "ok" }` with `200`. The route answers once the
 command is queued, not after MPD runs it. A command that MPD refuses goes to
@@ -43,7 +43,7 @@ command at all.
 | `count` | the rest of the list | How many URIs to send. |
 | `offset` | `0` | The queue position to start playback at. |
 
-The command clears the queue, adds the slice and starts at `offset`. The whole
+The command clears the queue, adds the slice, and starts at `offset`. The whole
 step is one MPD command list, so a client never sees a half-built queue.
 
 A parameter that is not a whole number answers `400` before any command runs.
@@ -59,7 +59,7 @@ The same rule stops a mistyped `start` from playing the whole album.
 The command appends the slice to the existing queue. An `offset` parameter is
 accepted and ignored, because appending has no start position.
 
-A bad `start`, `count` or `offset` answers `400`.
+A bad `start`, `count`, or `offset` answers `400`.
 
 ## `GET /api/playback/current`
 

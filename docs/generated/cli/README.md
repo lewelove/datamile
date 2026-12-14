@@ -9,7 +9,7 @@ datamile [GLOBAL OPTIONS] <COMMAND>
 
 | Command | Runs |
 | --- | --- |
-| `server` | The Daemon: HTTP, WebSocket, the Entity index and the watcher. |
+| `server` | The Daemon: HTTP, WebSocket, the Entity index, and the watcher. |
 | `compile` | One root Entity's Lock, printed and not written. |
 | `update` | One Update pass, here or through a running Daemon. |
 | `x` | One Action against resolved targets. |
@@ -79,7 +79,7 @@ A failed Update pass and a failed Action run exit `1`, even under `--silent`.
 
 One Daemon per user. The lock lives at
 `~/.local/state/datamile/instance.lock`, resolved from `$HOME` only, so cron,
-systemd, SSH and a desktop session all see one lock.
+systemd, SSH, and a desktop session all see one lock.
 
 | Command | Takes the lock |
 | --- | --- |
@@ -114,7 +114,7 @@ A mismatch refuses the delegation. The message names the cause: another
 configuration, another version, or a failed reload.
 
 A lock that is held but does not answer `/api/identity` is treated as another
-command, a starting Daemon or a hung Daemon. The probe gives up after 500
+command, a starting Daemon, or a hung Daemon. The probe gives up after 500
 milliseconds.
 
 The client ignores a proxy from the environment. A call reaches the address the

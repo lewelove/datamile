@@ -42,7 +42,7 @@ the list `{ "1" }` returns `"string"`.
 ## Missing steps
 
 A valid path that does not resolve returns `nil`. A valid path on a target that
-is not a table also returns `nil`. `false`, `0` and `""` are real values and
+is not a table also returns `nil`. `false`, `0`, and `""` are real values and
 come back unchanged.
 
 ```lua

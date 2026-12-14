@@ -1,6 +1,6 @@
 # `d.fs`
 
-Path helpers, directory walks and file readers.
+Path helpers, directory walks, and file readers.
 
 ```lua
 d.fs.basename(file)
@@ -54,11 +54,11 @@ d.fs.dirname("")               -- "."
 
 ### `d.fs.normalize(path, opts?)`
 
-Collapses `//`, `.` and `..` in the path. The function does not touch the disk.
+Collapses `//`, `.`, and `..` in the path. The function does not touch the disk.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `expand_env` | `true` | Expand `$VAR`, `${VAR}` and a leading `~`. |
+| `expand_env` | `true` | Expand `$VAR`, `${VAR}`, and a leading `~`. |
 
 The call drops a `..` at the root. A `..` in a relative path stays at the front.
 The call keeps a UNC prefix such as `//server`.
@@ -97,7 +97,7 @@ d.fs.joinpath("", nil, "")                        -- ""
 Returns an absolute path.
 
 A relative path resolves against the working directory of the process. An
-absolute path stays as it is. The function expands `$VAR`, `${VAR}` and `~`
+absolute path stays as it is. The function expands `$VAR`, `${VAR}`, and `~`
 before it decides.
 
 | Option | Default | Effect |
@@ -198,7 +198,7 @@ Each entry is a table:
 | `byte_size` | the size in bytes |
 
 A file without an extension never matches an `ext` filter. An unknown option
-key, a non-boolean flag, a dict `ext` or a sparse `ext` raises an error.
+key, a non-boolean flag, a dict `ext`, or a sparse `ext` raises an error.
 
 An `mtime` of `0` means the platform did not report a modification time.
 
@@ -217,7 +217,7 @@ not in the result.
 | `recursive` | `false` | Walk subdirectories. |
 | `paths_only` | `false` | Return path strings instead of entry tables. |
 
-Each entry holds `path`, `name` and `mtime`.
+Each entry holds `path`, `name`, and `mtime`.
 
 ```lua
 d.fs.dirs("~/music")
@@ -268,7 +268,7 @@ Returns a table of the variables in a dotenv file. A missing file returns `nil`.
 A line that is not a valid assignment raises an error.
 
 A line that starts with `#` is a comment. An `export KEY=value` line is
-accepted. A value may be unquoted, single-quoted or double-quoted, and a quoted
+accepted. A value may be unquoted, single-quoted, or double-quoted, and a quoted
 value may run over more than one line. A `$` stays as it is: the call does no
 variable substitution.
 

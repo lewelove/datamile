@@ -6,7 +6,7 @@ The decoder is a hand-written `serde::DeserializeSeed` and `serde::Visitor` in `
 
 ## Context
 
-A full-index reload, reset and startup pass evaluates logic for every entity. The typed path does four things per entity: parse the stored JSON into a typed lock tree, clone that tree into a channel message, serialize the tree into Lua tables, and drop the tree on the other thread. The typed tree also carries every track node and lyric, and no logic hook reads them.
+A full-index reload, reset, and startup pass evaluates logic for every entity. The typed path does four things per entity: parse the stored JSON into a typed lock tree, clone that tree into a channel message, serialize the tree into Lua tables, and drop the tree on the other thread. The typed tree also carries every track node and lyric, and no logic hook reads them.
 
 A single-key envelope check is part of the job. The stored text is `{ "<media_type>": { ... } }`, and a hook must receive the inner entity, never the wrapper.
 
@@ -14,7 +14,7 @@ A single-key envelope check is part of the job. The stored text is `{ "<media_ty
 
 The typed path does the JSON work twice: once into Rust structs, then once into Lua tables. The direct decode does it once, and it never allocates the typed tree or its clone. The result is one pass over the stored text and one set of Lua allocations.
 
-The decode keeps the same values a hook saw through the typed path: text, whole numbers, floats, booleans, lists, nested objects and absent `null` fields.
+The decode keeps the same values a hook saw through the typed path: text, whole numbers, floats, booleans, lists, nested objects, and absent `null` fields.
 
 ## Considered Options
 

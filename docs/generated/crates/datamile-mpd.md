@@ -1,6 +1,6 @@
 # `datamile-mpd`
 
-The MPD actor: one background task that keeps a connection open, runs commands
+The MPD actor: one background task that keeps a connection open, runs commands,
 and publishes a raw status snapshot. The crate depends on nothing else in the
 workspace.
 
@@ -18,7 +18,7 @@ pub struct MpdConfig {
 }
 ```
 
-The `d.config({ mpd = { ... } })` block. The type is `Default`, `Serialize` and
+The `d.config({ mpd = { ... } })` block. The type is `Default`, `Serialize`, and
 `Deserialize`, and it rejects an unknown key.
 
 | Field | Default | Meaning |
@@ -60,7 +60,7 @@ One command for the actor.
 
 | Command | Effect |
 | --- | --- |
-| `Play` | Clears the queue, adds every track and starts at `offset`. One atomic command list. |
+| `Play` | Clears the queue, adds every track, and starts at `offset`. One atomic command list. |
 | `Queue` | Appends every track to the queue. An empty list does nothing. |
 | `Jump` | Plays the song at `index` in the current queue. |
 | `Clear` | Clears the queue. |
@@ -113,8 +113,8 @@ The loop behaves like this:
 1. Connect to `addr`.
 2. On a connection, raise MPD's binary limit so large artwork can be read, and
    publish one status snapshot.
-3. Wait for a subsystem change, a command or a shutdown.
-4. On a `Player`, `Queue` or `Options` change, publish a snapshot.
+3. Wait for a subsystem change, a command, or a shutdown.
+4. On a `Player`, `Queue`, or `Options` change, publish a snapshot.
 5. On any other command, run it, then publish a snapshot.
 6. On a closed connection, log it and retry after 2 seconds.
 
@@ -148,9 +148,9 @@ pub struct RawMpdStatus {
 }
 ```
 
-One snapshot of the player, the current song and the queue.
+One snapshot of the player, the current song, and the queue.
 
-- `MpdPlayState` serializes as `"play"`, `"pause"` or `"stop"`.
+- `MpdPlayState` serializes as `"play"`, `"pause"`, or `"stop"`.
 - `file` is the current song URI, or `""` when nothing is playing.
 - `elapsed` and `duration` are seconds. A missing value becomes `0.0`.
 - `title` and `artist` are `None` when the song has no such tag. `artist` is the

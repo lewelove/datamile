@@ -1,6 +1,6 @@
 # `datamile-lock`
 
-The compiled lock: its shape, its one canonical path and its atomic write. Every
+The compiled lock: its shape, its one canonical path, and its atomic write. Every
 consumer reads a lock through this crate, so no consumer writes its own JSON
 pointer.
 
@@ -128,7 +128,7 @@ pub struct EntityKey {
 The identity of one compiled entity. One directory can hold a lock for several
 media types, so the directory alone never identifies an entity.
 
-The type derives `Ord`, `Hash`, `Clone`, `PartialEq` and `Eq`, so it works as a
+The type derives `Ord`, `Hash`, `Clone`, `PartialEq`, and `Eq`, so it works as a
 map key and in a sorted set.
 
 The caller canonicalizes `dir` before it stores or compares a key. The type does
@@ -154,7 +154,7 @@ directory, then everything a compile hook produced.
 
 - `id` must not be empty. A parse of `""` fails with `entity id must not be
   empty`.
-- An empty `tags`, `objects`, `images` or `nodes` section is left out of the
+- An empty `tags`, `objects`, `images`, or `nodes` section is left out of the
   JSON.
 
 ## `NodeLock`
@@ -221,7 +221,7 @@ impl Tags {
 - `text_values` returns every tag as display text, in tag-name order. A list
   joins with `", "`, so `{"Jazz", "Modal"}` becomes `"Jazz, Modal"`.
 - `number` returns the tag as a whole number. A numeric string counts, so a
-  hand-written lock still reads. A float, a boolean and a list do not, because
+  hand-written lock still reads. A float, a boolean, and a list do not, because
   rounding one changes the track number a client sees.
 
 ### Parse rules
@@ -252,7 +252,7 @@ impl Objects {
 
 Normalization runs on build and on parse:
 
-- An empty string, `null`, an empty object and an empty array are dropped.
+- An empty string, `null`, an empty object, and an empty array are dropped.
 - Object keys are sorted.
 - The same rules apply at every depth.
 
@@ -324,7 +324,7 @@ is not `Eq`.
 
 ## `LockError`
 
-Every way a lock read, parse or write can fail.
+Every way a lock read, parse, or write can fail.
 
 | Variant | When |
 | --- | --- |

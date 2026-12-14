@@ -2,7 +2,7 @@
 
 The `d.*` Lua standard library, built for any `mlua::Lua` host. The crate
 depends on nothing else in the workspace. It never reads a config path, never
-parses a lock and never owns a cache.
+parses a lock, and never owns a cache.
 
 The Lua side of this crate is documented in `../stdlib/`. This page documents
 the Rust API and the three host seams.
@@ -82,7 +82,7 @@ Attaches the hooks to one VM. A later call replaces the earlier set. The plain
 
 ### The `read_object` contract
 
-`read_object` receives the VM, an `ObjectFormat`, the path the script named and
+`read_object` receives the VM, an `ObjectFormat`, the path the script named, and
 its canonical form. The host reads its own cache root from `lua.app_data`,
 because the library has no cache root.
 
@@ -132,7 +132,7 @@ Reads one file through the memo and the hooks. The steps are:
 `*.lock.json` path even when its value is already in hand.
 
 `kind` separates readers that parse the same file in different ways, such as
-`"read_json"`, `"read_toml"`, `"read_image"` or `"read_audio"`.
+`"read_json"`, `"read_toml"`, `"read_image"`, or `"read_audio"`.
 
 Without `enable_memo`, the call computes on every call. The hooks still run.
 
@@ -152,7 +152,7 @@ pub fn reset_env_overlay(lua: &Lua) -> mlua::Result<()>;
 `on_load` runs for every script the environment loads, with its canonical path.
 
 `install_isolated_env` installs the private environment and patches `loadfile`,
-`dofile` and `package.loaders`. Every chunk then runs in the private
+`dofile`, and `package.loaders`. Every chunk then runs in the private
 environment, and every loaded script reports its path to `on_load`.
 
 Call it once per VM. A second call patches the already patched functions.
@@ -169,7 +169,7 @@ later chunk reads. Call it once, after `init.lua` has run through
 `reset_env_overlay` drops every global the previous entity's scripts wrote.
 
 - The swap is constant time. It is not a walk of `_G`.
-- It covers new keys, overwritten values and deleted keys at the top level.
+- It covers new keys, overwritten values, and deleted keys at the top level.
 - It removes the `package.loaded` entry of every module the entity loaded, so
   the next entity runs that module again.
 

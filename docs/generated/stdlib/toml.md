@@ -26,7 +26,7 @@ A non-finite number is valid TOML. The call writes it as `inf` or `nan`.
 The call raises an error for:
 
 - A list or a scalar top level, including a plain `{}`.
-- A function, a userdata or a thread.
+- A function, a userdata, or a thread.
 - A `null` inside an array. A Lua list cannot hold one, so this case cannot come
   from a pure Lua value.
 

@@ -168,7 +168,7 @@ Sent when MPD reports a new state, after every command, and once on connect.
 
 | Field | Meaning |
 | --- | --- |
-| `state` | `play`, `pause` or `stop`. |
+| `state` | `play`, `pause`, or `stop`. |
 | `media_type`, `media_id`, `node_index` | The indexed owner of the playing file, or `null`. |
 | `file` | The playing URI, or `""` when nothing plays. |
 | `elapsed`, `duration` | Seconds. A missing value is `0.0`. |
@@ -176,7 +176,7 @@ Sent when MPD reports a new state, after every command, and once on connect.
 | `queue` | One entry per song in the queue. |
 
 A queue entry whose file matches no indexed Node keeps its MPD fields and sets
-the Datamile fields to `null`. Its defaults are `disc_no = 1`, `duration = ""`
+the Datamile fields to `null`. Its defaults are `disc_no = 1`, `duration = ""`,
 and `duration_ms = 0`.
 
 The MPD bridge resolves the album owner only. A file playable under several

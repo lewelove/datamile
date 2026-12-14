@@ -92,7 +92,7 @@ A root Entity recompiles when one of these is true:
 - the Lock is missing or changed on disk.
 
 A configuration edit does not make an Entity dirty. Most edits change actions,
-interfaces or logic, and none of them change compiled output. After you edit a
+interfaces, or logic, and none of them change compiled output. After you edit a
 compile hook, run `datamile update --force`.
 
 ## Examples

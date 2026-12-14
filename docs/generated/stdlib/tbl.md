@@ -111,7 +111,7 @@ d.tbl.map({ a = "keep", b = "drop" }, function(v) if v == "drop" then return nil
 
 ## Inspection
 
-`d.tbl.keys`, `d.tbl.values` and `d.tbl.count` raise an error for a non-table.
+`d.tbl.keys`, `d.tbl.values`, and `d.tbl.count` raise an error for a non-table.
 
 ### `d.tbl.keys(tbl)` and `d.tbl.values(tbl)`
 

@@ -34,7 +34,7 @@ The call sorts object keys, so the output is stable between runs.
 The call raises an error for:
 
 - A non-finite number.
-- A function, a userdata or a thread.
+- A function, a userdata, or a thread.
 - A table key that is not a string or an integer.
 
 ```lua

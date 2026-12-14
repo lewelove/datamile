@@ -15,9 +15,9 @@ page.
 | --- | --- | --- |
 | [philosophy.md](philosophy.md) | Why the system looks like this, and what it gives up. | understand the design |
 | [stdlib/README.md](stdlib/README.md) | The `d.*` modules, one page each. | use a Lua helper |
-| [config/README.md](config/README.md) | The configuration DSL, its lifecycle and the Lock. | write an `init.lua` |
-| [crates/README.md](crates/README.md) | Every library crate, the crate graph and the layer rules. | call a crate from Rust |
-| [cli/README.md](cli/README.md) | The `datamile` binary, its flags, its subcommands and its exit codes. | run the command line |
+| [config/README.md](config/README.md) | The configuration DSL, its lifecycle, and the Lock. | write an `init.lua` |
+| [crates/README.md](crates/README.md) | Every library crate, the crate graph, and the layer rules. | call a crate from Rust |
+| [cli/README.md](cli/README.md) | The `datamile` binary, its flags, its subcommands, and its exit codes. | run the command line |
 | [web/README.md](web/README.md) | The HTTP routes and the WebSocket frames. | build a client |
 
 A reader who is new to the system can go down the table. The layers build on
@@ -37,7 +37,7 @@ Lock. An Update pass runs Discovery and then an incremental Compile.
 
 Each page states a contract:
 
-- a signature, a field, a default or a status code,
+- a signature, a field, a default, or a status code,
 - the rule that decides an edge case,
 - the error a caller sees when the rule is broken.
 

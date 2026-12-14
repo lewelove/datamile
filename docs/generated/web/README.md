@@ -1,7 +1,7 @@
 # The HTTP and WebSocket API
 
 The Daemon serves one HTTP listener and one WebSocket endpoint. A web app, a
-script or the CLI talks to it.
+script, or the CLI talks to it.
 
 | Area | Path | Page |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ Two checks run on every request.
 
 ### The `Host` and `Origin` guard
 
-The guard runs on a mutating request: `POST`, `PUT` or `DELETE` under `/api/`.
+The guard runs on a mutating request: `POST`, `PUT`, or `DELETE` under `/api/`.
 A read request and `/ws` skip it.
 
 1. The request must carry a `Host` header. The guard strips its port.
@@ -63,7 +63,7 @@ so an image loads from any page.
 | `304` | The client's `If-None-Match` matches the current `ETag`. |
 | `400` | A parameter or a body value is wrong. |
 | `403` | The `Host` or `Origin` guard refused the request. |
-| `404` | The Entity, the image or the Action does not exist. |
+| `404` | The Entity, the image, or the Action does not exist. |
 | `415` | A JSON body arrived without a JSON content type. |
 | `422` | The JSON body does not parse into the expected shape. |
 | `500` | The Daemon cannot read its own cache directory. |

@@ -27,7 +27,7 @@ One entry lives at `<cache_root>/objects/<hash>.json`. The hash covers:
 - the nanosecond mtime,
 - the canonical path.
 
-So a reader, a changed file and a distinct path each get their own entry. An
+So a reader, a changed file, and a distinct path each get their own entry. An
 edit misses at once, and two readers never share a file's payload.
 
 A cache file that no longer parses is dropped, and the value is computed again.
@@ -57,7 +57,7 @@ its result.
 - A `compute` error is returned as is.
 
 Use a distinct `key` for each reader that parses the same file in a different
-way, such as `"read_json"`, `"read_image"` or `"read_audio"`.
+way, such as `"read_json"`, `"read_image"`, or `"read_audio"`.
 
 ### `read_or_compute_cached_canonical`
 

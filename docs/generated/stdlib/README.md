@@ -50,12 +50,12 @@ it expected. A call never returns a guessed value.
 ## Path arguments
 
 The functions that touch the disk expand a leading `~` to the home directory of
-the current user. This covers `d.fs.files`, `d.fs.dirs`, `d.fs.roots` and the
-`d.fs` readers. `d.fs.normalize` and `d.fs.abspath` expand `~`, `$VAR` and
+the current user. This covers `d.fs.files`, `d.fs.dirs`, `d.fs.roots`, and the
+`d.fs` readers. `d.fs.normalize` and `d.fs.abspath` expand `~`, `$VAR`, and
 `${VAR}` too.
 
 The pure path helpers (`d.fs.basename`, `d.fs.dirname`, `d.fs.joinpath`,
-`d.fs.relpath` and `d.fs.parents`) work on the text as it is, so
+`d.fs.relpath`, and `d.fs.parents`) work on the text as it is, so
 `d.fs.dirname("~/music/01.flac")` returns `"~/music"`. See [fs.md](fs.md).
 
 ## The script environment
@@ -65,7 +65,7 @@ environment, not the real global table of the Lua VM.
 
 - A script reads the globals the config wrote and the globals the running entity
   wrote.
-- `require`, `dofile` and `loadfile` run the loaded chunk in the same
+- `require`, `dofile`, and `loadfile` run the loaded chunk in the same
   environment.
 - A plain assignment writes to the running entity. The next entity does not see
   it.
@@ -85,7 +85,7 @@ See `../config/media.md`.
 | --- | --- | --- |
 | [fmt.md](fmt.md) | `d.fmt` | Format a duration or a byte count for display. |
 | [fn.md](fn.md) | `d.fn` | Test a value and check its kind. |
-| [fs.md](fs.md) | `d.fs` | Work with paths, walks and files. |
+| [fs.md](fs.md) | `d.fs` | Work with paths, walks, and files. |
 | [get.md](get.md) | `d.get` | Read a nested value with one path. |
 | [json.md](json.md) | `d.json` | Read and write JSON text. |
 | [list.md](list.md) | `d.list` | Work with lists. |

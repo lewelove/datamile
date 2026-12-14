@@ -213,7 +213,7 @@ The flag beats the `DATAMILE_CONFIG_PATH` environment variable, which also takes
 ```lua
 -- Since we are using Lua, a truly god-tier config language, for convenience
 -- you can define cloned repository path as local string variable
--- (no defaults are shipped: tags, images and the album id are yours to declare)
+-- (no defaults are shipped: tags, images, and the album id are yours to declare)
 local repo_dir = "Path/To/Cloned/Repo/"
 
 datamile.config({ 
@@ -223,7 +223,7 @@ datamile.config({
   }
 })
 
--- A media root declares how one media type is discovered, identified and
+-- A media root declares how one media type is discovered, identified, and
 -- compiled. `album` is that root; `track` is one of its nodes.
 local album = d.media("album", {
   init = "~/library",

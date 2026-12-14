@@ -9,7 +9,7 @@ d.shelf(name, def)
 d.cabinet(name, def)
 ```
 
-The logic manifest: the filters, groupers, orders, libraries, shelves and
+The logic manifest: the filters, groupers, orders, libraries, shelves, and
 cabinets a configuration declares. A logic unit is pure data plus hooks. The
 engine evaluates it after a Lock is compiled, and the Entity index keeps the
 result.
@@ -25,7 +25,7 @@ d.filter("long", { media = { "album", "book" }, label = "Long", match = ... })
 
 - A string names one media type.
 - A list names several. A repeated name counts once.
-- An empty string, an empty list, a non-string entry and a missing field all
+- An empty string, an empty list, a non-string entry, and a missing field all
   fail the load.
 - A name that no media root declares fails the load.
 
@@ -104,7 +104,7 @@ produces no key.
 
 ### Sort values
 
-A sort value is a string, a number, a boolean, `nil` or a list of those. A list
+A sort value is a string, a number, a boolean, `nil`, or a list of those. A list
 is a tuple, compared item by item.
 
 The order is total:
@@ -119,7 +119,7 @@ The order is total:
 A `nil` key sorts last. An empty list also means `nil`.
 
 A key that JSON cannot hold fails the evaluation and names the unit. That
-covers a nested table, a map, an index below 1, a non-finite number, a function
+covers a nested table, a map, an index below 1, a non-finite number, a function,
 and a thread.
 
 ## `d.library`
@@ -149,7 +149,7 @@ The three name lists are the targets a client can offer for this library. Each
 name must exist, and its media scope must cover every media type of the library.
 A broken target fails the load.
 
-The filter, grouper and order lists do not decide the view. They limit what a
+The filter, grouper, and order lists do not decide the view. They limit what a
 client can ask for.
 
 ## `d.shelf`
@@ -219,7 +219,7 @@ d.filter("has_tracks", {
 
 The engine evaluates every unit declared for the entity's media type.
 
-- `match` runs for filters, libraries and shelves.
+- `match` runs for filters, libraries, and shelves.
 - `select` runs for groupers.
 - `sort` runs for orders and for a shelf's own sort.
 - A hook that raises an error fails the evaluation of that entity. The daemon

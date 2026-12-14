@@ -11,4 +11,5 @@ edition = "2024"
 
 [dependencies]
 datamile-domain = { path = "../../../../../crates/datamile-domain" }
+datamile-lock = { path = "../../../../../crates/datamile-lock" }
 anyhow = "1"

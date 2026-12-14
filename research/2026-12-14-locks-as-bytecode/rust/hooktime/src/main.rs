@@ -77,6 +77,25 @@ fn main() -> anyhow::Result<()> {
         best * 1e6 / requests.len() as f64
     );
 
+    // What the action and formatter path pays today for one lock: a typed parse
+    // of the stored text, before any Lua conversion.
+    let mut best_typed = f64::MAX;
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        for request in &requests {
+            let lock = datamile_lock::LockFile::from_json_str("album", &request.raw_json)
+                .expect("a stored lock parses");
+            std::hint::black_box(&lock);
+        }
+        best_typed = best_typed.min(started.elapsed().as_secs_f64());
+    }
+    println!(
+        "typed parse only (LockFile::from_json_str), {} locks: {:.1} ms ({:.1} us/lock)",
+        requests.len(),
+        best_typed * 1000.0,
+        best_typed * 1e6 / requests.len() as f64
+    );
+
     let cost = datamile_domain::worker_pool::PoolCost::new();
     for threads in [2, 4] {
         let mut best = f64::MAX;

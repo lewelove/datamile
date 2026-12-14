@@ -231,6 +231,15 @@ per request. That is the one place where holding tables per VM would pay for its
 RAM. Decide before the formatter lands: either give formatters a declared read
 set after all, or accept ~15 ms per large View.
 
+What the formatter path pays **today** is worse than that, because it does not
+have bytecode. `crates/datamile-server/src/state.rs` builds each target's lock
+with `LockFile::from_json_str` and then encodes the typed tree into Lua. The
+typed parse alone, with no Lua conversion at all, costs **201 ms for 953 locks**
+(211 µs per lock, measured at load 2.6; about 145 ms scaled to an idle machine).
+Bytecode load and run is 93 ms for the same 953. So bytecode is already faster
+than merely parsing the typed tree that the action and formatter path needs
+before it can hand anything to Lua.
+
 ## What the current code allows
 
 Three facts from the code shape the options.
@@ -290,6 +299,38 @@ latency is the target, the decode is not where the time is.
   the projection bytecode alone is 1.00 MB and covers everything Logic does, and
   the full-lock chunk can be built lazily for the locks a formatter touches.
 
+## The index ledger for the proposed shape
+
+What an index that serves JSON on the wire and Lua bytecode to the VM would hold
+for these 953 albums, all measured above. Everything here is shared and
+immutable, so it does not multiply by the number of worker VMs.
+
+| Component | Size | Why it exists |
+| --- | --- | --- |
+| Full lock JSON, pretty (today) | 9.94 MB | `GET /api/media/{type}/{id}`, served verbatim |
+| Full lock JSON, minified | 6.34 MB | the same job, 3.60 MB smaller |
+| Surface JSON, `dict_raw` (today) | 0.89 MB | `/ws` INIT and the media list |
+| Full-lock LuaJIT bytecode | 6.38 MB | formatters and actions, which read anything |
+| Projection bytecode, album level | 1.00 MB | Logic units with declared targets |
+| Projection bytecode, `tags` only | 0.43 MB | the narrow case |
+
+Today the index holds 10.83 MB of those strings. The proposed shape holds
+**14.61 MB**: minified full JSON, the surface, the full-lock bytecode and one
+projection. That is **+3.78 MB, or +35%**, and it buys a 3× faster decode and a
+faster formatter path. Keeping the pretty text instead of minifying makes it
+18.21 MB, so minifying is what pays for the bytecode.
+
+Held per VM instead, the tables cost 13.94 MB for the full lock and 5.56 MB for
+the album-level projection, on every VM that keeps them.
+
+One property is worth keeping because it deletes a whole class of bugs: **a
+bytecode chunk is a pure function of the stored lock text.** It is built where
+the lock is built or read, and it never changes while the text does not. So the
+"projection cache keyed by (lock text, media type, path set)" in
+`specs/logic-model` §7 needs no cache at all: the prebuilt artifact is the
+cache, with no eviction, no TTL and no invalidation protocol. A changed lock is
+a changed `Arc<str>`, which is a changed chunk.
+
 ## Not measured
 
 - The `d.get` string-path parse, the largest single item inside the hooks
@@ -302,6 +343,14 @@ latency is the target, the decode is not where the time is.
 - Cold-cache file reads. All reads here were warm.
 - Whether two evaluations can ever share one entity at the same time. A shared
   table would have to answer that; bytecode does not.
+- The full action and formatter path. I timed `LockFile::from_json_str` alone,
+  which is its floor, and did not add the serde-to-Lua encode on top, because
+  `MediaVm::encode` is crate-private.
+- The cost of building a projection chunk at index time. It is compiled from the
+  same text as the full chunk, and the full chunk takes 257–347 ms for 953 locks,
+  so the pair is that plus a smaller chunk. Not measured separately.
+- A View response. The `targets` array is about 57 KB of JSON for 953 albums and
+  is built from caches that already exist, so it was not worth a harness.
 
 ## Reproducing
 

@@ -188,6 +188,9 @@ Selection is one rule, used by every caller:
 - `steps` selects the value inside each selected entity.
 - A step that does not land on an entity gives `value = nil` for that entity. It
   is data absence, not a `400`, and the entity still produces a target.
+- A wildcard target expands in identity order: **Media type**, then id, with
+  natural string compare for both parts. This is the same order a View uses by
+  default.
 
 Validation is separate from data absence:
 

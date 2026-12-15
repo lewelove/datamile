@@ -11,8 +11,9 @@ configuration does not say which parts a hook touches. The **Entity index**
 keeps a full-lock Lua bytecode chunk for Actions, but it cannot precompile the
 values Logic units read until the units declare those reads.
 
-**Media and reads can disagree.** A unit declares a **Media type** and is free
-to read another type's fields. It gets `nil`, and nothing reports it.
+**Media and reads can disagree.** Before this change, a unit declared a
+**Media type** and was free to read another type's fields. It got `nil`, and
+nothing reported it.
 
 **Return shapes are loose.** A `match` returning a string is treated as true, a
 `select` returning a scalar is wrapped into a bucket, and a `sort` returning a
@@ -174,6 +175,10 @@ each return a key have no independent meaning, so the loader requires exactly
 one read per **Media type** an Order covers. The same read rule lets a declared
 `default` Order cover several Media types.
 
+This rule scopes reads, not bitmaps. Filter bitmaps, Grouper bucket bitmaps and
+Order lists stay in the one universe across all **Media types**. **Media type**
+only decides which read chunk applies to an **Entity**.
+
 ```
 order 'albumartist': an order produces one key per entity, so it takes one read per media type
 ```
@@ -204,9 +209,9 @@ hook returns nil
 ```
 
 The appended pair is the **Media type** and the id. It makes the key a complete
-identity. Within one **Media type** the **Media type** is constant and never
-decides anything; it is there so the key does not depend on the caller grouping
-by type.
+identity. Within one **Media type**, the **Media type** part is constant. Across
+**Media types**, it sorts before the id, so the order is total without the caller
+grouping by type.
 
 `nil` becomes a single `Null` slot, not an empty tuple, so a keyless **Entity**
 keeps sorting last. Using an empty tuple for `nil` would mix keyless **Entities**
@@ -437,9 +442,11 @@ separate sidebar.
   reads contributing twice, a hook that writes to its value without changing the
   next run, and a throwing hook failing one **Entity**.
 - **Seam 3, the finished order.** The existing `datamile-logic` tests build an
-  index and assert the resolved order. They cover: equal keys ordered by id,
-  a keyless **Entity** last, a tuple key, and the same order after a recompile
-  that changes uids.
+  index and assert the resolved order. They cover: equal keys ordered by
+  `(media_type, id)`, a keyless **Entity** last, an **Entity** whose **Media
+  type** is not covered by a named Order sorting last, a tuple key, the same
+  order across **Media types**, and the same order after a recompile that
+  changes uids.
 - **Seam 4, the Daemon.** One `TestServer` test drives `/api/reload` and
   `/api/reset` with a real config and asserts a view and a filter membership.
   This is the highest seam and the slowest, so it carries one scenario, not the
@@ -471,9 +478,10 @@ separate sidebar.
   contract is `specs/actions`. The earlier `logic` spec was absorbed by those
   three: its `d.set` and its query API live in `specs/view-api`, and its
   bare-**Lock** hook contract is replaced by the read model here.
-- **One universe.** Filter bitmaps and Grouper bucket bitmaps live in one uid
-  space over all **Media types**. A unit that covers only some Media types has
-  no bits set for the others.
+- **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
+  Order sorted lists live in one uid space over all **Media types**. A unit that
+  covers only some Media types has no bits set for the others. **Media type**
+  scopes reads and read chunks only.
 - **Read chunks are independent.** One unit that names the root pays one
   full-lock read chunk. It does not widen the read chunks of the other units.
 - **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is

@@ -142,6 +142,10 @@ There is one universe `U` of all indexed **Entities** across all **Media
 types**. Each **Entity** has one uid. **Media type** is a property of the
 **Entity**, not a second bitmap space.
 
+**Media type** still scopes reads and read chunks, because a read locator starts
+with the **Media type**. It does not scope predicates, Filter bitmaps, Grouper
+bucket bitmaps, or Order lists. All of those live in the one universe `U`.
+
 Every named **Filter** is one `RoaringBitmap` over `U`. Every **Grouper** bucket
 is one `RoaringBitmap` over `U`, keyed by `(grouper, bucket)`. A unit that
 covers only some Media types simply has no bits set for the others.
@@ -164,12 +168,12 @@ covers only some Media types simply has no bits set for the others.
 - `and` intersects its child bitmaps. An empty `and` is `U`.
 - `or` unions its child bitmaps. An empty `or` is the empty bitmap.
 - `not` is the complement inside `U`.
-- A leaf that does not cover a **Media type** has no bits set for its
-  **Entities**. `not` of that leaf includes them, because they are in `U`.
+- A unit that covers only some **Media types** has bits set only for the
+  **Entities** it ran on. `not` of that leaf includes the other **Entities**,
+  because they are in `U`.
 - The expression is evaluated once over `U`, then intersected with the
   candidates: `R = C AND P`.
-- There is no per-Media-type scope check and no `400` for a mixed-media
-  expression.
+- A mixed-media expression is valid. No scope check runs.
 
 `predicate` omitted means true, the same as `{ "and": [] }`. There is no
 declared `default` **Filter**.
@@ -182,15 +186,16 @@ order: sort by `(media_type, id)` with natural string compare for both parts.
 
 A configuration may declare an **Order** named `default`, and it replaces the
 built-in default order. A declared `default` must cover every declared **Media
-type**, or the load fails, because a `default` scoped to albums would break
-every cross-media View. An Order covers a Media type when it has one read for
-that type, so a cross-media `default` Order is one read per Media type. A
-declared `default` is listed in the manifest like any other name.
+type**, or the load fails. The default is the order a client gets without
+asking, so a partial default would silently put every **Entity** of another
+**Media type** at the end. An Order covers a **Media type** when it has one read
+for that type, so a cross-media `default` Order is one read per **Media type**.
+A declared `default` is listed in the manifest like any other name.
 
-For a named Order that does not cover every Media type in the View, an Entity
-whose Media type is not covered has no hook key, so its key is `Null` and it
-sorts last by `(media_type, id)`. There is no `default` **Filter**. A **Filter**
-named `default` is a normal Filter with no special meaning.
+For a named Order that does not cover an **Entity**'s **Media type**, that
+**Entity** has no hook key. Its key is `Null`, so it sorts last by
+`(media_type, id)`. There is no `default` **Filter**. A **Filter** named
+`default` is a normal Filter with no special meaning.
 
 An unknown `order` is a `400`. There is no fallback, because the old fallback
 returned hash-map order and looked like a valid result.
@@ -266,8 +271,9 @@ a **Grouper** returns several buckets per **Entity**, and that is correct.
 ### 8. The manifest
 
 `INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
-map of name to an entry. Every entry carries `label` and `media`, the list of
-Media types the unit covers. A Grouper and an Order also carry `reverse`. A
+map of name to an entry. Every entry carries `label` and `media`. Here `media`
+is the list of **Media types** the unit can match. It is coverage for matching,
+not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
 Grouper also carries `index` and `count`. A **Filter** named `default` has no
 special meaning. Only an **Order** named `default` has special meaning.
 **Library**, **Cabinet** and **Shelf** are gone, so the manifest no longer
@@ -314,8 +320,10 @@ carries `targets`, even when the caller only wanted the sidebar.
 - **Seam 1, the query engine.** The existing `datamile-logic` tests: candidates
   from targets and from the whole index, each predicate leaf, `and`, `or`, `not`,
   empty `and`, empty `or`, `{}` rejected, mixed-Media-type Filters and Grouper
-  buckets, an uncovered Media type under `not`, the `default` order, an unknown
-  name rejected, and groups as positions with the right counts and order.
+  buckets, an uncovered Media type under `not`, the default order across Media
+  types, a named Order that leaves an uncovered Media type keyless and last, an
+  unknown name rejected, and groups as positions with the right counts and
+  order.
 - **Seam 2, the Lua boundary.** The existing `datamile-domain` tests: `d.set`.
 - **Seam 3, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
@@ -357,8 +365,9 @@ carries `targets`, even when the caller only wanted the sidebar.
   request accepts, so a result chains into `/api/x` and back into `/api/view`
   without a translation.
 - **One universe.** Every **Filter** and **Grouper** bucket is one bitmap over
-  all indexed **Entities**. **Media type** is a property of the **Entity**, not
-  a separate bitmap space. `not` is the complement in that one universe.
+  all indexed **Entities**. Every **Order** key map and sorted list uses the
+  same uid space. **Media type** is a property of the **Entity**, not a separate
+  bitmap space. `not` is the complement in that one universe.
 - **No default Filter.** `predicate` omitted is true, all ones. A **Filter**
   named `default` has no special meaning. Only an **Order** named `default`
   replaces an omitted field.

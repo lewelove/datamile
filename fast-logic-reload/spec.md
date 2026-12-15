@@ -16,7 +16,7 @@ Replace the `Lock` tree round-trip and single-thread serialization with a batche
 
 ## User Stories
 
-1. As a collector tuning filters, groupers, orders, or shelves in Lua configuration, I want `POST /api/reload` and Hot reload configuration edits to finish nearly instantaneously so live interface iteration feels immediate.
+1. As a collector tuning filters, groupers, or orders in Lua configuration, I want `POST /api/reload` and Hot reload configuration edits to finish nearly instantaneously so live interface iteration feels immediate.
 2. As a collector rebuilding the Entity index from disk (`POST /api/reset`) or starting the Daemon, I want full-collection logic evaluation to use all configured worker threads so startup and reset scale with CPU cores just like Compile does.
 3. As a collector whose collection grows with large per-track metadata (such as lyrics and MusicBrainz payloads), I want logic evaluation to reuse the Entity's read bytecode instead of cloning and re-normalizing full typed Lock trees across threads, so memory stays flat and reload latency stays low.
 4. As a user with a small collection or running integration tests, I want small-batch reloads to reuse the already-loaded Lua VM in a single batch call so they pay zero thread-pool or extra-VM startup cost.
@@ -50,8 +50,8 @@ Replace the `Lock` tree round-trip and single-thread serialization with a batche
 2. **Primary testing seams (confirm these match your expectations):**
    - **Domain VM seam (`MediaVm`):** Assert that read-chunk evaluation produces the exact `EvaluatedEntity` across scalars, lists, nested objects, `null`s, and node lists, gives each run a fresh value, and rejects malformed bytecode.
    - **Domain parallel batch seam:** Assert that parallel batch evaluation produces identical `EvaluatedEntity` results to single-VM evaluation across worker counts (`1` and `> 1`), and isolates a failing Entity without dropping valid siblings.
-   - **Logic index seam (`LogicEngine`):** Assert that extracting evaluation inputs and applying evaluated outputs updates filters, groupers, orders, and shelves while dropping stale evaluations on reload.
-   - **Daemon HTTP & WebSocket seam (`TestServer` / `TestSocket`):** Exercise `POST /api/reload`, `POST /api/reset`, and `lua_actor` reload invariants against a real Daemon, confirming views/shelves/actions update, `LOGIC_UPDATE` broadcasts, invalid configs preserve the prior state, and the action VM evaluates `init.lua` once per reload.
+   - **Logic index seam (`LogicEngine`):** Assert that extracting evaluation inputs and applying evaluated outputs updates filters, groupers, and orders while dropping stale evaluations on reload.
+   - **Daemon HTTP & WebSocket seam (`TestServer` / `TestSocket`):** Exercise `POST /api/reload`, `POST /api/reset`, and `lua_actor` reload invariants against a real Daemon, confirming views and actions update, `LOGIC_UPDATE` broadcasts, invalid configs preserve the prior state, and the action VM evaluates `init.lua` once per reload.
 3. **Prior art:** Existing `lua_tests`, `datamile-logic` unit tests, `reload_api` tests, `http_routes` tests, and `lua_actor` tests, plus `bench server` and `bench ws` for throughput verification after implementation, and `exp/research/2026-12-14-locks-as-bytecode/` for the bytecode measurements.
 
 ## Out of Scope

@@ -158,9 +158,9 @@ any machine, any config and any lock size.
   boundary: one entity below it uses the actor, one above it uses the pool,
   and `threads == 1` always uses the actor.
 - **The server seam (`TestServer`).** `/api/reload` and `/api/reset` still
-  update views, shelves and actions, still broadcast `LOGIC_UPDATE`, still
-  keep the old state when the config is invalid, and `init.lua` still runs
-  once per VM per reload.
+  update views and actions, still broadcast `LOGIC_UPDATE`, still keep the old
+  state when the config is invalid, and `init.lua` still runs once per VM per
+  reload.
 - **Prior art:** `lua_tests` (`evaluate_batch` tests, rewritten),
   `datamile-server/src/tests.rs` reload and reset tests, `bench server` and
   `bench ws`.

@@ -134,7 +134,8 @@ Step = Key(string) | Index(usize)      // index is 1-based
 ```
 
 - A locator is a non-empty chain of steps: a dotted string of keys and numeric
-  segments, or a list of the same steps.
+  segments, or a list of the same steps. The step list is the canonical data
+  shape; the string is its text spelling.
 - Every key step is non-empty.
 - Every index step is at least `1` and at most `2^53 - 1`, the largest whole
   number a Lua number holds exactly.
@@ -195,8 +196,10 @@ Validation is separate from data absence:
 - A malformed step (empty key, index of `0`, index above the limit, leading
   zero) is `400`.
 - A step that does not resolve against the schema of the **Media type**
-  (unknown section, undeclared tag, object or node, stepping into a leaf) is
-  `400` before any entity is read.
+  (unknown section, undeclared tag, object, image or node, stepping into a
+  leaf) is `400` before any entity is read. The schema sections are `id`,
+  `location`, `tags`, `objects`, `images`, and `nodes`, and the media schema
+  exposes the declared **Tag**, **Object** and **Image** names.
 - An **Object** is an arbitrary Lua table, so its inner keys are not in the
   schema. A typo below a declared **Object** finds nothing and gives `nil` for
   each entity.
@@ -216,8 +219,10 @@ Validation is separate from data absence:
 - A lock's identity stays `(media, id)`. One lock is held once per entity even
   when several targets name different values in it.
 - Expanded targets are deduplicated by full target identity in first-reference
-  order, so two value targets on one album with different steps are both kept,
-  and a target a broader one already covers adds nothing.
+  order. Two value targets on one album with different steps are both kept. A
+  wildcard entity target and a concrete entity target on one album collapse to
+  one entry. An entity target and a value target on the same album both survive
+  because `steps` differs.
 
 ### 5. The wire
 
@@ -231,8 +236,8 @@ A target is a JSON object:
 ```
 
 A request carries a list of targets. An empty list is a valid empty set: nothing
-is selected, and an action does nothing. That is the write default: an action
-changes nothing unless a target names it.
+is selected, and an action still runs once with `ctx.targets = {}`. That lets a
+targetless action do a fixed job.
 
 An array form, `[media, id, steps]`, was considered and dropped. Positions make
 "no id" a length the reader has to know, and the object maps one-to-one onto the
@@ -249,7 +254,9 @@ datamile x add_tag -t album.tags.genre
 datamile x add_tag -t album.nodes.track.1 'AFX - 2005 - Hangable Auto Bulb'
 ```
 
-- One value is a lock-rooted locator; two values are a locator and an id.
+- One value is a lock-rooted locator; two values are a locator and an id. A
+  locator that names only the Media type has no steps, so it sends an entity
+  target.
 - The CLI calls the pure `expand_locator` on the locator: the first step becomes
   `media`, the rest becomes `steps`. It does not load the config and does not
   know which media types exist. It sends `media`, `steps`, and the optional `id`
@@ -262,15 +269,18 @@ datamile x add_tag -t album.nodes.track.1 'AFX - 2005 - Hangable Auto Bulb'
   **Media type** first. That is the point: the resolver never searches.
 - `-l FILE [LOCATOR]` reads a lock file, takes the **Media type** from the
   envelope and the id from the lock, and takes the optional lock-rooted locator
-  (or the media type alone) for `steps`.
+  for `steps`. A locator that names only the Media type gives an entity target.
+  A locator whose Media type differs from the lock envelope fails in the CLI.
 
 ### 7. Configuration carries lock-rooted locators, never ids
 
-A Logic unit declares `reads`: a lock-rooted locator, or a list of them. The
-loader calls the pure `expand_locator` on each locator to derive its **Media
-type** and steps, then validates the media type and steps against the schema at
-load. It rejects an id. `specs/logic-model` owns the `reads` field and the
-evaluation contract; this document owns the locator syntax and expansion.
+A Logic unit declares `reads`: a lock-rooted locator string, or a list of them.
+The loader calls the pure `expand_locator` on each locator to derive its
+**Media type** and steps, then validates the media type and steps against the
+schema at load. A read has no id field; every segment is a step. Each distinct
+read string becomes one Lua bytecode chunk per **Entity** in the **Entity
+index**; `specs/logic-model` owns the `reads` field, that cache and the
+evaluation contract. This document owns the locator syntax and expansion.
 
 ### 8. What this changes
 
@@ -281,8 +291,8 @@ tuple. This document changes all four points: a three-key object on the wire,
 
 Everything else in the action contract stands: one `run(ctx)` per request with
 every resolved target in `ctx.targets` in first-reference order, resolution from
-the in-memory `raw_json`, deduplicated `ActionTargets`, the `-l` rules and the
-`cwd` fallback. See `specs/actions`.
+the in-memory index, the always-present full-lock bytecode chunk, deduplicated
+`ActionTargets`, the `-l` rules and the `cwd` fallback. See `specs/actions`.
 
 ## Testing Decisions
 
@@ -304,7 +314,7 @@ the in-memory `raw_json`, deduplicated `ActionTargets`, the `-l` rules and the
   returning `400`, a sparse entity returning `value = nil`, deduplication by
   `(media, id, steps)`, and an empty target list doing nothing.
 - **Seam 4, configuration.** `MediaVm` load tests cover a Logic unit's `reads`
-  locator and the rejection of an id.
+  locator and an extra segment that does not resolve against the schema.
 - **No new seams.** Three of the four already exist, and the fourth is the
   config load seam the Logic spec already uses.
 - **Prior art:** `crates/datamile-lock/src/path.rs` tests, `x_cli`,

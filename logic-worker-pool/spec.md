@@ -72,7 +72,7 @@ any machine, any config and any lock size.
 - Moving evaluation out of the `LogicEngine` write lock.
 - Batching the incremental Update pass ingest (`ingest_outcome` still makes
   one actor round-trip per entity).
-- Changing `logic.lua`, `d.get`, or the decode path.
+- Changing `logic.lua`, `d.get`, or the read bytecode cache.
 
 ## Anti-goals
 
@@ -108,9 +108,9 @@ any machine, any config and any lock size.
    none. A failed VM open fails the whole
    pass, because a pass that evaluates part of the index on a missing config
    must not look like a success. A failed lock or a throwing hook fails only
-   that entity, and the worker keeps its VM: a logic hook runs on a fresh
-   entity table, and the logic path does not touch the hook environment the
-   way the compile path does, so a failed hook leaves nothing to reset.
+   that entity, and the worker keeps its VM: each run loads a read chunk into a
+   fresh value, and the logic path does not touch the hook environment the way
+   the compile path does, so a failed hook leaves nothing to reset.
 5. **Completion order is restored by index.** A shared cursor finishes out of
    order, so each worker returns `(index, Result<EvaluatedEntity>)` and the
    caller sorts by index before it hands results back in request order.
@@ -151,8 +151,8 @@ any machine, any config and any lock size.
   most one VM per thread and none for a thread with no item, is asserted at
   the domain seam through the opener the caller passes.
 - **Domain parallel seam (`lua_tests.rs`).** Parallel evaluation over 1 and
-  over several workers produces the same `EvaluatedEntity` for every lock,
-  results come back in request order, and one broken lock does not drop its
+  over several workers produces the same `EvaluatedEntity` for every Entity,
+  results come back in request order, and one broken chunk does not drop its
   valid siblings.
 - **The gate is pure arithmetic.** A unit test covers the break-even at its
   boundary: one entity below it uses the actor, one above it uses the pool,
@@ -167,8 +167,8 @@ any machine, any config and any lock size.
 
 ## Out of Scope
 
-Everything listed under Non-goals, plus the `d.get` path cache, the decode
-constant factors, and parallelising `build_cache`.
+Everything listed under Non-goals, plus the `d.get` path cache, the bytecode
+chunk size and load cost, and parallelising `build_cache`.
 
 ## Further Notes
 

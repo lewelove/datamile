@@ -7,9 +7,9 @@ configuration says what the hook actually reads. Four things follow.
 
 **The engine cannot know what to build.** Every **Reload**, **Reset** and
 Daemon start decodes each **Lock** in full into Lua tables, because the
-configuration does not say which parts a hook touches. A full-index pass over
-one real collection spends most of its decode time building tables no hook
-reads.
+configuration does not say which parts a hook touches. The **Entity index**
+keeps a full-lock Lua bytecode chunk for Actions, but it cannot precompile the
+values Logic units read until the units declare those reads.
 
 **Media and reads can disagree.** A unit declares a **Media type** and is free
 to read another type's fields. It gets `nil`, and nothing reports it.
@@ -39,8 +39,10 @@ the **Media type**, for example `album.tags.genre`.
   got.
 - Each run contributes on its own. There is no combining, no priority and no
   merge.
-- The engine builds only the union of the declared locators per **Media type**,
-  once per **Entity**, and caches that projection by the **Lock** text.
+- Each **Entity** in the **Entity index** owns its Lua bytecode: one full-lock
+  chunk that is always present for Actions, and one chunk per distinct read
+  declared for its **Media type**. A run loads its read chunk and calls it to
+  get a fresh value for the hook.
 - A sort key carries the **Entity**'s identity inside it, so the comparator has
   no tiebreak step and the order is a function of the data alone.
 
@@ -67,15 +69,16 @@ the **Media type**, for example `album.tags.genre`.
    one run can contribute several buckets and `false` can mean "not this one".
 10. As a config author, I want `sort` to return one key or a homogeneous list of
     keys, so that multi-key sorting needs no extra engine feature.
-11. As a config author, I want an Order to take exactly one read, so that "one
-    key per **Entity**" is a rule instead of a guess about which read wins.
+11. As a config author, I want an Order to take exactly one read per **Media
+    type**, so that "one key per **Entity**" is a rule instead of a guess about
+    which read wins, and a cross-media Order stays possible.
 12. As a config author, I want a fallback chain written inside one hook over a
     parent read, so that `custom_albumartist or albumartist` stays one
     expression.
 13. As a config author, I want a hook that reads two distant fields to declare
     the root and keep working, so that the strict rules never block a real unit.
-14. As a collector, I want a **Reload** to decode only the parts my units read,
-    so that editing a **Filter** stays fast as the library grows.
+14. As a collector, I want a **Reload** to reuse precompiled read chunks, so
+    that editing a **Filter** stays fast as the library grows.
 15. As a collector, I want the same sort order after every **Reload** and
     **Reset**, even when two **Entities** have equal keys, so that a list never
     reshuffles on its own.
@@ -91,8 +94,9 @@ the **Media type**, for example `album.tags.genre`.
     everywhere.
 20. As a Daemon maintainer, I want one run per **Entity** per read, so that the
     cost of a unit is visible in its declaration.
-21. As a Daemon maintainer, I want the projection cached by **Lock** text, so
-    that an unchanged **Entity** costs no decode on the next pass.
+21. As a Daemon maintainer, I want each **Entity** to own the bytecode for its
+    full **Lock** and its reads, so that an unchanged **Entity** costs no decode
+    on the next pass.
 22. As a Daemon maintainer, I want the comparator to compare finished keys with
     no lookup, so that building an order does not hash ids per comparison.
 23. As a Daemon maintainer, I want an error to name the unit, the locator and the
@@ -107,15 +111,16 @@ type**, followed by steps inside the entity. `specs/target-definition` owns the
 locator syntax and the separate pure `expand_locator` function that splits a
 lock-rooted locator into `media` and `steps`.
 
-In configuration the field is `reads`. It takes one locator string or a list:
+In configuration the field is `reads`. It takes one locator string or a list of
+locator strings:
 
 ```lua
 reads = "album.tags.genre"
 reads = { "album.tags.genre", "film.tags.genre" }
 ```
 
-The loader rejects an id because a locator has no id slot. A unit that applies
-to one **Entity** is a mistake, and the loader says so.
+A read has no id field. Every segment is a step and must resolve against the
+schema, so a unit cannot name one **Entity**.
 
 ### 2. Selection and runs
 
@@ -133,10 +138,11 @@ one film read runs once for each **Entity**, because only one read covers it.
 | --- | --- | --- | --- |
 | Filter `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
 | Grouper `select` | `{ [name] = true \| false }`, `nil` | each `true` adds that bucket | error |
-| Order `sort` | a string, a number, a homogeneous list, `nil` | sets the key | error |
+| Order `sort` | a string, a number, a boolean, a homogeneous list of scalars, or `nil` | sets the key | error |
 
 `false` and an absent key are the same in a Grouper set, which lets a hook write
-`{ [name] = condition }`.
+`{ [name] = condition }`. An empty list is a valid Order key: it carries no hook
+value, so the appended identity is the whole key.
 
 The check happens in the Lua logic layer, next to the call, because that is the
 one place that knows the unit name and the locator. The error names all three:
@@ -144,11 +150,12 @@ one place that knows the unit name and the locator. The error names all three:
 ```
 filter 'noise' locator 'album.tags.genre': match returned a table, expected true, false or nil
 grouper 'genre' locator 'album.tags.styles': select returned a number, expected a table of bucket names
-order 'albumartist' locator 'album.tags': sort returned a list with mixed types, expected all strings or all numbers
+order 'albumartist' locator 'album.tags': sort returned a list with mixed types, expected a homogeneous list of scalars
 ```
 
 A Lua error inside a hook is separate: it fails that **Entity**, which is logged
-and gets an empty evaluation, exactly as today.
+and gets an empty evaluation, exactly as today. A wrong return shape is also a
+Lua error and fails that **Entity** the same way.
 
 ### 4. No merge
 
@@ -160,14 +167,15 @@ There is nothing to merge, because every contribution is applied directly:
   reads inserts once;
 - a sort key writes the **Entity**'s key.
 
-### 5. Single-valued units take exactly one read
+### 5. Single-valued units take one read per Media type
 
-An Order produces one position per **Entity**. Two runs that each return a key
-have no independent meaning, so the loader requires exactly one read for it and
-says why:
+An Order produces one position per **Entity**. Two runs for one **Entity** that
+each return a key have no independent meaning, so the loader requires exactly
+one read per **Media type** an Order covers. The same read rule lets a declared
+`default` Order cover several Media types.
 
 ```
-order 'albumartist': an order produces one key per entity, so it takes exactly one read
+order 'albumartist': an order produces one key per entity, so it takes one read per media type
 ```
 
 The fallback chain stays expressible by naming a parent and reading inside it:
@@ -195,15 +203,16 @@ hook returns nil
   → [Null, "album", "Alba Noto - 2006 - For"]
 ```
 
-The appended pair is the **Media type** and the id. The **Media type** is
-constant inside one order and never decides anything; it is there so the key is
-a complete identity rather than something that works only because the caller
-grouped by type.
+The appended pair is the **Media type** and the id. It makes the key a complete
+identity. Within one **Media type** the **Media type** is constant and never
+decides anything; it is there so the key does not depend on the caller grouping
+by type.
 
 `nil` becomes a single `Null` slot, not an empty tuple, so a keyless **Entity**
-keeps sorting last. An empty tuple would start comparing the **Media type**
-against another **Entity**'s first key and interleave keyless **Entities** into
-the middle.
+keeps sorting last. Using an empty tuple for `nil` would mix keyless **Entities**
+into the middle because the appended **Media type** would compare against another
+**Entity**'s first key. An explicit empty list is different: it means "no hook
+key" and is the identity key.
 
 Keys compare element by element. Strings use natural order (`Track 2` before
 `Track 10`), numbers compare numerically, values of different kinds compare by
@@ -218,25 +227,46 @@ The tiebreak step disappears: the comparator no longer looks an id up, and the
 natural-order string compare that ran per comparison is replaced by comparing
 the tuple.
 
-### 7. Projection
+### 7. Compiled reads and the full-lock chunk
 
-The engine builds one projection per **Entity**: one JSON walk that builds the
-union of every locator that any unit declares for that **Entity**'s **Media
-type**, and nothing else. Each run reads its value from that projection, so two
-reads cost one walk, not two.
+Each **Entity** in the **Entity index** owns its Lua bytecode. There are two
+kinds.
 
-The projection is a pure function of the **Lock** text and the locator set, so
-it is cached by `(Lock text, Media type, sorted locator set)` and reused across
-passes. A **Reload** that changes only a hook body keeps the locator set and
-reuses the projection; a **Reload** that changes a read locator rebuilds it.
+- The full-lock chunk is always present. It returns the whole **Lock** envelope,
+  `{ [media] = entity }`. It serves Actions, which may name any schema-valid
+  steps, and any later reader that needs the whole **Lock**.
+- The read chunks are one per distinct `reads` string declared for the
+  **Entity**'s **Media type**. Each chunk returns the value at that read's
+  steps, or `nil` when the **Lock** does not hold it.
+
+A chunk is a pure function of the **Lock** text and, for a read chunk, its
+locator. It is built where the **Lock** is compiled or scanned, while a VM is
+already open. It is immutable bytes, so it is safe to share across worker VMs.
+It lives in RAM only: LuaJIT bytecode is tied to the LuaJIT build, the GC64 mode
+and the word size, so it is never written to disk.
+
+At run time, the VM loads the chunk for the read and calls it. The call builds a
+fresh Lua value, which becomes the hook argument. The hook never receives the
+**Lock** tree and never receives the chunk itself. A hook that writes to a table
+value cannot poison another run.
+
+A changed **Lock** text replaces the full-lock chunk and every read chunk for
+that **Entity**. A **Reload** that changes only a hook body keeps the read set
+and reuses every chunk. A **Reload** that changes the read set adds chunks for
+new reads, drops chunks for removed reads and keeps the rest.
 
 ### 8. Load-time rules
 
 - A unit with no reads is an error. There is no default.
 - Every locator must parse, and its steps must resolve against the schema: a
-  declared **Media type**, then a real section, then a declared **Tag**,
-  **Object** or **Node**, with 1-based indexes where a **Node** list is named.
-- An Order takes exactly one read.
+  declared **Media type**, then a real section (`id`, `location`, `tags`,
+  `objects`, `images`, or `nodes`), then a declared **Tag**, **Object**,
+  **Image** or **Node**, with 1-based indexes where a **Node** list is named.
+  `id` and `location` are fixed fields. Below an **Object**, the steps are data
+  paths and are not in the schema.
+- The media schema exposes the declared **Tag**, **Object** and **Image** names
+  so the loader can check them.
+- An Order takes exactly one read per **Media type** it covers.
 - Duplicate locators inside one unit are an error.
 
 ### 9. Configuration and the wire
@@ -349,7 +379,7 @@ datamile.order("year_then_album", {
 Result order: 1996, 2005, 2006, 2009. The `1996-11` date becomes `1996` through
 `sub(1, 4)`, which is why a real date with a month still sorts by year.
 
-### The unit that forces a full decode
+### The unit that reads the root
 
 ```lua
 datamile.filter("added_this_year_real", {
@@ -363,10 +393,9 @@ datamile.filter("added_this_year_real", {
 ```
 
 This reads `tags.date_added` and `objects.info.virtual`. Their only common
-parent is the root, so it declares `album` and keeps working. It also makes the
-album projection the whole **Entity**: the projection is the union of every read
-for a **Media type**, so one root read removes the saving for every album unit.
-Narrowing the units is therefore all-or-nothing per **Media type**.
+parent is the root, so it declares `album` and keeps working. It creates one
+full-lock read chunk for this read only. Other album units keep their narrow
+read chunks.
 
 ### One Grouper across two Media types
 
@@ -394,17 +423,18 @@ type**, so it never mixes them.
 
 - **What makes a good test:** the observable contract at a real seam. A test
   writes a real `init.lua` and real **Lock** JSON, then asserts what a unit
-  produced or the exact error text. It never inspects the projection, the cache
+  produced or the exact error text. It never inspects the read chunks, the cache
   shape or the internal key representation, because those can change without
   changing what a user sees.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   run a real `init.lua` from a temporary directory. They cover: a read locator
-  that does not resolve, a unit with no reads, an Order with two reads, a
-  duplicate locator, and the derived **Media types**.
+  that does not resolve, a unit with no reads, an Order with two reads for one
+  **Media type**, a duplicate locator, and the derived **Media types**.
 - **Seam 2, one evaluation.** The existing `MediaVm` logic tests run a real
   **Lock** against a real config. They cover: each return contract, a wrong type
   naming the unit and the locator, `nil` for an absent field, a list value, two
-  reads contributing twice, and a throwing hook failing one **Entity**.
+  reads contributing twice, a hook that writes to its value without changing the
+  next run, and a throwing hook failing one **Entity**.
 - **Seam 3, the finished order.** The existing `datamile-logic` tests build an
   index and assert the resolved order. They cover: equal keys ordered by id,
   a keyless **Entity** last, a tuple key, and the same order after a recompile
@@ -428,7 +458,8 @@ type**, so it never mixes them.
   cached result would freeze the year until the code changed.
 - The View API, `POST /api/view` and the sidebar groups. `specs/view-api` owns
   those. The View API returns no computed values for now.
-- The decode constant factors and the persistent worker VM pool.
+- The bytecode format, its size and its load cost, and the persistent worker VM
+  pool.
 - The action contract, which `specs/actions` owns, and the locator and target
   shapes, which `specs/target-definition` owns.
 
@@ -439,9 +470,8 @@ type**, so it never mixes them.
   contract is `specs/actions`. The earlier `logic` spec was absorbed by those
   three: its `d.set` and its query API live in `specs/view-api`, and its
   bare-**Lock** hook contract is replaced by the read model here.
-- **Projection saving is all-or-nothing per Media type**, because the union is
-  as broad as the coarsest read. One unit that names the root makes every unit
-  of that type pay a full decode.
+- **Read chunks are independent.** One unit that names the root pays one
+  full-lock read chunk. It does not widen the read chunks of the other units.
 - **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is
   validated against the schema and leaves the hook nothing else to read. A
   parent read lets the hook read anything under it, and a typo there is `nil`
@@ -449,7 +479,7 @@ type**, so it never mixes them.
 - **Hooks must tolerate the shape the **Lock** holds**, not the shape the schema
   suggests. `genre` is a string on 47 albums of one collection and a one-element
   list on 4. A leaf locator exposes that difference directly.
-- **The first measurement to take** before the projection is built: for every
-  unit, the share of a **Lock** its read covers, and how many units would have
-  to name the root. That number decides whether the projection is worth the
-  configuration migration.
+- **The first measurement to take** before read chunks are built: the count of
+  unique reads in the real config, the total bytecode size of `unique reads ×
+  locks`, the build time, and the load-and-call time per run. Compare that with
+  one full-lock chunk and with direct JSON decode.

@@ -2,10 +2,11 @@
 
 ## Problem Statement
 
-Every Logic hook reads fields from an **Entity**'s **Lock** with `d.get`. A
-**Filter**, **Grouper**, **Order**, **Library** or **Shelf** hook runs once per
-**Entity**, so one path such as `tags.genre` is read once per **Entity** in the
-**Media type**, on every **Reload**, **Reset** and Daemon start.
+Compile hooks and Logic hooks that take a parent read use `d.get` to read
+fields from an **Entity**'s **Lock**. A **Filter**, **Grouper** or **Order** hook
+runs once per **Entity**, so one path such as `tags.genre` is read once per
+**Entity** in the **Media type**, on every **Reload**, **Reset** and Daemon
+start.
 
 `d.get` re-parses its path on every call. It splits the text on dots, checks
 each segment, converts numeric segments, and builds a fresh step list, then
@@ -123,12 +124,13 @@ a malformed path still fails, and a list path still works as it does today.
     forms do not interfere.
 - **No test can prove the memo exists.** A memo has no behavioural fingerprint:
   every call returns what it returned before. So the contract tests protect
-  correctness, and the benchmark report beside this spec carries the evidence
-  that the speed gain is real. Do not add a test that reaches into the memo.
+  correctness, and the benchmark record under `exp/research/` carries the
+  evidence that the speed gain is real. Do not add a test that reaches into the
+  memo.
 
 ## Out of Scope
 
-- The stored **Lock** decode path, and how a **Lock** becomes Lua tables.
+- The read bytecode cache, and how a **Lock** becomes Lua values.
 - `d.fs`, `d.toml`, `d.json` and the other standard library readers.
 - The worker pool, the actor VM and how a pass is scheduled.
 - Memoizing a list path, or caching the *result* of a read per **Entity**. The
@@ -139,6 +141,6 @@ a malformed path still fails, and a list path still works as it does today.
 ## Further Notes
 
 - The measured baseline and the after-measurement belong in the benchmark
-  report beside this spec, not in source comments.
+  record under `exp/research/`, not in source comments.
 - The same function is used during **Compile** and during actions, so the gain
   is not limited to Logic evaluation.

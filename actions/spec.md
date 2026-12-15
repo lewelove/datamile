@@ -107,8 +107,9 @@ The resolver turns the request's targets into concrete targets and calls
 `run(ctx)` **once**, with all of them in `ctx.targets`.
 
 Order is part of the contract. The request carries a list of targets; each is
-expanded in place, in the order it appears, a bulk target expands in index
-order, and duplicates are dropped at their first reference. So:
+expanded in place, in the order it appears, a bulk target expands in identity
+order (Media type, then id), and duplicates are dropped at their first
+reference. So:
 
 ```
 -t album -t film 'Stalker'
@@ -144,7 +145,9 @@ ctx = {
 - `steps` is the wire `steps` list inside the entity, or `nil` for an entity
   target.
 - `lock` is the full **Lock** envelope, `{ [media] = ... }`, shared by every
-  target of the same **Entity**.
+  target of the same **Entity** in this request. The resolver loads and calls
+  the **Entity**'s full-lock Lua bytecode chunk once per `(media, id)`, so each
+  request gets a fresh table and a hook cannot poison the next request.
 - `value` is the value at `steps` inside `lock[media]`, or `nil` when the lock
   holds nothing there. For an entity target `steps` is `nil` and `value` is the
   whole entity.
@@ -161,13 +164,17 @@ Resolution runs against the in-memory index, never against disk.
   any lookup.
 - `steps` must be well formed and resolve against the schema of that **Media
   type**, else `400` before any entity is read.
-- No id: every **Entity** of that **Media type**, in index order.
+- No id: every **Entity** of that **Media type**, in identity order.
 - With an id: that **Entity**, or `404` when it is not indexed.
 - `steps` never filters entities. A step that does not land gives `value = nil`
   for that entity; the entity still produces a target.
-- Targets are deduplicated by `(media, id, steps)` in first-reference order, so a
-  target a broader one already covers adds nothing. Each **Lock** is therefore
-  held once per `(media, id)`.
+- Targets are deduplicated by `(media, id, steps)` in first-reference order. A
+  wildcard entity target and a concrete entity target on one **Entity** collapse
+  to one entry. An entity target and a value target on the same **Entity** both
+  survive because `steps` differs.
+- When the request will execute, the full-lock bytecode chunk is loaded and
+  called once per `(media, id)`, and every target of that **Entity** shares the
+  resulting table.
 
 ### 6. `POST /api/x`
 
@@ -184,7 +191,25 @@ Resolution runs against the in-memory index, never against disk.
 - `execute: true`: resolve, then run once with every target, then answer
   `{ "status": "ok" }`, or `500` with the action's error.
 - `execute: false`: resolve and return `ActionTargets`, the deduplicated locks
-  plus the target coordinates in order, so the caller runs the action itself.
+  from `raw_json` plus the target coordinates in order, so the caller runs the
+  action itself. This path loads no bytecode and runs no Lua:
+
+```json
+{
+  "locks": [ { "album": { "id": "Artist - Album" } } ],
+  "targets": [
+    {
+      "media": "album",
+      "id": "Artist - Album",
+      "steps": ["tags", "genre"],
+      "lock_index": 1
+    }
+  ]
+}
+```
+
+  `steps` is absent for an entity target. `lock_index` is the 1-based index of
+  the target's lock in `locks`.
 - An empty target list resolves to nothing and still runs the action.
 
 ### 7. The CLI
@@ -195,14 +220,17 @@ datamile x <NAME> [-t LOCATOR [ID]]... [-l FILE [LOCATOR]]... [-- OPTION...]
 
 - `<NAME>` comes first so `-l`'s optional second value is unambiguous.
 - `-t` takes one or two values: a lock-rooted locator, or a locator and an id.
-  Repeated `-t` is repeated targets, and the help says that `-t album film` is a
-  locator and an id, not two locators.
+  A locator that names only the Media type gives an entity target. Repeated `-t`
+  is repeated targets, and the help says that `-t album film` is a locator and an
+  id, not two locators.
 - The pure `expand_locator` turns the locator into `media` and `steps`. The CLI
   does not load the config or know which media types exist; an unknown media
   type or a schema-invalid steps list comes back as a server `400`. There is no
   `path` in the wire request.
 - `-l` reads a lock file, takes the **Media type** from the envelope and the id
-  from the lock, and uses the optional value as the lock-rooted locator.
+  from the lock, and uses the optional value as the lock-rooted locator. A
+  locator that names only the Media type gives an entity target. A locator whose
+  Media type differs from the lock envelope fails in the CLI before the request.
 - Neither flag: one `*.lock.json` in the working directory is the target, none
   means an empty target list, several are ambiguous and fail.
 - The CLI sends `execute: false`, receives the resolved targets in order, and
@@ -230,9 +258,9 @@ There is no hidden batching and no hidden cap.
   resolver's internals.
 - **Seam 1, the run contract.** The existing `datamile-domain` tests for
   `MediaVm::execute_action`: every target present with `media`, `id`, `steps`,
-  `lock` and `value`, their order preserved, the shared `lock` reference, the
-  value at `steps` (or `nil` when absent), and `options` and `isatty` passed
-  through.
+  `lock` and `value`, their order preserved, the shared `lock` reference from the
+  full-lock bytecode chunk, the value at `steps` (or `nil` when absent), a fresh
+  lock table per request, and `options` and `isatty` passed through.
 - **Seam 2, the Daemon.** The existing `TestServer` tests for `POST /api/x`:
   entity and value targets, `404` for an unknown action or id, `400` for a
   schema-invalid steps list and for a browser `execute: false`, deduplicated
@@ -257,13 +285,14 @@ There is no hidden batching and no hidden cap.
 - `d.x`, invoking an action from Lua configuration.
 - Wildcards in a target. "Every element of a list" is expressed by naming the
   list.
-- The query and view API in the `logic` spec.
+- The query and view API in `specs/view-api`.
 
 ## Further Notes
 
 - **Logic and actions deliberately differ.** Logic is per **Entity**, pure, and
-  cached; actions are per request, side-effecting, and ordered. Do not unify the
-  two run rules.
+  uses per-read bytecode chunks. Actions are per request, side-effecting, and
+  ordered, and use the always-present full-lock chunk. Do not unify the two run
+  rules.
 - **An action that only reads `ctx.targets[1]`** is a single-target action. It is
   correct when the caller sends one target, and it ignores the rest when the
   caller sends many. That is the author's choice under this contract, not a bug

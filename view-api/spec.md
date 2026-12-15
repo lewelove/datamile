@@ -121,7 +121,7 @@ View selects entities, so it accepts only **entity targets**: a target with no
   every **Entity** of that **Media type**.
 - Targets are resolved against the in-memory index and deduplicated by
   `(media, id)` in first-reference order, so a wildcard that already covers a
-  specific id adds nothing.
+  specific id adds nothing. An empty `targets` list means no candidates.
 - The response always contains **concrete entity targets**: `media` plus `id`,
   never `steps`.
 
@@ -150,8 +150,10 @@ The result is walked in the order the named **Order** produced. The built-in
 A configuration may declare a **Filter** named `default` and an **Order** named
 `default`, and those replace what an omitted field means. A declared `default`
 must cover every declared **Media type**, or the load fails, because a `default`
-scoped to albums would break every cross-media View. A declared `default` is
-listed in the manifest like any other name.
+scoped to albums would break every cross-media View. An Order covers a Media
+type when it has one read for that type, so a cross-media `default` Order is one
+read per Media type. A declared `default` is listed in the manifest like any
+other name.
 
 An unknown `order` is a `400`. There is no fallback, because the old fallback
 returned hash-map order and looked like a valid result.
@@ -192,8 +194,8 @@ A group is a key and a list of **positions in the `targets` array**:
 
 Groups are computed by walking the ordered result once and reading each
 **Entity**'s bucket names for each requested **Grouper**. There is no second
-query and no bitmap intersection for this step, so the sidebar is a projection
-of the list and cannot disagree with it.
+query and no bitmap intersection for this step, so the sidebar is derived from
+the list and cannot disagree with it.
 
 ### 7. Chained Groupers
 
@@ -222,9 +224,11 @@ a **Grouper** returns several buckets per **Entity**, and that is correct.
 ### 8. The manifest
 
 `INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
-map of name to `{ label? }`, plus the media types a name covers. **Library**,
-**Cabinet** and **Shelf** are gone, so the manifest no longer carries
-`libraries`, `cabinets`, or precomputed shelf lists.
+map of name to an entry. Every entry carries `label` and `media`, the list of
+Media types the unit covers. A Grouper and an Order also carry `reverse`. A
+Grouper also carries `index` and `count`. **Library**, **Cabinet** and **Shelf**
+are gone, so the manifest no longer carries `libraries`, `cabinets`, or
+precomputed shelf lists.
 
 ### 9. What is removed
 
@@ -238,10 +242,11 @@ map of name to `{ label? }`, plus the media types a name covers. **Library**,
 
 ### 10. `d.set`
 
-`d.set(value)` turns a scalar or a list into a bucket set: a string becomes
-`{ [value] = true }`, a list becomes one entry per item, and `nil` or an empty
-value becomes `{}`. It is the idiom a **Grouper** hook uses, because the new
-contract requires a set:
+`d.set(value)` turns a scalar or a list into a bucket set. A string becomes
+`{ [value] = true }`. A number or boolean becomes a string bucket name. A list
+becomes one entry per item. `nil`, an empty string, or an empty list becomes
+`{}`. It is the idiom a **Grouper** hook uses, because the new contract requires
+a set:
 
 ```lua
 datamile.grouper("genre", {
@@ -283,7 +288,8 @@ over the result. A View runs no Lua at all. The response always carries
 - Computed values and Formatters. A View returns no derived scalars; a client
   computes a header from data it already holds, or a later spec defines a
   separate read.
-- Migrating the web app's Libraries and Cabinets views to client presets.
+- A visual redesign of the web app. The web app must move to `POST /api/view`
+  and client presets in the same change.
 - The Logic evaluation model, which `specs/logic-model` owns.
 - The target shape, which `specs/target-definition` owns.
 - The action contract, which `specs/actions` owns.

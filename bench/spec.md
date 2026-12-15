@@ -13,7 +13,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 
 1. **Parallel preview compile (`datamile compile -j <N>`):** Add `-j` / `--jobs` to `datamile compile`, defaulting through the same chain as `datamile update` (`-j`, then `compiler.jobs` from `d.config`, then available parallelism), with deterministic discovery-order output that streams as each **Lock** becomes ready, zero writes to **Entity dirs**, and `-0` to end each **Lock** with a NUL byte for `xargs -0`.
 2. **On-demand config reload endpoint (`POST /api/reload`):** Expose `POST /api/reload` on `datamile server` to run the same full config reload, **Discovery**, **Logic manifest** re-evaluation, **Entity index** cache rebuild, and `/ws` `LOGIC_UPDATE` broadcast path that the **Hot reload** watcher uses.
-3. **End-to-end `./benchmarks/` suite:** Add Fish scripts driving `hyperfine` over `target/release/datamile` (`compile` with `-j 1` vs `-j <N>`, `POST /api/reload`, and `POST /api/reset`) with `HOME` scratch cache isolation, plus Bun TypeScript scripts over `/ws` measuring `INIT`, persistent-socket `LOGIC_UPDATE` wire arrival, and dynamic **View** / **Shelf view** / **Grouper** query latency.
+3. **End-to-end `./benchmarks/` suite:** Add Fish scripts driving `hyperfine` over `target/release/datamile` (`compile` with `-j 1` vs `-j <N>`, `POST /api/reload`, and `POST /api/reset`) with `HOME` scratch cache isolation, plus Bun TypeScript scripts over `/ws` measuring `INIT`, persistent-socket `LOGIC_UPDATE` wire arrival, and dynamic `POST /api/view` query latency.
 
 ## User Stories
 
@@ -23,7 +23,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 4. As a Datamile developer, I want `POST /api/reload` to share the exact reload path used by the **Hot reload** watcher, so that benchmarking `POST /api/reload` measures genuine production reload latency, **Entity index** rebuilds, and `LOGIC_UPDATE` broadcasting.
 5. As a Datamile developer, I want `hyperfine` available directly in the development shell, so that running reproducible CLI and HTTP benchmarks requires no manual tool installation.
 6. As a Datamile developer, I want `./benchmarks/` Fish scripts that isolate cache writes into a temporary `HOME` and warm the OS page cache and Datamile cache via `hyperfine --warmup`, so that timed iterations measure realistic steady-state throughput without mutating `~/.cache/datamile` or **Entity dirs**.
-7. As a Datamile developer, I want Bun TypeScript scripts in `./benchmarks/` that hold a persistent `/ws` connection and read the declared **Libraries**, **Groupers**, **Orders**, and **Shelves** from `INIT`, so that wire arrival (`LOGIC_UPDATE`) and query latencies (`VIEW_DATA`, `GROUP_RESULT`, `SHELF_DATA`) are measured honestly against any configuration without per-iteration `INIT` overhead.
+7. As a Datamile developer, I want Bun TypeScript scripts in `./benchmarks/` that hold a persistent `/ws` connection and read the declared **Filters**, **Groupers**, and **Orders** from `INIT`, so that wire arrival (`LOGIC_UPDATE`) and `POST /api/view` query latencies are measured honestly against any configuration without per-iteration `INIT` overhead.
 
 ## Implementation Decisions
 
@@ -41,7 +41,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 - **`POST /api/reload` on `datamile server`:**
   - Add `POST /api/reload` alongside `POST /api/reset` and `POST /api/update` in the system router, automatically guarded by the existing `Host`/`Origin` middleware for mutating `/api/` routes.
   - Extract and share the reload + bind-change check helper between the watcher and `POST /api/reload`:
-    - Record the current bound host and port, then call `ServerState::reload_config()` (which re-evaluates `init.lua`, runs **Discovery**, re-evaluates all **Logic manifest** hooks over stored **Lock** JSON, rebuilds **Entity index** caches, swaps the allowlist and config snapshot, and broadcasts `LOGIC_UPDATE`).
+    - Record the current bound host and port, then call `ServerState::reload_config()` (which re-evaluates `init.lua`, runs **Discovery**, re-evaluates all **Logic manifest** hooks from the read bytecode chunks, rebuilds **Entity index** caches, swaps the allowlist and config snapshot, and broadcasts `LOGIC_UPDATE`).
     - On success, check whether `server.host` or the resolved `server.port` moved; if it changed, log and request clean **Daemon** shutdown (same as watcher reloads) and still return `200 OK` `{ "status": "ok" }`.
     - On reload failure, log the error and return `500` `{ "error": "<message>" }` (keeping the previous configuration active and preserving `reload_error` on `/api/identity`).
 - **Environment & `./benchmarks/` Suite:**
@@ -55,7 +55,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
   - Bun TypeScript scripts in `./benchmarks/`:
     - Connect to `/ws`, time initial `INIT` receipt and JSON parse, then hold a single persistent `/ws` connection to measure:
       - `POST /api/reload` and `POST /api/reset` round-trips from `fetch` until `LOGIC_UPDATE` arrives over `/ws`.
-      - `VIEW_REQUEST`, `GROUP_REQUEST`, and `SHELF_REQUEST` round-trips dynamically derived from the received `INIT` **Logic manifest**.
+      - `POST /api/view` round-trips dynamically derived from the received `INIT` **Logic manifest**.
     - Print min, median, p95, and max timings per operation.
 
 ## Testing Decisions

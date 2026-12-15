@@ -415,9 +415,10 @@ datamile.grouper("genre", {
 | `In the Mood for Love` | film | `"Romance"` | Romance |
 | `Blade Runner` | film | `"Science Fiction"` | Science Fiction |
 
-The bucket caches live per **Media type**, so an album bucket and a film bucket
-with the same name stay two separate bucket sets. A view names one **Media
-type**, so it never mixes them.
+The bucket caches live in the one universe, keyed by `(grouper, bucket)`. An
+album and a film that select the same bucket name land in one bucket set. A
+View can mix **Media types**, or target one **Media type** when it wants a
+separate sidebar.
 
 ## Testing Decisions
 
@@ -470,6 +471,9 @@ type**, so it never mixes them.
   contract is `specs/actions`. The earlier `logic` spec was absorbed by those
   three: its `d.set` and its query API live in `specs/view-api`, and its
   bare-**Lock** hook contract is replaced by the read model here.
+- **One universe.** Filter bitmaps and Grouper bucket bitmaps live in one uid
+  space over all **Media types**. A unit that covers only some Media types has
+  no bits set for the others.
 - **Read chunks are independent.** One unit that names the root pays one
   full-lock read chunk. It does not widen the read chunks of the other units.
 - **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is

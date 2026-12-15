@@ -1,4 +1,4 @@
-# One View: candidates, predicates, an order and groups
+# One View: candidates, a predicate, an order and groups
 
 ## Problem Statement
 
@@ -10,8 +10,8 @@ a separate query with its own inputs.
 Two more things are missing.
 
 **Composition is pre-declared.** What a client may ask for is fixed by the
-**Libraries** in configuration. A client cannot say "these two filters and this
-pinned bucket" unless someone already wrote a Library for them.
+**Libraries** in configuration. A client cannot say "owned AND (genre Noise OR
+style Noise) AND NOT hidden" unless someone already wrote a Library for it.
 
 **A typo looks like a result.** An unknown `order` name falls back to hash-map
 order, so the list is silently unordered. An unknown pinned **Grouper** name is
@@ -24,15 +24,16 @@ One endpoint, `POST /api/view`, that answers all of it in one request and one
 response:
 
 - **Candidates**: the whole index, or the targets the request names.
-- **Predicates**: any list of **Filter** names and pinned **Grouper** buckets,
-  combined with `AND`.
+- **Predicate**: one expression over **Filter** names and pinned **Grouper**
+  buckets, combined with `and`, `or` and `not`.
 - **An Order**: the order the result is walked in.
 - **Groups**: zero or more **Groupers**, chained, returned as lists of positions
   in the result.
 
 A View returns no derived values and runs no Lua. It is a query over the index:
-candidates, predicate intersections, one precomputed order and one walk for the
-groups. Computed header values are deferred to a later spec.
+candidates, one predicate expression over the one **Entity** universe, one
+precomputed order and one walk for the groups. Computed header values are
+deferred to a later spec.
 
 Groups are computed from the returned list itself, so the sidebar and the list
 cannot disagree. Every unknown name is a `400` that names the field.
@@ -41,9 +42,9 @@ cannot disagree. Every unknown name is a `400` that names the field.
 
 1. As a client developer, I want one request that returns the ordered list and
    the sidebar, so that one screen cannot show two answers that disagree.
-2. As a client developer, I want to send an arbitrary list of **Filters** and
-   pinned **Grouper** buckets, so that I do not need a **Library** for every
-   combination.
+2. As a client developer, I want to send an arbitrary predicate expression over
+   **Filters** and pinned **Grouper** buckets, so that I do not need a
+   **Library** for every combination.
 3. As a client developer, I want an unknown name to be a `400` that names the
    field, so that a typo never looks like a valid result.
 4. As a client developer, I want the result as a list of **Targets**, so that it
@@ -65,13 +66,13 @@ cannot disagree. Every unknown name is a `400` that names the field.
 12. As a client developer, I want `INIT` and `LOGIC_UPDATE` to list the
     **Filters**, **Groupers** and **Orders** with their labels, so that a UI can
     offer them without a config file.
-13. As a config author, I want a **Filter** named `default` and an **Order**
-    named `default` to replace what an omitted field means, so that a client
-    that says nothing gets my choice.
+13. As a config author, I want an **Order** named `default` to replace what an
+    omitted order means, so that a client that says nothing gets my order.
 14. As a config author, I want `d.set` to turn a scalar or a list into a bucket
     set, so that a **Grouper** hook stays one line.
-15. As a Daemon maintainer, I want a View to be bitmap intersections and one
-    walk over a precomputed sorted list, so that a request never runs Lua.
+15. As a Daemon maintainer, I want a View to evaluate one bitmap expression and
+    intersect it with candidates, then walk one precomputed sorted list, so that
+    a request never runs Lua.
 16. As a Daemon maintainer, I want the sidebar computed from the result I am
     already returning, so that the two cannot drift and the cost is one walk.
 17. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
@@ -83,23 +84,30 @@ cannot disagree. Every unknown name is a `400` that names the field.
 
 ```json
 {
-  "targets": [ { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" } ],
-  "predicates": [
-    { "filter": "owned" },
-    { "grouper": "genre", "key": "Noise" }
-  ],
+  "targets": [ { "media": "album" } ],
+  "predicate": {
+    "and": [
+      { "filter": "owned" },
+      {
+        "or": [
+          { "grouper": "genre", "bucket": "Noise" },
+          { "grouper": "style", "bucket": "Noise" }
+        ]
+      },
+      { "not": { "filter": "hidden" } }
+    ]
+  },
   "order": "year",
   "groupers": ["decade", "year"]
 }
 ```
 
-Every field is optional. `targets` omitted means every **Entity**. `predicates`
-omitted means the `default` **Filter**. `order` omitted means the `default`
-**Order**. `groupers` omitted means none.
+Every field is optional. `targets` omitted means every **Entity**. `predicate`
+omitted means true, all ones. `order` omitted means the `default` **Order**.
+`groupers` omitted means none.
 
-`predicates` is one uniform shape: an object with `filter`, or an object with
-`grouper` and `key`. No string shorthand, because two shapes in one array is a
-rule that grows.
+`predicate` is one expression object, not a list. Its grammar and rules are in
+section 3.
 
 ### 2. Candidates: the targets matrix
 
@@ -128,32 +136,61 @@ View selects entities, so it accepts only **entity targets**: a target with no
 One rule, no path length and no first-element special case: a View target is a
 target with no `steps`.
 
-### 3. Predicates
+### 3. The predicate expression
 
-Every predicate is a precomputed `RoaringBitmap` per **Media type**, and the
-candidates are narrowed by intersecting them. A pinned **Grouper** bucket is the
-bitmap of that bucket.
+There is one universe `U` of all indexed **Entities** across all **Media
+types**. Each **Entity** has one uid. **Media type** is a property of the
+**Entity**, not a second bitmap space.
 
-A predicate narrows every **Media type** in scope. A **Media type** the predicate
-does not cover contributes no entities, because the intersection is mechanical.
-There is no scope check and no `400`.
+Every named **Filter** is one `RoaringBitmap` over `U`. Every **Grouper** bucket
+is one `RoaringBitmap` over `U`, keyed by `(grouper, bucket)`. A unit that
+covers only some Media types simply has no bits set for the others.
 
-Unknown names are `400`: an unknown **Filter**, an unknown **Grouper**, a
-**Grouper** given without a `key`, or a `key` given with a `filter`.
+`predicate` is one expression object with one of five forms:
+
+```text
+{ "filter": Name }
+{ "grouper": Name, "bucket": Name }
+{ "and": [ Expr, ... ] }
+{ "or":  [ Expr, ... ] }
+{ "not": Expr }
+```
+
+- Every expression object has exactly one of those keys. An unknown key, `{}`, a
+  `filter` with a `bucket`, a `grouper` without a `bucket`, a `bucket` without a
+  `grouper`, or a non-list `and`/`or` is a `400` that names the field and its
+  path.
+- Unknown **Filter** and **Grouper** names are `400`.
+- `and` intersects its child bitmaps. An empty `and` is `U`.
+- `or` unions its child bitmaps. An empty `or` is the empty bitmap.
+- `not` is the complement inside `U`.
+- A leaf that does not cover a **Media type** has no bits set for its
+  **Entities**. `not` of that leaf includes them, because they are in `U`.
+- The expression is evaluated once over `U`, then intersected with the
+  candidates: `R = C AND P`.
+- There is no per-Media-type scope check and no `400` for a mixed-media
+  expression.
+
+`predicate` omitted means true, the same as `{ "and": [] }`. There is no
+declared `default` **Filter**.
 
 ### 4. The order
 
-The result is walked in the order the named **Order** produced. The built-in
-`default` order is the identity order, media type then id, which is what a Lua
-`sort` returning `{}` produces once the engine appends the identity to every key.
+The result is walked in the order the named **Order** produced. There is one
+order list over the one universe. The built-in `default` order is the identity
+order: sort by `(media_type, id)` with natural string compare for both parts.
 
-A configuration may declare a **Filter** named `default` and an **Order** named
-`default`, and those replace what an omitted field means. A declared `default`
-must cover every declared **Media type**, or the load fails, because a `default`
-scoped to albums would break every cross-media View. An Order covers a Media
-type when it has one read for that type, so a cross-media `default` Order is one
-read per Media type. A declared `default` is listed in the manifest like any
-other name.
+A configuration may declare an **Order** named `default`, and it replaces the
+built-in default order. A declared `default` must cover every declared **Media
+type**, or the load fails, because a `default` scoped to albums would break
+every cross-media View. An Order covers a Media type when it has one read for
+that type, so a cross-media `default` Order is one read per Media type. A
+declared `default` is listed in the manifest like any other name.
+
+For a named Order that does not cover every Media type in the View, an Entity
+whose Media type is not covered has no hook key, so its key is `Null` and it
+sorts last by `(media_type, id)`. There is no `default` **Filter**. A **Filter**
+named `default` is a normal Filter with no special meaning.
 
 An unknown `order` is a `400`. There is no fallback, because the old fallback
 returned hash-map order and looked like a valid result.
@@ -176,6 +213,11 @@ was requested. A View returns no derived values, so there is no `formatters`
 field and no `options` field.
 
 ### 6. Groups
+
+Group buckets are global across **Media types**. If an album and a film both
+select bucket `Noise` in one **Grouper**, they land in the same group. A client
+that wants a per-Media-type sidebar can target one Media type or use separate
+**Grouper** names.
 
 A group is a key and a list of **positions in the `targets` array**:
 
@@ -226,9 +268,10 @@ a **Grouper** returns several buckets per **Entity**, and that is correct.
 `INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
 map of name to an entry. Every entry carries `label` and `media`, the list of
 Media types the unit covers. A Grouper and an Order also carry `reverse`. A
-Grouper also carries `index` and `count`. **Library**, **Cabinet** and **Shelf**
-are gone, so the manifest no longer carries `libraries`, `cabinets`, or
-precomputed shelf lists.
+Grouper also carries `index` and `count`. A **Filter** named `default` has no
+special meaning. Only an **Order** named `default` has special meaning.
+**Library**, **Cabinet** and **Shelf** are gone, so the manifest no longer
+carries `libraries`, `cabinets`, or precomputed shelf lists.
 
 ### 9. What is removed
 
@@ -257,10 +300,11 @@ datamile.grouper("genre", {
 
 ### 11. Cost
 
-Candidates are resolved from the index, predicates are bitmap intersections, and
-the order is a walk over a precomputed sorted list. The sidebar is one extra walk
-over the result. A View runs no Lua at all. The response always carries
-`targets`, even when the caller only wanted the sidebar.
+Candidates are resolved from the index into one bitmap. The predicate expression
+evaluates over the one universe with bitmap operations, then intersects with
+candidates. The order is a walk over one precomputed sorted list. The sidebar is
+one extra walk over the result. A View runs no Lua at all. The response always
+carries `targets`, even when the caller only wanted the sidebar.
 
 ## Testing Decisions
 
@@ -268,14 +312,16 @@ over the result. A View runs no Lua at all. The response always carries
   returned `targets` and `groups`, and the status and message of a rejected
   request. A test never inspects bitmaps or caches.
 - **Seam 1, the query engine.** The existing `datamile-logic` tests: candidates
-  from targets and from the whole index, predicate intersections, the `default`
-  order, an unknown name rejected, and groups as positions with the right counts
-  and order.
+  from targets and from the whole index, each predicate leaf, `and`, `or`, `not`,
+  empty `and`, empty `or`, `{}` rejected, mixed-Media-type Filters and Grouper
+  buckets, an uncovered Media type under `not`, the `default` order, an unknown
+  name rejected, and groups as positions with the right counts and order.
 - **Seam 2, the Lua boundary.** The existing `datamile-domain` tests: `d.set`.
 - **Seam 3, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
-  field, a `400` for a target with `steps`, and the manifest without libraries,
-  cabinets or shelves.
+  field, a malformed predicate expression, an unknown predicate name, a `400`
+  for a target with `steps`, omitted `predicate` returning all candidates, and
+  the manifest without libraries, cabinets or shelves.
 - **Seam 4, the web app.** The existing `bun test` suite: one request per screen,
   and groups resolved through the returned list.
 - **No new seams.** All four exist.
@@ -283,7 +329,8 @@ over the result. A View runs no Lua at all. The response always carries
 ## Out of Scope
 
 - Pagination and limits on a View.
-- `OR` and negation in predicates. `AND` only.
+- A general query language. Predicate expressions combine named Logic units
+  with `and`, `or` and `not` only.
 - Sorting groups by count. The group order is the **Grouper**'s own.
 - Computed values and Formatters. A View returns no derived scalars; a client
   computes a header from data it already holds, or a later spec defines a
@@ -309,3 +356,9 @@ over the result. A View runs no Lua at all. The response always carries
 - **One shape, both directions.** A View returns the same entity target shape a
   request accepts, so a result chains into `/api/x` and back into `/api/view`
   without a translation.
+- **One universe.** Every **Filter** and **Grouper** bucket is one bitmap over
+  all indexed **Entities**. **Media type** is a property of the **Entity**, not
+  a separate bitmap space. `not` is the complement in that one universe.
+- **No default Filter.** `predicate` omitted is true, all ones. A **Filter**
+  named `default` has no special meaning. Only an **Order** named `default`
+  replaces an omitted field.

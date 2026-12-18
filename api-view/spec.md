@@ -135,7 +135,7 @@ those keys. `steps`, `value`, `projection`, and any other field are a `400`.
 
 The view target is the shape a view request accepts and the shape a view
 response returns. For lock data, send the returned target to `POST /api/media`
-from `specs/media-api`.
+from `specs/api-media`.
 
 ### 3. The predicate expression
 
@@ -348,8 +348,8 @@ carries `targets`, even when the caller only wanted the sidebar.
 - A visual redesign of the web app. The web app must move to `POST /api/view`
   and client presets in the same change.
 - The Logic evaluation model, which `specs/logic-model` owns.
-- The media read target and projection, which `specs/media-api` owns.
-- The action target and contract, which `specs/actions` owns.
+- The media read target and projection, which `specs/api-media` owns.
+- The action target and contract, which `specs/api-x` owns.
 
 ## Further Notes
 
@@ -365,8 +365,8 @@ carries `targets`, even when the caller only wanted the sidebar.
   the read model in `specs/logic-model`.
 - **One view shape, both directions.** A View returns the same `{ media, id }`
   target a view request accepts, so a result chains back into `/api/view`. To
-  read lock data, send the target to `POST /api/media` from `specs/media-api`.
-  To act on it, send it to `POST /api/x` from `specs/actions`.
+  read lock data, send the target to `POST /api/media` from `specs/api-media`.
+  To act on it, send it to `POST /api/x` from `specs/api-x`.
 - **One universe.** Every **Filter** and **Grouper** bucket is one bitmap over
   all indexed **Entities**. Every **Order** key map and sorted list uses the
   same uid space. **Media type** is a property of the **Entity**, not a separate

@@ -330,7 +330,7 @@ sends file **Node** value **Targets** to `play` and `enqueue`. The action reads
 `location.kind == "file"` and raises an error when the caller sends another
 target.
 
-`POST /api/x` keeps the shape from `specs/actions`:
+`POST /api/x` keeps the shape from `specs/api-x`:
 
 ```json
 {
@@ -445,9 +445,9 @@ Prior art: the existing web app API tests and player tests.
 ## Further Notes
 
 The owner list and the uniqueness invariant come from
-`specs/location-uniqueness`. The **Target** shape comes from `specs/actions`,
+`specs/location-uniqueness`. The **Target** shape comes from `specs/api-x`,
 which owns the action target. The **Action** request and context come from the
-same spec. A **View** result from `specs/view-api` chains into the same
+same spec. A **View** result from `specs/api-view` chains into the same
 `POST /api/x` call, so the client needs no playback-specific view.
 
 The word "session" in this spec means one player state with its queue. The word

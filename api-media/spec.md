@@ -217,8 +217,8 @@ need the whole set.
 
 ## Out of Scope
 
-- Selection by predicate, order, and groups. `specs/view-api` owns those.
-- Actions. `specs/actions` owns `POST /api/x`.
+- Selection by predicate, order, and groups. `specs/api-view` owns those.
+- Actions. `specs/api-x` owns `POST /api/x`.
 - Image bytes and derivative caching. The image route owns those.
 - The type and count summary, text search, and the update command.
 - Pagination and limits on a read. The client sends the slice it wants.

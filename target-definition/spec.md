@@ -26,8 +26,8 @@ Three shared pieces and one boundary.
   table is a lock envelope, so its first step happens to be the **Media type**.
   `expand_locator` is the pure function that reads a lock-rooted locator and
   produces `{ media, steps }`.
-- Each endpoint spec owns its target shape and matrix. `specs/view-api` owns the
-  view target, `specs/media-api` owns the media target, and `specs/actions` owns
+- Each endpoint spec owns its target shape and matrix. `specs/api-view` owns the
+  view target, `specs/api-media` owns the media target, and `specs/api-x` owns
   the action target. Each target shares the selection fields `media` and
   optional `id`, then adds the field its endpoint needs.
 
@@ -136,9 +136,9 @@ evaluation contract. This document owns the locator syntax and expansion.
 Each endpoint spec owns its target shape, presence matrix, validation and
 response:
 
-- `specs/view-api`: the view target `{ media, id? }`.
-- `specs/media-api`: the media target `{ media, id?, projection }`.
-- `specs/actions`: the action target `{ media, id?, steps? }` and the action
+- `specs/api-view`: the view target `{ media, id? }`.
+- `specs/api-media`: the media target `{ media, id?, projection }`.
+- `specs/api-x`: the action target `{ media, id?, steps? }` and the action
   context.
 
 This spec owns the **Locator**, the **Step**, and the schema validation those
@@ -163,9 +163,9 @@ target paths use. It does not define a target shape or a target matrix.
 
 ## Out of Scope
 
-- The endpoint target shapes and matrices. `specs/view-api`, `specs/media-api`
-  and `specs/actions` own them.
-- The CLI flag mapping. `specs/actions` owns it.
+- The endpoint target shapes and matrices. `specs/api-view`, `specs/api-media`
+  and `specs/api-x` own them.
+- The CLI flag mapping. `specs/api-x` owns it.
 - Wildcards. A locator names one exact path; "every element of a list" is
   expressed by naming the list itself.
 - `EntityKey`, which stays the `(Media type, dir)` pair used by discovery, state

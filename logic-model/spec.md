@@ -463,20 +463,20 @@ separate sidebar.
   about impure hooks.
 - Proving or sandboxing hook purity. One real config reads `os.date("%Y")`, so a
   cached result would freeze the year until the code changed.
-- The View API, `POST /api/view` and the sidebar groups. `specs/view-api` owns
+- The View API, `POST /api/view` and the sidebar groups. `specs/api-view` owns
   those. The View API returns no computed values for now.
 - The bytecode format, its size and its load cost, and the persistent worker VM
   pool.
-- The action contract, which `specs/actions` owns, and the locator shape, which
+- The action contract, which `specs/api-x` owns, and the locator shape, which
   `specs/target-definition` owns.
 
 ## Further Notes
 
-- **This spec owns Logic evaluation only.** The View API is `specs/view-api`,
-  the media read is `specs/media-api`, the locator shape is
-  `specs/target-definition`, and the action contract is `specs/actions`. The
+- **This spec owns Logic evaluation only.** The View API is `specs/api-view`,
+  the media read is `specs/api-media`, the locator shape is
+  `specs/target-definition`, and the action contract is `specs/api-x`. The
   earlier `logic` spec was absorbed by those: its `d.set` and its query API live
-  in `specs/view-api`, and its bare-**Lock** hook contract is replaced by the
+  in `specs/api-view`, and its bare-**Lock** hook contract is replaced by the
   read model here.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
   Order sorted lists live in one uid space over all **Media types**. A unit that

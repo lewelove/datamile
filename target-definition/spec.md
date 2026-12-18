@@ -3,14 +3,12 @@
 ## Problem Statement
 
 A path into a table needs one spelling across `d.get`, configuration `reads`,
-and the path fields of the endpoint targets. Today the locator is mixed with one
-wire target shape and its matrix, so a reader must work out which parts are
-shared vocabulary and which parts belong to one endpoint.
+and the path fields of the endpoint targets.
 
-Each endpoint also has a different target. A view selects entities, a media read
+Each endpoint has a different target. A view selects entities, a media read
 selects entities and a projection, and an action selects entities and a value
-path. One shared target shape forced each endpoint to ban fields it does not
-use. The shared part is the locator and the step, not the target.
+path. The shared vocabulary is the locator and the step. Each endpoint spec owns
+its own target shape and matrix.
 
 ## Solution
 
@@ -68,20 +66,22 @@ single token is convenient there. The wire and `ctx` use structured fields.
 ### 1. The locator type
 
 ```
-Locator = string | Step[]
+Steps = Step[]
+Locator = string | Steps
 Step = Key(string) | Index(usize)      // index is 1-based
 ```
 
-- A locator is a non-empty chain of steps: a dotted string of keys and numeric
-  segments, or a list of the same steps. The step list is the canonical data
+- `Steps` is a list of steps. It may be empty. An empty `Steps` applies zero
+  steps and returns the root table. It is the identity path.
+- A `Locator` is a non-empty chain of steps: a dotted string of keys and numeric
+  segments, or a non-empty `Steps` list. The step list is the canonical data
   shape; the string is its text spelling.
 - Every key step is non-empty.
 - Every index step is at least `1` and at most `2^53 - 1`, the largest whole
   number a Lua number holds exactly.
 - A locator has no media-type requirement. `d.get(table, locator)` reads any
   table with one.
-- `d.get(table, nil)` and an empty step list still return the table itself, as
-  they do today; that is the reader's "no path" case, not a locator.
+- `d.get(table, nil)` and `d.get(table, [])` return the table itself.
 
 The step list is a Rust vector, so its first element is index `0`. The *indexes*
 inside it are 1-based. The documentation states both once, and no layer converts
@@ -178,7 +178,7 @@ target paths use. It does not define a target shape or a target matrix.
   and the config loader check `media` and `steps` against the schema.
 - **Two 1-based rules, one document.** Step *indexes* are 1-based because Lua
   and the wire both read them that way. The *step list* is a vector and starts at
-  `0`. The old spelling `path[1]` for the media type is gone; there is no `path`.
+  `0`. A target has no `path` key.
 - **Endpoint specs own their targets.** A view target, a media target and an
   action target share `media` and optional `id`, and each adds its own field.
   They are all called targets, and each spec documents its own wire shape.

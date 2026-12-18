@@ -3,22 +3,13 @@
 ## Problem Statement
 
 An action is a Lua function that the **Daemon** or the CLI runs over a set of
-resolved **Targets**. The contract is implemented and works: one `run(ctx)` per
-request, with every resolved target in `ctx.targets`.
+resolved targets. One `run(ctx)` call covers the whole request, with every
+resolved target in `ctx.targets` in the order the caller gave them.
 
-Two things are wrong, and neither is the run rule.
-
-**The target shape cannot name a whole Media type.** A target is `[id, path]`
-with a mandatory id, so "every album" is not expressible. This spec owns the
-action target `{ media, id?, steps? }` and its matrix.
-
-**The previous spec for this area mixed three finished redesigns with the
-contract**, so a reader could not tell what is decided and what is history. This
-document states the contract only.
+This spec owns the action target `{ media, id?, steps? }`, the action context,
+the CLI call shape, and `POST /api/x`.
 
 ## Solution
-
-Keep the run rule exactly as it is, and say why it differs from Logic:
 
 > **One `run(ctx)` per request, with every resolved target in `ctx.targets`, in
 > the order the caller gave them.**
@@ -30,7 +21,7 @@ at once, act on them together, and depend on their order. Those are different
 jobs, so they get different run rules.
 
 This spec owns the action target shape. `specs/target-definition` owns the
-**Locator** and **Step** vocabulary that its `steps` path uses.
+**Locator**, **Step** and **Steps** vocabulary that its `steps` path uses.
 
 ## User Stories
 
@@ -91,8 +82,6 @@ This spec owns the action target shape. `specs/target-definition` owns the
 `label` and `description` are static non-empty strings. `run` is required and
 must be a function. The `ActionMap` broadcast on `INIT` and `LOGIC_UPDATE` is a
 flat `{ [name]: { label?, description? } }`.
-
-This is what the code does today and it does not change.
 
 ### 2. The action target
 
@@ -262,6 +251,9 @@ datamile x <NAME> [-t LOCATOR [ID]]... [-l FILE [LOCATOR]]... [-- OPTION...]
 - The CLI sends `execute: false`, receives the resolved targets in order, and
   runs the action once with all of them in its own process, so the action keeps
   the caller's terminal and working directory. A failure exits non-zero.
+- The CLI builds each context target from the response: `lock` is
+  `locks[lock_index - 1]`, `value` is `lock[media]` at `steps` or the whole entity
+  when `steps` is absent, and `media`, `id` and `steps` pass through.
 
 ### 8. The web app
 
@@ -306,8 +298,8 @@ There is no hidden batching and no hidden cap.
 
 - Batching, in the sense of one run per target or one run per batch. The
   contract is one run with every target, and it stays that way.
-- Streaming or paginated resolution for a bulk target. Today a bulk target
-  resolves in one pass and one response.
+- Streaming or paginated resolution for a bulk target. A bulk target resolves
+  in one pass and one response.
 - Coordinate-only resolution, where the CLI reads each lock from disk instead of
   receiving it.
 - `d.x`, invoking an action from Lua configuration.
@@ -327,6 +319,6 @@ There is no hidden batching and no hidden cap.
   correct when the caller sends one target, and it ignores the rest when the
   caller sends many. That is the author's choice under this contract, not a bug
   the engine can catch.
-- **The `-` to `_` rewrite of an action name** is still in the CLI. It is the
-  last trace of the old name canonicalisation and should go, so a name with a
-  dash fails instead of silently reaching a different action.
+- **An action name is used as written.** A dash is not rewritten to an
+  underscore. A name with a dash fails instead of silently reaching a different
+  action.

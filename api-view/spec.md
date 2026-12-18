@@ -47,8 +47,8 @@ cannot disagree. Every unknown name is a `400` that names the field.
    **Library** for every combination.
 3. As a client developer, I want an unknown name to be a `400` that names the
    field, so that a typo never looks like a valid result.
-4. As a client developer, I want the result as a list of **Targets**, so that it
-   chains straight into `/api/x` and back into `/api/view`.
+4. As a client developer, I want the result as a list of view targets, so that I
+   can pass one to `/api/x` or read its data through `/api/media`.
 5. As a client developer, I want to restrict a View to targets I already have,
    so that a selection can be narrowed without a round trip through ids.
 6. As a client developer, I want a group to be a list of positions in the
@@ -134,8 +134,8 @@ those keys. `steps`, `value`, `projection`, and any other field are a `400`.
 - The response always contains concrete view targets: `media` plus `id`.
 
 The view target is the shape a view request accepts and the shape a view
-response returns. For lock data, send the returned target to `POST /api/media`
-from `specs/api-media`.
+response returns. For lock data, send its `media` and `id` to `POST /api/media`
+with a `projection`.
 
 ### 3. The predicate expression
 
@@ -198,8 +198,8 @@ For a named Order that does not cover an **Entity**'s **Media type**, that
 `(media_type, id)`. There is no `default` **Filter**. A **Filter** named
 `default` is a normal Filter with no special meaning.
 
-An unknown `order` is a `400`. There is no fallback, because the old fallback
-returned hash-map order and looked like a valid result.
+An unknown `order` is a `400`. There is no fallback. A fallback would silently
+return hash-map order and look like a valid result.
 
 ### 5. The response
 
@@ -277,18 +277,17 @@ is the list of **Media types** the unit can match. It is coverage for matching,
 not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
 Grouper also carries `index` and `count`. A **Filter** named `default` has no
 special meaning. Only an **Order** named `default` has special meaning.
-**Library**, **Cabinet** and **Shelf** are gone, so the manifest no longer
-carries `libraries`, `cabinets`, or precomputed shelf lists.
+The manifest carries no `libraries`, `cabinets`, or precomputed shelf lists.
+Configuration declares no Library, Cabinet, or Shelf.
 
-### 9. What is removed
+### 9. Surfaces not in this API
 
-- `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`, `GROUP_RESULT`, `SHELF_REQUEST`
-  and `SHELF_DATA` leave the WebSocket API. `POST /api/view` replaces them.
-- `datamile.library`, `datamile.cabinet` and `datamile.shelf` leave the
-  configuration. A **Shelf** was a **Filter** and an **Order**, and a client
-  preset pairs them.
-- The grouped response of the old View, which returned entities inside groups,
-  is replaced by groups of positions.
+- The WebSocket API carries no `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`,
+  `GROUP_RESULT`, `SHELF_REQUEST` or `SHELF_DATA`. `POST /api/view` is the query
+  call.
+- Configuration declares no `datamile.library`, `datamile.cabinet` or
+  `datamile.shelf`. A client preset pairs a Filter and an Order.
+- A group is a list of positions, not a list of entities.
 
 ### 10. `d.set`
 
@@ -342,9 +341,8 @@ carries `targets`, even when the caller only wanted the sidebar.
 - A general query language. Predicate expressions combine named Logic units
   with `and`, `or` and `not` only.
 - Sorting groups by count. The group order is the **Grouper**'s own.
-- Computed values and Formatters. A View returns no derived scalars; a client
-  computes a header from data it already holds, or a later spec defines a
-  separate read.
+- Computed values and Formatters. A View returns no derived scalars. A client
+  computes a header from data it reads through `specs/api-media`.
 - A visual redesign of the web app. The web app must move to `POST /api/view`
   and client presets in the same change.
 - The Logic evaluation model, which `specs/logic-model` owns.
@@ -360,13 +358,10 @@ carries `targets`, even when the caller only wanted the sidebar.
   because it indexes a **Lock** array that Lua also reads. A group position is
   0-based because it indexes a JSON response array the client already holds.
   Neither layer converts the other's numbers.
-- **The old `logic` spec is absorbed.** Its `d.set` is here, its query API is
-  here, its manifest is here, and its bare-**Lock** hook contract is replaced by
-  the read model in `specs/logic-model`.
 - **One view shape, both directions.** A View returns the same `{ media, id }`
   target a view request accepts, so a result chains back into `/api/view`. To
-  read lock data, send the target to `POST /api/media` from `specs/api-media`.
-  To act on it, send it to `POST /api/x` from `specs/api-x`.
+  read lock data, send its `media` and `id` to `POST /api/media` with a
+  `projection`. To act on it, send it to `POST /api/x`.
 - **One universe.** Every **Filter** and **Grouper** bucket is one bitmap over
   all indexed **Entities**. Every **Order** key map and sorted list uses the
   same uid space. **Media type** is a property of the **Entity**, not a separate

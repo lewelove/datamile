@@ -166,19 +166,18 @@ the path in their state. A **Reload** or **Update pass** that changes a
 
 An unknown path has an empty owner list. The server does not invent an owner.
 
-### 5. Remove the Playable lookup
+### 5. No Playable lookup
 
-The **Entity index** no longer builds a **Playable** lookup or playable URI
-list. The MPD bridge no longer picks an album owner. A path lookup returns all
-owners from the current index, and the client decides which **Media type** it
-wants.
+The **Entity index** builds no **Playable** lookup or playable URI list. The
+MPD bridge picks no album owner. A path lookup returns all owners from the
+current index, and the client decides which **Media type** it wants.
 
 ### 6. Target and locator shape
 
-The action target shape from `specs/api-x` does not change. An owner is an
-action target with `media`, optional `id`, and optional `steps`. It has no `path`
-key. `location.path` stays inside the **Lock** under the fixed `location`
-section. A value target or a locator can name it.
+The action target shape is defined by `specs/api-x`. An owner is an action
+target with `media`, optional `id`, and optional `steps`. It has no `path` key.
+`location.path` stays inside the **Lock** under the fixed `location` section. A
+value target or a locator can name it.
 
 ### 7. Lock migration
 

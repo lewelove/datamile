@@ -2,11 +2,10 @@
 
 ## Problem Statement
 
-A client that renders a screen needs lock data for one or many entities. Today
-the read path is `GET /api/media/{type}/{id}`, which returns one full lock. A
-grid must either loop over ids or over-fetch every branch of every lock. The
-View API returns only identities, so the client still needs a read path for the
-targets it got.
+A client that renders a screen needs lock data for one or many entities. A
+single-entity read returns one full lock. A grid must either loop over ids or
+over-fetch every branch of every lock. The View API returns only identities, so
+the client needs a read path for the targets it got.
 
 Two things are missing.
 
@@ -16,7 +15,7 @@ needs their data in one round trip, in the same order.
 **A projection per target.** A grid row needs a few tags and one image address.
 A detail view needs the full entity or a large branch. The client must name the
 branches it wants and get a thinner tree with the same shape as the lock. A
-fixed "surface" is not enough, because different screens need different
+fixed set of fields is not enough, because different screens need different
 branches.
 
 ## Solution
@@ -182,11 +181,10 @@ POST /api/media
 - A response target is not a request target. To read more, take `media` and `id`
   and send a new projection.
 
-### 7. What it replaces
+### 7. Scope
 
-`POST /api/media` replaces the single-entity read `GET /api/media/{type}/{id}`.
-The type and count summary, the search list route, and the update command are
-not target reads and stay outside this spec.
+`POST /api/media` is the target read. The type and count summary, the search
+list route, and the update command are not target reads and are separate.
 
 ### 8. Cost
 

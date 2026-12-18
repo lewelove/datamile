@@ -11,9 +11,8 @@ configuration does not say which parts a hook touches. The **Entity index**
 keeps a full-lock Lua bytecode chunk for Actions, but it cannot precompile the
 values Logic units read until the units declare those reads.
 
-**Media and reads can disagree.** Before this change, a unit declared a
-**Media type** and was free to read another type's fields. It got `nil`, and
-nothing reported it.
+**Media and reads can disagree.** A unit that declares a **Media type** and
+reads another type's fields gets `nil`, and nothing reports it.
 
 **Return shapes are loose.** A `match` returning a string is treated as true, a
 `select` returning a scalar is wrapped into a bucket, and a `sort` returning a
@@ -155,8 +154,8 @@ order 'albumartist' locator 'album.tags': sort returned a list with mixed types,
 ```
 
 A Lua error inside a hook is separate: it fails that **Entity**, which is logged
-and gets an empty evaluation, exactly as today. A wrong return shape is also a
-Lua error and fails that **Entity** the same way.
+and gets an empty evaluation. A wrong return shape is also a Lua error and fails
+that **Entity** the same way.
 
 ### 4. No merge
 
@@ -228,9 +227,8 @@ Because `(Media type, id)` is unique, no two **Entities** produce the same
 tuple. The order is total, so it never depends on insertion order, uid order or
 the order a pass happened to recompile **Entities** in.
 
-The tiebreak step disappears: the comparator no longer looks an id up, and the
-natural-order string compare that ran per comparison is replaced by comparing
-the tuple.
+The comparator compares the finished tuple and does no id lookup. The tuple
+already carries the natural-order key.
 
 ### 7. Compiled reads and the full-lock chunk
 
@@ -474,10 +472,7 @@ separate sidebar.
 
 - **This spec owns Logic evaluation only.** The View API is `specs/api-view`,
   the media read is `specs/api-media`, the locator shape is
-  `specs/target-definition`, and the action contract is `specs/api-x`. The
-  earlier `logic` spec was absorbed by those: its `d.set` and its query API live
-  in `specs/api-view`, and its bare-**Lock** hook contract is replaced by the
-  read model here.
+  `specs/target-definition`, and the action contract is `specs/api-x`.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
   Order sorted lists live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**

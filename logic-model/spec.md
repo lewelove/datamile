@@ -470,9 +470,9 @@ separate sidebar.
 
 ## Further Notes
 
-- **This spec owns Logic evaluation only.** The View API is `specs/api-view`,
-  the media read is `specs/api-media`, the locator shape is
-  `specs/target-definition`, and the action contract is `specs/api-x`.
+- **This spec owns Logic evaluation only.** The View API and its projection are
+  `specs/api-view`, the locator shape is `specs/target-definition`, and the
+  action contract is `specs/api-x`.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
   Order sorted lists live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**

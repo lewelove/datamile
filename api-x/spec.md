@@ -305,8 +305,7 @@ There is no hidden batching and no hidden cap.
 - `d.x`, invoking an action from Lua configuration.
 - Wildcards in a target. "Every element of a list" is expressed by naming the
   list.
-- The view target, which `specs/api-view` owns, and the media target and
-  projection, which `specs/api-media` own.
+- The view target and projection, which `specs/api-view` owns.
 - The query and view API in `specs/api-view`.
 
 ## Further Notes

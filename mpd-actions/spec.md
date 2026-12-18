@@ -381,8 +381,9 @@ commands that `d.mpd` maps to. The old `MPD_STATUS` frame leaves `/ws` and
 Daemon.
 
 The web app calls actions through `/api/x` with file **Node** targets. It reads
-`SESSIONS`, uses the inline owners to resolve its own data, and ticks elapsed
-locally between frames. It no longer calls the fixed playback routes.
+`SESSIONS`, takes `media` and `id` from the inline owners, reads cover data
+through `POST /api/view` with a projection, and ticks elapsed locally between
+frames. It no longer calls the fixed playback routes.
 
 ## Testing Decisions
 

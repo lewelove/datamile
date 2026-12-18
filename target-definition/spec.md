@@ -5,10 +5,10 @@
 A path into a table needs one spelling across `d.get`, configuration `reads`,
 and the path fields of the endpoint targets.
 
-Each endpoint has a different target. A view selects entities, a media read
-selects entities and a projection, and an action selects entities and a value
-path. The shared vocabulary is the locator and the step. Each endpoint spec owns
-its own target shape and matrix.
+Each endpoint has a different target. A view selects entities and may carry a
+projection, and an action selects entities and a value path. The shared
+vocabulary is the locator and the step. Each endpoint spec owns its own target
+shape and matrix.
 
 ## Solution
 
@@ -25,9 +25,9 @@ Three shared pieces and one boundary.
   `expand_locator` is the pure function that reads a lock-rooted locator and
   produces `{ media, steps }`.
 - Each endpoint spec owns its target shape and matrix. `specs/api-view` owns the
-  view target, `specs/api-media` owns the media target, and `specs/api-x` owns
-  the action target. Each target shares the selection fields `media` and
-  optional `id`, then adds the field its endpoint needs.
+  view target and its projection, and `specs/api-x` owns the action target. Each
+  target shares the selection fields `media` and optional `id`, then adds the
+  field its endpoint needs.
 
 The CLI, configuration and documentation use the locator string because a
 single token is convenient there. The wire and `ctx` use structured fields.
@@ -118,7 +118,7 @@ every segment is a step.
 
 An empty step list applies zero steps. It is the identity path and returns the
 root table unchanged. Each endpoint decides how it spells the whole-entity path.
-The action target uses an absent `steps`. The media target uses `projection:
+The action target uses an absent `steps`. The view target uses `projection:
 [[]]`. `d.get(table, nil)` and `d.get(table, [])` both return the table itself.
 
 ### 5. Configuration carries lock-rooted locators, never ids
@@ -136,8 +136,8 @@ evaluation contract. This document owns the locator syntax and expansion.
 Each endpoint spec owns its target shape, presence matrix, validation and
 response:
 
-- `specs/api-view`: the view target `{ media, id? }`.
-- `specs/api-media`: the media target `{ media, id?, projection }`.
+- `specs/api-view`: the view target `{ media, id?, projection? }` and its
+  projection.
 - `specs/api-x`: the action target `{ media, id?, steps? }` and the action
   context.
 
@@ -163,8 +163,8 @@ target paths use. It does not define a target shape or a target matrix.
 
 ## Out of Scope
 
-- The endpoint target shapes and matrices. `specs/api-view`, `specs/api-media`
-  and `specs/api-x` own them.
+- The endpoint target shapes and matrices. `specs/api-view` and `specs/api-x`
+  own them.
 - The CLI flag mapping. `specs/api-x` owns it.
 - Wildcards. A locator names one exact path; "every element of a list" is
   expressed by naming the list itself.
@@ -179,6 +179,7 @@ target paths use. It does not define a target shape or a target matrix.
 - **Two 1-based rules, one document.** Step *indexes* are 1-based because Lua
   and the wire both read them that way. The *step list* is a vector and starts at
   `0`. A target has no `path` key.
-- **Endpoint specs own their targets.** A view target, a media target and an
-  action target share `media` and optional `id`, and each adds its own field.
-  They are all called targets, and each spec documents its own wire shape.
+- **Endpoint specs own their targets.** A view target and an action target share
+  `media` and optional `id`, and each adds its own field. The view target adds
+  `projection`, the action target adds `steps`. Each spec documents its own wire
+  shape.

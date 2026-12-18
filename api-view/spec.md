@@ -65,31 +65,29 @@ cannot disagree. Every unknown name is a `400` that names the field.
     offer them without a config file.
 13. As a config author, I want an **Order** named `default` to replace what an
     omitted order means, so that a client that says nothing gets my order.
-14. As a config author, I want `d.set` to turn a scalar or a list into a bucket
-    set, so that a **Grouper** hook stays one line.
-15. As a Daemon maintainer, I want a View to evaluate one bitmap expression and
+14. As a Daemon maintainer, I want a View to evaluate one bitmap expression and
     intersect it with candidates, then walk one precomputed sorted list, so that
     a request never runs Lua.
-16. As a Daemon maintainer, I want the sidebar computed from the result I am
+15. As a Daemon maintainer, I want the sidebar computed from the result I am
     already returning, so that the two cannot drift and the cost is one walk.
-17. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
+16. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
     configuration, so that one composition model replaces three.
-18. As a client developer, I want each target to carry an optional projection,
+17. As a client developer, I want each target to carry an optional projection,
     so that one request returns the row data I render.
-19. As a client developer, I want a target without `id` to read every **Entity**
+18. As a client developer, I want a target without `id` to read every **Entity**
     of a **Media type**, so that a grid needs one target.
-20. As a client developer, I want `projection: [[]]` to return the whole
+19. As a client developer, I want `projection: [[]]` to return the whole
     **Entity**, so that a detail view needs one concrete target.
-21. As a client developer, I want a projected array to keep its source length,
+20. As a client developer, I want a projected array to keep its source length,
     so that position `j` in the result is source index `j + 1`.
-22. As a client developer, I want a missing field to stay absent, so that data
+21. As a client developer, I want a missing field to stay absent, so that data
     absence is not an error.
-23. As a client developer, I want overlapping targets to merge their
+22. As a client developer, I want overlapping targets to merge their
     projections, so that one row carries the union of requested fields.
-24. As a client developer, I want a missing `id` to be a `404` and an unknown
+23. As a client developer, I want a missing `id` to be a `404` and an unknown
     media type or invalid path to be a `400`, so that a wrong request fails
     loudly.
-25. As a Daemon maintainer, I want one bitmap per Media type over the one
+24. As a Daemon maintainer, I want one bitmap per Media type over the one
     universe, so that candidate resolution is fast with or without ids.
 
 ## Implementation Decisions
@@ -370,22 +368,7 @@ Configuration declares no Library, Cabinet, or Shelf.
   `datamile.shelf`. A client preset pairs a Filter and an Order.
 - A group is a list of positions, not a list of entities.
 
-### 12. `d.set`
-
-`d.set(value)` turns a scalar or a list into a bucket set. A string becomes
-`{ [value] = true }`. A number or boolean becomes a string bucket name. A list
-becomes one entry per item. `nil`, an empty string, or an empty list becomes
-`{}`. It is the idiom a **Grouper** hook uses, because the new contract requires
-a set:
-
-```lua
-datamile.grouper("genre", {
-  reads = { "album.tags.genre", "album.tags.styles" },
-  select = function(v) return d.set(v) end,
-})
-```
-
-### 13. Selection, validation and errors
+### 12. Selection, validation and errors
 
 - `media` must be declared, else `400`.
 - Each projection path must parse and resolve against the schema of the
@@ -397,7 +380,7 @@ datamile.grouper("genre", {
 - An unknown field on a target is a `400`.
 - A malformed request body is a `400`.
 
-### 14. Cost
+### 13. Cost
 
 The engine keeps one `RoaringBitmap` per **Media type** over the one universe
 `U`, plus one full bitmap of every indexed **Entity**. The union of the Media
@@ -428,8 +411,7 @@ targets and a projection.
   across Media types, a named Order that leaves an uncovered Media type keyless
   and last, an unknown name rejected, and groups as positions with the right
   counts and order.
-- **Seam 2, the Lua boundary.** The existing `datamile-domain` tests: `d.set`.
-- **Seam 3, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
+- **Seam 2, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
   field, a malformed predicate expression, an unknown predicate name, a `400` for
   a target with an extra field such as `steps` or `value`, a `400` for missing or
@@ -439,9 +421,9 @@ targets and a projection.
   overlapping target pair merging projections, a single-entity read with
   `projection: [[]]`, omitted `predicate` returning all candidates, and the
   manifest without libraries, cabinets or shelves.
-- **Seam 4, the web app.** The existing `bun test` suite: one request per screen
+- **Seam 3, the web app.** The existing `bun test` suite: one request per screen
   with the grid projection, and groups resolved through the returned list.
-- **No new seams.** All four exist.
+- **No new seams.** All three exist.
 
 ## Out of Scope
 

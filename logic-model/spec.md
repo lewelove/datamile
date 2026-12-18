@@ -15,7 +15,7 @@ values Logic units read until the units declare those reads.
 reads another type's fields gets `nil`, and nothing reports it.
 
 **Return shapes are loose.** A `match` returning a string is treated as true, a
-`select` returning a scalar is wrapped into a bucket, and a `sort` returning a
+`select` returning a number is wrapped into a bucket, and a `sort` returning a
 table is accepted only because the conversion happens to handle it. A hook that
 returns the wrong shape is not an error, so a broken unit silently misclassifies
 **Entities**.
@@ -65,8 +65,9 @@ the **Media type**, for example `album.tags.genre`.
    to reason about which read won.
 8. As a config author, I want `match` to accept only `true`, `false` or `nil`, so
    that a hook returning a string is an error instead of a silent true.
-9. As a config author, I want `select` to return a set of bucket names, so that
-   one run can contribute several buckets and `false` can mean "not this one".
+9. As a config author, I want `select` to return a bucket name or a list of
+   bucket names, so that one run can contribute several buckets and `nil` means
+   no bucket.
 10. As a config author, I want `sort` to return one key or a homogeneous list of
     keys, so that multi-key sorting needs no extra engine feature.
 11. As a config author, I want an Order to take exactly one read per **Media
@@ -137,19 +138,19 @@ one film read runs once for each **Entity**, because only one read covers it.
 | Unit | Accepts | One run does | Anything else |
 | --- | --- | --- | --- |
 | Filter `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
-| Grouper `select` | `{ [name] = true \| false }`, `nil` | each `true` adds that bucket | error |
+| Grouper `select` | a string, a list of strings, or `nil` | each name adds that bucket | error |
 | Order `sort` | a string, a number, a boolean, a homogeneous list of scalars, or `nil` | sets the key | error |
 
-`false` and an absent key are the same in a Grouper set, which lets a hook write
-`{ [name] = condition }`. An empty list is a valid Order key: it carries no hook
-value, so the appended identity is the whole key.
+An empty list is the same as `nil` in a Grouper: no bucket. An empty list is a
+valid Order key: it carries no hook value, so the appended identity is the whole
+key.
 
 The check happens in the Lua logic layer, next to the call, because that is the
 one place that knows the unit name and the locator. The error names all three:
 
 ```
 filter 'noise' locator 'album.tags.genre': match returned a table, expected true, false or nil
-grouper 'genre' locator 'album.tags.styles': select returned a number, expected a table of bucket names
+grouper 'genre' locator 'album.tags.styles': select returned a number, expected a string, a list of strings or nil
 order 'albumartist' locator 'album.tags': sort returned a list with mixed types, expected a homogeneous list of scalars
 ```
 
@@ -320,22 +321,15 @@ end
 ```lua
 datamile.grouper("genre_or_style", {
   reads = { "album.tags.genre", "album.tags.styles" },
-  select = function(v)
-    if type(v) == "table" then
-      local set = {}
-      for _, name in ipairs(v) do set[name] = true end
-      return set
-    end
-    return v and { [v] = true } or nil
-  end,
+  select = function(v) return v end,
 })
 ```
 
 | Entity | Run 1: `tags.genre` | Run 2: `tags.styles` | Buckets |
 | --- | --- | --- | --- |
-| `Boards of Canada - 2005 - The Campfire Headphase` | `{ Electronic = true }` | `{ ["Post Rock"] = true, Downtempo = true, Ambient = true }` | Electronic, Post Rock, Downtempo, Ambient |
-| `Hijokaidan - 1997 - Ferocity Of Practical Life` | `{ Noise = true }` | `{ Noise = true }` | Noise, once |
-| `Aphex Twin - 1996 - Richard D. James Album` | `{ Electronic = true }` | `nil` | Electronic |
+| `Boards of Canada - 2005 - The Campfire Headphase` | `"Electronic"` | `{"Post Rock", "Downtempo", "Ambient"}` | Electronic, Post Rock, Downtempo, Ambient |
+| `Hijokaidan - 1997 - Ferocity Of Practical Life` | `"Noise"` | `"Noise"` | Noise, once |
+| `Aphex Twin - 1996 - Richard D. James Album` | `"Electronic"` | `nil` | Electronic |
 
 The second row is the deduplication case: two reads contribute the same bucket
 name, and the **Entity** appears in it once.
@@ -404,9 +398,7 @@ read chunks.
 ```lua
 datamile.grouper("genre", {
   reads = { "album.tags.genre", "film.tags.genre" },
-  select = function(v)
-    return v and { [v] = true } or nil
-  end,
+  select = function(v) return v end,
 })
 ```
 

@@ -175,10 +175,10 @@ wants.
 
 ### 6. Target and locator shape
 
-The **Target** shape from `specs/target-definition` does not change. A **Target**
-still has `media`, optional `id`, and optional `steps`. It has no `path` key.
-`location.path` stays inside the **Lock** under the fixed `location` section. A
-value **Target** or a locator can name it.
+The action target shape from `specs/actions` does not change. An owner is an
+action target with `media`, optional `id`, and optional `steps`. It has no `path`
+key. `location.path` stays inside the **Lock** under the fixed `location`
+section. A value target or a locator can name it.
 
 ### 7. Lock migration
 
@@ -226,7 +226,7 @@ Prior art: the existing CLI compile end-to-end tests.
 
 ## Out of Scope
 
-- The **Target** wire shape. `specs/target-definition` owns it.
+- The action target wire shape. `specs/actions` owns it.
 - The **Action** contract. `specs/actions` owns it.
 - The `d.mpd` namespace and playback state. `specs/mpd-actions` owns them.
 - How a mixed-media client ranks two valid owners from different **Media

@@ -9,8 +9,8 @@ request, with every resolved target in `ctx.targets`.
 Two things are wrong, and neither is the run rule.
 
 **The target shape cannot name a whole Media type.** A target is `[id, path]`
-with a mandatory id, so "every album" is not expressible. `specs/target-definition`
-replaces the shape with `{ media, id?, steps? }`, and this contract follows it.
+with a mandatory id, so "every album" is not expressible. This spec owns the
+action target `{ media, id?, steps? }` and its matrix.
 
 **The previous spec for this area mixed three finished redesigns with the
 contract**, so a reader could not tell what is decided and what is history. This
@@ -29,7 +29,8 @@ action is one side-effecting command over a set: it may want to see every target
 at once, act on them together, and depend on their order. Those are different
 jobs, so they get different run rules.
 
-The target shape comes from `specs/target-definition`.
+This spec owns the action target shape. `specs/target-definition` owns the
+**Locator** and **Step** vocabulary that its `steps` path uses.
 
 ## User Stories
 
@@ -93,13 +94,38 @@ flat `{ [name]: { label?, description? } }`.
 
 This is what the code does today and it does not change.
 
-### 2. The target
+### 2. The action target
 
-A **Target** is defined by `specs/target-definition`: `{ media, id?, steps? }`.
-`media` names the **Media type**, `id` optionally narrows to one **Entity**, and
-`steps` optionally names a value inside each selected entity. A target with no
-`steps` is an **entity target**; one with `steps` is a **value target**. This
-document does not restate the shape.
+This spec owns the action target:
+
+```
+ActionTarget = { media: string, id?: string, steps?: Step[] }
+```
+
+- `media` is required, non-empty, and a declared **Media type**.
+- `id` is optional. Present, it is a non-empty string and narrows the set to one
+  **Entity**. Absent, it means every **Entity** of that **Media type**. `null`
+  is rejected.
+- `steps` is optional. Present, it is a non-empty `Steps` list inside the
+  entity. Absent means the whole entity. An empty `steps` list is rejected, so
+  an entity target has one spelling.
+- `steps` uses the `Steps` type from `specs/target-definition`.
+- A field the object does not declare is a `400`. In particular, `value` and
+  `projection` are not action target fields.
+
+The two optional fields give four cases, named by presence:
+
+| `id` | `steps` | Name | Selects |
+| --- | --- | --- | --- |
+| absent | absent | wildcard entity target | every entity of the media type, whole entity |
+| present | absent | concrete entity target | one entity, whole entity |
+| absent | present | wildcard value target | the value at steps in every entity of the media type |
+| present | present | concrete value target | the value at steps in one entity |
+
+- **entity target** means no `steps`. **value target** means it has `steps`.
+- **wildcard target** means no `id`. **concrete target** means it has `id`.
+
+A wildcard target expands into concrete targets, so no wildcard reaches a hook.
 
 ### 3. One run, every target
 
@@ -262,7 +288,9 @@ There is no hidden batching and no hidden cap.
   full-lock bytecode chunk, the value at `steps` (or `nil` when absent), a fresh
   lock table per request, and `options` and `isatty` passed through.
 - **Seam 2, the Daemon.** The existing `TestServer` tests for `POST /api/x`:
-  entity and value targets, `404` for an unknown action or id, `400` for a
+  entity and value targets, a `400` for a missing media type, an empty media
+  type, `id: null`, an empty id, an empty `steps` list, and an unknown field
+  such as `projection`, `404` for an unknown action or id, `400` for a
   schema-invalid steps list and for a browser `execute: false`, deduplicated
   `ActionTargets` on `execute: false`, target order preserved across a bulk and
   a single target, and an empty target list running once with no targets.
@@ -285,6 +313,8 @@ There is no hidden batching and no hidden cap.
 - `d.x`, invoking an action from Lua configuration.
 - Wildcards in a target. "Every element of a list" is expressed by naming the
   list.
+- The view target, which `specs/view-api` owns, and the media target and
+  projection, which `specs/media-api` own.
 - The query and view API in `specs/view-api`.
 
 ## Further Notes

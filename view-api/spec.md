@@ -109,32 +109,33 @@ omitted means true, all ones. `order` omitted means the `default` **Order**.
 `predicate` is one expression object, not a list. Its grammar and rules are in
 section 3.
 
-### 2. Candidates: the targets matrix
+### 2. Candidates: the view target matrix
 
-Candidates are every indexed **Entity**, or the targets the request names. A
-View selects entities, so it accepts only **entity targets**: a target with no
-`steps`. The two optional fields and what they cause in a View:
+Candidates are every indexed **Entity**, or the targets the request names. This
+spec owns the view target. A view target is `{ media, id? }`. It has exactly
+those keys. `steps`, `value`, `projection`, and any other field are a `400`.
 
-| `id` | `steps` | A View request | Why |
-| --- | --- | --- | --- |
-| absent | absent | accepted: every **Entity** of `media` | a bulk candidate set |
-| present | absent | accepted: that one **Entity**, or `404` | a concrete candidate |
-| absent | present | `400` | a View returns entities, not values; `steps` never filters candidates |
-| present | present | `400` | same rule; naming one entity does not make a value selectable |
+| `id` | A View request | Candidates |
+| --- | --- | --- |
+| absent | accepted: every **Entity** of `media` | a bulk candidate set |
+| present | accepted: that one **Entity**, or `404` | a concrete candidate |
+| `null` | `400` | none |
 
-- `media` is required and must be a declared **Media type**, else `400`.
-- `steps` present is always `400`, with "a view target has no steps; it selects
-  entities". It is not ignored and it does not narrow candidates.
-- An `id` present must be indexed, else `404`. An absent `id` is a wildcard over
-  every **Entity** of that **Media type**.
+- `media` is required, non-empty, and must be a declared **Media type**, else
+  `400`.
+- `id` is optional. Present, it is a non-empty string and selects one **Entity**.
+  Absent, it selects every **Entity** of that **Media type**. `null` is rejected.
+- An `id` present must be indexed, else `404`.
+- `targets` omitted means every **Entity** of the whole index. An empty
+  `targets: []` means no candidates.
 - Targets are resolved against the in-memory index and deduplicated by
   `(media, id)` in first-reference order, so a wildcard that already covers a
-  specific id adds nothing. An empty `targets` list means no candidates.
-- The response always contains **concrete entity targets**: `media` plus `id`,
-  never `steps`.
+  specific id adds nothing.
+- The response always contains concrete view targets: `media` plus `id`.
 
-One rule, no path length and no first-element special case: a View target is a
-target with no `steps`.
+The view target is the shape a view request accepts and the shape a view
+response returns. For lock data, send the returned target to `POST /api/media`
+from `specs/media-api`.
 
 ### 3. The predicate expression
 
@@ -212,9 +213,9 @@ returned hash-map order and looked like a valid result.
 }
 ```
 
-`targets` is always present and ordered, and every entry is a concrete entity
-target: `media` and `id`, no `steps`. `groups` is present only when `groupers`
-was requested. A View returns no derived values, so there is no `formatters`
+`targets` is always present and ordered, and every entry is a concrete view
+target: `media` and `id`, with no data fields. `groups` is present only when
+`groupers` was requested. A View returns no derived values, so there is no `formatters`
 field and no `options` field.
 
 ### 6. Groups
@@ -328,8 +329,9 @@ carries `targets`, even when the caller only wanted the sidebar.
 - **Seam 3, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
   field, a malformed predicate expression, an unknown predicate name, a `400`
-  for a target with `steps`, omitted `predicate` returning all candidates, and
-  the manifest without libraries, cabinets or shelves.
+  for a target with an extra field such as `steps`, `value`, or `projection`,
+  omitted `predicate` returning all candidates, and the manifest without
+  libraries, cabinets or shelves.
 - **Seam 4, the web app.** The existing `bun test` suite: one request per screen,
   and groups resolved through the returned list.
 - **No new seams.** All four exist.
@@ -346,14 +348,14 @@ carries `targets`, even when the caller only wanted the sidebar.
 - A visual redesign of the web app. The web app must move to `POST /api/view`
   and client presets in the same change.
 - The Logic evaluation model, which `specs/logic-model` owns.
-- The target shape, which `specs/target-definition` owns.
-- The action contract, which `specs/actions` owns.
+- The media read target and projection, which `specs/media-api` owns.
+- The action target and contract, which `specs/actions` owns.
 
 ## Further Notes
 
-- **A View target is a target with no `steps`.** That is the whole rule. The
-  optional `steps` key is what turns a target into a value selector, and a View
-  never deals in values.
+- **A View target is `{ media, id? }`.** That is the whole rule. A view selects
+  entities and never deals in values. `steps`, `value`, and `projection` are
+  `400`.
 - **Two indexing rules, each in its own domain.** A step index is 1-based
   because it indexes a **Lock** array that Lua also reads. A group position is
   0-based because it indexes a JSON response array the client already holds.
@@ -361,9 +363,10 @@ carries `targets`, even when the caller only wanted the sidebar.
 - **The old `logic` spec is absorbed.** Its `d.set` is here, its query API is
   here, its manifest is here, and its bare-**Lock** hook contract is replaced by
   the read model in `specs/logic-model`.
-- **One shape, both directions.** A View returns the same entity target shape a
-  request accepts, so a result chains into `/api/x` and back into `/api/view`
-  without a translation.
+- **One view shape, both directions.** A View returns the same `{ media, id }`
+  target a view request accepts, so a result chains back into `/api/view`. To
+  read lock data, send the target to `POST /api/media` from `specs/media-api`.
+  To act on it, send it to `POST /api/x` from `specs/actions`.
 - **One universe.** Every **Filter** and **Grouper** bucket is one bitmap over
   all indexed **Entities**. Every **Order** key map and sorted list uses the
   same uid space. **Media type** is a property of the **Entity**, not a separate

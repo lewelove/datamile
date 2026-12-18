@@ -276,10 +276,9 @@ new reads, drops chunks for removed reads and keeps the rest.
 
 ### 9. Configuration and the wire
 
-The locator spelling and the wire target shape follow
-`specs/target-definition`. A Logic unit declares lock-rooted locators under
-`reads`; it never declares a wire target and never carries an id. A unit with no
-reads fails the load.
+The locator spelling follows `specs/target-definition`. A Logic unit declares
+lock-rooted locators under `reads`; it never declares a wire target and never
+carries an id. A unit with no reads fails the load.
 
 ## Examples of use
 
@@ -468,16 +467,17 @@ separate sidebar.
   those. The View API returns no computed values for now.
 - The bytecode format, its size and its load cost, and the persistent worker VM
   pool.
-- The action contract, which `specs/actions` owns, and the locator and target
-  shapes, which `specs/target-definition` owns.
+- The action contract, which `specs/actions` owns, and the locator shape, which
+  `specs/target-definition` owns.
 
 ## Further Notes
 
 - **This spec owns Logic evaluation only.** The View API is `specs/view-api`,
-  the locator and target shapes are `specs/target-definition`, and the action
-  contract is `specs/actions`. The earlier `logic` spec was absorbed by those
-  three: its `d.set` and its query API live in `specs/view-api`, and its
-  bare-**Lock** hook contract is replaced by the read model here.
+  the media read is `specs/media-api`, the locator shape is
+  `specs/target-definition`, and the action contract is `specs/actions`. The
+  earlier `logic` spec was absorbed by those: its `d.set` and its query API live
+  in `specs/view-api`, and its bare-**Lock** hook contract is replaced by the
+  read model here.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
   Order sorted lists live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**

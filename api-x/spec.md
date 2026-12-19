@@ -20,8 +20,8 @@ action is one side-effecting command over a set: it may want to see every target
 at once, act on them together, and depend on their order. Those are different
 jobs, so they get different run rules.
 
-This spec owns the action target shape. `specs/target-definition` owns the
-**Locator**, **Step** and **Steps** vocabulary that its `steps` path uses.
+This spec owns the action target shape. `specs/locator` owns the **Locator**,
+**Step** and **Steps** vocabulary that its `steps` path uses.
 
 ## User Stories
 
@@ -98,7 +98,7 @@ ActionTarget = { media: string, id?: string, steps?: Step[] }
 - `steps` is optional. Present, it is a non-empty `Steps` list inside the
   entity. Absent means the whole entity. An empty `steps` list is rejected, so
   an entity target has one spelling.
-- `steps` uses the `Steps` type from `specs/target-definition`.
+- `steps` uses the `Steps` type from `specs/locator`.
 - A field the object does not declare is a `400`. In particular, `value` and
   `projection` are not action target fields.
 

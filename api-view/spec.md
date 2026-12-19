@@ -60,34 +60,31 @@ cannot disagree. Every unknown name is a `400` that names the field.
     **Grouper** selected, so that a "genre or style" sidebar shows it under both.
 11. As a client developer, I want empty groups omitted, so that a sidebar does
     not render rows with nothing behind it.
-12. As a client developer, I want `INIT` and `LOGIC_UPDATE` to list the
-    **Filters**, **Groupers** and **Orders** with their labels, so that a UI can
-    offer them without a config file.
-13. As a config author, I want an **Order** named `default` to replace what an
+12. As a config author, I want an **Order** named `default` to replace what an
     omitted order means, so that a client that says nothing gets my order.
-14. As a Daemon maintainer, I want a View to evaluate one bitmap expression and
+13. As a Daemon maintainer, I want a View to evaluate one bitmap expression and
     intersect it with candidates, then walk one precomputed sorted list, so that
     a request never runs Lua.
-15. As a Daemon maintainer, I want the sidebar computed from the result I am
+14. As a Daemon maintainer, I want the sidebar computed from the result I am
     already returning, so that the two cannot drift and the cost is one walk.
-16. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
+15. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
     configuration, so that one composition model replaces three.
-17. As a client developer, I want each target to carry an optional projection,
+16. As a client developer, I want each target to carry an optional projection,
     so that one request returns the row data I render.
-18. As a client developer, I want a target without `id` to read every **Entity**
+17. As a client developer, I want a target without `id` to read every **Entity**
     of a **Media type**, so that a grid needs one target.
-19. As a client developer, I want `projection: [[]]` to return the whole
+18. As a client developer, I want `projection: [[]]` to return the whole
     **Entity**, so that a detail view needs one concrete target.
-20. As a client developer, I want a projected array to keep its source length,
+19. As a client developer, I want a projected array to keep its source length,
     so that position `j` in the result is source index `j + 1`.
-21. As a client developer, I want a missing field to stay absent, so that data
+20. As a client developer, I want a missing field to stay absent, so that data
     absence is not an error.
-22. As a client developer, I want overlapping targets to merge their
+21. As a client developer, I want overlapping targets to merge their
     projections, so that one row carries the union of requested fields.
-23. As a client developer, I want a missing `id` to be a `404` and an unknown
+22. As a client developer, I want a missing `id` to be a `404` and an unknown
     media type or invalid path to be a `400`, so that a wrong request fails
     loudly.
-24. As a Daemon maintainer, I want one bitmap per Media type over the one
+23. As a Daemon maintainer, I want one bitmap per Media type over the one
     universe, so that candidate resolution is fast with or without ids.
 
 ## Implementation Decisions
@@ -173,7 +170,7 @@ calls.
 ### 3. The projection tree
 
 - A projection is a list of paths. Each path is a `Steps` list from
-  `specs/target-definition`.
+  `specs/locator`.
 - Paths are entity-rooted. They are validated against the schema of the
   target's **Media type**.
 - Paths are combined by shared prefix into one tree. Two paths under one key
@@ -251,12 +248,12 @@ type**, or the load fails. The default is the order a client gets without
 asking, so a partial default would silently put every **Entity** of another
 **Media type** at the end. An Order covers a **Media type** when it has one read
 for that type, so a cross-media `default` Order is one read per **Media type**.
-A declared `default` is listed in the manifest like any other name.
+A declared `default` is listed with the other Logic units like any other name.
 
-For a named Order that does not cover an **Entity**'s **Media type**, that
-**Entity** has no hook key. Its key is `Null`, so it sorts last by
-`(media_type, id)`. There is no `default` **Filter**. A **Filter** named
-`default` is a normal Filter with no special meaning.
+The key construction, including the `Null` tail and the appended
+`(media_type, id)`, belongs to `specs/logic-model`. There is no `default`
+**Filter**. A **Filter** named `default` is a normal Filter with no special
+meaning.
 
 An unknown `order` is a `400`. There is no fallback. A fallback would silently
 return hash-map order and look like a valid result.
@@ -347,19 +344,7 @@ A chain is a cross-tabulation: an **Entity** appears in the leaf for every
 combination of buckets its **Groupers** selected. Nesting multiplies entries when
 a **Grouper** returns several buckets per **Entity**, and that is correct.
 
-### 10. The manifest
-
-`INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
-map of name to an entry. Every entry carries `label` and `media`. Here `media`
-is the list of **Media types** the unit can match. It is coverage for matching,
-not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
-Grouper also carries `index` and `count`. A **Filter** named `default` has no
-special meaning. Only an **Order** named `default` has special meaning.
-
-The manifest carries no `libraries`, `cabinets`, or precomputed shelf lists.
-Configuration declares no Library, Cabinet, or Shelf.
-
-### 11. Surfaces not in this API
+### 10. Surfaces not in this API
 
 - The WebSocket API carries no `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`,
   `GROUP_RESULT`, `SHELF_REQUEST` or `SHELF_DATA`. `POST /api/view` is the query
@@ -368,7 +353,7 @@ Configuration declares no Library, Cabinet, or Shelf.
   `datamile.shelf`. A client preset pairs a Filter and an Order.
 - A group is a list of positions, not a list of entities.
 
-### 12. Selection, validation and errors
+### 11. Selection, validation and errors
 
 - `media` must be declared, else `400`.
 - Each projection path must parse and resolve against the schema of the
@@ -380,7 +365,7 @@ Configuration declares no Library, Cabinet, or Shelf.
 - An unknown field on a target is a `400`.
 - A malformed request body is a `400`.
 
-### 13. Cost
+### 12. Cost
 
 The engine keeps one `RoaringBitmap` per **Media type** over the one universe
 `U`, plus one full bitmap of every indexed **Entity**. The union of the Media
@@ -419,8 +404,7 @@ targets and a projection.
   `400` for an unknown media type or invalid projection path, a projection tree
   with shared prefixes and prefix wins, array same length with null gaps, an
   overlapping target pair merging projections, a single-entity read with
-  `projection: [[]]`, omitted `predicate` returning all candidates, and the
-  manifest without libraries, cabinets or shelves.
+  `projection: [[]]`, and omitted `predicate` returning all candidates.
 - **Seam 3, the web app.** The existing `bun test` suite: one request per screen
   with the grid projection, and groups resolved through the returned list.
 - **No new seams.** All three exist.

@@ -7,9 +7,9 @@ configuration says what the hook actually reads. Four things follow.
 
 **The engine cannot know what to build.** Every **Reload**, **Reset** and
 Daemon start decodes each **Lock** in full into Lua tables, because the
-configuration does not say which parts a hook touches. The **Entity index**
-keeps a full-lock Lua bytecode chunk for Actions, but it cannot precompile the
-values Logic units read until the units declare those reads.
+configuration does not say which parts a hook touches. The **Entity index** can
+precompile Lua bytecode for Actions, but it cannot precompile the values Logic
+units read until the units declare those reads.
 
 **Media and reads can disagree.** A unit that declares a **Media type** and
 reads another type's fields gets `nil`, and nothing reports it.
@@ -28,9 +28,9 @@ applies only because someone remembered to add it.
 ## Solution
 
 Give every Logic unit an explicit set of **reads**. A **Locator** is defined by
-`specs/target-definition`: a chain of steps into any table, written as a dotted
-string. In configuration, a read is a lock-rooted locator whose first step names
-the **Media type**, for example `album.tags.genre`.
+`specs/locator`: a chain of steps into any table, written as a dotted string. In
+configuration, a read is a lock-rooted locator whose first step names the
+**Media type**, for example `album.tags.genre`.
 
 - A unit makes **one run per Entity per applicable read**, and the hook receives
   the unwrapped value at that locator's steps.
@@ -39,10 +39,8 @@ the **Media type**, for example `album.tags.genre`.
   got.
 - Each run contributes on its own. There is no combining, no priority and no
   merge.
-- Each **Entity** in the **Entity index** owns its Lua bytecode: one full-lock
-  chunk that is always present for Actions, and one chunk per distinct read
-  declared for its **Media type**. A run loads its read chunk and calls it to
-  get a fresh value for the hook.
+- Each read is compiled to Lua bytecode and each run gets a fresh value. The
+  chunk storage and the evaluation runtime belong to `specs/logic-runtime`.
 - A sort key carries the **Entity**'s identity inside it, so the comparator has
   no tiebreak step and the order is a function of the data alone.
 
@@ -78,8 +76,9 @@ the **Media type**, for example `album.tags.genre`.
     expression.
 13. As a config author, I want a hook that reads two distant fields to declare
     the root and keep working, so that the strict rules never block a real unit.
-14. As a collector, I want a **Reload** to reuse precompiled read chunks, so
-    that editing a **Filter** stays fast as the library grows.
+14. As a client developer, I want `INIT` and `LOGIC_UPDATE` to carry the declared
+    Filters, Groupers and Orders with their labels, so that a UI can offer them
+    without a config file.
 15. As a collector, I want the same sort order after every **Reload** and
     **Reset**, even when two **Entities** have equal keys, so that a list never
     reshuffles on its own.
@@ -95,12 +94,9 @@ the **Media type**, for example `album.tags.genre`.
     everywhere.
 20. As a Daemon maintainer, I want one run per **Entity** per read, so that the
     cost of a unit is visible in its declaration.
-21. As a Daemon maintainer, I want each **Entity** to own the bytecode for its
-    full **Lock** and its reads, so that an unchanged **Entity** costs no decode
-    on the next pass.
-22. As a Daemon maintainer, I want the comparator to compare finished keys with
+21. As a Daemon maintainer, I want the comparator to compare finished keys with
     no lookup, so that building an order does not hash ids per comparison.
-23. As a Daemon maintainer, I want an error to name the unit, the locator and the
+22. As a Daemon maintainer, I want an error to name the unit, the locator and the
     received type, so that a broken hook is one log line away from its fix.
 
 ## Implementation Decisions
@@ -108,9 +104,9 @@ the **Media type**, for example `album.tags.genre`.
 ### 1. The read
 
 A **Read** is a lock-rooted locator: a locator whose first step is the **Media
-type**, followed by steps inside the entity. `specs/target-definition` owns the
-locator syntax and the separate pure `expand_locator` function that splits a
-lock-rooted locator into `media` and `steps`.
+type**, followed by steps inside the entity. `specs/locator` owns the locator
+syntax and the separate pure `expand_locator` function that splits a lock-rooted
+locator into `media` and `steps`.
 
 In configuration the field is `reads`. It takes one locator string or a list of
 locator strings:
@@ -177,7 +173,7 @@ one read per **Media type** an Order covers. The same read rule lets a declared
 
 This rule scopes reads, not bitmaps. Filter bitmaps, Grouper bucket bitmaps and
 Order lists stay in the one universe across all **Media types**. **Media type**
-only decides which read chunk applies to an **Entity**.
+only decides which read applies to an **Entity**.
 
 ```
 order 'albumartist': an order produces one key per entity, so it takes one read per media type
@@ -219,6 +215,10 @@ into the middle because the appended **Media type** would compare against anothe
 **Entity**'s first key. An explicit empty list is different: it means "no hook
 key" and is the identity key.
 
+A named Order that does not cover an **Entity**'s **Media type** gives that
+**Entity** no hook key. Its key is `Null`, so it sorts last by
+`(media_type, id)`.
+
 Keys compare element by element. Strings use natural order (`Track 2` before
 `Track 10`), numbers compare numerically, values of different kinds compare by
 kind rank (bool, number, string, tuple, `Null`), and a shorter tuple that is a
@@ -231,33 +231,11 @@ the order a pass happened to recompile **Entities** in.
 The comparator compares the finished tuple and does no id lookup. The tuple
 already carries the natural-order key.
 
-### 7. Compiled reads and the full-lock chunk
+### 7. Runtime boundary
 
-Each **Entity** in the **Entity index** owns its Lua bytecode. There are two
-kinds.
-
-- The full-lock chunk is always present. It returns the whole **Lock** envelope,
-  `{ [media] = entity }`. It serves Actions, which may name any schema-valid
-  steps, and any later reader that needs the whole **Lock**.
-- The read chunks are one per distinct `reads` string declared for the
-  **Entity**'s **Media type**. Each chunk returns the value at that read's
-  steps, or `nil` when the **Lock** does not hold it.
-
-A chunk is a pure function of the **Lock** text and, for a read chunk, its
-locator. It is built where the **Lock** is compiled or scanned, while a VM is
-already open. It is immutable bytes, so it is safe to share across worker VMs.
-It lives in RAM only: LuaJIT bytecode is tied to the LuaJIT build, the GC64 mode
-and the word size, so it is never written to disk.
-
-At run time, the VM loads the chunk for the read and calls it. The call builds a
-fresh Lua value, which becomes the hook argument. The hook never receives the
-**Lock** tree and never receives the chunk itself. A hook that writes to a table
-value cannot poison another run.
-
-A changed **Lock** text replaces the full-lock chunk and every read chunk for
-that **Entity**. A **Reload** that changes only a hook body keeps the read set
-and reuses every chunk. A **Reload** that changes the read set adds chunks for
-new reads, drops chunks for removed reads and keeps the rest.
+Each read is compiled to Lua bytecode and each run gets a fresh value. The
+bytecode chunks, their storage in the **Entity index**, their lifecycle, and the
+parallel evaluation path belong to `specs/logic-runtime`.
 
 ### 8. Load-time rules
 
@@ -275,9 +253,24 @@ new reads, drops chunks for removed reads and keeps the rest.
 
 ### 9. Configuration and the wire
 
-The locator spelling follows `specs/target-definition`. A Logic unit declares
-lock-rooted locators under `reads`; it never declares a wire target and never
-carries an id. A unit with no reads fails the load.
+The locator spelling follows `specs/locator`. A Logic unit declares lock-rooted
+locators under `reads`; it never declares a wire target and never carries an id.
+A unit with no reads fails the load.
+
+Configuration `init.lua` has no once-only side effects. The runtime opens one VM
+per worker and runs `init.lua` in each.
+
+### 10. Logic units
+
+`INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
+map of name to an entry. Every entry carries `label` and `media`. Here `media`
+is the list of **Media types** the unit can match. It is coverage for matching,
+not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
+Grouper also carries `index` and `count`. A **Filter** named `default` has no
+special meaning. Only an **Order** named `default` has special meaning.
+
+The Logic units carry no `libraries`, `cabinets`, or precomputed shelf lists.
+Configuration declares no Library, Cabinet, or Shelf.
 
 ## Examples of use
 
@@ -300,8 +293,8 @@ datamile.filter("noise", {
 | `Alva Noto - 2006 - For` | `"Ambient"` | `false` | no |
 | `Aphex Twin - 1996 - Richard D. James Album` | `{"Electronic"}` | `false` | no |
 
-The third row is a real trap. Four albums in this collection store `genre` as a
-one-element list, so `g == "Noise"` is false even when the list holds `Noise`.
+The third row is a real trap. Some albums store `genre` as a one-element list,
+so `g == "Noise"` is false even when the list holds `Noise`.
 The hook must handle both shapes:
 
 ```lua
@@ -389,9 +382,8 @@ datamile.filter("added_this_year_real", {
 ```
 
 This reads `tags.date_added` and `objects.info.virtual`. Their only common
-parent is the root, so it declares `album` and keeps working. It creates one
-full-lock read chunk for this read only. Other album units keep their narrow
-read chunks.
+parent is the root, so it declares `album` and keeps working. It does not widen
+the reads of the other units.
 
 ### One Grouper across two Media types
 
@@ -418,9 +410,9 @@ separate sidebar.
 
 - **What makes a good test:** the observable contract at a real seam. A test
   writes a real `init.lua` and real **Lock** JSON, then asserts what a unit
-  produced or the exact error text. It never inspects the read chunks, the cache
-  shape or the internal key representation, because those can change without
-  changing what a user sees.
+  produced or the exact error text. It never inspects bytecode, the cache shape
+  or the internal key representation, because those can change without changing
+  what a user sees.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   run a real `init.lua` from a temporary directory. They cover: a read locator
   that does not resolve, a unit with no reads, an Order with two reads for one
@@ -436,12 +428,14 @@ separate sidebar.
   type** is not covered by a named Order sorting last, a tuple key, the same
   order across **Media types**, and the same order after a recompile that
   changes uids.
-- **Seam 4, the Daemon.** One `TestServer` test drives `/api/reload` and
-  `/api/reset` with a real config and asserts a view and a filter membership.
-  This is the highest seam and the slowest, so it carries one scenario, not the
-  contract details.
+- **Seam 4, the end-to-end Daemon path.** One `TestServer` test loads a real
+  config and asserts a view and a filter membership. It uses the supported
+  config load and reload path, not `/api/reload` or `/api/reset`. This is the
+  highest seam and the slowest, so it carries one scenario, not the contract
+  details.
 - **No new seams.** Every behaviour above is visible at one of these four, and
   three of them already exist.
+- **Runtime unit tests** live in `specs/logic-runtime`.
 - **Prior art:** `crates/datamile-domain/src/lua_tests.rs`,
   `crates/datamile-logic/src/tests.rs`, and the reload tests in
   `crates/datamile-tests`.
@@ -455,30 +449,50 @@ separate sidebar.
   cached result would freeze the year until the code changed.
 - The View API, `POST /api/view` and the sidebar groups. `specs/api-view` owns
   those. The View API returns no computed values for now.
-- The bytecode format, its size and its load cost, and the persistent worker VM
-  pool.
+- The bytecode runtime, which `specs/logic-runtime` owns.
 - The action contract, which `specs/api-x` owns, and the locator shape, which
-  `specs/target-definition` owns.
+  `specs/locator` owns.
 
 ## Further Notes
 
 - **This spec owns Logic evaluation only.** The View API and its projection are
-  `specs/api-view`, the locator shape is `specs/target-definition`, and the
-  action contract is `specs/api-x`.
+  `specs/api-view`, the locator shape is `specs/locator`, the action contract is
+  `specs/api-x`, and the bytecode runtime is `specs/logic-runtime`.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
   Order sorted lists live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**
   scopes reads and read chunks only.
-- **Read chunks are independent.** One unit that names the root pays one
-  full-lock read chunk. It does not widen the read chunks of the other units.
+- **A parent read is per unit.** One unit that names the root pays for that read
+  alone. It does not widen the reads of the other units.
 - **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is
   validated against the schema and leaves the hook nothing else to read. A
   parent read lets the hook read anything under it, and a typo there is `nil`
   at runtime. Leaf locators are the form to prefer, and the docs should say so.
 - **Hooks must tolerate the shape the **Lock** holds**, not the shape the schema
-  suggests. `genre` is a string on 47 albums of one collection and a one-element
-  list on 4. A leaf locator exposes that difference directly.
-- **The first measurement to take** before read chunks are built: the count of
-  unique reads in the real config, the total bytecode size of `unique reads ×
-  locks`, the build time, and the load-and-call time per run. Compare that with
-  one full-lock chunk and with direct JSON decode.
+  suggests. A tag can be a scalar on some albums and a one-element list on
+  others. A leaf locator exposes that difference directly.
+
+## Glossary updates
+
+Apply these to `GLOSSARY.md` when this spec is implemented. The View, target,
+and Action context glossary updates belong to `specs/api-view` and `specs/api-x`.
+
+- **Locator**: a chain of steps into any table. A dotted string or a `Steps`
+  list.
+- **Step**: a key or a 1-based index inside a table.
+- **Steps**: a list of steps. May be empty, which is the identity path.
+- **Read**: a lock-rooted locator declared in a Logic unit's `reads`. A unit runs
+  once per Entity per covering read.
+- **Logic unit**: a Filter, Grouper, or Order declared in configuration. It
+  declares one or more reads and a hook.
+- **Filter**: a Logic unit whose hook returns true, false, or nil. True adds the
+  Entity.
+- **Grouper**: a Logic unit whose hook returns a bucket name, a list of bucket
+  names, or nil.
+- **Order**: a Logic unit whose hook returns a sort key, a homogeneous list of
+  keys, or nil.
+- **Logic units**: the declared filters, groupers, and orders carried on `INIT`
+  and `LOGIC_UPDATE` with labels and Media type coverage. Replaces the old term
+  "Logic manifest".
+- Remove **Library**, **Shelf**, **Cabinet**, and **Logic manifest** from the
+  glossary. Configuration declares no Library, Cabinet, or Shelf.

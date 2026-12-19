@@ -50,8 +50,9 @@ configuration, a read is a lock-rooted locator whose first step names the
    that the declaration and the code cannot disagree.
 2. As a config author, I want the **Media type** to come from the locator's first
    segment, so that I cannot declare one type and read another.
-3. As a config author, I want a typo in a read to fail the config load, so that a
-   broken unit never reaches a **Reload**.
+3. As a config author, I want a malformed read locator or an undeclared media
+   type to fail the configuration load, so that a broken unit never reaches a
+   **Reload**.
 4. As a config author, I want a unit with no reads to fail the config load, so
    that nothing applies to the whole library by accident.
 5. As a config author, I want the hook to receive the value itself rather than
@@ -116,8 +117,9 @@ reads = "album.tags.genre"
 reads = { "album.tags.genre", "film.tags.genre" }
 ```
 
-A read has no id field. Every segment is a step and must resolve against the
-schema, so a unit cannot name one **Entity**.
+A read has no id field. Every segment is a step. The locator must parse and its
+first step must be a declared **Media type**. Steps are not checked against
+declared Tags, Objects, Images, or Nodes, so a unit cannot name one **Entity**.
 
 ### 2. Selection and runs
 
@@ -239,15 +241,10 @@ parallel evaluation path belong to `specs/logic-runtime`.
 
 ### 8. Load-time rules
 
-- A unit with no reads is an error. There is no default.
-- Every locator must parse, and its steps must resolve against the schema: a
-  declared **Media type**, then a real section (`id`, `location`, `tags`,
-  `objects`, `images`, or `nodes`), then a declared **Tag**, **Object**,
-  **Image** or **Node**, with 1-based indexes where a **Node** list is named.
-  `id` and `location` are fixed fields. Below an **Object**, the steps are data
-  paths and are not in the schema.
-- The media schema exposes the declared **Tag**, **Object** and **Image** names
-  so the loader can check them.
+- A unit with no reads is an error.
+- Every locator must parse, and its first step must be a declared **Media type**.
+- Steps are not checked against declared Tags, Objects, Images, or Nodes. A
+  well-formed read whose steps do not land gives `nil` at runtime.
 - An Order takes exactly one read per **Media type** it covers.
 - Duplicate locators inside one unit are an error.
 
@@ -266,11 +263,11 @@ per worker and runs `init.lua` in each.
 map of name to an entry. Every entry carries `label` and `media`. Here `media`
 is the list of **Media types** the unit can match. It is coverage for matching,
 not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
-Grouper also carries `index` and `count`. A **Filter** named `default` has no
-special meaning. Only an **Order** named `default` has special meaning.
+Grouper also carries `index` and `count`. Only an **Order** named `default` has
+special meaning. A **Filter** named `default` is a normal Filter.
 
-The Logic units carry no `libraries`, `cabinets`, or precomputed shelf lists.
-Configuration declares no Library, Cabinet, or Shelf.
+Logic units are Filters, Groupers, and Orders. Configuration declares Filters,
+Groupers, and Orders.
 
 ## Examples of use
 
@@ -414,14 +411,16 @@ separate sidebar.
   or the internal key representation, because those can change without changing
   what a user sees.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
-  run a real `init.lua` from a temporary directory. They cover: a read locator
-  that does not resolve, a unit with no reads, an Order with two reads for one
-  **Media type**, a duplicate locator, and the derived **Media types**.
+  run a real `init.lua` from a temporary directory. They cover: a malformed read
+  locator, an undeclared media type, a unit with no reads, an Order with two
+  reads for one **Media type**, a duplicate locator, and the derived **Media
+  types**.
 - **Seam 2, one evaluation.** The existing `MediaVm` logic tests run a real
   **Lock** against a real config. They cover: each return contract, a wrong type
-  naming the unit and the locator, `nil` for an absent field, a list value, two
-  reads contributing twice, a hook that writes to its value without changing the
-  next run, and a throwing hook failing one **Entity**.
+  naming the unit and the locator, `nil` for an absent field, a read whose steps
+  do not land giving `nil`, a list value, two reads contributing twice, a hook
+  that writes to its value without changing the next run, and a throwing hook
+  failing one **Entity**.
 - **Seam 3, the finished order.** The existing `datamile-logic` tests build an
   index and assert the resolved order. They cover: equal keys ordered by
   `(media_type, id)`, a keyless **Entity** last, an **Entity** whose **Media
@@ -452,6 +451,8 @@ separate sidebar.
 - The bytecode runtime, which `specs/logic-runtime` owns.
 - The action contract, which `specs/api-x` owns, and the locator shape, which
   `specs/locator` owns.
+- Schema validation of read steps against declared Tags, Objects, Images, or
+  Nodes.
 
 ## Further Notes
 
@@ -464,13 +465,13 @@ separate sidebar.
   scopes reads and read chunks only.
 - **A parent read is per unit.** One unit that names the root pays for that read
   alone. It does not widen the reads of the other units.
-- **A parent read makes `d.get` inside a hook unchecked.** A leaf locator is
-  validated against the schema and leaves the hook nothing else to read. A
-  parent read lets the hook read anything under it, and a typo there is `nil`
-  at runtime. Leaf locators are the form to prefer, and the docs should say so.
-- **Hooks must tolerate the shape the **Lock** holds**, not the shape the schema
-  suggests. A tag can be a scalar on some albums and a one-element list on
-  others. A leaf locator exposes that difference directly.
+- **A parent read makes `d.get` inside a hook unchecked.** A leaf locator
+  narrows what the hook reads. A parent read lets the hook read anything under
+  it, and a typo there is `nil` at runtime. Leaf locators are the form to
+  prefer, and the docs must say so.
+- **Hooks must tolerate the shape the **Lock** holds.** A tag can be a scalar on
+  some albums and a one-element list on others. A leaf locator exposes that
+  difference directly.
 
 ## Glossary updates
 

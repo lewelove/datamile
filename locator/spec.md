@@ -6,9 +6,9 @@ A path into a table needs one spelling across `d.get`, configuration `reads`,
 and the path fields of the endpoint targets.
 
 Each endpoint has a different target. A view selects entities and may carry a
-projection, and an action selects entities and a value path. The shared
-vocabulary is the locator and the step. Each endpoint spec owns its own target
-shape and matrix.
+mask, and an action selects entities and a value path. The shared vocabulary is
+the locator and the step. Each endpoint spec owns its own target shape and
+matrix.
 
 ## Solution
 
@@ -25,7 +25,7 @@ Three shared pieces and one boundary.
   `expand_locator` is the pure function that reads a lock-rooted locator and
   produces `{ media, steps }`.
 - Each endpoint spec owns its target shape and matrix. `specs/api-view` owns the
-  view target and its projection, and `specs/api-x` owns the action target. Each
+  view target and its mask, and `specs/api-x` owns the action target. Each
   target shares the selection fields `media` and optional `id`, then adds the
   field its endpoint needs.
 
@@ -44,19 +44,19 @@ single token is convenient there. The wire and `ctx` use structured fields.
    read, so that the mistake is caught at load instead of shipping.
 4. As a config author, I want a read's first segment to be the **Media type**, so
    that one locator names one scope and one value chain.
-5. As a config author, I want the steps of a locator to be validated against the
-   schema, so that a wrong tag or **Node** name fails the load.
-6. As a Daemon maintainer, I want locator parsing and schema validation to be
-   one function shared by the wire, the CLI and configuration, so that the three
-   cannot drift.
+5. As a config author, I want malformed steps rejected at the boundary, so that
+   a bad step list fails before any entity is read.
+6. As a Daemon maintainer, I want locator parsing and step syntax validation to
+   be one function shared by the wire, the CLI and configuration, so that the
+   three cannot drift.
 7. As a Daemon maintainer, I want index steps to stay 1-based while the step list
    is a 0-based vector, documented once, so that no layer converts between them.
 8. As a Daemon maintainer, I want an index of `0` or above `2^53 - 1` rejected,
    so that a Lua number and a Rust `usize` read the same step the same way.
-9. As a Daemon maintainer, I want schema errors and absent data to be separate:
-   a bad path is a `400`, while a path that finds nothing gives absent or null
-   data for that entity, so that a bulk target is not broken by one sparse
-   **Entity**.
+9. As a Daemon maintainer, I want malformed steps and absent data to be
+   separate: a malformed step list is a `400`, while a well-formed path that
+   finds nothing gives absent or null data for that entity, so that a bulk
+   target is not broken by one sparse **Entity**.
 10. As a reader of this repository, I want one document that defines the locator
     and the step, so that the endpoint specs can reference it instead of each
     describing paths differently.
@@ -93,56 +93,52 @@ A lock-rooted locator is a locator whose first step is the **Media type**. The
 rest is the chain inside the entity. `expand_locator` takes the first step as
 `media` and the rest as `steps`. It checks only that the locator is
 syntactically valid. It does not know which **Media types** exist, so the CLI can
-call it without loading a config.
+call it without loading a configuration.
 
-The server validates `media` against the declared types and `steps` against that
-type's schema, and answers `400` when they are wrong. A read has no id field;
-every segment is a step.
+The server checks `media` against the declared types and checks `steps` syntax.
+It answers `400` when they are wrong. A read has no id field; every segment is a
+step.
 
-### 3. Schema validation
+### 3. Step validation
 
 - The **Media type** must be one the configuration declares, else `400` before
   any lookup.
 - A malformed step (empty key, index of `0`, index above the limit, leading
   zero) is `400`.
-- A step that does not resolve against the schema of the **Media type**
-  (unknown section, undeclared tag, object, image or node, stepping into a leaf)
-  is `400` before any entity is read. The schema sections are `id`, `location`,
-  `tags`, `objects`, `images`, and `nodes`, and the media schema exposes the
-  declared **Tag**, **Object** and **Image** names.
-- An **Object** is an arbitrary Lua table, so its inner keys are not in the
-  schema. A typo below a declared **Object** finds nothing and gives absent or
-  null data for each entity.
+- Well-formed steps are data navigation. They are not checked against a declared
+  data schema. A key the table does not hold gives absent or `nil` data for each
+  entity.
 
 ### 4. The empty path
 
 An empty step list applies zero steps. It is the identity path and returns the
 root table unchanged. Each endpoint decides how it spells the whole-entity path.
-The action target uses an absent `steps`. The view target uses `projection:
-[[]]`. `d.get(table, nil)` and `d.get(table, [])` both return the table itself.
+The action target uses an absent `steps`. The view target uses `mask: [[]]`.
+`d.get(table, nil)` and `d.get(table, [])` both return the table itself.
 
 ### 5. Configuration carries lock-rooted locators, never ids
 
 A Logic unit declares `reads`: a lock-rooted locator string, or a list of them.
 The loader calls the pure `expand_locator` on each locator to derive its
-**Media type** and steps, then validates the media type and steps against the
-schema at load. A read has no id field; every segment is a step. Each distinct
-read string becomes one Lua bytecode chunk per **Entity** in the **Entity
-index**; `specs/logic-model` owns the `reads` field, that cache and the
-evaluation contract. This document owns the locator syntax and expansion.
+**Media type** and steps, then checks that the media type is declared. It does
+not validate steps against a data schema. A read has no id field; every segment
+is a step. Each distinct read string becomes one Lua bytecode chunk per
+**Entity** in the **Entity index**; `specs/logic-model` owns the `reads` field,
+that cache and the evaluation contract. This document owns the locator syntax
+and expansion.
 
 ### 6. Endpoint target ownership
 
 Each endpoint spec owns its target shape, presence matrix, validation and
 response:
 
-- `specs/api-view`: the view target `{ media, id?, projection? }` and its
-  projection.
+- `specs/api-view`: the view target `{ media, id?, mask? }` and its
+  `projection`.
 - `specs/api-x`: the action target `{ media, id?, steps? }` and the action
   context.
 
-This spec owns the **Locator**, the **Step**, and the schema validation those
-target paths use. It does not define a target shape or a target matrix.
+This spec owns the **Locator**, the **Step**, and the step syntax those target
+paths use. It does not define a target shape or a target matrix.
 
 ## Testing Decisions
 
@@ -155,8 +151,8 @@ target paths use. It does not define a target shape or a target matrix.
   including a media type the server does not declare (the split still succeeds),
   and the empty path identity rule.
 - **Seam 2, configuration.** The existing `MediaVm` load tests cover a Logic
-  unit's `reads` locator and an extra segment that does not resolve against the
-  schema.
+  unit's `reads` locator: a malformed locator and an undeclared media type. A
+  read whose steps do not land gives `nil` at runtime.
 - **No new seams.** Both seams exist.
 - **Prior art:** `crates/datamile-lock/src/path.rs` tests and
   `crates/datamile-domain/src/lua_tests.rs`.
@@ -170,16 +166,19 @@ target paths use. It does not define a target shape or a target matrix.
   expressed by naming the list itself.
 - `EntityKey`, which stays the `(Media type, dir)` pair used by discovery, state
   and the watcher. A target is not an entity key.
+- Schema validation of steps against declared Tags, Objects, Images, or Nodes.
+  Steps are syntax-checked only. Missing data is absent or `nil`.
 
 ## Further Notes
 
 - **Locator is generic; lock-rooted is a usage.** `d.get` reads any table with a
   locator. `expand_locator` is pure and knows no media types. Only the server
-  and the config loader check `media` and `steps` against the schema.
+  and the configuration loader check `media` and step syntax.
 - **Two 1-based rules, one document.** Step *indexes* are 1-based because Lua
   and the wire both read them that way. The *step list* is a vector and starts at
-  `0`. A target has no `path` key.
+  `0`. The view target carries `mask`, a list of `Steps`. The action target
+  carries `steps`, one `Steps`.
 - **Endpoint specs own their targets.** A view target and an action target share
   `media` and optional `id`, and each adds its own field. The view target adds
-  `projection`, the action target adds `steps`. Each spec documents its own wire
+  `mask`, the action target adds `steps`. Each spec documents its own wire
   shape.

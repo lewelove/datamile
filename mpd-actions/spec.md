@@ -382,8 +382,8 @@ Daemon.
 
 The web app calls actions through `/api/x` with file **Node** targets. It reads
 `SESSIONS`, takes `media` and `id` from the inline owners, reads cover data
-through `POST /api/view` with a projection, and ticks elapsed locally between
-frames. It no longer calls the fixed playback routes.
+through `POST /api/view` with a mask, and ticks elapsed locally between frames.
+It no longer calls the fixed playback routes.
 
 ## Testing Decisions
 

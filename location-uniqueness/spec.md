@@ -175,9 +175,9 @@ current index, and the client decides which **Media type** it wants.
 ### 6. Target and locator shape
 
 The action target shape is defined by `specs/api-x`. An owner is an action
-target with `media`, optional `id`, and optional `steps`. It has no `path` key.
-`location.path` stays inside the **Lock** under the fixed `location` section. A
-value target or a locator can name it.
+target with `media`, optional `id`, and optional `steps`. `location.path` stays
+inside the **Lock** under the fixed `location` section. A value target or a
+locator can name it.
 
 ### 7. Lock migration
 

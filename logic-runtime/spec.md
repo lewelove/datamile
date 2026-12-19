@@ -78,8 +78,8 @@ repeat the same parse work.
 Each Entity in the Entity index owns its Lua bytecode. There are two kinds.
 
 - The full-lock chunk is always present. It returns the whole Lock envelope,
-  `{ [media] = entity }`. It serves Actions, which may name any schema-valid
-  steps.
+  `{ [media] = entity }`. It serves Actions, which can name any well-formed
+  `Steps`.
 - Read chunks are one per distinct `reads` string declared for the Entity's
   Media type. Each returns the value at that read's steps, or `nil` when the Lock
   does not hold it.

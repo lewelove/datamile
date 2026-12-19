@@ -1,4 +1,4 @@
-# One View: targets, projection, predicate, order and groups
+# One View: targets, mask, projection, predicate, order and groups
 
 ## Problem Statement
 
@@ -20,17 +20,15 @@ One endpoint, `POST /api/view`, that answers the list, the sidebar, and the row
 data in one request and one response:
 
 - **Targets**: required and non-empty. Each target names a **Media type**, an
-  optional **Entity** id, and an optional **Projection** of the lock branches to
-  return.
+  optional **Entity** id, and an optional **Mask** of lock branches to return.
 - **Predicate**: one expression over **Filter** names and pinned **Grouper**
   buckets, combined with `and`, `or` and `not`.
 - **An Order**: the order the result is walked in.
 - **Groups**: zero or more **Groupers**, chained, returned as lists of positions
   in the result.
 
-A View returns no derived values and runs no Lua. It is a query over the index
-plus an optional projection of each matched **Lock**. Computed header values are
-deferred to a later spec.
+A View returns index results and projected lock data. It runs no Lua. Computed
+header values are deferred to a later spec.
 
 Groups are computed from the returned list itself, so the sidebar and the list
 cannot disagree. Every unknown name is a `400` that names the field.
@@ -69,23 +67,26 @@ cannot disagree. Every unknown name is a `400` that names the field.
     already returning, so that the two cannot drift and the cost is one walk.
 15. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
     configuration, so that one composition model replaces three.
-16. As a client developer, I want each target to carry an optional projection,
-    so that one request returns the row data I render.
+16. As a client developer, I want each target to carry an optional mask, so that
+    one request returns the row data I render.
 17. As a client developer, I want a target without `id` to read every **Entity**
     of a **Media type**, so that a grid needs one target.
-18. As a client developer, I want `projection: [[]]` to return the whole
-    **Entity**, so that a detail view needs one concrete target.
+18. As a client developer, I want `mask: [[]]` to return the whole **Entity**, so
+    that a detail view needs one concrete target.
 19. As a client developer, I want a projected array to keep its source length,
     so that position `j` in the result is source index `j + 1`.
 20. As a client developer, I want a missing field to stay absent, so that data
     absence is not an error.
-21. As a client developer, I want overlapping targets to merge their
-    projections, so that one row carries the union of requested fields.
+21. As a client developer, I want overlapping targets to merge their masks, so
+    that one row carries the union of requested fields.
 22. As a client developer, I want a missing `id` to be a `404` and an unknown
-    media type or invalid path to be a `400`, so that a wrong request fails
-    loudly.
+    media type or malformed step list to be a `400`, so that a wrong request
+    fails loudly.
 23. As a Daemon maintainer, I want one bitmap per Media type over the one
     universe, so that candidate resolution is fast with or without ids.
+24. As a client developer, I want the request `mask` and the response `projection`
+    to have different names, so that a client type shows input and output
+    without guessing.
 
 ## Implementation Decisions
 
@@ -97,7 +98,7 @@ POST /api/view
   "targets": [
     {
       "media": "album",
-      "projection": [
+      "mask": [
         ["tags", "album"],
         ["tags", "albumartist"],
         ["images", "main", 1, "address"]
@@ -122,15 +123,14 @@ POST /api/view
 ```
 
 - `targets` is required and non-empty. `targets: []` is a `400`.
-- A target has exactly the keys `media`, optional `id`, and optional
-  `projection`. Any other key is a `400`, including `steps` and `value`.
+- A target has exactly the keys `media`, optional `id`, and optional `mask`. Any
+  other key is a `400`.
 - `media` is required, non-empty, and a declared **Media type**.
 - `id` is optional. Present, it is a non-empty string and selects one
   **Entity**. Absent, it selects every **Entity** of that **Media type**.
   `null` is rejected.
-- `projection` is optional. Absent means identity only. Present is a non-empty
-  list of paths. `projection: []` is a `400`. `projection: [[]]` returns the
-  whole entity.
+- `mask` is optional. Absent means identity only. Present is a non-empty list of
+  `Steps` paths. `mask: []` is a `400`. `mask: [[]]` returns the whole entity.
 - `predicate` is optional. Omitted means true, all ones. Its grammar and rules
   are in section 5.
 - `order` is optional. Omitted means the `default` **Order**.
@@ -147,7 +147,7 @@ calls.
 
 ### 2. The view target matrix
 
-| `id` | `projection` | Selects | Response `projection` |
+| `id` | `mask` | Selects | Response `projection` |
 | --- | --- | --- | --- |
 | absent | absent | every entity of `media` | absent |
 | present | absent | that one entity | absent |
@@ -163,24 +163,23 @@ calls.
   `404` for the whole request, naming the **Media type** and id.
 - Targets are resolved against the in-memory index and deduplicated by
   `(media, id)` in first-reference order. One row per **Entity**.
-- Overlapping targets merge their projections for that **Entity**. The merged
-  projection is the union of their paths.
+- Overlapping targets merge their masks for that **Entity**. The merged mask is
+  the union of their paths.
 - Response entries are in the order the **Order** produced.
 
 ### 3. The projection tree
 
-- A projection is a list of paths. Each path is a `Steps` list from
-  `specs/locator`.
-- Paths are entity-rooted. They are validated against the schema of the
-  target's **Media type**.
+- A mask is a list of paths. Each path is a `Steps` list from `specs/locator`.
+- Paths are entity-rooted. They are checked for step syntax only. They are not
+  checked against a declared data schema.
 - Paths are combined by shared prefix into one tree. Two paths under one key
   merge.
 - A path that is a prefix of another wins. The narrower path adds nothing.
 - A leaf value is the value at that path in the entity.
 - A key the lock does not hold stays absent. The projection never invents a key
   or a null for a missing object key.
-- A path below a declared **Object** is data and is not in the schema. A typo
-  there finds nothing and stays absent.
+- Every path is data navigation. A well-formed path that finds nothing stays
+  absent.
 - A path that ends at an array returns the whole array unchanged.
 
 ### 4. Arrays
@@ -233,8 +232,9 @@ covers only some Media types simply has no bits set for the others.
   candidates: `R = C AND P`.
 - A mixed-media expression is valid. No scope check runs.
 
-`predicate` omitted means true, the same as `{ "and": [] }`. There is no
-declared `default` **Filter**.
+`predicate` omitted means true, the same as `{ "and": [] }`. Only an **Order**
+named `default` has special meaning. A **Filter** named `default` is a normal
+Filter.
 
 ### 6. The order
 
@@ -251,12 +251,10 @@ for that type, so a cross-media `default` Order is one read per **Media type**.
 A declared `default` is listed with the other Logic units like any other name.
 
 The key construction, including the `Null` tail and the appended
-`(media_type, id)`, belongs to `specs/logic-model`. There is no `default`
-**Filter**. A **Filter** named `default` is a normal Filter with no special
-meaning.
+`(media_type, id)`, belongs to `specs/logic-model`.
 
-An unknown `order` is a `400`. There is no fallback. A fallback would silently
-return hash-map order and look like a valid result.
+An unknown `order` is a `400`. A fallback would silently return hash-map order
+and look like a valid result.
 
 ### 7. The response
 
@@ -280,18 +278,18 @@ return hash-map order and look like a valid result.
 
 - The response carries `{ "targets": [...] }`.
 - `targets` is always present and ordered. Every entry carries `media` and the
-  resolved `id`. `projection` is present only when the request target had
-  `projection`.
-- `projection` in the request is a list of paths. `projection` in the response
-  is the tree. The key name is the same and the direction says which it is.
-- A response target is not a request target through `projection`. To read more,
-  take `media` and `id` and send a new projection.
+  resolved `id`. `projection` is present only when the request target had `mask`.
+- The request uses `mask`, a list of paths. The response uses `projection`, the
+  thinned tree.
+- A row carries the identity and the projection. To read more or act, build a
+  target from `media` and `id`. `/api/view` accepts `{ media, id?, mask? }`.
+  `/api/x` accepts `{ media, id?, steps? }`.
 - `groups` is present only when `groupers` was requested.
-- A View returns no derived values, so there is no `formatters` field and no
-  `options` field.
+- A View returns index results and projected lock data. Computed values belong
+  to a later spec.
 
-A single-entity read is one concrete target with `projection: [[]]`, no
-predicate, no order, and no groupers.
+A single-entity read is one concrete target with `mask: [[]]`, no predicate, no
+order, and no groupers.
 
 ### 8. Groups
 
@@ -313,12 +311,11 @@ A group is a key and a list of **positions in the `targets` array**:
 - an **Entity** appears in every group its **Grouper** selected, so a union
   **Grouper** puts one position in several groups;
 - an **Entity** with no bucket at a level is absent from that level, which is the
-  config's job to prevent by returning an `Unknown` bucket.
+  configuration's job to prevent by returning an `Unknown` bucket.
 
 Groups are computed by walking the ordered result once and reading each
-**Entity**'s bucket names for each requested **Grouper**. There is no second
-query and no bitmap intersection for this step, so the sidebar is derived from
-the list and cannot disagree with it.
+**Entity**'s bucket names for each requested **Grouper**. The sidebar is derived
+from the list and cannot disagree with it.
 
 ### 9. Chained Groupers
 
@@ -344,21 +341,18 @@ A chain is a cross-tabulation: an **Entity** appears in the leaf for every
 combination of buckets its **Groupers** selected. Nesting multiplies entries when
 a **Grouper** returns several buckets per **Entity**, and that is correct.
 
-### 10. Surfaces not in this API
+### 10. Surfaces
 
-- The WebSocket API carries no `VIEW_REQUEST`, `VIEW_DATA`, `GROUP_REQUEST`,
-  `GROUP_RESULT`, `SHELF_REQUEST` or `SHELF_DATA`. `POST /api/view` is the query
-  call.
-- Configuration declares no `datamile.library`, `datamile.cabinet` or
-  `datamile.shelf`. A client preset pairs a Filter and an Order.
-- A group is a list of positions, not a list of entities.
+- `POST /api/view` is the query call.
+- Configuration declares Filters, Groupers, and Orders. A client preset pairs a
+  Filter and an Order.
+- A group is a list of positions in the response.
 
 ### 11. Selection, validation and errors
 
 - `media` must be declared, else `400`.
-- Each projection path must parse and resolve against the schema of the
-  **Media type** before any entity is read, else `400`. The schema sections are
-  `id`, `location`, `tags`, `objects`, `images`, and `nodes`.
+- Each mask path must be a syntactically valid `Steps` list, else `400` before
+  any entity is read. Steps are not checked against a declared data schema.
 - A missing `id` is a `404` for the whole request.
 - Data absence is not an error. A missing value stays absent. A missing array
   element is null.
@@ -377,12 +371,12 @@ A target with `id` does one hash lookup and sets one bit. The predicate
 expression evaluates over `U` with bitmap operations, then `R = C AND P`. The
 order is one scan over one precomputed sorted list, keeping uids in `R`. The
 sidebar is one extra walk over the result. Projection runs one walk per target
-only when `projection` is present. A View runs no Lua at all. The response always
+only when `mask` is present. A View runs no Lua at all. The response always
 carries `targets`, even when the caller only wanted the sidebar.
 
-For a large result, the client sends a minimal projection or uses the slice
-pattern: an identity view first, then a view with the visible slice as concrete
-targets and a projection.
+For a large result, the client sends a minimal mask or uses the slice pattern: an
+identity view first, then a view with the visible slice as concrete targets and a
+mask.
 
 ## Testing Decisions
 
@@ -399,43 +393,46 @@ targets and a projection.
 - **Seam 2, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
   field, a malformed predicate expression, an unknown predicate name, a `400` for
-  a target with an extra field such as `steps` or `value`, a `400` for missing or
-  empty `targets`, a `400` for `projection: []`, a `404` for a missing id, a
-  `400` for an unknown media type or invalid projection path, a projection tree
-  with shared prefixes and prefix wins, array same length with null gaps, an
-  overlapping target pair merging projections, a single-entity read with
-  `projection: [[]]`, and omitted `predicate` returning all candidates.
+  a target with an extra field, a `400` for missing or empty `targets`, a `400`
+  for `mask: []`, a `404` for a missing id, a `400` for an unknown media type or
+  malformed mask step list, a `200` with the key absent for a well-formed mask
+  path that finds nothing, a projection tree with shared prefixes and prefix
+  wins, array same length with null gaps, an overlapping target pair merging
+  masks, a single-entity read with `mask: [[]]`, and omitted `predicate`
+  returning all candidates.
 - **Seam 3, the web app.** The existing `bun test` suite: one request per screen
-  with the grid projection, and groups resolved through the returned list.
+  with the grid mask, and groups resolved through the returned list.
 - **No new seams.** All three exist.
 
 ## Out of Scope
 
-- Derived values and Formatters. A View returns no derived scalars. A client
-  computes a header from the raw lock projection.
+- Derived values and Formatters. A View returns index results and projected lock
+  data. A client computes a header from the raw lock projection.
 - Pagination and limits. The client sends the slice it wants.
 - A general query language. Predicate expressions combine named Logic units
   with `and`, `or` and `not` only.
 - Sorting groups by count. The group order is the **Grouper**'s own.
 - The action target and contract, which `specs/api-x` owns.
 - The media-standards schema payload. The entity shape is a future
-  media-standards spec shared by config and client. `INIT` carries the Media
-  type list only.
+  media-standards spec shared by configuration and client. `INIT` carries the
+  Media type list only.
 - Image bytes and derivative caching. The image route owns those.
 - The type and count summary, text search, and the update command.
+- Schema validation of mask paths. Step syntax is checked. A well-formed path
+  that finds nothing stays absent.
 
 ## Further Notes
 
-- **A View target is `{ media, id?, projection? }`.** A view selects entities and
-  may project their lock data. `steps` and `value` are not view target fields.
-- **One view shape, both directions.** A View returns the same `{ media, id }`
-  target a view request accepts, so a result chains back into `/api/view`. To
-  read data, add a `projection`. To act on it, send it to `POST /api/x`.
-- **Request and response share the `projection` key.** In the request it is a
-  list of paths. In the response it is the tree.
-- **Whole entity has one view spelling.** `projection: [[]]`. `projection: []`
-  is a `400`.
-- **Projection is per target.** Two targets on one entity merge their paths into
+- **A View target is `{ media, id?, mask? }`.** A view selects entities and may
+  project their lock data.
+- **One identity, both endpoints.** A response row carries `media`, `id`, and
+  optional `projection`. To read more or act, build a target from `media` and
+  `id`. To read data, add a `mask`. To act on it, send `{ media, id, steps? }`
+  to `POST /api/x`.
+- **The request uses `mask`; the response uses `projection`.** A client type
+  shows which is input and which is output.
+- **Whole entity has one view spelling.** `mask: [[]]`. `mask: []` is a `400`.
+- **Projection is per target.** Two targets on one entity merge their masks into
   one row.
 - **The wire shape mirrors the lock.** Objects keep their keys and arrays keep
   their length. A client uses one path walker for the lock and the projection.
@@ -448,8 +445,15 @@ targets and a projection.
   same uid space. **Media type** is a property of the **Entity**, not a separate
   bitmap space. Per-Media-type bitmaps are subsets over the same `U`. `not` is
   the complement in that one universe.
-- **No default Filter.** `predicate` omitted is true, all ones. A **Filter**
-  named `default` has no special meaning. Only an **Order** named `default`
-  replaces an omitted field.
 - **Order is a scan.** The result is produced by scanning the precomputed order
-  list and keeping uids in `R`. There is no rank map.
+  list and keeping uids in `R`.
+
+## Glossary updates
+
+Apply these to `GLOSSARY.md` when this spec is implemented:
+
+- **Mask**: a non-empty list of `Steps` on a view request target. It selects the
+  parts of a Lock to return. It is not a bitmap.
+- **Projection**: the thinned tree returned by a View after applying a mask.
+- **View target**: `{ media, id?, mask? }` on a request, and `{ media, id,
+  projection? }` in a response.

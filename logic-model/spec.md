@@ -456,7 +456,7 @@ separate sidebar.
 
 ## Further Notes
 
-- **This spec owns Logic evaluation only.** The View API and its projection are
+- **This spec owns Logic evaluation only.** The View API and its tree are
   `specs/api-view`, the locator shape is `specs/locator`, the action contract is
   `specs/api-x`, and the bytecode runtime is `specs/logic-runtime`.
 - **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and

@@ -5,9 +5,9 @@
 A path into a table needs one spelling across `d.get`, configuration `reads`,
 and the path fields of the endpoint targets.
 
-Each endpoint has a different target. A view selects entities and may carry a
-mask, and an action selects entities and a value path. The shared vocabulary is
-the locator and the step. Each endpoint spec owns its own target shape and
+Each endpoint has a different target. A view selects entities and may carry
+branches, and an action selects entities and a value path. The shared vocabulary
+is the locator and the step. Each endpoint spec owns its own target shape and
 matrix.
 
 ## Solution
@@ -25,7 +25,7 @@ Three shared pieces and one boundary.
   `expand_locator` is the pure function that reads a lock-rooted locator and
   produces `{ media, steps }`.
 - Each endpoint spec owns its target shape and matrix. `specs/api-view` owns the
-  view target and its mask, and `specs/api-x` owns the action target. Each
+  view target and its branches, and `specs/api-x` owns the action target. Each
   target shares the selection fields `media` and optional `id`, then adds the
   field its endpoint needs.
 
@@ -113,8 +113,9 @@ step.
 
 An empty step list applies zero steps. It is the identity path and returns the
 root table unchanged. Each endpoint decides how it spells the whole-entity path.
-The action target uses an absent `steps`. The view target uses `mask: [[]]`.
-`d.get(table, nil)` and `d.get(table, [])` both return the table itself.
+The action target uses an absent `steps`. The view target uses `branches: []` to
+return the full lock envelope and `branches: [[]]` to return the whole entity
+object. `d.get(table, nil)` and `d.get(table, [])` both return the table itself.
 
 ### 5. Configuration carries lock-rooted locators, never ids
 
@@ -132,8 +133,8 @@ and expansion.
 Each endpoint spec owns its target shape, presence matrix, validation and
 response:
 
-- `specs/api-view`: the view target `{ media, id?, mask? }` and its
-  `projection`.
+- `specs/api-view`: the view target `{ media, id?, branches? }` and its
+  `tree`.
 - `specs/api-x`: the action target `{ media, id?, steps? }` and the action
   context.
 
@@ -176,9 +177,10 @@ paths use. It does not define a target shape or a target matrix.
   and the configuration loader check `media` and step syntax.
 - **Two 1-based rules, one document.** Step *indexes* are 1-based because Lua
   and the wire both read them that way. The *step list* is a vector and starts at
-  `0`. The view target carries `mask`, a list of `Steps`. The action target
-  carries `steps`, one `Steps`.
+  `0`. The view target carries `branches`, a list of `Steps` paths. `branches: []`
+  returns the full lock envelope, and `branches: [[]]` returns the whole entity
+  object. The action target carries `steps`, one `Steps`.
 - **Endpoint specs own their targets.** A view target and an action target share
   `media` and optional `id`, and each adds its own field. The view target adds
-  `mask`, the action target adds `steps`. Each spec documents its own wire
+  `branches`, the action target adds `steps`. Each spec documents its own wire
   shape.

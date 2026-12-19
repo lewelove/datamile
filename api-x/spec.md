@@ -331,7 +331,7 @@ bulk target resolves in one pass and one response.
 - Schema validation of step paths. Steps are checked for syntax only. A
   well-formed path that finds nothing gives `nil`.
 - Client-type checks on `execute: false`. Every client gets the same response.
-- The view target and projection, which `specs/api-view` owns.
+- The view target and tree, which `specs/api-view` owns.
 - The query and view API in `specs/api-view`.
 
 ## Further Notes

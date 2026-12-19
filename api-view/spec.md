@@ -1,4 +1,4 @@
-# One View: targets, mask, projection, predicate, order and groups
+# One View: targets, branches, tree, predicate, order and groups
 
 ## Problem Statement
 
@@ -20,15 +20,16 @@ One endpoint, `POST /api/view`, that answers the list, the sidebar, and the row
 data in one request and one response:
 
 - **Targets**: required and non-empty. Each target names a **Media type**, an
-  optional **Entity** id, and an optional **Mask** of lock branches to return.
+  optional **Entity** id, and an optional **Branches** list of entity-rooted
+  paths to return.
 - **Predicate**: one expression over **Filter** names and pinned **Grouper**
   buckets, combined with `and`, `or` and `not`.
 - **An Order**: the order the result is walked in.
 - **Groups**: zero or more **Groupers**, chained, returned as lists of positions
   in the result.
 
-A View returns index results and projected lock data. It runs no Lua. Computed
-header values are deferred to a later spec.
+A View returns index results and a lock tree. It runs no Lua. Computed header
+values are deferred to a later spec.
 
 Groups are computed from the returned list itself, so the sidebar and the list
 cannot disagree. Every unknown name is a `400` that names the field.
@@ -67,24 +68,25 @@ cannot disagree. Every unknown name is a `400` that names the field.
     already returning, so that the two cannot drift and the cost is one walk.
 15. As a Daemon maintainer, I want **Library**, **Cabinet** and **Shelf** out of
     configuration, so that one composition model replaces three.
-16. As a client developer, I want each target to carry an optional mask, so that
+16. As a client developer, I want each target to carry optional branches, so that
     one request returns the row data I render.
 17. As a client developer, I want a target without `id` to read every **Entity**
     of a **Media type**, so that a grid needs one target.
-18. As a client developer, I want `mask: [[]]` to return the whole **Entity**, so
-    that a detail view needs one concrete target.
-19. As a client developer, I want a projected array to keep its source length,
+18. As a client developer, I want `branches: []` to return the full **Lock** and
+    `branches: [[]]` to return the whole **Entity**, so that a detail view can
+    choose the wrapped or unwrapped lock.
+19. As a client developer, I want an array in the tree to keep its source length,
     so that position `j` in the result is source index `j + 1`.
 20. As a client developer, I want a missing field to stay absent, so that data
     absence is not an error.
-21. As a client developer, I want overlapping targets to merge their masks, so
-    that one row carries the union of requested fields.
+21. As a client developer, I want overlapping targets to merge their branches,
+    so that one row carries the union of requested paths.
 22. As a client developer, I want a missing `id` to be a `404` and an unknown
-    media type or malformed step list to be a `400`, so that a wrong request
+    media type or malformed branch path to be a `400`, so that a wrong request
     fails loudly.
 23. As a Daemon maintainer, I want one bitmap per Media type over the one
     universe, so that candidate resolution is fast with or without ids.
-24. As a client developer, I want the request `mask` and the response `projection`
+24. As a client developer, I want the request `branches` and the response `tree`
     to have different names, so that a client type shows input and output
     without guessing.
 
@@ -98,7 +100,7 @@ POST /api/view
   "targets": [
     {
       "media": "album",
-      "mask": [
+      "branches": [
         ["tags", "album"],
         ["tags", "albumartist"],
         ["images", "main", 1, "address"]
@@ -123,14 +125,17 @@ POST /api/view
 ```
 
 - `targets` is required and non-empty. `targets: []` is a `400`.
-- A target has exactly the keys `media`, optional `id`, and optional `mask`. Any
-  other key is a `400`.
+- A target has exactly the keys `media`, optional `id`, and optional
+  `branches`. Any other key is a `400`.
 - `media` is required, non-empty, and a declared **Media type**.
 - `id` is optional. Present, it is a non-empty string and selects one
   **Entity**. Absent, it selects every **Entity** of that **Media type**.
   `null` is rejected.
-- `mask` is optional. Absent means identity only. Present is a non-empty list of
-  `Steps` paths. `mask: []` is a `400`. `mask: [[]]` returns the whole entity.
+- `branches` is optional. Absent means identity only. Present is a list of
+  entity-rooted `Steps` paths. `branches: []` returns the full lock envelope.
+  `branches: [[]]` returns the unwrapped lock, the whole entity object. To read
+  a branch, the server prepends the **Media type** and reads from the full
+  lock.
 - `predicate` is optional. Omitted means true, all ones. Its grammar and rules
   are in section 5.
 - `order` is optional. Omitted means the `default` **Order**.
@@ -147,15 +152,16 @@ calls.
 
 ### 2. The view target matrix
 
-| `id` | `mask` | Selects | Response `projection` |
+| `id` | `branches` | Selects | Response `tree` |
 | --- | --- | --- | --- |
 | absent | absent | every entity of `media` | absent |
 | present | absent | that one entity | absent |
 | absent | `[paths]` | every entity of `media` | tree for each entity |
 | present | `[paths]` | that one entity | tree for that entity |
+| absent | `[]` | every entity of `media` | full lock for each |
+| present | `[]` | that one entity | full lock |
 | absent | `[[]]` | every entity of `media` | whole entity for each |
 | present | `[[]]` | that one entity | whole entity |
-| absent or present | `[]` | `400` | none |
 
 - A target with `id` absent expands in identity order: **Media type**, then id,
   with natural string compare.
@@ -163,30 +169,45 @@ calls.
   `404` for the whole request, naming the **Media type** and id.
 - Targets are resolved against the in-memory index and deduplicated by
   `(media, id)` in first-reference order. One row per **Entity**.
-- Overlapping targets merge their masks for that **Entity**. The merged mask is
-  the union of their paths.
+- Overlapping targets merge their branches for that **Entity**. The merged
+  branches are the union of their paths. If any target on that **Entity** has
+  `branches: []`, the merged result is the full lock envelope. If no target has
+  `branches: []` but one has `branches: [[]]`, the merged result is the whole
+  entity object.
 - Response entries are in the order the **Order** produced.
 
-### 3. The projection tree
+### 3. The tree
 
-- A mask is a list of paths. Each path is a `Steps` list from `specs/locator`.
-- Paths are entity-rooted. They are checked for step syntax only. They are not
-  checked against a declared data schema.
-- Paths are combined by shared prefix into one tree. Two paths under one key
-  merge.
+- A branch is one entity-rooted `Steps` path from `specs/locator`. The first
+  step names a field inside the entity. The **Media type** is never written in a
+  branch. To read a branch, the server prepends the **Media type** and reads
+  from the full lock.
+- `branches` is a list of branches. Paths are checked for step syntax only.
+  They are not checked against a declared data schema.
+- Branches overlay one another. Paths are combined by shared prefix into one
+  tree. Two paths under one key merge.
 - A path that is a prefix of another wins. The narrower path adds nothing.
 - A leaf value is the value at that path in the entity.
-- A key the lock does not hold stays absent. The projection never invents a key
-  or a null for a missing object key.
+- A key the lock does not hold stays absent. The tree never invents a key or a
+  null for a missing object key.
 - Every path is data navigation. A well-formed path that finds nothing stays
   absent.
 - A path that ends at an array returns the whole array unchanged.
+- `branches: []` has no branches. It returns the full lock envelope without a
+  thinning walk.
+- `branches: [[]]` is one branch with zero steps. The server prepends the
+  **Media type**, so the branch becomes `[media]`. It returns the whole entity
+  object without a thinning walk.
+- The tree root is the full lock envelope when `branches` is `[]`. The tree root
+  is the entity object for every non-empty `branches` list. The **Media type**
+  key appears only in the full lock envelope, never as a branch step or in an
+  entity-rooted tree.
 
 ### 4. Arrays
 
-- A projected array has the same length as the source array.
+- An array in the tree has the same length as the source array.
 - Position `j`, 0-based, corresponds to source index `j + 1`.
-- If source index `j + 1` is selected, the position holds the projected element.
+- If source index `j + 1` is selected, the position holds the selected element.
 - If it is not selected, the position is null.
 - If the source array key is absent, the key stays absent. If the source array is
   empty, the result is an empty array.
@@ -264,7 +285,7 @@ and look like a valid result.
     {
       "media": "album",
       "id": "AFX - 2005 - Hangable Auto Bulb",
-      "projection": {
+      "tree": {
         "tags": { "album": "Hangable Auto Bulb", "albumartist": "Aphex Twin" },
         "images": { "main": [{ "address": "abc123" }, null] }
       }
@@ -278,18 +299,20 @@ and look like a valid result.
 
 - The response carries `{ "targets": [...] }`.
 - `targets` is always present and ordered. Every entry carries `media` and the
-  resolved `id`. `projection` is present only when the request target had `mask`.
-- The request uses `mask`, a list of paths. The response uses `projection`, the
-  thinned tree.
-- A row carries the identity and the projection. To read more or act, build a
-  target from `media` and `id`. `/api/view` accepts `{ media, id?, mask? }`.
+  resolved `id`. `tree` is present when at least one merged target for that row
+  had `branches`.
+- The request uses `branches`, a list of paths. The response uses `tree`, the
+  returned lock value. The tree is the full lock envelope for `branches: []` and
+  an entity-rooted tree otherwise.
+- A row carries the identity and the tree. To read more or act, build a target
+  from `media` and `id`. `/api/view` accepts `{ media, id?, branches? }`.
   `/api/x` accepts `{ media, id?, steps? }`.
 - `groups` is present only when `groupers` was requested.
-- A View returns index results and projected lock data. Computed values belong
-  to a later spec.
+- A View returns index results and tree data. Computed values belong to a later
+  spec.
 
-A single-entity read is one concrete target with `mask: [[]]`, no predicate, no
-order, and no groupers.
+A single-entity read is one concrete target with `branches: [[]]`, no predicate,
+no order, and no groupers.
 
 ### 8. Groups
 
@@ -351,8 +374,10 @@ a **Grouper** returns several buckets per **Entity**, and that is correct.
 ### 11. Selection, validation and errors
 
 - `media` must be declared, else `400`.
-- Each mask path must be a syntactically valid `Steps` list, else `400` before
-  any entity is read. Steps are not checked against a declared data schema.
+- Each branch must be a syntactically valid `Steps` list, else `400` before
+  any entity is read. An empty branch is allowed and returns the entity object.
+  `branches: []` is allowed and returns the full lock envelope. Steps are not
+  checked against a declared data schema.
 - A missing `id` is a `404` for the whole request.
 - Data absence is not an error. A missing value stays absent. A missing array
   element is null.
@@ -370,18 +395,19 @@ Candidate resolution: a target without `id` ORs its Media type bitmap into `C`.
 A target with `id` does one hash lookup and sets one bit. The predicate
 expression evaluates over `U` with bitmap operations, then `R = C AND P`. The
 order is one scan over one precomputed sorted list, keeping uids in `R`. The
-sidebar is one extra walk over the result. Projection runs one walk per target
-only when `mask` is present. A View runs no Lua at all. The response always
-carries `targets`, even when the caller only wanted the sidebar.
+sidebar is one extra walk over the result. The tree takes one walk per target
+only when `branches` has a non-empty branch. `branches: []` and `branches: [[]]`
+skip the walk. A View runs no Lua at all. The response always carries `targets`,
+even when the caller only wanted the sidebar.
 
-For a large result, the client sends a minimal mask or uses the slice pattern: an
-identity view first, then a view with the visible slice as concrete targets and a
-mask.
+For a large result, the client sends a minimal branch list or uses the slice
+pattern: an identity view first, then a view with the visible slice as concrete
+targets and branches.
 
 ## Testing Decisions
 
 - **What makes a good test:** a real request against a real index, asserting the
-  returned `targets`, `projection` and `groups`, and the status and message of a
+  returned `targets`, `tree` and `groups`, and the status and message of a
   rejected request. A test never inspects bitmaps or caches.
 - **Seam 1, the query engine.** The existing `datamile-logic` tests: candidates
   from targets and from multiple Media type targets, each predicate leaf, `and`,
@@ -393,21 +419,24 @@ mask.
 - **Seam 2, the Daemon.** The existing `TestServer` tests: one `POST /api/view`
   returning targets and groups, chained groupers, a `400` naming an unknown
   field, a malformed predicate expression, an unknown predicate name, a `400` for
-  a target with an extra field, a `400` for missing or empty `targets`, a `400`
-  for `mask: []`, a `404` for a missing id, a `400` for an unknown media type or
-  malformed mask step list, a `200` with the key absent for a well-formed mask
-  path that finds nothing, a projection tree with shared prefixes and prefix
+  a target with an extra field, a `400` for missing or empty `targets`, a `404`
+  for a missing id, a `400` for an unknown media type or malformed branch path,
+  a `200` with the key absent for a well-formed branch path that finds nothing,
+  a `200` with the full lock envelope for `branches: []`, a `200` with the whole
+  entity object for `branches: [[]]`, a tree with shared prefixes and prefix
   wins, array same length with null gaps, an overlapping target pair merging
-  masks, a single-entity read with `mask: [[]]`, and omitted `predicate`
+  branches, an overlapping pair with `branches: []` returning the full lock
+  envelope, an overlapping pair with `branches: [[]]` returning the whole entity
+  object, a single-entity read with `branches: [[]]`, and omitted `predicate`
   returning all candidates.
 - **Seam 3, the web app.** The existing `bun test` suite: one request per screen
-  with the grid mask, and groups resolved through the returned list.
+  with the grid branches, and groups resolved through the returned list.
 - **No new seams.** All three exist.
 
 ## Out of Scope
 
-- Derived values and Formatters. A View returns index results and projected lock
-  data. A client computes a header from the raw lock projection.
+- Derived values and Formatters. A View returns index results and tree data. A
+  client computes a header from the raw tree.
 - Pagination and limits. The client sends the slice it wants.
 - A general query language. Predicate expressions combine named Logic units
   with `and`, `or` and `not` only.
@@ -418,24 +447,32 @@ mask.
   Media type list only.
 - Image bytes and derivative caching. The image route owns those.
 - The type and count summary, text search, and the update command.
-- Schema validation of mask paths. Step syntax is checked. A well-formed path
+- Schema validation of branch paths. Step syntax is checked. A well-formed path
   that finds nothing stays absent.
 
 ## Further Notes
 
-- **A View target is `{ media, id?, mask? }`.** A view selects entities and may
-  project their lock data.
+- **A View target is `{ media, id?, branches? }`.** A view selects entities and
+  may return their lock data as a tree.
 - **One identity, both endpoints.** A response row carries `media`, `id`, and
-  optional `projection`. To read more or act, build a target from `media` and
-  `id`. To read data, add a `mask`. To act on it, send `{ media, id, steps? }`
-  to `POST /api/x`.
-- **The request uses `mask`; the response uses `projection`.** A client type
-  shows which is input and which is output.
-- **Whole entity has one view spelling.** `mask: [[]]`. `mask: []` is a `400`.
-- **Projection is per target.** Two targets on one entity merge their masks into
-  one row.
+  optional `tree`. To read more or act, build a target from `media` and `id`.
+  To read data, add `branches`. To act on it, send `{ media, id, steps? }` to
+  `POST /api/x`.
+- **The request uses `branches`; the response uses `tree`.** A client type shows
+  which is input and which is output.
+- **Full lock and whole entity have distinct spellings.** `branches: []` returns
+  the full lock envelope. `branches: [[]]` returns the unwrapped lock, the whole
+  entity object.
+- **Tree is per target.** Two targets on one entity merge their branches into
+  one row. If any target has `branches: []`, the row carries the full lock
+  envelope. If no target has `branches: []` and one has `branches: [[]]`, the row
+  carries the whole entity object.
+- **Branches are entity-rooted.** The first step is a field inside the entity.
+  The **Media type** is never written in a branch. The server prepends the
+  **Media type** to read a branch from the full lock. The entity-rooted tree has
+  no **Media type** key.
 - **The wire shape mirrors the lock.** Objects keep their keys and arrays keep
-  their length. A client uses one path walker for the lock and the projection.
+  their length. A client uses one path walker for the lock and the tree.
 - **Two indexing rules, each in its own domain.** A step index is 1-based
   because it indexes a **Lock** array that Lua also reads. A group position is
   0-based because it indexes a JSON response array the client already holds.
@@ -452,8 +489,11 @@ mask.
 
 Apply these to `GLOSSARY.md` when this spec is implemented:
 
-- **Mask**: a non-empty list of `Steps` on a view request target. It selects the
-  parts of a Lock to return. It is not a bitmap.
-- **Projection**: the thinned tree returned by a View after applying a mask.
-- **View target**: `{ media, id?, mask? }` on a request, and `{ media, id,
-  projection? }` in a response.
+- **Branch**: one entity-rooted `Steps` path on a View request target. Its first
+  step is a field inside the **Entity**. The server prepends the **Media type**
+  to read it from the full **Lock**. It is not a bitmap.
+- **View tree**: the **Lock** value returned by a View after applying
+  **Branches**. The response key is `tree`. The root is the full **Lock**
+  envelope when **Branches** is `[]`, and the **Entity** object otherwise.
+- **View target**: `{ media, id?, branches? }` on a request, and `{ media, id,
+  tree? }` in a response.

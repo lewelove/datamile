@@ -1,0 +1,17 @@
+# A research harness, not part of the datamile workspace. The empty [workspace]
+# table stops cargo from walking up into the repo workspace. The path dependency
+# reaches into the real crate so the baseline uses the production SortKey type.
+[workspace]
+
+[package]
+name = "sortbench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alphanumeric-sort = "1.5.8"
+anyhow = "1"
+datamile-logic = { path = "../../../../../crates/datamile-logic" }
+rayon = "1.12.0"
+serde_json = "1.0.154"
+smallvec = "1.16.6"

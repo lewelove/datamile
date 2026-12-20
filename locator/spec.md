@@ -79,7 +79,8 @@ Step = Key(string) | Index(usize)      // index is 1-based
   number a Lua number holds exactly.
 - A locator has no media-type requirement. `d.get(table, locator)` reads any
   table with one.
-- `d.get(table, nil)` and `d.get(table, [])` return the table itself.
+- `d.get(table)`, `d.get(table, nil)` and `d.get(table, [])` return the table
+  itself.
 
 The step list is a Rust vector, so its first element is index `0`. The *indexes*
 inside it are 1-based. The documentation states both once, and no layer converts
@@ -110,11 +111,11 @@ step.
 ### 4. The empty path
 
 An empty step list applies zero steps. It is the identity path and returns the
-root table unchanged. The action target uses `steps: []` for the whole entity
-object. Its full Lock envelope stays in `ctx.targets[i].lock`. The View uses
-`branches: []` to return the full Lock envelope and `branches: [[]]` to return
-the whole entity object. `d.get(table, nil)` and `d.get(table, [])` both return
-the table itself.
+root table unchanged. The action target omits `steps` or uses `steps: []` for
+the whole entity object. Its full Lock envelope stays in `ctx.targets[i].lock`.
+The View uses `branches: []` to return the full Lock envelope and `branches:
+[[]]` to return the whole entity object. `d.get(table)`, `d.get(table, nil)` and
+`d.get(table, [])` all return the table itself.
 
 ### 5. Configuration carries lock-rooted locators, never ids
 

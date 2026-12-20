@@ -24,7 +24,7 @@ uses to pick a renderer. The domain carries it as data.
 
 A Preset can carry:
 
-- an explicit `set` and `sequence`, both present or both absent;
+- a `set` and `sequence`, defaulted when omitted;
 - ordered option lists of Filter, Grouper, and Order names;
 - references to child Presets;
 - a display label.
@@ -33,9 +33,9 @@ The `datamile-logic` layer validates references, expression syntax, duplicates,
 and cycles at configuration evaluation time. The server emits Presets as data in
 `INIT` and `LOGIC_UPDATE`.
 
-The config declares the query fields. The logic layer validates them and the
-server emits them. The client picks a Preset, sends a query Preset's `set` and
-`sequence` to `/api/view`, and walks container Presets for layout.
+The config declares the query fields. The logic layer applies the defaults and
+validates them. The server emits them. The client picks a Preset, sends its
+`set` and `sequence` to `/api/view`, and walks container Presets for layout.
 
 The logic layer gains one generic Preset registry. Shelf, library, cabinet,
 sidebar, and room stay user and client concepts.
@@ -47,9 +47,10 @@ sidebar, and room stay user and client concepts.
    identities.
 2. As a config author, I want a Preset to reference existing Filters, Groupers,
    and Orders by name, so that I reuse Logic Unit definitions.
-3. As a config author, I want a Preset to carry an explicit set and sequence, so
-   that the client receives a ready-made View query.
-4. As a config author, I want a Preset with no set and no sequence to act as a
+3. As a config author, I want a Preset to carry a ready-made set and sequence,
+   with defaults when omitted, so that the client receives a complete View
+   query.
+4. As a config author, I want a Preset with `presets` children to act as a
    container, so that a cabinet can list shelves without defining a query.
 5. As a config author, I want a Preset to carry ordered option lists, so that a
    library menu keeps the order I wrote.
@@ -59,8 +60,8 @@ sidebar, and room stay user and client concepts.
    the configuration load, so that a typo never reaches the client.
 8. As a config author, I want a cycle between Presets to fail the load, so that
    the client never walks forever.
-9. As a config author, I want a Preset with only one of `set` and `sequence` to
-   fail the load, so that a half-built query never reaches the client.
+9. As a config author, I want an omitted `set` and `sequence` to take their
+   defaults, so that a shelf needs no boilerplate for the common case.
 10. As a config author, I want a duplicate `(role, name)` to fail the load, so
     that one Preset cannot silently replace another.
 11. As a config author, I want the role and name to follow the action naming
@@ -73,7 +74,7 @@ sidebar, and room stay user and client concepts.
     so that I resolve a reference with two lookups.
 15. As a client developer, I want a Preset reference to be a two-element array
     `[role, name]`, so that one identity shape works in config and on the wire.
-16. As a client developer, I want a query Preset to carry `set` and `sequence`,
+16. As a client developer, I want every Preset to carry `set` and `sequence`,
     so that I send them to `/api/view` directly.
 17. As a client developer, I want a container Preset to carry child references,
     so that I know to render its children.
@@ -115,22 +116,25 @@ A Preset definition carries these fields. Unknown fields fail the load.
 
 - `label`: optional non-empty string. If omitted, the wire omits the `label`
   key.
-- `set`: optional set expression. Grammar belongs to `specs/logic-model`.
-- `sequence`: optional sequence primitive. Grammar belongs to `specs/logic-model`.
+- `set`: optional set expression. It defaults to `true`. Grammar belongs to
+  `specs/logic-model`.
+- `sequence`: optional sequence primitive. It defaults to `{ "reverse": false }`.
+  Grammar belongs to `specs/logic-model`.
 - `filters`: optional ordered list of Filter names.
 - `orders`: optional ordered list of Order names.
 - `groupers`: optional ordered list of Grouper names.
 - `presets`: optional ordered list of Preset references.
 
-`set` and `sequence` are both present or both absent. A Preset with both is a
-query Preset. A Preset with neither is a container Preset. A Preset with only
-one fails the load.
+Omitted `set` defaults to `true`. Omitted `sequence` defaults to
+`{ "reverse": false }`. Omitted and explicit default are the same. A Preset with
+`presets` children is a container. A Preset with no children is a query Preset.
+A Preset can carry both.
 
 The definition carries these fields only. There is no `media` field. The
 universe is one space across all media types. A Preset that needs one media
 type writes a media leaf in its `set`.
 
-Option lists are data for the client. The query is the explicit `set` and
+Option lists are data for the client. The query is the defaulted `set` and
 `sequence`.
 
 ### 3. References
@@ -151,10 +155,10 @@ load.
 The server creates Logic Units from their own declarations. The config declares
 Filters, Groupers, and Orders. The Preset references them.
 
-The `datamile-logic` layer validates `set` and `sequence` as data at
-configuration evaluation time and emits them unchanged. The config writes the
-query fields explicitly. The client composes container Presets and reads each
-child Preset's `set` and `sequence`.
+The `datamile-logic` layer unwraps the definition, applies the defaults,
+validates `set` and `sequence` as data (grammar, leaf names, and references),
+and emits the defaulted values on the wire. The client composes container
+Presets and reads each child Preset's `set` and `sequence`.
 
 A Preset reference stays a child reference. A Preset is not a set leaf and not a
 sequence leaf. The client builds any combined query from the child Presets it
@@ -189,10 +193,10 @@ order. The Lua call is one plain function.
 object beside `logic`. `LOGIC_UPDATE` replaces the map, so a reload never leaves
 stale Presets in a client.
 
-A Preset is emitted as declared after validation. An omitted `label` has no
-`label` key on the wire. References stay as two-element arrays. Child Presets
-are not inlined. One Preset can be referenced by several parents without
-duplication.
+A Preset is emitted after defaults and validation. `set` and `sequence` are
+always present on the wire. An omitted `label` has no `label` key on the wire.
+References stay as two-element arrays. Child Presets are not inlined. One Preset
+can be referenced by several parents without duplication.
 
 Ordered lists keep their declared order. The server preserves the list order.
 
@@ -201,9 +205,9 @@ Ordered lists keep their declared order. The server preserves the list order.
 The client reads `presets[role][name]` from configuration data. The old Library,
 Shelf, and Cabinet client views are removed.
 
-- A query Preset sends its `set` and `sequence` to `/api/view` with the
-  requested `groupers` and `branches`.
-- A container Preset renders its `presets` children.
+- Every Preset carries a complete query. The client can send any Preset's `set`
+  and `sequence` to `/api/view` with the requested `groupers` and `branches`.
+- A Preset with `presets` children renders them.
 - The client builds menus from `filters`, `orders`, and `groupers` in list order.
 
 The client reads the ready-made `set` and `sequence` values from the Preset.
@@ -234,15 +238,18 @@ same `set` and `sequence` values it would receive from a hand-written request.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   cover: a valid query Preset, a valid container Preset, ordered option lists,
   child references, duplicate `(role, name)`, a malformed role, a malformed name,
-  an all-digit name, an empty name, `set` without `sequence`, `sequence` without
-  `set`, a duplicate name in an option list or child list, an unknown Filter, an
-  unknown Order, an unknown Grouper, an unknown child Preset, a direct cycle, an
+  an all-digit name, an empty name, omitted `set` defaulting to `true`, omitted
+  `sequence` defaulting to `{ "reverse": false }`, `sequence` without `set`
+  getting `set = true`, `set` without `sequence` getting the default sequence, a
+  duplicate name in an option list or child list, an unknown Filter, an unknown
+  Order, an unknown Grouper, an unknown child Preset, a direct cycle, an
   indirect cycle, an unknown definition field, and a `media` field rejected.
 
 - **Seam 2, the wire.** The existing `INIT` and `LOGIC_UPDATE` tests cover:
   Presets in the nested map, top-level `presets` beside `logic`, references as
-  two-element arrays, omitted labels absent, child Presets not inlined, list
-  order preserved, and a reload replacing the Preset map.
+  two-element arrays, `set` and `sequence` always present, omitted labels
+  absent, child Presets not inlined, list order preserved, and a reload
+  replacing the Preset map.
 
 - **Seam 3, end-to-end Daemon path.** One `TestServer` test loads a config with
   one shelf Preset, reads it from `INIT`, sends its `set` and `sequence` to
@@ -304,9 +311,9 @@ same `set` and `sequence` values it would receive from a hand-written request.
 Apply these to `GLOSSARY.md` when this spec is implemented:
 
 - **Preset**: a named container record with identity `(role, name)` that carries
-  explicit query data, option lists, and child Preset references. The logic
-  layer validates it at configuration evaluation time and the server emits it.
-  It never evaluates it.
+  query data, defaulted when omitted, option lists, and child Preset references.
+  The logic layer validates it at configuration evaluation time and the server
+  emits it. It never evaluates it.
 - **Preset role**: the first part of a Preset identity. The client uses it to
   choose a renderer. The domain carries it as data.
 - **Preset reference**: a two-element array `[role, name]` that names one Preset.

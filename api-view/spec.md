@@ -136,14 +136,15 @@ POST /api/view
 }
 ```
 
-- `set` is optional. Omitted means `true`. Its grammar and primitives belong to
-  `specs/logic-model`.
-- `sequence` is optional. Omitted means the builtin identity sequence over
-  `(media_type, id)` owned by Rust. If present, it is an object with optional
-  `order` and optional `reverse`, and at least one of them. `{}` is a `400`.
-  `{ "reverse": true }` with no `order` reverses the builtin identity sequence.
-  `reverse` reverses the full sequence, including the keyless tail. Its
-  primitive belongs to `specs/logic-model`.
+- `set` is optional. Omitted means the default `true`. Its grammar and
+  primitives belong to `specs/logic-model`.
+- `sequence` is optional. Omitted means the default `{ "reverse": false }`, the
+  builtin identity sequence over `(media_type, id)` owned by Rust.
+  `{ "reverse": false }` is the explicit spelling of the default. If present, it
+  is an object with optional `order` and optional `reverse`, and at least one of
+  them. `{}` is a `400`. `{ "reverse": true }` with no `order` reverses the
+  builtin identity sequence. `reverse` reverses the full sequence, including the
+  keyless tail. Its primitive belongs to `specs/logic-model`.
 - `groupers` is optional. Omitted means no grouping.
 - `branches` is optional. Omitted means identity only.
 - The request has exactly these keys. Any other key is a `400`.
@@ -156,8 +157,9 @@ Orders, and the boolean combinators.
 
 The sequence primitive belongs to `specs/logic-model`. It is an Order reference
 with optional `reverse` and walks the full universe, including the keyless
-tail. An omitted sequence uses the builtin identity sequence over
-`(media_type, id)` owned by Rust. `reverse` reverses the full sequence.
+tail. An omitted sequence means the default `{ "reverse": false }`, the builtin
+identity sequence over `(media_type, id)` owned by Rust. `reverse` reverses the
+full sequence.
 
 The View evaluates the set once over `U` and walks the sequence. It keeps each
 uid that the set contains. The result order is the sequence order.
@@ -294,8 +296,9 @@ Grouper returns several groups per entity.
 - An unknown Filter, Grouper, Order, or Media type name in `set` is a `400`.
 - An unknown Grouper group name in `set` is a `400`.
 - `sequence` must be omitted or an object with at least one of `order` and
-  `reverse`. `{}` is a `400`. A present `order` must name a declared Order, else
-  a `400`. Unknown sequence keys are a `400`.
+  `reverse`. `{}` is a `400`. Omitted `sequence` and `{ "reverse": false }` mean
+  the same. A present `order` must name a declared Order, else a `400`. Unknown
+  sequence keys are a `400`.
 - Each branch must be a syntactically valid `Steps` list, else a `400` before
   any entity is read.
 - A branches map key must be a declared Media type, else a `400`.
@@ -321,9 +324,10 @@ walk. A View runs no Lua at all.
 
 - **Seam 1, the query engine.** The existing `datamile-logic` tests cover: set
   expressions from `specs/logic-model`, sequence walk order, omitted set,
-  omitted sequence using the builtin identity sequence, `{ "reverse": true }`
-  with no `order`, `reverse` reversing the full sequence, `sequence: {}`
-  rejected, a user Order named `default` treated as ordinary, mixed Media types,
+  omitted sequence using the builtin identity sequence, `{ "reverse": false }`
+  matching an omitted sequence, `{ "reverse": true }` with no `order`, `reverse`
+  reversing the full sequence, `sequence: {}` rejected, a user Order named
+  `default` treated as ordinary, mixed Media types,
   unknown names rejected, an unknown Grouper group rejected, and groups as
   positions with the right counts and order from the Grouper `groups` list.
 
@@ -336,8 +340,9 @@ walk. A View runs no Lua at all.
   `branches: []` returning the full Lock envelope, `branches: [[]]` returning
   the whole entity object, a branches list for all rows, a branches map per
   media type, shared prefixes and prefix wins, array same length with null gaps,
-  omitted set returning all entities in the sequence, and omitted sequence
-  using the builtin identity sequence.
+  omitted set returning all entities in the sequence, omitted sequence using the
+  builtin identity sequence, and `{ "reverse": false }` matching an omitted
+  sequence.
 
 - **Seam 3, the web app.** The existing `bun test` suite covers: one request per
   screen with a Preset's set and sequence, branches for the row data, and groups
@@ -356,7 +361,7 @@ walk. A View runs no Lua at all.
 - The action target and contract, which `specs/api-x` owns.
 - The media-standards schema payload. `INIT` carries the Media type list only.
 - Image bytes and derivative caching. The image route owns those.
-- The type and count summary, text search, and the update command.
+- The type and count summary and the update command.
 - Schema validation of branch paths. Step syntax is checked. A well-formed path
   that finds nothing stays absent.
 - Library, Shelf, and Cabinet as domain concepts. Presets in `specs/presets`

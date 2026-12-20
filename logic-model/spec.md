@@ -183,7 +183,8 @@ observed group table in natural string order and returns the ordered table. An
 omitted field behaves as `function(groups) return groups end`, so natural order
 is kept. The returned strings must be exactly the groups that `select` produced
 across all Entities, each once. A missing group, an extra group, a duplicate, a
-non-string, or a non-table is an error at evaluation time. The `groups` hook
+non-string, or a non-table is an error at evaluation time. An error in the
+`groups` hook fails the whole pass and keeps the old state. The `groups` hook
 runs once per evaluation pass, not once per Entity. Its order is used in the
 `logic` wire and in View group output.
 
@@ -290,8 +291,9 @@ outside the set.
 The **sequence form** `{ "order": "name" }` contains the full universe `U` in the
 Order's sequence, including the keyless tail.
 
-No Order name is special. A View with an omitted sequence uses the builtin
-identity sequence over `(Media type, id)` owned by Rust.
+No Order name is special. A View with an omitted sequence uses the default
+`{ "reverse": false }`, the builtin identity sequence over `(Media type, id)`
+owned by Rust.
 
 ### 8. Set primitives
 
@@ -324,11 +326,12 @@ sets:
 
 The sequence primitive is `{ "order"?: "name", "reverse"?: bool }`. It walks
 the full universe in that Order's sequence, including the keyless tail. An
-omitted sequence means the builtin identity sequence over `(Media type, id)`
-natural order owned by Rust. An explicit sequence object must carry `order`,
-`reverse`, or both. `{}` is an error. `{ "reverse": true }` with no `order`
-reverses the builtin identity sequence. `reverse` reverses the full sequence,
-including the keyless tail.
+omitted sequence means the default `{ "reverse": false }`, the builtin identity
+sequence over `(Media type, id)` natural order owned by Rust.
+`{ "reverse": false }` is the explicit spelling of the default. An explicit
+sequence object must carry `order`, `reverse`, or both. `{}` is an error.
+`{ "reverse": true }` with no `order` reverses the builtin identity sequence.
+`reverse` reverses the full sequence, including the keyless tail.
 
 ### 10. Runtime boundary
 
@@ -359,8 +362,9 @@ per worker and runs `init.lua` in each.
 
 `INIT` and `LOGIC_UPDATE` carry a top-level `logic` object. `logic` carries
 `filters`, `groupers`, and `orders`, each a map from name to an entry, in
-natural name order. It has no `filters_order`, `orders_order`, or
-`groupers_order` arrays.
+natural name order. The order is for stable output, and clients do not depend on
+object key order. It has no `filters_order`, `orders_order`, or `groupers_order`
+arrays.
 
 Every entry carries an optional `label`. If `label` is absent, the wire omits
 the `label` key.
@@ -441,11 +445,11 @@ datamile.order("albumartist", {
 })
 ```
 
-| Entity | Hook returns | Key |
+| Entity | Hook tuple | Identity |
 | --- | --- | --- |
-| `AFX - 2005 - Hangable Auto Bulb` | `"Aphex Twin"` | `["Aphex Twin", "album", "AFX - 2005 - Hangable Auto Bulb"]` |
-| `Aphex Twin - 1996 - Richard D. James Album` | `"Aphex Twin"` | `["Aphex Twin", "album", "Aphex Twin - 1996 - Richard D. James Album"]` |
-| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `"Merzbow"` | `["Merzbow", "album", "Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11"]` |
+| `AFX - 2005 - Hangable Auto Bulb` | `("Aphex Twin")` | `("album", "AFX - 2005 - Hangable Auto Bulb")` |
+| `Aphex Twin - 1996 - Richard D. James Album` | `("Aphex Twin")` | `("album", "Aphex Twin - 1996 - Richard D. James Album")` |
+| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `("Merzbow")` | `("album", "Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11")` |
 
 The first two tie on `"Aphex Twin"`, so the appended id decides: `AFX …` before
 `Aphex Twin …`, because `F` sorts before `p` in natural order. The order is the
@@ -463,12 +467,12 @@ datamile.order("year_then_album", {
 })
 ```
 
-| Entity | Hook returns | Key |
+| Entity | Hook tuple | Identity |
 | --- | --- | --- |
-| `Aphex Twin - 1996 - Richard D. James Album` | `"1996", "Richard D. James Album"` | `["1996", "Richard D. James Album", "album", …]` |
-| `AFX - 2005 - Hangable Auto Bulb` | `"2005", "Hangable Auto Bulb"` | `["2005", "Hangable Auto Bulb", "album", …]` |
-| `Alva Noto - 2006 - For` | `"2006", "For"` | `["2006", "For", "album", …]` |
-| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `"2009", "Shirasagi: 13 Japanese Birds Pt. 11"` | `["2009", …, "album", …]` |
+| `Aphex Twin - 1996 - Richard D. James Album` | `("1996", "Richard D. James Album")` | `("album", "Aphex Twin - 1996 - Richard D. James Album")` |
+| `AFX - 2005 - Hangable Auto Bulb` | `("2005", "Hangable Auto Bulb")` | `("album", "AFX - 2005 - Hangable Auto Bulb")` |
+| `Alva Noto - 2006 - For` | `("2006", "For")` | `("album", "Alva Noto - 2006 - For")` |
+| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `("2009", "Shirasagi: 13 Japanese Birds Pt. 11")` | `("album", "Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11")` |
 
 Result order: 1996, 2005, 2006, 2009. The `1996-11` date becomes `1996` through
 `sub(1, 4)`, which is why a real date with a month still sorts by year.
@@ -523,8 +527,8 @@ datamile.order("year", {
 - `{ "order": "year" }` as a sequence contains every album, with keyless albums
   at the tail.
 - An omitted `set` in a View means `true`, so it contains every Entity.
-- An omitted `sequence` in a View uses the builtin identity sequence over
-  `(media type, id)`, including the keyless tail.
+- An omitted `sequence` in a View uses the default `{ "reverse": false }`, the
+  builtin identity sequence over `(media type, id)`, including the keyless tail.
 
 ## Testing Decisions
 
@@ -606,7 +610,8 @@ datamile.order("year", {
 - **An Order has two forms.** The set form selects the keyed head, meaning hook
   tuples with at least one non-null slot. The sequence form orders the full
   universe, including the keyless tail. No Order name is special. A View with an
-  omitted sequence uses the builtin identity sequence owned by Rust.
+  omitted sequence uses the default `{ "reverse": false }`, the builtin identity
+  sequence owned by Rust.
 
 ## Glossary updates
 
@@ -630,8 +635,8 @@ Apply these to `GLOSSARY.md` when this spec is implemented.
 - **Set primitive**: one leaf or combinator in a set expression. It produces one
   bitmap over `U`.
 - **Sequence primitive**: an Order reference with optional `reverse` that
-  walks the full universe in sequence order. An omitted sequence uses the
-  builtin identity sequence.
+  walks the full universe in sequence order. An omitted sequence means the
+  default `{ "reverse": false }`.
 - **Order set form**: the set primitive form of an Order. It contains keyed
   Entities whose hook tuple has at least one non-null slot.
 - **Logic units**: the declared filters, groupers, and orders carried in the

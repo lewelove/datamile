@@ -26,10 +26,10 @@ see every target at once, act on them together, and depend on their order.
 Logic evaluates one Entity at a time, is pure, and is cached per Entity. The two
 jobs have different run rules.
 
-The action target is `{ media, id, steps }`. Each target names one Entity and
-one `Steps` path inside that Entity. `steps: []` is the identity path and selects
-the whole Entity object. A non-empty `steps` selects the value at that path, or
-`nil` when the path does not land.
+The action target is `{ media, id, steps? }`. Each target names one Entity and
+an optional `Steps` path inside that Entity. Omitted `steps` and `steps: []` are
+the identity path and select the whole Entity object. A non-empty `steps`
+selects the value at that path, or `nil` when the path does not land.
 
 `ctx.targets` keeps the request order and keeps every duplicate target. One
 full-Lock table is shared by all targets for the same Entity in one request.
@@ -51,8 +51,9 @@ This spec owns the action target shape. `specs/locator` owns the **Locator**,
    playback queue can play the same Entity twice.
 5. As an action author, I want each target entry to carry the full **Lock**
    envelope, so that I can read the Entity and still walk up to the root.
-6. As an action author, I want `steps: []` to give the unwrapped Lock, so that a
-   target can carry the whole Entity object as its value.
+6. As an action author, I want omitted `steps` and `steps: []` to give the
+   unwrapped Lock, so that a target can carry the whole Entity object as its
+   value.
 7. As an action author, I want a non-empty `steps` to give the value at that
    path or `nil`, so that a sparse **Entity** still produces a target I can skip
    or report.
@@ -110,22 +111,23 @@ required and must be a function. The `ActionMap` broadcast on `INIT` and
 This spec owns the action target:
 
 ```
-ActionTarget = { media: string, id: string, steps: Step[] }
+ActionTarget = { media: string, id: string, steps?: Step[] }
 ```
 
 - `media` is required, non-empty, and a declared **Media type**.
 - `id` is required, non-empty, and names one **Entity** of that **Media type**.
   `null` is rejected.
-- `steps` is required. It is a `Steps` list inside the entity and may be empty.
-  `null` is rejected.
+- `steps` is optional. It is a `Steps` list inside the entity and may be empty.
+  An omitted `steps` means `nil` in `ctx`. `null` is rejected.
 - `steps` uses the `Steps` type from `specs/locator`.
-- A target has exactly the keys `media`, `id`, and `steps`. Any other key is a
+- A target has the keys `media`, `id`, and optional `steps`. Any other key is a
   `400`.
 
-`steps` gives two value modes:
+`steps` gives these value modes:
 
 | `steps` | `value` |
 | --- | --- |
+| omitted (`nil`) | the unwrapped **Lock**, `lock[media]`, which is the whole entity object |
 | `[]` | the unwrapped **Lock**, `lock[media]`, which is the whole entity object |
 | `[steps]` | the value at `steps` inside `lock[media]`, or `nil` when absent |
 
@@ -160,15 +162,16 @@ ctx = {
 
 - `media` is the **Media type** the target names.
 - `id` is the **Entity** id the target names.
-- `steps` is the wire `steps` list inside the entity. It is always present and
-  may be empty.
+- `steps` is the wire `steps` list inside the entity. It is `nil` when the
+  request omitted it, and an empty list when the request sent `[]`.
 - `lock` is the full **Lock** envelope, `{ [media] = ... }`, shared by every
   target of the same **Entity** in this request. The resolver loads and calls
   the **Entity**'s full-lock Lua bytecode chunk once per `(media, id)`, so each
   request gets a fresh table and a hook cannot poison the next request.
-- `value` is `d.get(lock[media], steps)`. `steps: []` gives `lock[media]`, the
-  whole entity object. A non-empty `steps` gives the value at that path inside
-  `lock[media]`, or `nil` when the Lock holds nothing there.
+- `value` is `d.get(lock[media], steps)`. It is a reference into the shared
+  lock table, not a copy. Omitted `steps` and `steps: []` give `lock[media]`,
+  the whole entity object. A non-empty `steps` gives the value at that path
+  inside `lock[media]`, or `nil` when the Lock holds nothing there.
 - `ctx` carries the structured `media`, `id`, and `steps` that came from the
   wire. The compact locator string is a text form.
 - `targets` is ordered as described above, with one entry per request target and
@@ -178,14 +181,15 @@ ctx = {
 
 Resolution runs against the in-memory index, never against disk.
 
-- The **Media type** must be one the configuration declares, else `400` before
-  any lookup.
-- `id` must be a non-empty string, else `400`. The **Entity** must be indexed,
-  else `404` for the whole request.
-- `steps` must be well formed, else `400` before any entity is read. A step is
-  well formed when it is a non-empty key or a 1-based index at most
-  `2^53 - 1`. An empty `steps` list is valid. Steps are not checked against a
-  declared data schema.
+- The request shape is checked first: unknown keys, a missing or non-string
+  `media` and `id`, and a `null` or malformed `steps` are `400`.
+- The **Media type** must be one the configuration declares, else `400`.
+- `id` must be a non-empty string, else `400`.
+- `steps` is optional. Omitted is valid. A present list must be well formed,
+  else `400`. A step is well formed when it is a non-empty key or a 1-based
+  index at most `2^53 - 1`. An empty `steps` list is valid. `null` is a `400`.
+  Steps are not checked against a declared data schema.
+- The **Entity** must be indexed, else `404` for the whole request.
 - `steps` never filters entities. A well-formed step that does not land gives
   `value = nil` for that target. The target still reaches the action.
 - Each request target produces one context target. Duplicate targets each
@@ -224,7 +228,6 @@ Resolution runs against the in-memory index, never against disk.
     {
       "media": "album",
       "id": "Artist - Album",
-      "steps": [],
       "lock_index": 1
     }
   ]
@@ -232,7 +235,8 @@ Resolution runs against the in-memory index, never against disk.
 ```
 
   `lock_index` is the 1-based index of the target's lock in `locks`. Duplicate
-  targets point at the same lock.
+  targets point at the same lock. The response omits `steps` when the request
+  omitted it, and carries the list otherwise.
 - An empty target list resolves to nothing and still runs the action.
 
 ### 7. The CLI
@@ -243,17 +247,18 @@ datamile x <NAME> [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 
 - `<NAME>` comes first so `-l`'s optional second value is unambiguous.
 - `-t` takes two values: a lock-rooted locator and an Entity id. The locator
-  names the Media type and the steps inside the entity. `-t album <id>` gives
-  `steps: []` and the unwrapped Lock. `-t album.tags.genre <id>` gives that
+  names the Media type and the steps inside the entity. `-t album <id>` omits
+  `steps` and gives the unwrapped Lock. `-t album.tags.genre <id>` gives that
   value path.
-- The pure `expand_locator` turns the locator into `media` and `steps`. The CLI
-  does not load the configuration or know which media types exist. An unknown
-  media type, an unknown id, or a malformed steps list comes back as a server
-  `400` or `404`. The wire request carries `media`, `id`, and `steps`.
+- The pure `expand_locator` turns the locator into `media` and `steps`. It loads
+  no configuration and does not know which media types exist. The CLI loads the
+  configuration once to run the action. An unknown media type, an unknown id, or
+  a malformed steps list comes back as a server `400` or `404`. The wire request
+  carries `media`, `id`, and optional `steps`.
 - `-l` reads a lock file, takes the **Media type** from the envelope and the id
-  from the lock. Without a locator it gives `steps: []` and the unwrapped Lock.
-  With a locator it gives the value at that path. A locator whose Media type
-  differs from the lock envelope fails in the CLI before the request.
+  from the lock. Without a locator it omits `steps` and gives the unwrapped
+  Lock. With a locator it gives the value at that path. A locator whose Media
+  type differs from the lock envelope fails in the CLI before the request.
 - Neither flag: one `*.lock.json` in the working directory is the target, none
   means an empty target list, several are ambiguous and fail.
 - Repeated `-t` and `-l` keep their written order and duplicates.
@@ -266,9 +271,10 @@ datamile x <NAME> [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 
 ### 8. The web app
 
-A click sends one target, `{ "media": "album", "id": "<id>", "steps": [] }`,
-with `execute: true`. The action map on `INIT` and `LOGIC_UPDATE` decides which
-buttons exist and what they are labelled.
+A click sends one target with the steps the action needs, with `execute: true`.
+`steps: []` is the default for an action that works on the whole Entity. The
+action map on `INIT` and `LOGIC_UPDATE` decides which buttons exist and what
+they are labelled.
 
 ### 9. Cost
 
@@ -284,15 +290,17 @@ concrete targets in that order.
   the action observed and what the caller got back. A test never inspects the
   resolver's internals.
 - **Seam 1, the run contract.** The existing `datamile-domain` tests for
-  `MediaVm::execute_action`: targets with `steps: []` and a non-empty `steps`;
-  the two `value` modes; `nil` for a path that does not land; request order;
+  `MediaVm::execute_action`: targets with omitted `steps`, `steps: []`, and a
+  non-empty `steps`; the value modes; `nil` for a path that does not land;
+  request order;
   duplicate targets preserved; one shared `lock` reference per `(media, id)`; a
   fresh lock table per request; and `options` and `isatty` passed through.
 - **Seam 2, the Daemon.** The existing `TestServer` tests for `POST /api/x`:
   empty-steps and value targets; a `400` for a missing media type, an empty
-  media type, a missing id, an empty id, `id: null`, a missing `steps`, `steps:
-  null`, a malformed steps list, and an unknown field; `404` for an unknown
-  action or id; a `200` with the unwrapped Lock for `steps: []`; a `200` with
+  media type, a missing id, an empty id, `id: null`, `steps: null`, a malformed
+  steps list, and an unknown field; an omitted `steps` giving `nil` steps and
+  the whole entity; `404` for an unknown action or id; a `200` with the
+  unwrapped Lock for `steps: []`; a `200` with
   `value = nil` for a well-formed step that does not land; `ActionTargets` on
   `execute: false` with deduplicated locks and duplicate targets in order
   sharing `lock_index`; an empty target list running once with no targets; and
@@ -342,16 +350,20 @@ concrete targets in that order.
 - **Duplicate targets share one lock table.** The action sees every duplicate
   entry and can still mutate one shared Lock table for that Entity in the
   request.
+- **`value` is a reference.** `ctx.targets[i].value` is
+  `d.get(lock[media], steps)`, a reference into the shared lock table, not a
+  copy. A target with no steps returns `lock[media]` with no walk.
 - **The full Lock envelope is always `ctx.targets[i].lock`.** `value` is the
-  entity object for `steps: []` and the path value for non-empty `steps`.
+  entity object for omitted `steps` and `steps: []`, and the path value for
+  non-empty `steps`.
 
 ## Glossary updates
 
 Apply these to `GLOSSARY.md` when this spec is implemented:
 
-- **Action target**: `{ media, id, steps }`. `steps` is required and may be
-  empty. `steps: []` selects the unwrapped Lock, the whole Entity object. A
+- **Action target**: `{ media, id, steps? }`. `steps` is optional. An omitted
+  `steps` and `steps: []` select the unwrapped Lock, the whole Entity object. A
   non-empty `steps` selects one value path.
 - **Action context**: `{ targets, options, isatty }`. Each target carries
-  `media`, `id`, `steps`, `lock`, and `value`, in request order with duplicates
-  preserved.
+  `media`, `id`, optional `steps`, `lock`, and `value`, in request order with
+  duplicates preserved.

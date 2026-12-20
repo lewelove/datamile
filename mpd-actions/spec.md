@@ -92,8 +92,8 @@ frames with its own clock.
 19. As a client developer, I want the `ActionMap` on `INIT` and `LOGIC_UPDATE` to
     list the playback actions, so that the client can render the controls the
     configuration declares.
-20. As an album client, I want to send file **Node** value **Targets** to `play`
-    and `enqueue`, so that the action body stays short and reads one
+20. As an album client, I want to send file **Node** value **Targets** to
+    playback actions, so that the action body stays short and reads one
     `location.path` per target.
 21. As a config author, I want the client call shape to stay a convention and not
     a config field, so that `d.action` keeps only `label`, `description`, and
@@ -324,11 +324,11 @@ the current **Locks**.
 ### 7. Actions and the wire
 
 `d.action(name, { label?, description?, run })` keeps its strict keys. The
-client call shape is a convention, not a configuration field. The album client
-sends file **Node** value **Targets** to `play` and `enqueue`. The action reads
-`target.value.location.path` and passes the paths to `d.mpd`. The action checks
-`location.kind == "file"` and raises an error when the caller sends another
-target.
+client call shape is a convention, not a configuration field. The client action
+name convention is future work in the client. An action that accepts file
+**Node** targets reads `target.value.location.path` and passes the paths to
+`d.mpd`. The action checks `location.kind == "file"` and raises an error when the
+caller sends another target.
 
 `POST /api/x` keeps the shape from `specs/api-x`:
 
@@ -440,6 +440,8 @@ Prior art: the existing web app API tests and player tests.
 - Server-side owner selection when owners from several **Media types** match one
   path.
 - Enforcing the client target shape in configuration.
+- The client action name convention and the client binding of controls to
+  action names. That is future work in the client.
 - Changing the **Target** shape, the **Action** contract, the locator rules, or
   the Logic model.
 - Portable locks whose paths are relative to a media root.

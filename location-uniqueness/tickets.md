@@ -1,6 +1,6 @@
 # Tickets: location-uniqueness
 
-## #1: [ ] Absolute Node paths in compile and the lock parser
+## #1: [x] Absolute Node paths in compile and the lock parser
 
 Scope: The compiler writes a canonical absolute path for every Node Location
 inside and outside the Entity dir. The lock parser rejects a relative Node

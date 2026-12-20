@@ -26,7 +26,7 @@ Acceptance criteria:
 - [ ] existing fixtures use absolute node paths
 - [ ] datamile-lock and the compile tests pass
 
-## #2: [ ] One owner per Media type and the derived owner lookup
+## #2: [x] One owner per Media type and the derived owner lookup
 
 Scope: The Entity index rejects two non-virtual Locations on the same canonical
 path in one Media type, across Entity roots and Nodes. A failed check keeps the

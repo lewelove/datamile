@@ -1,6 +1,6 @@
 # Tickets: logic-model
 
-## #1: [ ] Reads and the per-run contract
+## #1: [x] Reads and the per-run contract
 
 Scope: Filter, Grouper and Order declare `reads` (a lock-rooted locator or a
 list) instead of `media`. The loader validates the reads and derives coverage

@@ -28,7 +28,7 @@ Acceptance criteria:
 - [ ] one failing Entity does not drop the rest
 - [ ] the old view path keeps working through derived media coverage
 
-## #2: [ ] One universe
+## #2: [x] One universe
 
 Scope: The Entity index uses one uid space U across all Media types. Media
 type bitmaps, Filter bitmaps, Grouper group bitmaps and Order sequences live in

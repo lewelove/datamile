@@ -103,7 +103,7 @@ Acceptance criteria:
 - [ ] a wrong result fails the pass and keeps the old state
 - [ ] the ordered list reaches the wire and View output
 
-## #5: [ ] Set and sequence primitives
+## #5: [x] Set and sequence primitives
 
 Scope: One shared set expression validator and evaluator over U with all leaves
 (media, media+id, filter, grouper, grouper+group, order) and the boolean

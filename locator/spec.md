@@ -25,7 +25,7 @@ Three shared pieces and one boundary.
   produces `{ media, steps }`.
 - Each endpoint spec owns its projection or target shape. `specs/api-view` owns
 the View-level `branches` projection and its `tree`. `specs/api-x` owns the
-action target `{ media, id, steps }` and its context.
+action target `{ media, id, steps? }` and its context.
 
 The CLI, configuration and documentation use the locator string because a
 single token is convenient there. The wire and `ctx` use structured fields.
@@ -178,8 +178,8 @@ use. It does not define a projection or a target shape.
   and the wire both read them that way. The *step list* is a vector and starts at
   `0`. The View carries `branches`, a list of `Steps` paths. `branches: []`
   returns the full lock envelope, and `branches: [[]]` returns the whole entity
-  object. The action target carries required `steps`, one `Steps` list that may
+  object. The action target carries optional `steps`, one `Steps` list that may
   be empty.
 - **Endpoint specs own their shapes.** The View has a View-level `branches`
-  projection. The action target has required `media`, `id`, and `steps`. Each
-  spec documents its own wire shape.
+  projection. The action target has required `media` and `id`, and optional
+  `steps`. Each spec documents its own wire shape.

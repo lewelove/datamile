@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
-use datamile_lock::{PathStep, TargetKey};
+use datamile_lock::{Step, TargetKey};
 use datamile_logic::{
     EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
     PlayableMeta, SortKey, SortOrder,
@@ -299,7 +299,7 @@ fn evaluate_requests_returns_one_result_per_request_on_both_paths() {
 fn action_targets_resolve_from_the_index_only() {
     let state = test_state(engine_with(&[(ALBUM, "A", album_eval())]));
     let target =
-        TargetKey::try_from(("A".to_string(), vec![PathStep::Key(ALBUM.to_string())]))
+        TargetKey::try_from(("A".to_string(), vec![Step::Key(ALBUM.to_string())]))
             .expect("target key");
 
     let resolved = state

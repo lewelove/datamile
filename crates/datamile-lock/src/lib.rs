@@ -18,4 +18,6 @@ pub use entity::{
 };
 pub use error::LockError;
 pub use lock_file::{LOCK_SUFFIX, LockFile, WriteOutcome, is_lock_file, lock_path};
-pub use path::{PathStep, TargetKey, parse_path};
+pub use path::{
+    ExpandedLocator, Locator, Step, Steps, TargetKey, expand_locator, parse_locator,
+};

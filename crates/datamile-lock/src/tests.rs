@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use crate::entity::EntityLocation;
 use crate::{
-    EntityKey, EntityLock, LOCK_SUFFIX, LockFile, PathStep, TargetKey, is_lock_file,
-    lock_path, parse_path,
+    EntityKey, EntityLock, LOCK_SUFFIX, Locator, LockFile, Step, TargetKey,
+    expand_locator, is_lock_file, lock_path, parse_locator,
 };
 
 fn minimal() -> LockFile {
@@ -460,25 +460,25 @@ fn entity_key_separates_media_types_in_one_dir() {
 /// index. A hyphen stays part of the key, so `release-group.id` reads a
 /// MusicBrainz-style document.
 #[test]
-fn parse_path_splits_keys_and_positive_indexes() {
+fn parse_locator_splits_keys_and_positive_indexes() {
     assert_eq!(
-        parse_path("album").expect("root"),
-        vec![PathStep::Key("album".to_string())]
+        parse_locator("album".into()).expect("root"),
+        vec![Step::Key("album".to_string())]
     );
     assert_eq!(
-        parse_path("album.nodes.track.1").expect("nested"),
+        parse_locator("album.nodes.track.1".into()).expect("nested"),
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("nodes".to_string()),
-            PathStep::Key("track".to_string()),
-            PathStep::Index(1),
+            Step::Key("album".to_string()),
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(1),
         ]
     );
     assert_eq!(
-        parse_path("release-group.id").expect("hyphen"),
+        parse_locator("release-group.id".into()).expect("hyphen"),
         vec![
-            PathStep::Key("release-group".to_string()),
-            PathStep::Key("id".to_string()),
+            Step::Key("release-group".to_string()),
+            Step::Key("id".to_string()),
         ]
     );
 }
@@ -487,7 +487,7 @@ fn parse_path_splits_keys_and_positive_indexes() {
 /// leading zero never reaches the lock, because both would be read as a
 /// different key than the caller wrote.
 #[test]
-fn parse_path_rejects_empty_segments_and_non_positive_indexes() {
+fn parse_locator_rejects_empty_segments_and_non_positive_indexes() {
     for raw in [
         "",
         ".a",
@@ -501,8 +501,84 @@ fn parse_path_rejects_empty_segments_and_non_positive_indexes() {
         "9007199254740992",
         "99999999999999999999999999",
     ] {
-        assert!(parse_path(raw).is_err(), "'{raw}' must be rejected");
+        assert!(
+            parse_locator(raw.into()).is_err(),
+            "'{raw}' must be rejected"
+        );
     }
+}
+
+/// A dotted string and the same steps as a list parse to the same vector.
+#[test]
+fn parse_locator_reads_a_string_and_a_list_the_same_way() {
+    let from_text = parse_locator("album.nodes.track.1".into()).expect("string");
+    let from_list = parse_locator(Locator::Steps(vec![
+        Step::Key("album".to_string()),
+        Step::Key("nodes".to_string()),
+        Step::Key("track".to_string()),
+        Step::Index(1),
+    ]))
+    .expect("list");
+
+    assert_eq!(from_text, from_list);
+}
+
+/// An empty step list is the identity path. A bad step in a list fails the
+/// same way a bad string segment does.
+#[test]
+fn parse_locator_accepts_an_empty_list_and_rejects_bad_steps() {
+    assert_eq!(
+        parse_locator(Locator::Steps(Vec::new())).expect("identity"),
+        Vec::<Step>::new()
+    );
+
+    for step in [
+        Step::Key(String::new()),
+        Step::Index(0),
+        Step::Index(9_007_199_254_740_992),
+    ] {
+        assert!(
+            parse_locator(Locator::Steps(vec![step.clone()])).is_err(),
+            "{step:?} must be rejected"
+        );
+    }
+}
+
+/// A lock-rooted locator splits into its media type and the steps inside the
+/// entity. The split knows no declared media types.
+#[test]
+fn expand_locator_splits_media_and_steps() {
+    let nested = expand_locator("album.tags.genre".into()).expect("nested");
+    assert_eq!(nested.media, "album");
+    assert_eq!(
+        nested.steps,
+        vec![
+            Step::Key("tags".to_string()),
+            Step::Key("genre".to_string()),
+        ]
+    );
+
+    let root = expand_locator("album".into()).expect("media only");
+    assert_eq!(root.media, "album");
+    assert_eq!(root.steps, Vec::<Step>::new());
+
+    let unknown = expand_locator("mystery.tags.genre".into()).expect("unknown media");
+    assert_eq!(unknown.media, "mystery");
+    assert_eq!(
+        unknown.steps,
+        vec![
+            Step::Key("tags".to_string()),
+            Step::Key("genre".to_string()),
+        ]
+    );
+}
+
+/// A lock-rooted locator needs a media type as its first step.
+#[test]
+fn expand_locator_rejects_an_empty_locator_and_an_index_first_step() {
+    assert!(expand_locator(Locator::Steps(Vec::new())).is_err());
+    assert!(expand_locator(Locator::Steps(vec![Step::Index(1)])).is_err());
+    assert!(expand_locator("1.tags".into()).is_err());
 }
 
 /// A target key is the JSON pair `[id, path]`. Its path always starts with the
@@ -510,10 +586,10 @@ fn parse_path_rejects_empty_segments_and_non_positive_indexes() {
 #[test]
 fn target_key_is_a_two_tuple_with_a_media_first_path() {
     let path = vec![
-        PathStep::Key("album".to_string()),
-        PathStep::Key("nodes".to_string()),
-        PathStep::Key("track".to_string()),
-        PathStep::Index(1),
+        Step::Key("album".to_string()),
+        Step::Key("nodes".to_string()),
+        Step::Key("track".to_string()),
+        Step::Index(1),
     ];
     let key = TargetKey::try_from(("x".to_string(), path.clone())).expect("target");
 
@@ -531,14 +607,14 @@ fn target_key_is_a_two_tuple_with_a_media_first_path() {
 /// path never carries an empty key, a zero index or an index above `2^53 - 1`.
 #[test]
 fn target_key_rejects_an_empty_id_path_or_step() {
-    let album = PathStep::Key("album".to_string());
+    let album = Step::Key("album".to_string());
 
     for (id, path) in [
         (String::new(), vec![album.clone()]),
         ("x".to_string(), Vec::new()),
-        ("x".to_string(), vec![PathStep::Index(1)]),
-        ("x".to_string(), vec![PathStep::Key(String::new())]),
-        ("x".to_string(), vec![album.clone(), PathStep::Index(0)]),
+        ("x".to_string(), vec![Step::Index(1)]),
+        ("x".to_string(), vec![Step::Key(String::new())]),
+        ("x".to_string(), vec![album.clone(), Step::Index(0)]),
     ] {
         assert!(
             TargetKey::try_from((id.clone(), path.clone())).is_err(),
@@ -575,37 +651,37 @@ fn validate_path_walks_the_compiled_entity() {
     let lock = parse(raw).expect("valid lock");
 
     for path in [
-        vec![PathStep::Key("album".to_string())],
+        vec![Step::Key("album".to_string())],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("location".to_string()),
-            PathStep::Key("path".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("location".to_string()),
+            Step::Key("path".to_string()),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("tags".to_string()),
-            PathStep::Key("album".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("tags".to_string()),
+            Step::Key("album".to_string()),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("objects".to_string()),
-            PathStep::Key("info".to_string()),
-            PathStep::Key("a".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("objects".to_string()),
+            Step::Key("info".to_string()),
+            Step::Key("a".to_string()),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("images".to_string()),
-            PathStep::Key("main".to_string()),
-            PathStep::Index(1),
-            PathStep::Key("address".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("images".to_string()),
+            Step::Key("main".to_string()),
+            Step::Index(1),
+            Step::Key("address".to_string()),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("nodes".to_string()),
-            PathStep::Key("track".to_string()),
-            PathStep::Index(1),
-            PathStep::Key("tags".to_string()),
-            PathStep::Key("title".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(1),
+            Step::Key("tags".to_string()),
+            Step::Key("title".to_string()),
         ],
     ] {
         assert!(lock.validate_path(&path).is_ok(), "{path:?} must resolve");
@@ -620,33 +696,33 @@ fn validate_path_rejects_missing_keys_and_bad_indexes() {
 
     for path in [
         Vec::new(),
-        vec![PathStep::Key("vinyl".to_string())],
+        vec![Step::Key("vinyl".to_string())],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("missing".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("missing".to_string()),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("nodes".to_string()),
-            PathStep::Key("track".to_string()),
-            PathStep::Index(2),
+            Step::Key("album".to_string()),
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(2),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("nodes".to_string()),
-            PathStep::Key("track".to_string()),
-            PathStep::Index(0),
+            Step::Key("album".to_string()),
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(0),
         ],
-        vec![PathStep::Key("album".to_string()), PathStep::Index(1)],
+        vec![Step::Key("album".to_string()), Step::Index(1)],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("tags".to_string()),
-            PathStep::Index(1),
+            Step::Key("album".to_string()),
+            Step::Key("tags".to_string()),
+            Step::Index(1),
         ],
         vec![
-            PathStep::Key("album".to_string()),
-            PathStep::Key("id".to_string()),
-            PathStep::Key("deeper".to_string()),
+            Step::Key("album".to_string()),
+            Step::Key("id".to_string()),
+            Step::Key("deeper".to_string()),
         ],
     ] {
         assert!(

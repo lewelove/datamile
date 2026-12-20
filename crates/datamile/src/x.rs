@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Args};
 use datamile_domain::{ActionInput, load_config_only};
 use datamile_fs::expand_path;
-use datamile_lock::{LOCK_SUFFIX, TargetKey, is_lock_file, parse_path};
+use datamile_lock::{LOCK_SUFFIX, TargetKey, is_lock_file, parse_locator};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;
@@ -214,7 +214,7 @@ fn target_from_lock(file: &Path, path: Option<&str>) -> Result<TargetKey> {
 
 /// The target one id and one path string name.
 fn target_from_parts(id: String, path: &str) -> Result<TargetKey> {
-    let steps = parse_path(path)?;
+    let steps = parse_locator(path.into())?;
 
     Ok(TargetKey::try_from((id, steps))?)
 }

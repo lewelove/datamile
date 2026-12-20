@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use datamile_lock::{LockFile, PathStep};
+use datamile_lock::{LockFile, Step};
 use datamile_logic::SortKey;
 use serde_json::json;
 use tempfile::TempDir;
@@ -293,16 +293,16 @@ fn action_runs_with_the_target_context() {
                 media: "album".to_string(),
                 id: "x".to_string(),
                 path: vec![
-                    PathStep::Key("album".to_string()),
-                    PathStep::Key("tags".to_string()),
-                    PathStep::Key("title".to_string()),
+                    Step::Key("album".to_string()),
+                    Step::Key("tags".to_string()),
+                    Step::Key("title".to_string()),
                 ],
                 lock_index: 1,
             },
             ActionTarget {
                 media: "album".to_string(),
                 id: "x".to_string(),
-                path: vec![PathStep::Key("album".to_string())],
+                path: vec![Step::Key("album".to_string())],
                 lock_index: 1,
             },
         ],

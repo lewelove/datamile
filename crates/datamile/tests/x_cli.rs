@@ -554,7 +554,7 @@ async fn a_forged_lock_id_fails_at_the_server() {
     );
 }
 
-/// A bad `[PATH]` fails at `parse_path` before the daemon is called.
+/// A bad `[PATH]` fails at `parse_locator` before the daemon is called.
 #[tokio::test]
 async fn an_invalid_path_fails_before_the_daemon() {
     let fixture = Fixture::single();

@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use datamile_lock::PathStep;
+use datamile_lock::Step;
 use datamile_logic::{EvaluatedEntity, LogicManifest, SortKey, SortSection};
 use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
@@ -179,8 +179,8 @@ impl MediaVm {
             let path = self.lua.create_table()?;
             for (step_index, step) in target.path.iter().enumerate() {
                 match step {
-                    PathStep::Key(key) => path.set(step_index + 1, key.clone())?,
-                    PathStep::Index(value) => path.set(step_index + 1, *value)?,
+                    Step::Key(key) => path.set(step_index + 1, key.clone())?,
+                    Step::Index(value) => path.set(step_index + 1, *value)?,
                 }
             }
 
@@ -382,7 +382,7 @@ fn lock_table(lock_tables: &[Table], lock_index: usize) -> Result<&Table> {
 ///
 /// A step that does not land gives `nil`, the same as `d.get`, so
 /// `d.get(target.lock, target.path) == target.value` always holds.
-fn walk_path(root: &Table, path: &[PathStep]) -> Result<mlua::Value> {
+fn walk_path(root: &Table, path: &[Step]) -> Result<mlua::Value> {
     let mut current = mlua::Value::Table(root.clone());
 
     for step in path {
@@ -391,8 +391,8 @@ fn walk_path(root: &Table, path: &[PathStep]) -> Result<mlua::Value> {
         };
 
         current = match step {
-            PathStep::Key(key) => table.get(key.as_str())?,
-            PathStep::Index(index) => table.get(*index)?,
+            Step::Key(key) => table.get(key.as_str())?,
+            Step::Index(index) => table.get(*index)?,
         };
     }
 

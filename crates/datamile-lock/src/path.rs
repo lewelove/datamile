@@ -1,28 +1,65 @@
-//! Paths into a compiled lock.
+//! Locators: steps into a table or a compiled lock.
 //!
-//! A target path is a list of steps read from the top of the lock down to one
-//! value. A key reads an object field and a 1-based index reads an array item.
-//! The same step list crosses the HTTP wire, the CLI and Lua, so no layer
-//! converts between 0-based and 1-based indexes.
+//! A locator is a dotted string or a list of steps. A key reads an object field
+//! and a 1-based index reads an array item. The same step list crosses the HTTP
+//! wire, the CLI and Lua, so no layer converts between 0-based and 1-based
+//! indexes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::LockError;
 
-/// Largest path index both sides read exactly. `LuaJIT` numbers are doubles,
-/// so above `2^53 - 1` an index stops being a whole number.
-const MAX_PATH_INDEX: u64 = (1 << 53) - 1;
+/// Largest index both sides read exactly. `LuaJIT` numbers are doubles, so
+/// above `2^53 - 1` an index stops being a whole number.
+const MAX_INDEX: u64 = (1 << 53) - 1;
 
-/// One step of a target path: an object key or a 1-based array index.
+/// One step of a locator: an object key or a 1-based array index.
 ///
 /// JSON writes a key as a string and an index as a number, so
 /// `["album", "nodes", "track", 1]` round-trips as written.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PathStep {
+pub enum Step {
     Key(String),
     Index(usize),
+}
+
+/// A list of steps. It may be empty, which is the identity path.
+pub type Steps = Vec<Step>;
+
+/// A locator as configuration and the CLI write it: a dotted string or a step
+/// list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Locator {
+    Text(String),
+    Steps(Steps),
+}
+
+impl From<&str> for Locator {
+    fn from(raw: &str) -> Self {
+        Self::Text(raw.to_string())
+    }
+}
+
+impl From<String> for Locator {
+    fn from(raw: String) -> Self {
+        Self::Text(raw)
+    }
+}
+
+impl From<Steps> for Locator {
+    fn from(steps: Steps) -> Self {
+        Self::Steps(steps)
+    }
+}
+
+/// One lock-rooted locator split into its media type and the steps inside the
+/// entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpandedLocator {
+    pub media: String,
+    pub steps: Steps,
 }
 
 /// One exact place inside a compiled lock: the entity id and the path to it.
@@ -30,10 +67,10 @@ pub enum PathStep {
 /// On the wire it is the pair `[id, path]`. The first path step is always the
 /// media type, so a caller can name the media type without reading the lock.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "(String, Vec<PathStep>)", into = "(String, Vec<PathStep>)")]
+#[serde(try_from = "(String, Vec<Step>)", into = "(String, Vec<Step>)")]
 pub struct TargetKey {
     pub id: String,
-    pub path: Vec<PathStep>,
+    pub path: Vec<Step>,
 }
 
 impl TargetKey {
@@ -43,7 +80,7 @@ impl TargetKey {
     /// fails for a value built through the public constructor.
     #[must_use]
     pub fn media_type(&self) -> &str {
-        let Some(PathStep::Key(media)) = self.path.first() else {
+        let Some(Step::Key(media)) = self.path.first() else {
             unreachable!("a target key always starts with a media type key")
         };
 
@@ -51,15 +88,15 @@ impl TargetKey {
     }
 }
 
-impl TryFrom<(String, Vec<PathStep>)> for TargetKey {
+impl TryFrom<(String, Vec<Step>)> for TargetKey {
     type Error = LockError;
 
-    fn try_from((id, path): (String, Vec<PathStep>)) -> Result<Self, Self::Error> {
+    fn try_from((id, path): (String, Vec<Step>)) -> Result<Self, Self::Error> {
         if id.is_empty() {
             return Err(invalid("target id must not be empty"));
         }
 
-        let Some(PathStep::Key(media)) = path.first() else {
+        let Some(Step::Key(media)) = path.first() else {
             return Err(invalid(format!(
                 "target path for '{id}' must start with a media type key"
             )));
@@ -71,38 +108,19 @@ impl TryFrom<(String, Vec<PathStep>)> for TargetKey {
             )));
         }
 
-        for step in &path {
-            match step {
-                PathStep::Key(key) if key.is_empty() => {
-                    return Err(invalid(format!(
-                        "target path for '{id}' has an empty key step"
-                    )));
-                }
-                PathStep::Index(0) => {
-                    return Err(invalid(format!(
-                        "target path for '{id}' has index 0; indexes start at 1"
-                    )));
-                }
-                PathStep::Index(index) if *index as u64 > MAX_PATH_INDEX => {
-                    return Err(invalid(format!(
-                        "target path for '{id}' has index {index} above the limit {MAX_PATH_INDEX}"
-                    )));
-                }
-                _ => {}
-            }
-        }
+        validate_steps(&path)?;
 
         Ok(Self { id, path })
     }
 }
 
-impl From<TargetKey> for (String, Vec<PathStep>) {
+impl From<TargetKey> for (String, Vec<Step>) {
     fn from(key: TargetKey) -> Self {
         (key.id, key.path)
     }
 }
 
-/// Reads a dot-separated path string.
+/// Reads a dotted locator string into steps.
 ///
 /// A segment of digits becomes a 1-based index, and any other segment stays a
 /// key. An index must be at most `2^53 - 1`, the largest whole number Lua
@@ -110,18 +128,49 @@ impl From<TargetKey> for (String, Vec<PathStep>) {
 /// `release-group.id` reads an external document as written.
 ///
 /// ```
-/// # use datamile_lock::{PathStep, parse_path};
+/// # use datamile_lock::{Step, parse_locator};
 /// assert_eq!(
-///     parse_path("album.nodes.track.1").unwrap(),
+///     parse_locator("album.nodes.track.1".into()).unwrap(),
 ///     vec![
-///         PathStep::Key("album".into()),
-///         PathStep::Key("nodes".into()),
-///         PathStep::Key("track".into()),
-///         PathStep::Index(1),
+///         Step::Key("album".into()),
+///         Step::Key("nodes".into()),
+///         Step::Key("track".into()),
+///         Step::Index(1),
 ///     ]
 /// );
 /// ```
-pub fn parse_path(raw: &str) -> Result<Vec<PathStep>, LockError> {
+pub fn parse_locator(locator: Locator) -> Result<Steps, LockError> {
+    match locator {
+        Locator::Text(raw) => parse_text(&raw),
+        Locator::Steps(steps) => {
+            validate_steps(&steps)?;
+            Ok(steps)
+        }
+    }
+}
+
+/// Splits a lock-rooted locator into its media type and the steps inside the
+/// entity.
+///
+/// The split checks only that the locator is syntactically valid and starts
+/// with a key. It knows no declared media types.
+pub fn expand_locator(locator: Locator) -> Result<ExpandedLocator, LockError> {
+    let steps = parse_locator(locator)?;
+    let mut rest = steps.into_iter();
+
+    let Some(Step::Key(media)) = rest.next() else {
+        return Err(invalid(
+            "a lock-rooted locator must start with a media type key",
+        ));
+    };
+
+    Ok(ExpandedLocator {
+        media,
+        steps: rest.collect(),
+    })
+}
+
+fn parse_text(raw: &str) -> Result<Steps, LockError> {
     if raw.is_empty() || raw.starts_with('.') || raw.ends_with('.') || raw.contains("..")
     {
         return Err(invalid(format!(
@@ -129,12 +178,18 @@ pub fn parse_path(raw: &str) -> Result<Vec<PathStep>, LockError> {
         )));
     }
 
-    raw.split('.').map(parse_segment).collect()
+    let steps: Steps = raw
+        .split('.')
+        .map(parse_segment)
+        .collect::<Result<_, _>>()?;
+    validate_steps(&steps)?;
+
+    Ok(steps)
 }
 
-fn parse_segment(segment: &str) -> Result<PathStep, LockError> {
+fn parse_segment(segment: &str) -> Result<Step, LockError> {
     if !segment.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(PathStep::Key(segment.to_string()));
+        return Ok(Step::Key(segment.to_string()));
     }
 
     if segment.starts_with('0') {
@@ -147,13 +202,36 @@ fn parse_segment(segment: &str) -> Result<PathStep, LockError> {
         .parse::<usize>()
         .map_err(|_| invalid(format!("'{segment}' is too large for an index")))?;
 
-    if index as u64 > MAX_PATH_INDEX {
+    if index as u64 > MAX_INDEX {
         return Err(invalid(format!(
-            "'{segment}' is too large for an index; the limit is {MAX_PATH_INDEX}"
+            "'{segment}' is too large for an index; the limit is {MAX_INDEX}"
         )));
     }
 
-    Ok(PathStep::Index(index))
+    Ok(Step::Index(index))
+}
+
+/// One step syntax check shared by the parser, the lock path check and the
+/// target shape.
+fn validate_steps(steps: &[Step]) -> Result<(), LockError> {
+    for step in steps {
+        match step {
+            Step::Key(key) if key.is_empty() => {
+                return Err(invalid("path has an empty key step"));
+            }
+            Step::Index(0) => {
+                return Err(invalid("path has index 0; indexes start at 1"));
+            }
+            Step::Index(index) if *index as u64 > MAX_INDEX => {
+                return Err(invalid(format!(
+                    "path has index {index} above the limit {MAX_INDEX}"
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> LockError {
@@ -168,9 +246,9 @@ fn invalid(message: impl Into<String>) -> LockError {
 pub(crate) fn validate_path(
     media_type: &str,
     entity: &crate::EntityLock,
-    path: &[PathStep],
+    path: &[Step],
 ) -> Result<(), LockError> {
-    let Some(PathStep::Key(media)) = path.first() else {
+    let Some(Step::Key(media)) = path.first() else {
         return Err(invalid("target path must start with a media type key"));
     };
 
@@ -180,17 +258,7 @@ pub(crate) fn validate_path(
         )));
     }
 
-    for step in &path[1..] {
-        match step {
-            PathStep::Key(key) if key.is_empty() => {
-                return Err(invalid("target path has an empty key step"));
-            }
-            PathStep::Index(0) => {
-                return Err(invalid("target path has index 0; indexes start at 1"));
-            }
-            _ => {}
-        }
-    }
+    validate_steps(path)?;
 
     let root = serde_json::to_value(entity)?;
     let mut current = &root;
@@ -202,9 +270,9 @@ pub(crate) fn validate_path(
     Ok(())
 }
 
-fn walk<'a>(current: &'a Value, step: &PathStep) -> Result<&'a Value, LockError> {
+fn walk<'a>(current: &'a Value, step: &Step) -> Result<&'a Value, LockError> {
     match step {
-        PathStep::Key(key) => {
+        Step::Key(key) => {
             let Value::Object(map) = current else {
                 return Err(invalid(format!(
                     "cannot read key '{key}' from {}",
@@ -215,7 +283,7 @@ fn walk<'a>(current: &'a Value, step: &PathStep) -> Result<&'a Value, LockError>
             map.get(key)
                 .ok_or_else(|| invalid(format!("lock has no key '{key}'")))
         }
-        PathStep::Index(index) => {
+        Step::Index(index) => {
             let Value::Array(items) = current else {
                 return Err(invalid(format!(
                     "cannot read index {index} from {}",

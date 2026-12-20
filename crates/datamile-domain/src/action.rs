@@ -1,6 +1,6 @@
 //! Runtime action types: one call, its targets and the locks they read.
 
-use datamile_lock::{LockFile, PathStep};
+use datamile_lock::{LockFile, Step};
 use serde::{Deserialize, Serialize};
 
 /// One place an action runs on.
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct ActionTarget {
     pub media: String,
     pub id: String,
-    pub path: Vec<PathStep>,
+    pub path: Vec<Step>,
     pub lock_index: usize,
 }
 

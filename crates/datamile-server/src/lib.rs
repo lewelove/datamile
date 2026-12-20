@@ -29,7 +29,7 @@ pub use datamile_domain::{
     ForceMode, MediaEngine, UpdateScope, default_port,
 };
 use datamile_domain::{AllowedOrigin, ParsedEntity};
-pub use datamile_lock::{EntityKey, PathStep, TargetKey};
+pub use datamile_lock::{EntityKey, Step, TargetKey};
 use datamile_logic::LogicEngine;
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};

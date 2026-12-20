@@ -7,7 +7,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::error::LockError;
-use crate::{EntityLock, PathStep};
+use crate::{EntityLock, Step};
 
 /// Suffix of a compiled lock: one lock per media type per entity dir.
 pub const LOCK_SUFFIX: &str = ".lock.json";
@@ -98,7 +98,7 @@ impl LockFile {
     ///
     /// The first step must name this lock's media type. Every later key reads
     /// an object field and every later 1-based index reads an array item.
-    pub fn validate_path(&self, path: &[PathStep]) -> Result<(), LockError> {
+    pub fn validate_path(&self, path: &[Step]) -> Result<(), LockError> {
         crate::path::validate_path(&self.media_type, &self.entity, path)
     }
 

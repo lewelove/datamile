@@ -1,6 +1,6 @@
 # Tickets: locator
 
-## #1: [ ] Share Step, Steps, Locator and expand_locator
+## #1: [x] Share Step, Steps, Locator and expand_locator
 
 Scope: One shared step type, one locator parser and the pure expand_locator
 split in datamile-lock. Existing endpoints keep their behaviour and their wire

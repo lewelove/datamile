@@ -78,7 +78,7 @@ Acceptance criteria:
 - [ ] the Order set bitmap and sequence are rebuilt together
 - [ ] the tests above pass
 
-## #4: [ ] Grouper groups order
+## #4: [x] Grouper groups order
 
 Scope: A Grouper's `groups` table or function orders all observed group names.
 The loader accepts a table of strings or a function. The `groups` hook runs

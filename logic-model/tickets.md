@@ -131,7 +131,7 @@ Acceptance criteria:
 - [ ] every leaf is one bitmap over U
 - [ ] the sequence walk matches the spec
 
-## #6: [ ] The `logic` wire beside the old manifest
+## #6: [x] The `logic` wire beside the old manifest
 
 Scope: `INIT` and `LOGIC_UPDATE` carry a top-level `logic` object with
 `filters`, `groupers` and `orders` maps, optional labels and Grouper `groups`

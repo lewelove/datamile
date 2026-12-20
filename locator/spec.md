@@ -5,10 +5,9 @@
 A path into a table needs one spelling across `d.get`, configuration `reads`,
 and the path fields of the endpoint targets.
 
-Each endpoint has a different target. A view selects entities and may carry
-branches, and an action selects entities and a value path. The shared vocabulary
-is the locator and the step. Each endpoint spec owns its own target shape and
-matrix.
+The View uses branches, a list of `Steps` paths. The action target names one
+Entity and one `Steps` path. The shared vocabulary is the locator and the step.
+Each endpoint spec owns its own projection or target shape.
 
 ## Solution
 
@@ -24,10 +23,9 @@ Three shared pieces and one boundary.
   table is a lock envelope, so its first step happens to be the **Media type**.
   `expand_locator` is the pure function that reads a lock-rooted locator and
   produces `{ media, steps }`.
-- Each endpoint spec owns its target shape and matrix. `specs/api-view` owns the
-  view target and its branches, and `specs/api-x` owns the action target. Each
-  target shares the selection fields `media` and optional `id`, then adds the
-  field its endpoint needs.
+- Each endpoint spec owns its projection or target shape. `specs/api-view` owns
+the View-level `branches` projection and its `tree`. `specs/api-x` owns the
+action target `{ media, id, steps }` and its context.
 
 The CLI, configuration and documentation use the locator string because a
 single token is convenient there. The wire and `ctx` use structured fields.
@@ -56,7 +54,7 @@ single token is convenient there. The wire and `ctx` use structured fields.
 9. As a Daemon maintainer, I want malformed steps and absent data to be
    separate: a malformed step list is a `400`, while a well-formed path that
    finds nothing gives absent or null data for that entity, so that a bulk
-   target is not broken by one sparse **Entity**.
+   target list is not broken by one sparse **Entity**.
 10. As a reader of this repository, I want one document that defines the locator
     and the step, so that the endpoint specs can reference it instead of each
     describing paths differently.
@@ -112,10 +110,11 @@ step.
 ### 4. The empty path
 
 An empty step list applies zero steps. It is the identity path and returns the
-root table unchanged. Each endpoint decides how it spells the whole-entity path.
-The action target uses an absent `steps`. The view target uses `branches: []` to
-return the full lock envelope and `branches: [[]]` to return the whole entity
-object. `d.get(table, nil)` and `d.get(table, [])` both return the table itself.
+root table unchanged. The action target uses `steps: []` for the whole entity
+object. Its full Lock envelope stays in `ctx.targets[i].lock`. The View uses
+`branches: []` to return the full Lock envelope and `branches: [[]]` to return
+the whole entity object. `d.get(table, nil)` and `d.get(table, [])` both return
+the table itself.
 
 ### 5. Configuration carries lock-rooted locators, never ids
 
@@ -133,13 +132,12 @@ and expansion.
 Each endpoint spec owns its target shape, presence matrix, validation and
 response:
 
-- `specs/api-view`: the view target `{ media, id?, branches? }` and its
-  `tree`.
-- `specs/api-x`: the action target `{ media, id?, steps? }` and the action
+- `specs/api-view`: the View-level `branches` projection and its `tree`.
+- `specs/api-x`: the action target `{ media, id, steps }` and the action
   context.
 
-This spec owns the **Locator**, the **Step**, and the step syntax those target
-paths use. It does not define a target shape or a target matrix.
+This spec owns the **Locator**, the **Step**, and the step syntax those paths
+use. It does not define a projection or a target shape.
 
 ## Testing Decisions
 
@@ -160,8 +158,8 @@ paths use. It does not define a target shape or a target matrix.
 
 ## Out of Scope
 
-- The endpoint target shapes and matrices. `specs/api-view` and `specs/api-x`
-  own them.
+- The View projection and the action target shape. `specs/api-view` and
+  `specs/api-x` own them.
 - The CLI flag mapping. `specs/api-x` owns it.
 - Wildcards. A locator names one exact path; "every element of a list" is
   expressed by naming the list itself.
@@ -177,10 +175,10 @@ paths use. It does not define a target shape or a target matrix.
   and the configuration loader check `media` and step syntax.
 - **Two 1-based rules, one document.** Step *indexes* are 1-based because Lua
   and the wire both read them that way. The *step list* is a vector and starts at
-  `0`. The view target carries `branches`, a list of `Steps` paths. `branches: []`
+  `0`. The View carries `branches`, a list of `Steps` paths. `branches: []`
   returns the full lock envelope, and `branches: [[]]` returns the whole entity
-  object. The action target carries `steps`, one `Steps`.
-- **Endpoint specs own their targets.** A view target and an action target share
-  `media` and optional `id`, and each adds its own field. The view target adds
-  `branches`, the action target adds `steps`. Each spec documents its own wire
-  shape.
+  object. The action target carries required `steps`, one `Steps` list that may
+  be empty.
+- **Endpoint specs own their shapes.** The View has a View-level `branches`
+  projection. The action target has required `media`, `id`, and `steps`. Each
+  spec documents its own wire shape.

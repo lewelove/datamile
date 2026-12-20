@@ -175,9 +175,9 @@ current index, and the client decides which **Media type** it wants.
 ### 6. Target and locator shape
 
 The action target shape is defined by `specs/api-x`. An owner is an action
-target with `media`, optional `id`, and optional `steps`. `location.path` stays
-inside the **Lock** under the fixed `location` section. A value target or a
-locator can name it.
+target with required `media`, required `id`, and a non-empty `steps` path to its
+**Location**. `steps: []` names the whole entity. `location.path` stays inside
+the **Lock** under the fixed `location` section. A locator can name it.
 
 ### 7. Lock migration
 
@@ -208,6 +208,7 @@ reload paths. They cover a duplicate path in one **Media type** failing with an
 error that names both **Targets**, the previous index staying active, a duplicate
 across two **Media types** succeeding, a **Node** matching an **Entity** root in
 one **Media type** failing, and an owner list with one entry per **Media type**.
+Each owner entry carries required `media` and `id` and a non-empty `steps` path.
 
 The owner list is observed through the playback state frame defined by
 `specs/mpd-actions`, not through a private lookup.

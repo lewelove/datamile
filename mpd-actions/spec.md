@@ -366,8 +366,9 @@ d.action("play", {
 })
 ```
 
-`execute: false` still returns locks and target coordinates only. A CLI action
-runs the same Lua with the same `d.mpd` namespace and configuration.
+Duplicate targets keep their order, so a queue action can enqueue the same file
+twice. `execute: false` still returns locks and target coordinates only. A CLI
+action runs the same Lua with the same `d.mpd` namespace and configuration.
 
 ### 8. Removal and transition
 
@@ -382,8 +383,8 @@ Daemon.
 
 The web app calls actions through `/api/x` with file **Node** targets. It reads
 `SESSIONS`, takes `media` and `id` from the inline owners, reads cover data
-through `POST /api/view` with branches, and ticks elapsed locally between
-frames.
+through `POST /api/view` with a set, a sequence, and branches, and ticks elapsed
+locally between frames.
 It no longer calls the fixed playback routes.
 
 ## Testing Decisions
@@ -406,9 +407,10 @@ Prior art: the existing MPD actor tests and the Lua action tests.
 
 `TestServer` and `TestSocket` tests cover a `play` action called through
 `POST /api/x` with file **Node** targets. They assert the MPD command list, the
-`SESSIONS` frame with MPD fields and inline owners, an owner update after a
-**Reload** or **Reset** without an MPD event, a new socket receiving the current
-session after the refresh, and the old playback routes no longer answering.
+`SESSIONS` frame with MPD fields and inline owners, a duplicate file **Node**
+target reaching the action twice in order, an owner update after a **Reload** or
+**Reset** without an MPD event, a new socket receiving the current session after
+the refresh, and the old playback routes no longer answering.
 
 Prior art: the existing `TestServer` and `TestSocket` tests, including the
 subscribe-before-refresh test.

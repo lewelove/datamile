@@ -3,16 +3,11 @@
 ## Problem Statement
 
 A Logic hook reads an **Entity**'s **Lock** through `d.get`, and nothing in the
-configuration says what the hook actually reads. Four things follow.
-
-**The engine cannot know what to build.** Every **Reload**, **Reset** and
-Daemon start decodes each **Lock** in full into Lua tables, because the
-configuration does not say which parts a hook touches. The **Entity index** can
-precompile Lua bytecode for Actions, but it cannot precompile the values Logic
-units read until the units declare those reads.
-
-**Media and reads can disagree.** A unit that declares a **Media type** and
-reads another type's fields gets `nil`, and nothing reports it.
+configuration says what the hook actually reads. Two things follow. Every
+**Reload**, **Reset** and Daemon start decodes each **Lock** in full into Lua
+tables, because the configuration does not say which parts a hook touches. The
+**Entity index** can precompile Lua bytecode for Actions, but it cannot
+precompile the values Logic units read until the units declare those reads.
 
 **Return shapes are loose.** A `match` returning a string is treated as true, a
 `select` returning a number is wrapped into a bucket, and a `sort` returning a
@@ -25,12 +20,16 @@ breaks ties by looking the **Entity** id up inside the comparator. The order is
 correct but the tiebreak is a second mechanism with its own lookup, and it
 applies only because someone remembered to add it.
 
+**Queries have no shared primitive layer.** A View needs one set language and
+one sequence over the one universe. Logic units expose Filters, Groupers, and
+Orders, and an Order currently produces only a sorted list.
+
 ## Solution
 
 Give every Logic unit an explicit set of **reads**. A **Locator** is defined by
 `specs/locator`: a chain of steps into any table, written as a dotted string. In
 configuration, a read is a lock-rooted locator whose first step names the
-**Media type**, for example `album.tags.genre`.
+**Media type**, for example `album.tags.genre`. Coverage comes from the reads.
 
 - A unit makes **one run per Entity per applicable read**, and the hook receives
   the unwrapped value at that locator's steps.
@@ -43,13 +42,15 @@ configuration, a read is a lock-rooted locator whose first step names the
   chunk storage and the evaluation runtime belong to `specs/logic-runtime`.
 - A sort key carries the **Entity**'s identity inside it, so the comparator has
   no tiebreak step and the order is a function of the data alone.
+- Logic units expose **set primitives** and **sequence primitives** over one
+  universe `U`. An **Order** produces both a set form and a sequence form.
 
 ## User Stories
 
 1. As a config author, I want to declare what a Logic unit reads as a locator, so
    that the declaration and the code cannot disagree.
 2. As a config author, I want the **Media type** to come from the locator's first
-   segment, so that I cannot declare one type and read another.
+   segment, so that one locator names one scope and one value chain.
 3. As a config author, I want a malformed read locator or an undeclared media
    type to fail the configuration load, so that a broken unit never reaches a
    **Reload**.
@@ -70,35 +71,50 @@ configuration, a read is a lock-rooted locator whose first step names the
 10. As a config author, I want `sort` to return one key or a homogeneous list of
     keys, so that multi-key sorting needs no extra engine feature.
 11. As a config author, I want an Order to take exactly one read per **Media
-    type**, so that "one key per **Entity**" is a rule instead of a guess about
-    which read wins, and a cross-media Order stays possible.
-12. As a config author, I want a fallback chain written inside one hook over a
+    type** it covers, so that "one key per **Entity**" is a rule instead of a
+    guess about which read wins.
+12. As a config author, I want the `default` Order to cover every declared
+    **Media type**, so that the default sequence never silently puts a type at
+    the tail.
+13. As a config author, I want a fallback chain written inside one hook over a
     parent read, so that `custom_albumartist or albumartist` stays one
     expression.
-13. As a config author, I want a hook that reads two distant fields to declare
+14. As a config author, I want a hook that reads two distant fields to declare
     the root and keep working, so that the strict rules never block a real unit.
-14. As a client developer, I want `INIT` and `LOGIC_UPDATE` to carry the declared
+15. As a client developer, I want `INIT` and `LOGIC_UPDATE` to carry the declared
     Filters, Groupers and Orders with their labels, so that a UI can offer them
     without a config file.
-15. As a collector, I want the same sort order after every **Reload** and
+16. As a client developer, I want the wire entries to carry label and
+    kind-specific metadata, so that the manifest carries one truth per unit.
+17. As a client developer, I want a set expression grammar over media types,
+    entities, Filters, Grouper keys, Orders, and boolean combinators, so that a
+    View can express any selection.
+18. As a client developer, I want an Order to provide a set form and a sequence
+    form, so that the sorted head is a selection and the full order is a
+    sequence.
+19. As a client developer, I want an empty-list sort key to stay a valid
+    non-Null key, so that the identity key keeps its place.
+20. As a collector, I want the same sort order after every **Reload** and
     **Reset**, even when two **Entities** have equal keys, so that a list never
     reshuffles on its own.
-16. As a collector, I want a keyless **Entity** to stay at the end of an order,
+21. As a collector, I want a keyless **Entity** to stay at the end of an order,
     so that an incomplete **Lock** does not jump to the top.
-17. As a collector with more than one **Media type**, I want one unit to cover
+22. As a collector with more than one **Media type**, I want one unit to cover
     albums and films, so that a shared vocabulary such as genre is declared once.
-18. As a collector, I want a multi-read Grouper to place one **Entity** in
+23. As a collector, I want a multi-read Grouper to place one **Entity** in
     several buckets of the same Grouper, so that "genre or style" is one
     sidebar.
-19. As a plugin author, I want the same locator notation in configuration, in
+24. As a plugin author, I want the same locator notation in configuration, in
     `d.get`, in `datamile x` and in the docs, so that one spelling works
     everywhere.
-20. As a Daemon maintainer, I want one run per **Entity** per read, so that the
+25. As a Daemon maintainer, I want one run per **Entity** per read, so that the
     cost of a unit is visible in its declaration.
-21. As a Daemon maintainer, I want the comparator to compare finished keys with
+26. As a Daemon maintainer, I want the comparator to compare finished keys with
     no lookup, so that building an order does not hash ids per comparison.
-22. As a Daemon maintainer, I want an error to name the unit, the locator and the
+27. As a Daemon maintainer, I want an error to name the unit, the locator and the
     received type, so that a broken hook is one log line away from its fix.
+28. As a Daemon maintainer, I want every set leaf to be one bitmap over `U`, so
+    that mixed-media selection needs no separate path per type.
 
 ## Implementation Decisions
 
@@ -120,6 +136,9 @@ reads = { "album.tags.genre", "film.tags.genre" }
 A read has no id field. Every segment is a step. The locator must parse and its
 first step must be a declared **Media type**. Steps are not checked against
 declared Tags, Objects, Images, or Nodes, so a unit cannot name one **Entity**.
+
+A Logic unit carries no `media` field. Its coverage is the set of **Media
+types** that appear as first steps across its reads.
 
 ### 2. Selection and runs
 
@@ -170,12 +189,16 @@ There is nothing to merge, because every contribution is applied directly:
 
 An Order produces one position per **Entity**. Two runs for one **Entity** that
 each return a key have no independent meaning, so the loader requires exactly
-one read per **Media type** an Order covers. The same read rule lets a declared
-`default` Order cover several Media types.
+one read per **Media type** an Order covers.
+
+A declared `default` Order must cover every declared **Media type**, or the load
+fails. The default is the order a client gets without asking, so a partial
+default would silently put every **Entity** of another **Media type** at the
+end.
 
 This rule scopes reads, not bitmaps. Filter bitmaps, Grouper bucket bitmaps and
-Order lists stay in the one universe across all **Media types**. **Media type**
-only decides which read applies to an **Entity**.
+Order lists live in the one universe `U` across all **Media types**. **Media
+type** only decides which read applies to an **Entity**.
 
 ```
 order 'albumartist': an order produces one key per entity, so it takes one read per media type
@@ -233,22 +256,71 @@ the order a pass happened to recompile **Entities** in.
 The comparator compares the finished tuple and does no id lookup. The tuple
 already carries the natural-order key.
 
-### 7. Runtime boundary
+### 7. Order set form and sequence form
+
+Every Order produces two forms with the same name.
+
+The **set form** `{ "order": "name" }` contains the **Entities** whose hook key
+is not the `Null` tail. An **Entity** covered by the Order with a non-null hook
+key is in the set. An empty-list hook key is non-null and is in the set. An
+**Entity** with a `nil` hook result or an uncovered **Media type** is in the
+`Null` tail and outside the set.
+
+The **sequence form** `{ "order": "name" }` contains the full universe `U` in the
+Order's sequence, including the `Null` tail.
+
+The `default` Order is the identity order over `(Media type, id)`. Its set form
+contains every **Entity**. Its sequence form is the identity sequence.
+
+### 8. Set primitives
+
+A set expression is `true`, `false`, or an object with exactly one of these key
+sets:
+
+1. `{ "media": "album" }`. All entities of that media type.
+2. `{ "media": "album", "id": "X" }`. One entity.
+3. `{ "filter": "owned" }`. One Filter bitmap.
+4. `{ "grouper": "genre" }`. Entities with any bucket in that Grouper.
+5. `{ "grouper": "genre", "key": "Noise" }`. One Grouper key bitmap.
+6. `{ "order": "year" }`. The set form of an Order.
+7. `{ "and": [...] }`, `{ "or": [...] }`, `{ "not": ... }`.
+
+- An expression object has exactly one form. An unknown key, `{}`, or a wrong
+  value type is an error that names the field and its path.
+- Every leaf value is one string. A list of values is not a leaf value.
+- Unknown Filter, Grouper, Order, and Media type names are errors.
+- `and` intersects its child bitmaps. An empty `and` is `U`.
+- `or` unions its child bitmaps. An empty `or` is the empty bitmap.
+- `not` is the complement inside `U`.
+- A known Media type and a known id that is absent from the index selects
+  nothing.
+- Every leaf is one bitmap over `U`. A unit that covers only some Media types
+  has no bits set for the others. `not` of that leaf includes the other
+  **Entities**, because they are in `U`.
+
+### 9. Sequence primitive
+
+The only sequence primitive is an Order reference `{ "order": "name" }`. It
+walks the full universe in that Order's sequence, including the `Null` tail. An
+omitted sequence means the `default` Order.
+
+### 10. Runtime boundary
 
 Each read is compiled to Lua bytecode and each run gets a fresh value. The
 bytecode chunks, their storage in the **Entity index**, their lifecycle, and the
 parallel evaluation path belong to `specs/logic-runtime`.
 
-### 8. Load-time rules
+### 11. Load-time rules
 
 - A unit with no reads is an error.
 - Every locator must parse, and its first step must be a declared **Media type**.
 - Steps are not checked against declared Tags, Objects, Images, or Nodes. A
   well-formed read whose steps do not land gives `nil` at runtime.
 - An Order takes exactly one read per **Media type** it covers.
+- A declared `default` Order must cover every declared **Media type**.
 - Duplicate locators inside one unit are an error.
 
-### 9. Configuration and the wire
+### 12. Configuration and the wire
 
 The locator spelling follows `specs/locator`. A Logic unit declares lock-rooted
 locators under `reads`; it never declares a wire target and never carries an id.
@@ -257,17 +329,17 @@ A unit with no reads fails the load.
 Configuration `init.lua` has no once-only side effects. The runtime opens one VM
 per worker and runs `init.lua` in each.
 
-### 10. Logic units
+### 13. Logic units
 
 `INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
-map of name to an entry. Every entry carries `label` and `media`. Here `media`
-is the list of **Media types** the unit can match. It is coverage for matching,
-not a separate bitmap space. A Grouper and an Order also carry `reverse`. A
-Grouper also carries `index` and `count`. Only an **Order** named `default` has
-special meaning. A **Filter** named `default` is a normal Filter.
+map of name to an entry. Every entry carries `label`. A Grouper and an Order also
+carry `reverse`. A Grouper also carries `index` and `count`. Only an **Order**
+named `default` has special meaning. A **Filter** named `default` is a normal
+Filter.
 
 Logic units are Filters, Groupers, and Orders. Configuration declares Filters,
-Groupers, and Orders.
+Groupers, and Orders. Presets in `specs/presets` are containers over Logic
+Units.
 
 ## Examples of use
 
@@ -400,8 +472,22 @@ datamile.grouper("genre", {
 
 The bucket caches live in the one universe, keyed by `(grouper, bucket)`. An
 album and a film that select the same bucket name land in one bucket set. A
-View can mix **Media types**, or target one **Media type** when it wants a
-separate sidebar.
+View can mix **Media types**, or select one **Media type** in its set.
+
+### Order set form and sequence form
+
+```lua
+datamile.order("year", {
+  reads = "album.tags.date",
+  sort = function(date) return date end,
+})
+```
+
+- `{ "order": "year" }` in a set contains albums with a non-null year key.
+- `{ "order": "year" }` as a sequence contains every album, with keyless albums
+  at the tail.
+- `{ "order": "default" }` in a set contains every entity, and as a sequence it
+  is identity order over `(media type, id)`.
 
 ## Testing Decisions
 
@@ -413,20 +499,24 @@ separate sidebar.
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   run a real `init.lua` from a temporary directory. They cover: a malformed read
   locator, an undeclared media type, a unit with no reads, an Order with two
-  reads for one **Media type**, a duplicate locator, and the derived **Media
-  types**.
+  reads for one **Media type**, a duplicate locator, a `default` Order that
+  covers every declared **Media type**, a `default` Order with partial coverage,
+  and the derived **Media types**.
 - **Seam 2, one evaluation.** The existing `MediaVm` logic tests run a real
   **Lock** against a real config. They cover: each return contract, a wrong type
   naming the unit and the locator, `nil` for an absent field, a read whose steps
   do not land giving `nil`, a list value, two reads contributing twice, a hook
   that writes to its value without changing the next run, and a throwing hook
   failing one **Entity**.
-- **Seam 3, the finished order.** The existing `datamile-logic` tests build an
-  index and assert the resolved order. They cover: equal keys ordered by
-  `(media_type, id)`, a keyless **Entity** last, an **Entity** whose **Media
-  type** is not covered by a named Order sorting last, a tuple key, the same
-  order across **Media types**, and the same order after a recompile that
-  changes uids.
+- **Seam 3, the finished order and primitives.** The existing `datamile-logic`
+  tests build an index and assert the resolved order and primitive behaviour.
+  They cover: equal keys ordered by `(media_type, id)`, a keyless **Entity**
+  last, an **Entity** whose **Media type** is not covered by a named Order
+  sorting last, a tuple key, the same order across **Media types**, the same
+  order after a recompile that changes uids, the Order set form, the Order
+  sequence form, the `default` set containing all entities, every set primitive,
+  unknown names, missing id selecting nothing, empty `and`, empty `or`, and
+  `not` over `U`.
 - **Seam 4, the end-to-end Daemon path.** One `TestServer` test loads a real
   config and asserts a view and a filter membership. It uses the supported
   config load and reload path, not `/api/reload` or `/api/reset`. This is the
@@ -446,8 +536,9 @@ separate sidebar.
   about impure hooks.
 - Proving or sandboxing hook purity. One real config reads `os.date("%Y")`, so a
   cached result would freeze the year until the code changed.
-- The View API, `POST /api/view` and the sidebar groups. `specs/api-view` owns
-  those. The View API returns no computed values for now.
+- The View request, projection, response, and groups. `specs/api-view` owns
+  those.
+- Presets and their composition fields. `specs/presets` owns those.
 - The bytecode runtime, which `specs/logic-runtime` owns.
 - The action contract, which `specs/api-x` owns, and the locator shape, which
   `specs/locator` owns.
@@ -456,11 +547,11 @@ separate sidebar.
 
 ## Further Notes
 
-- **This spec owns Logic evaluation only.** The View API and its tree are
-  `specs/api-view`, the locator shape is `specs/locator`, the action contract is
-  `specs/api-x`, and the bytecode runtime is `specs/logic-runtime`.
-- **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order key maps and
-  Order sorted lists live in one uid space over all **Media types**. A unit that
+- **This spec owns Logic evaluation and its primitives.** The View API and its
+  tree are `specs/api-view`, the locator shape is `specs/locator`, Presets are
+  `specs/presets`, and the bytecode runtime is `specs/logic-runtime`.
+- **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order sequences and
+  Order set forms live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**
   scopes reads and read chunks only.
 - **A parent read is per unit.** One unit that names the root pays for that read
@@ -469,21 +560,23 @@ separate sidebar.
   narrows what the hook reads. A parent read lets the hook read anything under
   it, and a typo there is `nil` at runtime. Leaf locators are the form to
   prefer, and the docs must say so.
-- **Hooks must tolerate the shape the **Lock** holds.** A tag can be a scalar on
+- **Hooks must tolerate the shape the Lock holds.** A tag can be a scalar on
   some albums and a one-element list on others. A leaf locator exposes that
   difference directly.
+- **An Order has two forms.** The set form selects the non-Null head. The
+  sequence form orders the full universe. The `default` Order is identity order
+  and its set form contains every entity.
 
 ## Glossary updates
 
-Apply these to `GLOSSARY.md` when this spec is implemented. The View, target,
-and Action context glossary updates belong to `specs/api-view` and `specs/api-x`.
+Apply these to `GLOSSARY.md` when this spec is implemented.
 
 - **Locator**: a chain of steps into any table. A dotted string or a `Steps`
   list.
 - **Step**: a key or a 1-based index inside a table.
 - **Steps**: a list of steps. May be empty, which is the identity path.
 - **Read**: a lock-rooted locator declared in a Logic unit's `reads`. A unit runs
-  once per Entity per covering read.
+  once per Entity per covering read. Coverage comes from the first step.
 - **Logic unit**: a Filter, Grouper, or Order declared in configuration. It
   declares one or more reads and a hook.
 - **Filter**: a Logic unit whose hook returns true, false, or nil. True adds the
@@ -492,8 +585,14 @@ and Action context glossary updates belong to `specs/api-view` and `specs/api-x`
   names, or nil.
 - **Order**: a Logic unit whose hook returns a sort key, a homogeneous list of
   keys, or nil.
+- **Set primitive**: one leaf or combinator in a set expression. It produces one
+  bitmap over `U`.
+- **Sequence primitive**: an Order reference that walks the full universe in
+  sequence order.
+- **Order set form**: the set primitive form of an Order. It contains Entities
+  whose hook key is not the Null tail.
 - **Logic units**: the declared filters, groupers, and orders carried on `INIT`
-  and `LOGIC_UPDATE` with labels and Media type coverage. Replaces the old term
-  "Logic manifest".
+  and `LOGIC_UPDATE` with labels and kind-specific metadata. Replaces the old
+  term "Logic manifest".
 - Remove **Library**, **Shelf**, **Cabinet**, and **Logic manifest** from the
   glossary. Configuration declares no Library, Cabinet, or Shelf.

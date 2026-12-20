@@ -13,7 +13,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 
 1. **Parallel preview compile (`datamile compile -j <N>`):** Add `-j` / `--jobs` to `datamile compile`, defaulting through the same chain as `datamile update` (`-j`, then `compiler.jobs` from `d.config`, then available parallelism), with deterministic discovery-order output that streams as each **Lock** becomes ready, zero writes to **Entity dirs**, and `-0` to end each **Lock** with a NUL byte for `xargs -0`.
 2. **On-demand config reload endpoint (`POST /api/reload`):** Expose `POST /api/reload` on `datamile server` to run the same full config reload, **Discovery**, **Logic units** re-evaluation, **Entity index** cache rebuild, and `/ws` `LOGIC_UPDATE` broadcast path that the **Hot reload** watcher uses.
-3. **End-to-end `./benchmarks/` suite:** Add Fish scripts driving `hyperfine` over `target/release/datamile` (`compile` with `-j 1` vs `-j <N>`, `POST /api/reload`, and `POST /api/reset`) with `HOME` scratch cache isolation, plus Bun TypeScript scripts over `/ws` measuring `INIT`, persistent-socket `LOGIC_UPDATE` wire arrival, and dynamic `POST /api/view` query latency.
+3. **End-to-end `./benchmarks/` suite:** Add Fish scripts driving `hyperfine` over `target/release/datamile` (`compile` with `-j 1` vs `-j <N>`, `POST /api/reload`, and `POST /api/reset`) with `HOME` scratch cache isolation, plus Bun TypeScript scripts over `/ws` measuring `INIT`, persistent-socket `LOGIC_UPDATE` wire arrival, and `POST /api/view` query latency derived from `INIT` Presets and Logic units.
 
 ## User Stories
 
@@ -23,7 +23,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 4. As a Datamile developer, I want `POST /api/reload` to share the exact reload path used by the **Hot reload** watcher, so that benchmarking `POST /api/reload` measures genuine production reload latency, **Entity index** rebuilds, and `LOGIC_UPDATE` broadcasting.
 5. As a Datamile developer, I want `hyperfine` available directly in the development shell, so that running reproducible CLI and HTTP benchmarks requires no manual tool installation.
 6. As a Datamile developer, I want `./benchmarks/` Fish scripts that isolate cache writes into a temporary `HOME` and warm the OS page cache and Datamile cache via `hyperfine --warmup`, so that timed iterations measure realistic steady-state throughput without mutating `~/.cache/datamile` or **Entity dirs**.
-7. As a Datamile developer, I want Bun TypeScript scripts in `./benchmarks/` that hold a persistent `/ws` connection and read the declared **Filters**, **Groupers**, and **Orders** from `INIT`, so that wire arrival (`LOGIC_UPDATE`) and `POST /api/view` query latencies are measured honestly against any configuration without per-iteration `INIT` overhead.
+7. As a Datamile developer, I want Bun TypeScript scripts in `./benchmarks/` that hold a persistent `/ws` connection and read the declared **Presets** and **Logic units** from `INIT`, so that wire arrival (`LOGIC_UPDATE`) and `POST /api/view` query latencies are measured honestly against any configuration without per-iteration `INIT` overhead.
 
 ## Implementation Decisions
 
@@ -55,7 +55,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
   - Bun TypeScript scripts in `./benchmarks/`:
     - Connect to `/ws`, time initial `INIT` receipt and JSON parse, then hold a single persistent `/ws` connection to measure:
       - `POST /api/reload` and `POST /api/reset` round-trips from `fetch` until `LOGIC_UPDATE` arrives over `/ws`.
-      - `POST /api/view` round-trips dynamically derived from the received `INIT` **Logic units**.
+      - `POST /api/view` round-trips built from a received `INIT` **Preset** `set` and `sequence`, with a fallback from the received **Logic units** when no Preset fits. Each request carries `set`, `sequence`, `groupers`, and `branches`.
     - Print min, median, p95, and max timings per operation.
 
 ## Testing Decisions
@@ -75,7 +75,7 @@ Keep all internal library crates (`datamile-domain`, `datamile-logic`, `datamile
 - Creating a separate `datamile-bench` crate or `d.*` standard library micro-benchmarks.
 - Adding `--skip-cache` flags or `UpdateRequest.skip_cache` plumbing.
 - Benchmarking `datamile update` disk-write passes or running cold OS `drop_caches` / cold Datamile cache wipes between `hyperfine` iterations.
-- Adding a `--library` override flag (`init` in `d.media` remains the single source of truth).
+- Adding a path override flag (`init` in `d.media` remains the single source of truth).
 
 ## Further Notes
 

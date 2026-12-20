@@ -15,17 +15,22 @@ decides between the pool and the warm actor for every machine and every config.
 `d.get` re-parses path text on every call, so repeated reads of the same path
 repeat the same parse work.
 
+An Order result feeds both a sequence and a set bitmap, so a cache rebuild
+covers both outputs.
+
 ## Solution
 
 - Each Entity in the Entity index owns Lua bytecode: one full-lock chunk for
-  Actions and one read chunk per distinct read declared for its Media type. A VM
-  loads a chunk and calls it to get a fresh value. Bytecode is build-tied and
-  lives in RAM only.
+  Actions and one read chunk per distinct read locator whose first step matches
+  its Media type. A VM loads a chunk and calls it to get a fresh value. Bytecode
+  is build-tied and lives in RAM only.
 - One shared worker pool runs one Lua VM per thread over a shared work cursor.
   Worker counts are validated where they enter, and a count this machine cannot
   run is an error. The choice between the pool and the warm actor follows a
   measured break-even.
 - `d.get` memoizes parsed path text for the life of a VM.
+- The runtime builds each Order's set bitmap next to its sorted sequence during
+  cache rebuild.
 
 ## User Stories
 
@@ -70,6 +75,21 @@ repeat the same parse work.
     action and interface state alone, so that the Daemon stays consistent.
 18. As a developer, I want malformed bytecode to fail that Entity loudly, so that
     a corrupt chunk does not look like empty data.
+19. As a Daemon maintainer, I want each Entity's read chunks derived from the
+    expanded read locators that cover its Media type, so that Logic units carry
+    no media field.
+20. As a Daemon maintainer, I want an Order set bitmap built from non-null hook
+    keys, so that the Order set form comes from the same evaluation as its
+    sequence.
+21. As a Daemon maintainer, I want an empty-list Order key included in the set,
+    so that the identity key keeps its place.
+22. As a Daemon maintainer, I want a `nil` hook key and an uncovered Media type
+    excluded from the Order set, so that the Null tail stays out of the set
+    form.
+23. As a Daemon maintainer, I want the `default` Order set bitmap to hold every
+    Entity, so that its set form contains the whole universe.
+24. As a Daemon maintainer, I want a reload to rebuild both the Order sequence
+    and the Order set bitmap, so that a config change cannot leave a stale set.
 
 ## Implementation Decisions
 
@@ -80,9 +100,11 @@ Each Entity in the Entity index owns its Lua bytecode. There are two kinds.
 - The full-lock chunk is always present. It returns the whole Lock envelope,
   `{ [media] = entity }`. It serves Actions, which can name any well-formed
   `Steps`.
-- Read chunks are one per distinct `reads` string declared for the Entity's
-  Media type. Each returns the value at that read's steps, or `nil` when the Lock
-  does not hold it.
+- Read chunks are one per distinct read locator whose first step matches the
+  Entity's Media type. Each returns the value at that read's steps, or `nil`
+  when the Lock does not hold it. Read sets are derived by expanding each Logic
+  unit's `reads` with `expand_locator`, so a unit with no `media` field still
+  contributes chunks to every Media type its reads cover.
 
 A chunk is a pure function of the Lock text and, for a read chunk, its locator.
 It is built where the Lock is compiled or scanned, while a VM is already open.
@@ -118,6 +140,11 @@ Media type and read chunk handles, with no JSON work. It also exposes a direct
 method to apply evaluated results and rebuild bitmaps and sort caches.
 `LogicEngine` stays free of Lua, domain VM types, async and thread-pool
 dependencies.
+
+An Order evaluation result records the hook key for every covered Entity. An
+absent hook result is stored as the `Null` key. An empty-list key stays a
+distinct non-null key. Applying results rebuilds the Order sequence and the
+Order set bitmap together, using the non-null hook keys for the set.
 
 ### 3. One worker pool
 
@@ -186,7 +213,9 @@ the previous configuration, VM and Entity index remain intact.
 
 The `LogicEngine` write lock guards the swap of configuration path, Logic units
 and evaluated results, so an index query or a concurrent Update pass never
-observes half-reloaded state.
+observes half-reloaded state. The swap covers the Filter bitmaps, Grouper bucket
+bitmaps, Order sequences and Order set bitmaps together. A failed reload leaves
+the previous sequence and set caches intact.
 
 Evaluation on worker VMs never mutates the Lua actor's own action or interface
 VM state beyond the single configuration reload.
@@ -226,7 +255,9 @@ not limited to Logic evaluation.
   siblings.
 - **Seam 3, the Logic index.** Extracting evaluation inputs and applying
   evaluated outputs updates filters, groupers and orders, and drops stale
-  evaluations on reload.
+  evaluations on reload. It rebuilds both the Order sequence and the Order set
+  bitmap. Coverage includes an Order with `nil` hook results, an uncovered Media
+  type, an empty-list key, and the `default` Order set containing every Entity.
 - **Seam 4, the worker pool.** The sizing rule is a pure function: it never
   exceeds the item count and never drops to zero. The worker-count rule is
   checked at its four boundaries: configuration load, compile CLI, local update
@@ -266,7 +297,10 @@ not limited to Logic evaluation.
 - Media-specific shortcuts. Nothing may depend on the Media type, the lock
   schema, or which fields a hook reads.
 - The content-addressed result cache, which `specs/logic-model` owns.
-- The View API, the action contract and the locator shape, which their specs own.
+- The set expression grammar, Order set form semantics and default Order
+  coverage rules, which `specs/logic-model` owns.
+- The View query and groups, which `specs/api-view` owns.
+- The action contract and the locator shape, which their specs own.
 
 ## Further Notes
 
@@ -283,6 +317,9 @@ not limited to Logic evaluation.
 - **The memo has no behavioural fingerprint.** Contract tests protect
   correctness. The benchmark record under `exp/research/` carries the evidence
   that the speed gain is real.
+- **Two Order outputs.** The runtime stores the sequence over the full universe
+  and the set bitmap over non-null hook keys. The `default` Order set bitmap is
+  the full universe bitmap.
 
 ## Glossary updates
 
@@ -298,3 +335,5 @@ Apply these to `GLOSSARY.md` when this spec is implemented.
   shared work cursor.
 - **Path memo**: the per-VM map from locator text to parsed steps used by
   `d.get`.
+- **Order set bitmap**: the bitmap rebuilt with an Order sequence from Entities
+  whose hook key is not the Null tail.

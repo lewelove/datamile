@@ -52,13 +52,13 @@ dependency.
 
 `crates/datamile-domain/src/ingest.rs`:
 
-- `LocationOwner { path: PathBuf, steps: Steps }` lives in `datamile-logic`.
+- `LocationOwner { path: PathBuf, steps: Steps, is_file: bool }` lives in
+  `datamile-logic`.
 - `WalkCtx` collects the entity root owner (`steps: []`) and one owner for every
   Node with a `Location` of kind file or dir. The steps are
-  `["nodes", name, index + 1, ...]` from the root.
-- `EntityRecord` gains `locations: Vec<LocationOwner>`.
-- `EntityRecord` keeps `playable_uris` for the old playback routes until
-  `specs/mpd-actions` removes them.
+  `["nodes", name, index + 1, ...]` from the root. Every path is canonicalized
+  at ingest, so two spellings of one file compare equal.
+- `EntityRecord` gains `locations: Vec<LocationOwner>` and drops `playable_uris`.
 - Remove `PlayableLookupItem`, `PlayableMeta` and `ParsedEntity.playables`.
 
 ### Index
@@ -69,15 +69,17 @@ dependency.
 - `path_owners: HashMap<PathBuf, Vec<OwnerTarget>>` derived from
   `EntityRecord.locations`.
 - `upsert_entity` checks every location of the new entity against the other
-  owners in the same media type. A duplicate returns an error naming the media
-  type, the path and both targets. The engine is unchanged on error.
+  owners in the same media type. A duplicate returns a `PathConflict` error
+  naming the media type, the path and both targets. The engine is unchanged on
+  error.
 - `remove_entity_by_id` drops the entity's owners.
 - Remove `playable_lookup` and `forget_playable_owner`.
 - Owners are sorted by `(media, id, steps)`.
 
-The full index build paths (`rebuild_index` and startup) build a new
-`LogicEngine` and swap it in only after every entity is accepted, so a failed
-pass keeps the previous index.
+The incremental Update pass, `rebuild_index` and startup run on a clone or a
+fresh `LogicEngine` and swap it in only after every entity is accepted. A path
+conflict fails the pass and keeps the previous index. Other upsert errors stay
+per-entity refusals.
 
 ### Server
 

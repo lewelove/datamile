@@ -50,7 +50,7 @@ Acceptance criteria:
 - [ ] no wire change
 - [ ] the existing tests pass
 
-## #3: [ ] Order sort keys and Order caches
+## #3: [x] Order sort keys and Order caches
 
 Scope: An Order sort key is a tuple of strings, finite numbers and nil with the
 identity (media type, id) as the tiebreak. Keyless Entities form a tail in

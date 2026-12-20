@@ -60,36 +60,35 @@ configuration, a read is a lock-rooted locator whose first step names the
    the whole **Lock**, so that the body reads as one expression instead of a
    `d.get` call.
 6. As a config author, I want several reads on a Filter or Grouper, so that one
-   unit can bucket by genre and by style without writing a branch.
+   unit can group by genre and by style without writing a branch.
 7. As a config author, I want each read to be its own run, so that I never have
    to reason about which read won.
 8. As a config author, I want `match` to accept only `true`, `false` or `nil`, so
    that a hook returning a string is an error instead of a silent true.
-9. As a config author, I want `select` to return a bucket name or a list of
-   bucket names, so that one run can contribute several buckets and `nil` means
-   no bucket.
+9. As a config author, I want `select` to return a group name or a list of
+   group names, so that one run can contribute several groups and `nil` means
+   no group.
 10. As a config author, I want `sort` to return zero or more values, each a
     string, a finite number, or `nil`, so that multi-key sorting uses multiple
     Lua return values and missing slots stay `nil`.
 11. As a config author, I want an Order to take exactly one read per **Media
     type** it covers, so that "one key per **Entity**" is a rule instead of a
     guess about which read wins.
-12. As a config author, I want the `default` Order to cover every declared
-    **Media type**, so that the default sequence never silently puts a type at
-    the tail.
+12. As a config author, I want a Grouper `groups` table or function to order
+    all group names, so that the wire and View output use one stable order.
 13. As a config author, I want a fallback chain written inside one hook over a
     parent read, so that `custom_albumartist or albumartist` stays one
     expression.
 14. As a config author, I want a hook that reads two distant fields to declare
     the root and keep working, so that the strict rules never block a real unit.
 15. As a client developer, I want `INIT` and `LOGIC_UPDATE` to carry the declared
-    Filters, Groupers and Orders with their labels, so that a UI can offer them
-    without a config file.
-16. As a client developer, I want the wire entries to carry label and
-    kind-specific metadata, so that the manifest carries one truth per unit.
+    Filters, Groupers and Orders in the `logic` object, so that a UI can offer
+    them without a config file.
+16. As a client developer, I want optional labels and Grouper group lists on
+    the wire, so that the UI has one truth per unit.
 17. As a client developer, I want a set expression grammar over media types,
-    entities, Filters, Grouper keys, Orders, and boolean combinators, so that a
-    View can express any selection.
+    entities, Filters, Grouper groups, Orders, and boolean combinators, so that
+    a View can express any selection.
 18. As a client developer, I want an Order to provide a set form and a sequence
     form, so that the sorted head is a selection and the full order is a
     sequence.
@@ -103,7 +102,7 @@ configuration, a read is a lock-rooted locator whose first step names the
 22. As a collector with more than one **Media type**, I want one unit to cover
     albums and films, so that a shared vocabulary such as genre is declared once.
 23. As a collector, I want a multi-read Grouper to place one **Entity** in
-    several buckets of the same Grouper, so that "genre or style" is one
+    several groups of the same Grouper, so that "genre or style" is one
     sidebar.
 24. As a plugin author, I want the same locator notation in configuration, in
     `d.get`, in `datamile x` and in the docs, so that one spelling works
@@ -156,14 +155,14 @@ one film read runs once for each **Entity**, because only one read covers it.
 | Unit | Accepts | One run does | Anything else |
 | --- | --- | --- | --- |
 | Filter `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
-| Grouper `select` | a string, a list of strings, or `nil` | each name adds that bucket | error |
+| Grouper `select` | a string, a list of strings, or `nil` | each name adds that group | error |
 | Order `sort` | zero or more values, each a string, a finite number, or `nil` | sets the key tuple | error |
 
-An empty list is the same as `nil` in a Grouper: no bucket. An Order hook
-returns Lua values directly. The return count is the tuple length and preserves
-trailing `nil` values. Zero values or all-`nil` values mean keyless. Tables,
-booleans, `NaN`, and infinities are errors. An empty string is a valid string
-value.
+An empty list is the same as `nil` in a Grouper: no group. An empty string
+returned by a Grouper is an error. An Order hook returns Lua values directly.
+The return count is the tuple length and preserves trailing `nil` values. Zero
+values or all-`nil` values mean keyless. Tables, booleans, `NaN`, and
+infinities are errors. An empty string is a valid Order string value.
 
 The check happens in the Lua logic layer, next to the call, because that is the
 one place that knows the unit name and the locator. The error names all three:
@@ -178,13 +177,23 @@ A Lua error inside a hook is separate: it fails that **Entity**, which is logged
 and gets an empty evaluation. A wrong return shape is also a Lua error and fails
 that **Entity** the same way.
 
+A Grouper also has an optional `groups` field. It is a table of strings or a
+function. Any other type fails the configuration load. A function receives the
+observed group table in natural string order and returns the ordered table. An
+omitted field behaves as `function(groups) return groups end`, so natural order
+is kept. The returned strings must be exactly the groups that `select` produced
+across all Entities, each once. A missing group, an extra group, a duplicate, a
+non-string, or a non-table is an error at evaluation time. The `groups` hook
+runs once per evaluation pass, not once per Entity. Its order is used in the
+`logic` wire and in View group output.
+
 ### 4. No merge
 
 There is nothing to merge, because every contribution is applied directly:
 
 - a `true` inserts the uid into the Filter's bitmap, and inserting twice equals
   inserting once;
-- a bucket name inserts the uid into that bucket, and the same name from two
+- a group name inserts the uid into that group, and the same name from two
   reads inserts once;
 - a sort key writes the **Entity**'s key.
 
@@ -194,12 +203,7 @@ An Order produces one position per **Entity**. Two runs for one **Entity** that
 each return a key have no independent meaning, so the loader requires exactly
 one read per **Media type** an Order covers.
 
-A declared `default` Order must cover every declared **Media type**, or the load
-fails. The default is the order a client gets without asking, so a partial
-default would silently put every **Entity** of another **Media type** at the
-end.
-
-This rule scopes reads, not bitmaps. Filter bitmaps, Grouper bucket bitmaps and
+This rule scopes reads, not bitmaps. Filter bitmaps, Grouper group bitmaps and
 Order lists live in the one universe `U` across all **Media types**. **Media
 type** only decides which read applies to an **Entity**.
 
@@ -286,8 +290,8 @@ outside the set.
 The **sequence form** `{ "order": "name" }` contains the full universe `U` in the
 Order's sequence, including the keyless tail.
 
-The `default` Order is the identity order over `(Media type, id)`. Its set form
-contains every **Entity**. Its sequence form is the identity sequence.
+No Order name is special. A View with an omitted sequence uses the builtin
+identity sequence over `(Media type, id)` owned by Rust.
 
 ### 8. Set primitives
 
@@ -297,8 +301,8 @@ sets:
 1. `{ "media": "album" }`. All entities of that media type.
 2. `{ "media": "album", "id": "X" }`. One entity.
 3. `{ "filter": "owned" }`. One Filter bitmap.
-4. `{ "grouper": "genre" }`. Entities with any bucket in that Grouper.
-5. `{ "grouper": "genre", "key": "Noise" }`. One Grouper key bitmap.
+4. `{ "grouper": "genre" }`. Entities with any group in that Grouper.
+5. `{ "grouper": "genre", "group": "Noise" }`. One Grouper group bitmap.
 6. `{ "order": "year" }`. The set form of an Order.
 7. `{ "and": [...] }`, `{ "or": [...] }`, `{ "not": ... }`.
 
@@ -306,6 +310,7 @@ sets:
   value type is an error that names the field and its path.
 - Every leaf value is one string. A list of values is not a leaf value.
 - Unknown Filter, Grouper, Order, and Media type names are errors.
+- An unknown Grouper group name is an error.
 - `and` intersects its child bitmaps. An empty `and` is `U`.
 - `or` unions its child bitmaps. An empty `or` is the empty bitmap.
 - `not` is the complement inside `U`.
@@ -317,9 +322,13 @@ sets:
 
 ### 9. Sequence primitive
 
-The only sequence primitive is an Order reference `{ "order": "name" }`. It
-walks the full universe in that Order's sequence, including the keyless tail. An
-omitted sequence means the `default` Order.
+The sequence primitive is `{ "order"?: "name", "reverse"?: bool }`. It walks
+the full universe in that Order's sequence, including the keyless tail. An
+omitted sequence means the builtin identity sequence over `(Media type, id)`
+natural order owned by Rust. An explicit sequence object must carry `order`,
+`reverse`, or both. `{}` is an error. `{ "reverse": true }` with no `order`
+reverses the builtin identity sequence. `reverse` reverses the full sequence,
+including the keyless tail.
 
 ### 10. Runtime boundary
 
@@ -334,7 +343,7 @@ parallel evaluation path belong to `specs/logic-runtime`.
 - Steps are not checked against declared Tags, Objects, Images, or Nodes. A
   well-formed read whose steps do not land gives `nil` at runtime.
 - An Order takes exactly one read per **Media type** it covers.
-- A declared `default` Order must cover every declared **Media type**.
+- A Grouper `groups` field is a table of strings or a function.
 - Duplicate locators inside one unit are an error.
 
 ### 12. Configuration and the wire
@@ -348,11 +357,21 @@ per worker and runs `init.lua` in each.
 
 ### 13. Logic units
 
-`INIT` and `LOGIC_UPDATE` carry `filters`, `groupers` and `orders`, each a flat
-map of name to an entry. Every entry carries `label`. A Grouper and an Order also
-carry `reverse`. A Grouper also carries `index` and `count`. Only an **Order**
-named `default` has special meaning. A **Filter** named `default` is a normal
-Filter.
+`INIT` and `LOGIC_UPDATE` carry a top-level `logic` object. `logic` carries
+`filters`, `groupers`, and `orders`, each a map from name to an entry, in
+natural name order. It has no `filters_order`, `orders_order`, or
+`groupers_order` arrays.
+
+Every entry carries an optional `label`. If `label` is absent, the wire omits
+the `label` key.
+
+- A Filter entry carries only `label`.
+- An Order entry carries only `label`. No Order name is special. A user can
+  declare an Order named `default`, and it is used only by explicit reference.
+  `reverse` belongs to the View sequence primitive.
+- A Grouper entry carries `label` and `groups`. `groups` is the ordered array
+  of Grouper group names from the Grouper `groups` field, or natural order when
+  the field is omitted. It has no `reverse`, `index`, or `count`.
 
 Logic units are Filters, Groupers, and Orders. Configuration declares Filters,
 Groupers, and Orders. Presets in `specs/presets` are containers over Logic
@@ -404,13 +423,13 @@ datamile.grouper("genre_or_style", {
 })
 ```
 
-| Entity | Run 1: `tags.genre` | Run 2: `tags.styles` | Buckets |
+| Entity | Run 1: `tags.genre` | Run 2: `tags.styles` | Groups |
 | --- | --- | --- | --- |
 | `Boards of Canada - 2005 - The Campfire Headphase` | `"Electronic"` | `{"Post Rock", "Downtempo", "Ambient"}` | Electronic, Post Rock, Downtempo, Ambient |
 | `Hijokaidan - 1997 - Ferocity Of Practical Life` | `"Noise"` | `"Noise"` | Noise, once |
 | `Aphex Twin - 1996 - Richard D. James Album` | `"Electronic"` | `nil` | Electronic |
 
-The second row is the deduplication case: two reads contribute the same bucket
+The second row is the deduplication case: two reads contribute the same group
 name, and the **Entity** appears in it once.
 
 ### An Order with a fallback
@@ -480,15 +499,15 @@ datamile.grouper("genre", {
 })
 ```
 
-| Entity | Media type | Value | Bucket |
+| Entity | Media type | Value | Group |
 | --- | --- | --- | --- |
 | `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | album | `"Noise"` | Noise |
 | `Stalker` | film | `"Drama"` | Drama |
 | `In the Mood for Love` | film | `"Romance"` | Romance |
 | `Blade Runner` | film | `"Science Fiction"` | Science Fiction |
 
-The bucket caches live in the one universe, keyed by `(grouper, bucket)`. An
-album and a film that select the same bucket name land in one bucket set. A
+The group caches live in the one universe, keyed by `(grouper, group)`. An
+album and a film that select the same group name land in one group set. A
 View can mix **Media types**, or select one **Media type** in its set.
 
 ### Order set form and sequence form
@@ -503,8 +522,9 @@ datamile.order("year", {
 - `{ "order": "year" }` in a set contains albums with a non-null year key.
 - `{ "order": "year" }` as a sequence contains every album, with keyless albums
   at the tail.
-- `{ "order": "default" }` in a set contains every entity, and as a sequence it
-  is identity order over `(media type, id)`.
+- An omitted `set` in a View means `true`, so it contains every Entity.
+- An omitted `sequence` in a View uses the builtin identity sequence over
+  `(media type, id)`, including the keyless tail.
 
 ## Testing Decisions
 
@@ -516,15 +536,15 @@ datamile.order("year", {
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   run a real `init.lua` from a temporary directory. They cover: a malformed read
   locator, an undeclared media type, a unit with no reads, an Order with two
-  reads for one **Media type**, a duplicate locator, a `default` Order that
-  covers every declared **Media type**, a `default` Order with partial coverage,
-  and the derived **Media types**.
+  reads for one **Media type**, a duplicate locator, a Grouper `groups` table or
+  function, a wrong `groups` type, and the derived **Media types**.
 - **Seam 2, one evaluation.** The existing `MediaVm` logic tests run a real
   **Lock** against a real config. They cover: each return contract, a wrong type
-  naming the unit and the locator, `nil` for an absent field, a read whose steps
-  do not land giving `nil`, a list value, two reads contributing twice, a hook
-  that writes to its value without changing the next run, and a throwing hook
-  failing one **Entity**.
+  naming the unit and the locator, an empty string Grouper return, a Grouper
+  `groups` list with a missing, extra, or duplicate group, `nil` for an absent
+  field, a read whose steps do not land giving `nil`, a list value, two reads
+  contributing twice, a hook that writes to its value without changing the next
+  run, and a throwing hook failing one **Entity**.
 - **Seam 3, the finished order and primitives.** The existing `datamile-logic`
   tests build an index and assert the resolved order and primitive behaviour.
   They cover: equal keys ordered by `(media_type, id)`, a keyless **Entity**
@@ -534,9 +554,9 @@ datamile.order("year", {
   table, boolean, `NaN`, and infinity rejection, a prefix shorter tuple sorting
   first, mixed number and string slots, the same order across **Media types**,
   the same order after a recompile that changes uids, the Order set form, the
-  Order sequence form, the `default` set containing all entities, every set
-  primitive, unknown names, missing id selecting nothing, empty `and`, empty
-  `or`, and `not` over `U`.
+  Order sequence form, every set primitive, unknown names, an unknown Grouper
+  group, a missing id selecting nothing, empty `and`, empty `or`, and `not` over
+  `U`.
 - **Seam 4, the end-to-end Daemon path.** One `TestServer` test loads a real
   config and asserts a view and a filter membership. It uses the supported
   config load and reload path, not `/api/reload` or `/api/reset`. This is the
@@ -570,7 +590,7 @@ datamile.order("year", {
 - **This spec owns Logic evaluation and its primitives.** The View API and its
   tree are `specs/api-view`, the locator shape is `specs/locator`, Presets are
   `specs/presets`, and the bytecode runtime is `specs/logic-runtime`.
-- **One universe.** Filter bitmaps, Grouper bucket bitmaps, Order sequences and
+- **One universe.** Filter bitmaps, Grouper group bitmaps, Order sequences and
   Order set forms live in one uid space over all **Media types**. A unit that
   covers only some Media types has no bits set for the others. **Media type**
   scopes reads and read chunks only.
@@ -585,8 +605,8 @@ datamile.order("year", {
   difference directly.
 - **An Order has two forms.** The set form selects the keyed head, meaning hook
   tuples with at least one non-null slot. The sequence form orders the full
-  universe, including the keyless tail. The `default` Order is identity order
-  and its set form contains every entity.
+  universe, including the keyless tail. No Order name is special. A View with an
+  omitted sequence uses the builtin identity sequence owned by Rust.
 
 ## Glossary updates
 
@@ -602,18 +622,20 @@ Apply these to `GLOSSARY.md` when this spec is implemented.
   declares one or more reads and a hook.
 - **Filter**: a Logic unit whose hook returns true, false, or nil. True adds the
   Entity.
-- **Grouper**: a Logic unit whose hook returns a bucket name, a list of bucket
-  names, or nil.
+- **Grouper**: a Logic unit whose hook returns a group name, a list of group
+  names, or nil. It has an optional `groups` table or function that orders all
+  group names.
 - **Order**: a Logic unit whose hook returns zero or more strings, finite
   numbers, or nil. The return list is the sort key tuple.
 - **Set primitive**: one leaf or combinator in a set expression. It produces one
   bitmap over `U`.
-- **Sequence primitive**: an Order reference that walks the full universe in
-  sequence order.
+- **Sequence primitive**: an Order reference with optional `reverse` that
+  walks the full universe in sequence order. An omitted sequence uses the
+  builtin identity sequence.
 - **Order set form**: the set primitive form of an Order. It contains keyed
   Entities whose hook tuple has at least one non-null slot.
-- **Logic units**: the declared filters, groupers, and orders carried on `INIT`
-  and `LOGIC_UPDATE` with labels and kind-specific metadata. Replaces the old
-  term "Logic manifest".
+- **Logic units**: the declared filters, groupers, and orders carried in the
+  `logic` object on `INIT` and `LOGIC_UPDATE` with optional labels and Grouper
+  group lists. Replaces the old term "Logic manifest".
 - Remove **Library**, **Shelf**, **Cabinet**, and **Logic manifest** from the
   glossary. Configuration declares no Library, Cabinet, or Shelf.

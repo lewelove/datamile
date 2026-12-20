@@ -29,16 +29,16 @@ A Preset can carry:
 - references to child Presets;
 - a display label.
 
-The server validates references, expression syntax, duplicates, and cycles at
-configuration evaluation time. It emits Presets as data in `INIT` and
-`LOGIC_UPDATE`.
+The `datamile-logic` layer validates references, expression syntax, duplicates,
+and cycles at configuration evaluation time. The server emits Presets as data in
+`INIT` and `LOGIC_UPDATE`.
 
-The config declares the query fields. The server validates and emits them. The
-client picks a Preset, sends a query Preset's `set` and `sequence` to
-`/api/view`, and walks container Presets for layout.
+The config declares the query fields. The logic layer validates them and the
+server emits them. The client picks a Preset, sends a query Preset's `set` and
+`sequence` to `/api/view`, and walks container Presets for layout.
 
-The domain gains one generic Preset registry. Shelf, library, cabinet, sidebar,
-and room stay user and client concepts.
+The logic layer gains one generic Preset registry. Shelf, library, cabinet,
+sidebar, and room stay user and client concepts.
 
 ## User Stories
 
@@ -81,7 +81,7 @@ and room stay user and client concepts.
     filter, order, and grouper menus in the configured order.
 19. As a client developer, I want `LOGIC_UPDATE` to replace the Preset map, so
     that a reload never leaves stale Presets in my UI.
-20. As a Daemon maintainer, I want the server to validate Presets without
+20. As a Daemon maintainer, I want the logic layer to validate Presets without
     evaluating them, so that a Preset costs nothing during a View.
 21. As a Daemon maintainer, I want Presets to carry no media field, so that one
     universe and one set language stay the only selection model.
@@ -113,9 +113,10 @@ the fields below. Role is the first element of the identity array.
 
 A Preset definition carries these fields. Unknown fields fail the load.
 
-- `label`: optional non-empty string.
-- `set`: optional set expression. Grammar belongs to `specs/api-view`.
-- `sequence`: optional Order reference.
+- `label`: optional non-empty string. If omitted, the wire omits the `label`
+  key.
+- `set`: optional set expression. Grammar belongs to `specs/logic-model`.
+- `sequence`: optional sequence primitive. Grammar belongs to `specs/logic-model`.
 - `filters`: optional ordered list of Filter names.
 - `orders`: optional ordered list of Order names.
 - `groupers`: optional ordered list of Grouper names.
@@ -139,7 +140,8 @@ as the declaration identity.
 
 Every name in `filters`, `orders`, and `groupers` must exist in its kind. Every
 reference in `presets` must name an existing Preset. A missing name fails the
-configuration load and names the Preset and the field.
+configuration load and names the Preset and the field. Duplicate names inside
+`filters`, `orders`, `groupers`, or `presets` fail configuration evaluation.
 
 The Preset graph is acyclic. A direct or indirect cycle fails the configuration
 load.
@@ -149,9 +151,10 @@ load.
 The server creates Logic Units from their own declarations. The config declares
 Filters, Groupers, and Orders. The Preset references them.
 
-The server validates `set` and `sequence` as data and emits them unchanged.
-The config writes the query fields explicitly. The client composes container
-Presets and reads each child Preset's `set` and `sequence`.
+The `datamile-logic` layer validates `set` and `sequence` as data at
+configuration evaluation time and emits them unchanged. The config writes the
+query fields explicitly. The client composes container Presets and reads each
+child Preset's `set` and `sequence`.
 
 A Preset reference stays a child reference. A Preset is not a set leaf and not a
 sequence leaf. The client builds any combined query from the child Presets it
@@ -182,18 +185,21 @@ order. The Lua call is one plain function.
 
 ### 6. Wire
 
-`INIT` and `LOGIC_UPDATE` carry the full Preset map. `LOGIC_UPDATE` replaces the
-map, so a reload never leaves stale Presets in a client.
+`INIT` and `LOGIC_UPDATE` carry the full Preset map in a top-level `presets`
+object beside `logic`. `LOGIC_UPDATE` replaces the map, so a reload never leaves
+stale Presets in a client.
 
-A Preset is emitted as declared after validation. References stay as two-element
-arrays. Child Presets are not inlined. One Preset can be referenced by several
-parents without duplication.
+A Preset is emitted as declared after validation. An omitted `label` has no
+`label` key on the wire. References stay as two-element arrays. Child Presets
+are not inlined. One Preset can be referenced by several parents without
+duplication.
 
 Ordered lists keep their declared order. The server preserves the list order.
 
 ### 7. Client use
 
-The client reads `presets[role][name]`.
+The client reads `presets[role][name]` from configuration data. The old Library,
+Shelf, and Cabinet client views are removed.
 
 - A query Preset sends its `set` and `sequence` to `/api/view` with the
   requested `groupers` and `branches`.
@@ -204,12 +210,14 @@ The client reads the ready-made `set` and `sequence` values from the Preset.
 
 ### 8. Domain boundary
 
-The domain owns one generic Preset registry. It validates references, kinds,
-duplicates, and cycles, and it carries the result in the manifest.
+The `datamile-logic` layer owns one generic Preset registry and its pure
+validation. It validates references, kinds, duplicates, cycles, and the set and
+sequence fields at configuration evaluation time. It carries the result in the
+Presets wire data.
 
-The domain does not interpret `role`. It does not evaluate a Preset. The words
-shelf, library, cabinet, sidebar, and room stay in user configuration and client
-code.
+The logic layer does not interpret `role`. It does not evaluate a Preset. The
+words shelf, library, cabinet, sidebar, and room stay in user configuration and
+client code.
 
 ### 9. Cost
 
@@ -221,19 +229,20 @@ same `set` and `sequence` values it would receive from a hand-written request.
 
 - **What makes a good test:** a real configuration loaded through the supported
   path, asserting the exact validation error or the exact Preset data on the
-  manifest. A test never inspects a registry or an internal map shape.
+  wire. A test never inspects a registry or an internal map shape.
 
 - **Seam 1, configuration load.** The existing `MediaVm::evaluate_config` tests
   cover: a valid query Preset, a valid container Preset, ordered option lists,
   child references, duplicate `(role, name)`, a malformed role, a malformed name,
   an all-digit name, an empty name, `set` without `sequence`, `sequence` without
-  `set`, an unknown Filter, an unknown Order, an unknown Grouper, an unknown
-  child Preset, a direct cycle, an indirect cycle, an unknown definition field,
-  and a `media` field rejected.
+  `set`, a duplicate name in an option list or child list, an unknown Filter, an
+  unknown Order, an unknown Grouper, an unknown child Preset, a direct cycle, an
+  indirect cycle, an unknown definition field, and a `media` field rejected.
 
-- **Seam 2, the manifest.** The existing `INIT` and `LOGIC_UPDATE` tests cover:
-  Presets in the nested map, references as two-element arrays, child Presets not
-  inlined, list order preserved, and a reload replacing the Preset map.
+- **Seam 2, the wire.** The existing `INIT` and `LOGIC_UPDATE` tests cover:
+  Presets in the nested map, top-level `presets` beside `logic`, references as
+  two-element arrays, omitted labels absent, child Presets not inlined, list
+  order preserved, and a reload replacing the Preset map.
 
 - **Seam 3, end-to-end Daemon path.** One `TestServer` test loads a config with
   one shelf Preset, reads it from `INIT`, sends its `set` and `sequence` to
@@ -242,8 +251,9 @@ same `set` and `sequence` values it would receive from a hand-written request.
 
 - **No new seams.** All three exist.
 
-- **Prior art:** `crates/datamile-domain/src/lua_tests.rs`, the manifest tests in
-  `crates/datamile-tests`, and `TestServer` in the same crate.
+- **Prior art:** `crates/datamile-domain/src/lua_tests.rs`, the INIT and
+  LOGIC_UPDATE tests in `crates/datamile-tests`, and `TestServer` in the same
+  crate.
 
 ## Out of Scope
 
@@ -258,8 +268,11 @@ same `set` and `sequence` values it would receive from a hand-written request.
 - Arbitrary client metadata beyond `label`.
 - Action lists on a Preset.
 - Media fields on Presets or Logic Units.
-- The View set and sequence grammar, which `specs/api-view` owns.
+- The View set and sequence grammar, which `specs/logic-model` owns, and the
+  View request shape, which `specs/api-view` owns.
 - The action target contract, which `specs/api-x` owns.
+- Compatibility with the old Library, Shelf, and Cabinet client views and wire
+  fields.
 - CLI flags and local configuration helpers.
 
 ## Further Notes
@@ -291,8 +304,9 @@ same `set` and `sequence` values it would receive from a hand-written request.
 Apply these to `GLOSSARY.md` when this spec is implemented:
 
 - **Preset**: a named container record with identity `(role, name)` that carries
-  explicit query data, option lists, and child Preset references. The server
-  validates and emits it. It never evaluates it.
+  explicit query data, option lists, and child Preset references. The logic
+  layer validates it at configuration evaluation time and the server emits it.
+  It never evaluates it.
 - **Preset role**: the first part of a Preset identity. The client uses it to
   choose a renderer. The domain carries it as data.
 - **Preset reference**: a two-element array `[role, name]` that names one Preset.

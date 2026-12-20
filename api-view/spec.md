@@ -54,7 +54,7 @@ carry ready-made `set` and `sequence` values that a client sends directly.
 1. As a client developer, I want one request that returns the ordered rows and
    the sidebar, so that one screen cannot show two answers that disagree.
 2. As a client developer, I want to send a set expression over Filters, Grouper
-   buckets, media types, entities, and Orders, so that I do not need a Library
+   groups, media types, entities, and Orders, so that I do not need a Library
    for every combination.
 3. As a client developer, I want to name one Order as the sequence, so that the
    result follows a total order over the one universe.
@@ -63,8 +63,9 @@ carry ready-made `set` and `sequence` values that a client sends directly.
    looks like a valid result.
 5. As a client developer, I want omitted `set` to mean `true`, so that a plain
    ordered list needs no expression.
-6. As a client developer, I want omitted `sequence` to mean the `default` Order,
-   so that a client that says nothing gets the configured order.
+6. As a client developer, I want omitted `sequence` to mean the builtin identity
+   sequence over `(media_type, id)`, so that a client that says nothing gets a
+   stable order owned by Rust.
 7. As a client developer, I want mixed-media rows in one response, so that a
    shelf can hold albums and films in one order.
 8. As a client developer, I want each row to carry `media`, `id`, and optional
@@ -94,8 +95,8 @@ carry ready-made `set` and `sequence` values that a client sends directly.
     selected, so that a "genre or style" sidebar shows it under both.
 20. As a client developer, I want empty groups omitted, so that a sidebar does
     not render rows with nothing behind it.
-21. As a config author, I want an Order named `default` to replace the omitted
-    sequence, so that a client that says nothing gets my order.
+21. As a config author, I want no Order name to be special, so that omitted
+    sequence always uses the builtin identity sequence.
 22. As a config author, I want Presets to carry ready-made `set` and `sequence`,
     so that the client sends a shelf without composing primitives.
 23. As a Daemon maintainer, I want a View to evaluate one set bitmap and walk one
@@ -118,7 +119,7 @@ POST /api/view
     "and": [
       { "filter": "owned" },
       { "order": "year" },
-      { "not": { "grouper": "genre", "key": "Noise" } }
+      { "not": { "grouper": "genre", "group": "Noise" } }
     ]
   },
   "sequence": { "order": "year" },
@@ -137,8 +138,12 @@ POST /api/view
 
 - `set` is optional. Omitted means `true`. Its grammar and primitives belong to
   `specs/logic-model`.
-- `sequence` is optional. Omitted means `{ "order": "default" }`. Its primitive
-  belongs to `specs/logic-model`.
+- `sequence` is optional. Omitted means the builtin identity sequence over
+  `(media_type, id)` owned by Rust. If present, it is an object with optional
+  `order` and optional `reverse`, and at least one of them. `{}` is a `400`.
+  `{ "reverse": true }` with no `order` reverses the builtin identity sequence.
+  `reverse` reverses the full sequence, including the keyless tail. Its
+  primitive belongs to `specs/logic-model`.
 - `groupers` is optional. Omitted means no grouping.
 - `branches` is optional. Omitted means identity only.
 - The request has exactly these keys. Any other key is a `400`.
@@ -150,7 +155,9 @@ The set expression grammar and the set primitives belong to
 Orders, and the boolean combinators.
 
 The sequence primitive belongs to `specs/logic-model`. It is an Order reference
-and walks the full universe, including the Null tail.
+with optional `reverse` and walks the full universe, including the keyless
+tail. An omitted sequence uses the builtin identity sequence over
+`(media_type, id)` owned by Rust. `reverse` reverses the full sequence.
 
 The View evaluates the set once over `U` and walks the sequence. It keeps each
 uid that the set contains. The result order is the sequence order.
@@ -209,7 +216,7 @@ Array rules:
     }
   ],
   "groups": [
-    { "key": "2000s", "indices": [0] }
+    { "group": "2000s", "indices": [0] }
   ]
 }
 ```
@@ -226,24 +233,24 @@ Array rules:
 
 ### 5. Groups
 
-Group buckets are global across Media types. An album and a film that select
-bucket `Noise` in one Grouper land in the same group.
+Grouper groups are global across Media types. An album and a film that select
+group `Noise` in one Grouper land in the same group.
 
-A group is a key and a list of positions in the `targets` array:
+A group has a `group` string and a list of positions in the `targets` array:
 
 - positions are 0-based, because they index a JSON response array and a client
   writes `targets[i]`;
 - positions are ascending, so a group is already in the View order;
 - a group's count is `indices.length`, so no count field is needed;
 - empty groups are omitted;
-- the group order is the Grouper's own order, the natural bucket order with its
-  `reverse` flag, never the View order;
+- the group order is the order of the Grouper `groups` array from `logic`,
+  never the View order;
 - an entity appears in every group its Grouper selected, so a union Grouper
   puts one position in several groups;
-- an entity with no bucket at a level is absent from that level.
+- an entity with no group at a level is absent from that level.
 
 Groups are computed by walking the ordered result once and reading each entity's
-bucket names for each requested Grouper.
+group names for each requested Grouper.
 
 ### 6. Chained Groupers
 
@@ -257,17 +264,17 @@ nests in the same order. Every level's positions point at the top-level
 
 ```json
 "groups": [
-  { "key": "1980s", "indices": [4, 9],
+  { "group": "1980s", "indices": [4, 9],
     "groups": [
-      { "key": "1982", "indices": [4] },
-      { "key": "1989", "indices": [9] }
+      { "group": "1982", "indices": [4] },
+      { "group": "1989", "indices": [9] }
     ] }
 ]
 ```
 
 A chain is a cross-tabulation. An entity appears in the leaf for every
-combination of buckets its Groupers selected. Nesting multiplies entries when a
-Grouper returns several buckets per entity.
+combination of groups its Groupers selected. Nesting multiplies entries when a
+Grouper returns several groups per entity.
 
 ### 7. Surfaces and Presets
 
@@ -285,7 +292,10 @@ Grouper returns several buckets per entity.
 - `set` must match the grammar in `specs/logic-model`, else a `400` that names
   the field path.
 - An unknown Filter, Grouper, Order, or Media type name in `set` is a `400`.
-- `sequence` must name a declared Order, else a `400`.
+- An unknown Grouper group name in `set` is a `400`.
+- `sequence` must be omitted or an object with at least one of `order` and
+  `reverse`. `{}` is a `400`. A present `order` must name a declared Order, else
+  a `400`. Unknown sequence keys are a `400`.
 - Each branch must be a syntactically valid `Steps` list, else a `400` before
   any entity is read.
 - A branches map key must be a declared Media type, else a `400`.
@@ -297,7 +307,7 @@ Grouper returns several buckets per entity.
 ### 9. Cost
 
 The engine keeps one bitmap per Media type over the one universe `U`, plus the
-Filter and Grouper bucket bitmaps and the Order sequence. A View evaluates one
+Filter and Grouper group bitmaps and the Order sequence. A View evaluates one
 set expression over `U`, walks one sequence, and keeps uids in the set. The
 sidebar is one extra walk over the result. The tree takes one walk per row with
 a non-empty branch list. `branches: []` and `branches: [[]]` skip the thinning
@@ -311,19 +321,23 @@ walk. A View runs no Lua at all.
 
 - **Seam 1, the query engine.** The existing `datamile-logic` tests cover: set
   expressions from `specs/logic-model`, sequence walk order, omitted set,
-  omitted sequence, mixed Media types, unknown names rejected, and groups as
-  positions with the right counts and order.
+  omitted sequence using the builtin identity sequence, `{ "reverse": true }`
+  with no `order`, `reverse` reversing the full sequence, `sequence: {}`
+  rejected, a user Order named `default` treated as ordinary, mixed Media types,
+  unknown names rejected, an unknown Grouper group rejected, and groups as
+  positions with the right counts and order from the Grouper `groups` list.
 
 - **Seam 2, the Daemon.** The existing `TestServer` tests cover: one
   `POST /api/view` returning rows and groups, chained Groupers, a `400` naming
-  an unknown field, a malformed set, an unknown set name, an unknown sequence
-  name, a `400` for an unknown media type or malformed branch path, a `400` for
-  an unknown branches map key, a `200` with a key absent for a well-formed branch
-  that finds nothing, `branches: []` returning the full Lock envelope,
-  `branches: [[]]` returning the whole entity object, a branches list for all
-  rows, a branches map per media type, shared prefixes and prefix wins, array
-  same length with null gaps, and omitted set returning all entities in the
-  sequence.
+  an unknown field, a malformed set, an unknown set name, an unknown Grouper
+  group, an unknown sequence name, `sequence: {}`, a `400` for an unknown media
+  type or malformed branch path, a `400` for an unknown branches map key, a
+  `200` with a key absent for a well-formed branch that finds nothing,
+  `branches: []` returning the full Lock envelope, `branches: [[]]` returning
+  the whole entity object, a branches list for all rows, a branches map per
+  media type, shared prefixes and prefix wins, array same length with null gaps,
+  omitted set returning all entities in the sequence, and omitted sequence
+  using the builtin identity sequence.
 
 - **Seam 3, the web app.** The existing `bun test` suite covers: one request per
   screen with a Preset's set and sequence, branches for the row data, and groups
@@ -337,7 +351,8 @@ walk. A View runs no Lua at all.
 - Pagination and limits. The client sends the slice it wants.
 - A general query language. The set and sequence primitives belong to
   `specs/logic-model`.
-- Sorting groups by count. The group order is the Grouper's own.
+- Sorting groups by count. The group order is the Grouper `groups` order from
+  `logic`.
 - The action target and contract, which `specs/api-x` owns.
 - The media-standards schema payload. `INIT` carries the Media type list only.
 - Image bytes and derivative caching. The image route owns those.
@@ -363,7 +378,10 @@ walk. A View runs no Lua at all.
 - **Two indexing rules, each in its own domain.** A step index is 1-based
   because it indexes a Lock array that Lua also reads. A group position is
   0-based because it indexes a JSON response array the client already holds.
-- **One universe.** Every Filter and Grouper bucket is one bitmap over all
+- **Group order comes from `logic`.** Each Grouper `groups` array is the one
+  source of group order for the wire and for View output. There is no Grouper
+  reverse flag.
+- **One universe.** Every Filter and Grouper group is one bitmap over all
   indexed Entities. Every Order sequence uses the same uid space. Media type is
   a property of the Entity, not a separate bitmap space.
 - **Set and sequence belong to `specs/logic-model`.** This spec consumes them.
@@ -377,5 +395,5 @@ Apply these to `GLOSSARY.md` when this spec is implemented:
   `[]`, and the Entity object otherwise.
 - **View row**: one entry in the response `targets` array. It carries `media`,
   resolved `id`, and optional `tree`.
-- **Group**: a bucket key and the 0-based positions of the View rows in that
-  bucket.
+- **Group**: a group name and the 0-based positions of the View rows in that
+  group.

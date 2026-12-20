@@ -87,8 +87,9 @@ covers both outputs.
 22. As a Daemon maintainer, I want a zero-value or all-`nil` hook tuple and an
     uncovered Media type excluded from the Order set, so that the keyless tail
     stays out of the set form.
-23. As a Daemon maintainer, I want the `default` Order set bitmap to hold every
-    Entity, so that its set form contains the whole universe.
+23. As a Daemon maintainer, I want the builtin identity sequence to follow
+    `(media_type, id)` order, so that an omitted View sequence needs no
+    configured Order.
 24. As a Daemon maintainer, I want a reload to rebuild both the Order sequence
     and the Order set bitmap, so that a config change cannot leave a stale set.
 
@@ -147,7 +148,16 @@ tuple keeps its exact return length, including trailing `nil` slots. Zero values
 or all-`nil` values store a keyless result. A keyed tuple has at least one
 non-null slot. An empty string is a valid string slot. Applying results rebuilds
 the Order sequence and the Order set bitmap together, using the keyed tuples for
-the set.
+the set. The builtin identity sequence over `(media_type, id)` is owned by Rust
+and needs no Order cache or set bitmap.
+
+After all Entity results are collected, the actor VM runs each Grouper `groups`
+hook once over the observed group names in natural string order. The hook returns
+the ordered group list. The ordered lists are passed into `LogicEngine` as data
+with the evaluation results. An error in a `groups` hook fails the whole pass and
+keeps the old state. Applying results stores the ordered Grouper group lists and
+rebuilds Grouper group bitmaps. When an Entity update changes a Grouper group
+list, the hook runs again and the server broadcasts the updated `logic` object.
 
 ### 3. One worker pool
 
@@ -216,7 +226,7 @@ the previous configuration, VM and Entity index remain intact.
 
 The `LogicEngine` write lock guards the swap of configuration path, Logic units
 and evaluated results, so an index query or a concurrent Update pass never
-observes half-reloaded state. The swap covers the Filter bitmaps, Grouper bucket
+observes half-reloaded state. The swap covers the Filter bitmaps, Grouper group
 bitmaps, Order sequences and Order set bitmaps together. A failed reload leaves
 the previous sequence and set caches intact.
 
@@ -261,7 +271,8 @@ not limited to Logic evaluation.
   evaluations on reload. It rebuilds both the Order sequence and the Order set
   bitmap. Coverage includes an Order with trailing and middle `nil` slots, an
   empty string slot, zero-value and all-`nil` keyless results, an uncovered Media
-  type, and the `default` Order set containing every Entity.
+  type, a Grouper `groups` hook error keeping the old state, and a group list
+  change broadcasting updated `logic`.
 - **Seam 4, the worker pool.** The sizing rule is a pure function: it never
   exceeds the item count and never drops to zero. The worker-count rule is
   checked at its four boundaries: configuration load, compile CLI, local update
@@ -301,8 +312,8 @@ not limited to Logic evaluation.
 - Media-specific shortcuts. Nothing may depend on the Media type, the lock
   schema, or which fields a hook reads.
 - The content-addressed result cache, which `specs/logic-model` owns.
-- The set expression grammar, Order set form semantics and default Order
-  coverage rules, which `specs/logic-model` owns.
+- The set expression grammar, Order set form semantics and builtin identity
+  sequence rules, which `specs/logic-model` owns.
 - The View query and groups, which `specs/api-view` owns.
 - The action contract and the locator shape, which their specs own.
 
@@ -322,8 +333,8 @@ not limited to Logic evaluation.
   correctness. The benchmark record under `exp/research/` carries the evidence
   that the speed gain is real.
 - **Two Order outputs.** The runtime stores the sequence over the full universe
-  and the set bitmap over keyed hook tuples. The `default` Order set bitmap is
-  the full universe bitmap.
+  and the set bitmap over keyed hook tuples. An omitted set in a View is the
+  full universe bitmap. No configured default Order exists.
 
 ## Glossary updates
 

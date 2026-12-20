@@ -102,7 +102,8 @@ This spec owns the action target shape. `specs/locator` owns the **Locator**,
 `[a-z0-9_]+` identifier that contains at least one non-digit. Unknown keys are
 rejected. `label` and `description` are static non-empty strings. `run` is
 required and must be a function. The `ActionMap` broadcast on `INIT` and
-`LOGIC_UPDATE` is a flat `{ [name]: { label?, description? } }`.
+`LOGIC_UPDATE` is a flat `{ [name]: { label?, description? } }`. If `label` or
+`description` is absent, the wire omits the key.
 
 ### 2. The action target
 

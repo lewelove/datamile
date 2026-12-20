@@ -68,8 +68,9 @@ configuration, a read is a lock-rooted locator whose first step names the
 9. As a config author, I want `select` to return a bucket name or a list of
    bucket names, so that one run can contribute several buckets and `nil` means
    no bucket.
-10. As a config author, I want `sort` to return one key or a homogeneous list of
-    keys, so that multi-key sorting needs no extra engine feature.
+10. As a config author, I want `sort` to return zero or more values, each a
+    string, a finite number, or `nil`, so that multi-key sorting uses multiple
+    Lua return values and missing slots stay `nil`.
 11. As a config author, I want an Order to take exactly one read per **Media
     type** it covers, so that "one key per **Entity**" is a rule instead of a
     guess about which read wins.
@@ -92,8 +93,8 @@ configuration, a read is a lock-rooted locator whose first step names the
 18. As a client developer, I want an Order to provide a set form and a sequence
     form, so that the sorted head is a selection and the full order is a
     sequence.
-19. As a client developer, I want an empty-list sort key to stay a valid
-    non-Null key, so that the identity key keeps its place.
+19. As a client developer, I want trailing and middle `nil` slots preserved by
+    multiple return values, so that missing key components keep their place.
 20. As a collector, I want the same sort order after every **Reload** and
     **Reset**, even when two **Entities** have equal keys, so that a list never
     reshuffles on its own.
@@ -156,11 +157,13 @@ one film read runs once for each **Entity**, because only one read covers it.
 | --- | --- | --- | --- |
 | Filter `match` | `true`, `false`, `nil` | `true` adds the **Entity** | error |
 | Grouper `select` | a string, a list of strings, or `nil` | each name adds that bucket | error |
-| Order `sort` | a string, a number, a boolean, a homogeneous list of scalars, or `nil` | sets the key | error |
+| Order `sort` | zero or more values, each a string, a finite number, or `nil` | sets the key tuple | error |
 
-An empty list is the same as `nil` in a Grouper: no bucket. An empty list is a
-valid Order key: it carries no hook value, so the appended identity is the whole
-key.
+An empty list is the same as `nil` in a Grouper: no bucket. An Order hook
+returns Lua values directly. The return count is the tuple length and preserves
+trailing `nil` values. Zero values or all-`nil` values mean keyless. Tables,
+booleans, `NaN`, and infinities are errors. An empty string is a valid string
+value.
 
 The check happens in the Lua logic layer, next to the call, because that is the
 one place that knows the unit name and the locator. The error names all three:
@@ -168,7 +171,7 @@ one place that knows the unit name and the locator. The error names all three:
 ```
 filter 'noise' locator 'album.tags.genre': match returned a table, expected true, false or nil
 grouper 'genre' locator 'album.tags.styles': select returned a number, expected a string, a list of strings or nil
-order 'albumartist' locator 'album.tags': sort returned a list with mixed types, expected a homogeneous list of scalars
+order 'albumartist' locator 'album.tags': sort returned a table, expected strings, finite numbers, or nil
 ```
 
 A Lua error inside a hook is separate: it fails that **Entity**, which is logged
@@ -215,59 +218,73 @@ datamile.order("albumartist", {
 
 ### 6. The sort key carries its own identity
 
-Whatever a sort hook returns becomes a tuple, and the engine appends the
-**Entity**'s identity to it:
+A sort hook returns zero or more Lua values. Each value is a string, a finite
+number, or `nil`. The return count is the hook tuple length. Lua preserves
+trailing `nil` values in a multiple return, so the hook tuple keeps every slot.
+Tables, booleans, `NaN`, and infinities are errors. An empty string is a valid
+string value, and `nil` is the only missing value.
 
-```
-hook returns "Aphex Twin"
-  → ["Aphex Twin", "album", "AFX - 2005 - Hangable Auto Bulb"]
-
-hook returns { "2005", "Hangable Auto Bulb" }
-  → ["2005", "Hangable Auto Bulb", "album", "AFX - 2005 - Hangable Auto Bulb"]
-
-hook returns nil
-  → [Null, "album", "Alba Noto - 2006 - For"]
-```
-
-The appended pair is the **Media type** and the id. It makes the key a complete
-identity. Within one **Media type**, the **Media type** part is constant. Across
-**Media types**, it sorts before the id, so the order is total without the caller
-grouping by type.
-
-`nil` becomes a single `Null` slot, not an empty tuple, so a keyless **Entity**
-keeps sorting last. Using an empty tuple for `nil` would mix keyless **Entities**
-into the middle because the appended **Media type** would compare against another
-**Entity**'s first key. An explicit empty list is different: it means "no hook
-key" and is the identity key.
-
-A named Order that does not cover an **Entity**'s **Media type** gives that
-**Entity** no hook key. Its key is `Null`, so it sorts last by
+Zero values or all-`nil` values mean keyless. A named Order that does not cover
+an **Entity**'s **Media type** also gives that **Entity** no hook key. Keyless
+**Entities** form a tail after every keyed tuple, ordered by
 `(media_type, id)`.
 
-Keys compare element by element. Strings use natural order (`Track 2` before
-`Track 10`), numbers compare numerically, values of different kinds compare by
-kind rank (bool, number, string, tuple, `Null`), and a shorter tuple that is a
-prefix sorts first.
+A keyed tuple has at least one non-null hook slot. The engine keeps the hook
+tuple separate from the appended identity and compares them in order:
 
-Because `(Media type, id)` is unique, no two **Entities** produce the same
-tuple. The order is total, so it never depends on insertion order, uid order or
-the order a pass happened to recompile **Entities** in.
+1. Compare the hook tuples slot by slot.
+2. Numbers compare numerically. Strings use natural order (`Track 2` before
+   `Track 10`). A number sorts before a string. A string or number sorts before
+   `nil`.
+3. A shorter tuple that is a prefix of a longer tuple sorts first.
+4. When the hook tuples are equal, compare `(media_type, id)` naturally.
 
-The comparator compares the finished tuple and does no id lookup. The tuple
-already carries the natural-order key.
+The identity is never compared against a hook slot. The appended pair is the
+**Media type** and the id. Within one **Media type**, the **Media type** part is
+constant. Across **Media types**, it sorts before the id, so the order is total
+without the caller grouping by type.
+
+Examples:
+
+```
+return "Aphex Twin"
+  hook tuple: ("Aphex Twin")
+  identity:   ("album", "AFX - 2005 - Hangable Auto Bulb")
+
+return "2005", "Hangable Auto Bulb"
+  hook tuple: ("2005", "Hangable Auto Bulb")
+  identity:   ("album", "AFX - 2005 - Hangable Auto Bulb")
+
+return "Aphex Twin", nil, "Hangable Auto Bulb"
+  hook tuple: ("Aphex Twin", nil, "Hangable Auto Bulb")
+
+return nil
+  keyless, ordered in the tail by identity
+```
+
+A tuple `("Aphex Twin")` is a prefix of `("Aphex Twin", "1996")` and sorts
+first. A tuple `("Aphex Twin", nil)` keeps its second slot, so it sorts after
+`("Aphex Twin", "1996")` and before keyless entities.
+
+Because `(Media type, id)` is unique, no two **Entities** produce the same key.
+The order is total, so it never depends on insertion order, uid order or the
+order a pass happened to recompile **Entities** in.
+
+The comparator compares the finished hook tuple and then the identity. The
+identity part can be a precomputed identity rank that encodes `(media_type, id)`
+natural order, so the comparator does no id lookup.
 
 ### 7. Order set form and sequence form
 
 Every Order produces two forms with the same name.
 
-The **set form** `{ "order": "name" }` contains the **Entities** whose hook key
-is not the `Null` tail. An **Entity** covered by the Order with a non-null hook
-key is in the set. An empty-list hook key is non-null and is in the set. An
-**Entity** with a `nil` hook result or an uncovered **Media type** is in the
-`Null` tail and outside the set.
+The **set form** `{ "order": "name" }` contains every keyed **Entity**. A
+keyed tuple has at least one non-null hook slot. An **Entity** with zero return
+values, an all-`nil` hook tuple, or an uncovered **Media type** is keyless and
+outside the set.
 
 The **sequence form** `{ "order": "name" }` contains the full universe `U` in the
-Order's sequence, including the `Null` tail.
+Order's sequence, including the keyless tail.
 
 The `default` Order is the identity order over `(Media type, id)`. Its set form
 contains every **Entity**. Its sequence form is the identity sequence.
@@ -301,7 +318,7 @@ sets:
 ### 9. Sequence primitive
 
 The only sequence primitive is an Order reference `{ "order": "name" }`. It
-walks the full universe in that Order's sequence, including the `Null` tail. An
+walks the full universe in that Order's sequence, including the keyless tail. An
 omitted sequence means the `default` Order.
 
 ### 10. Runtime boundary
@@ -422,17 +439,17 @@ internal uid of both **Entities**.
 datamile.order("year_then_album", {
   reads = "album.tags",
   sort = function(t)
-    return { t.date and t.date:sub(1, 4) or "", t.album or "" }
+    return t.date and t.date:sub(1, 4), t.album
   end,
 })
 ```
 
 | Entity | Hook returns | Key |
 | --- | --- | --- |
-| `Aphex Twin - 1996 - Richard D. James Album` | `{ "1996", "Richard D. James Album" }` | `["1996", "Richard D. James Album", "album", …]` |
-| `AFX - 2005 - Hangable Auto Bulb` | `{ "2005", "Hangable Auto Bulb" }` | `["2005", "Hangable Auto Bulb", "album", …]` |
-| `Alva Noto - 2006 - For` | `{ "2006", "For" }` | `["2006", "For", "album", …]` |
-| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `{ "2009", "Shirasagi: 13 Japanese Birds Pt. 11" }` | `["2009", …, "album", …]` |
+| `Aphex Twin - 1996 - Richard D. James Album` | `"1996", "Richard D. James Album"` | `["1996", "Richard D. James Album", "album", …]` |
+| `AFX - 2005 - Hangable Auto Bulb` | `"2005", "Hangable Auto Bulb"` | `["2005", "Hangable Auto Bulb", "album", …]` |
+| `Alva Noto - 2006 - For` | `"2006", "For"` | `["2006", "For", "album", …]` |
+| `Merzbow - 2009 - Shirasagi: 13 Japanese Birds Pt. 11` | `"2009", "Shirasagi: 13 Japanese Birds Pt. 11"` | `["2009", …, "album", …]` |
 
 Result order: 1996, 2005, 2006, 2009. The `1996-11` date becomes `1996` through
 `sub(1, 4)`, which is why a real date with a month still sorts by year.
@@ -512,11 +529,14 @@ datamile.order("year", {
   tests build an index and assert the resolved order and primitive behaviour.
   They cover: equal keys ordered by `(media_type, id)`, a keyless **Entity**
   last, an **Entity** whose **Media type** is not covered by a named Order
-  sorting last, a tuple key, the same order across **Media types**, the same
-  order after a recompile that changes uids, the Order set form, the Order
-  sequence form, the `default` set containing all entities, every set primitive,
-  unknown names, missing id selecting nothing, empty `and`, empty `or`, and
-  `not` over `U`.
+  sorting last, a multi-value tuple key, trailing and middle `nil` slots, an
+  empty string as a valid string value, all-`nil` and zero-value keyless tuples,
+  table, boolean, `NaN`, and infinity rejection, a prefix shorter tuple sorting
+  first, mixed number and string slots, the same order across **Media types**,
+  the same order after a recompile that changes uids, the Order set form, the
+  Order sequence form, the `default` set containing all entities, every set
+  primitive, unknown names, missing id selecting nothing, empty `and`, empty
+  `or`, and `not` over `U`.
 - **Seam 4, the end-to-end Daemon path.** One `TestServer` test loads a real
   config and asserts a view and a filter membership. It uses the supported
   config load and reload path, not `/api/reload` or `/api/reset`. This is the
@@ -563,8 +583,9 @@ datamile.order("year", {
 - **Hooks must tolerate the shape the Lock holds.** A tag can be a scalar on
   some albums and a one-element list on others. A leaf locator exposes that
   difference directly.
-- **An Order has two forms.** The set form selects the non-Null head. The
-  sequence form orders the full universe. The `default` Order is identity order
+- **An Order has two forms.** The set form selects the keyed head, meaning hook
+  tuples with at least one non-null slot. The sequence form orders the full
+  universe, including the keyless tail. The `default` Order is identity order
   and its set form contains every entity.
 
 ## Glossary updates
@@ -583,14 +604,14 @@ Apply these to `GLOSSARY.md` when this spec is implemented.
   Entity.
 - **Grouper**: a Logic unit whose hook returns a bucket name, a list of bucket
   names, or nil.
-- **Order**: a Logic unit whose hook returns a sort key, a homogeneous list of
-  keys, or nil.
+- **Order**: a Logic unit whose hook returns zero or more strings, finite
+  numbers, or nil. The return list is the sort key tuple.
 - **Set primitive**: one leaf or combinator in a set expression. It produces one
   bitmap over `U`.
 - **Sequence primitive**: an Order reference that walks the full universe in
   sequence order.
-- **Order set form**: the set primitive form of an Order. It contains Entities
-  whose hook key is not the Null tail.
+- **Order set form**: the set primitive form of an Order. It contains keyed
+  Entities whose hook tuple has at least one non-null slot.
 - **Logic units**: the declared filters, groupers, and orders carried on `INIT`
   and `LOGIC_UPDATE` with labels and kind-specific metadata. Replaces the old
   term "Logic manifest".

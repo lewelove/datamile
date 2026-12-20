@@ -78,14 +78,15 @@ covers both outputs.
 19. As a Daemon maintainer, I want each Entity's read chunks derived from the
     expanded read locators that cover its Media type, so that Logic units carry
     no media field.
-20. As a Daemon maintainer, I want an Order set bitmap built from non-null hook
-    keys, so that the Order set form comes from the same evaluation as its
+20. As a Daemon maintainer, I want an Order set bitmap built from keyed hook
+    tuples, so that the Order set form comes from the same evaluation as its
     sequence.
-21. As a Daemon maintainer, I want an empty-list Order key included in the set,
-    so that the identity key keeps its place.
-22. As a Daemon maintainer, I want a `nil` hook key and an uncovered Media type
-    excluded from the Order set, so that the Null tail stays out of the set
-    form.
+21. As a Daemon maintainer, I want trailing and middle `nil` slots preserved by
+    multiple return values and included in the set when another slot is
+    non-null, so that missing components keep their place.
+22. As a Daemon maintainer, I want a zero-value or all-`nil` hook tuple and an
+    uncovered Media type excluded from the Order set, so that the keyless tail
+    stays out of the set form.
 23. As a Daemon maintainer, I want the `default` Order set bitmap to hold every
     Entity, so that its set form contains the whole universe.
 24. As a Daemon maintainer, I want a reload to rebuild both the Order sequence
@@ -141,10 +142,12 @@ method to apply evaluated results and rebuild bitmaps and sort caches.
 `LogicEngine` stays free of Lua, domain VM types, async and thread-pool
 dependencies.
 
-An Order evaluation result records the hook key for every covered Entity. An
-absent hook result is stored as the `Null` key. An empty-list key stays a
-distinct non-null key. Applying results rebuilds the Order sequence and the
-Order set bitmap together, using the non-null hook keys for the set.
+An Order evaluation result records the hook tuple for every covered Entity. The
+tuple keeps its exact return length, including trailing `nil` slots. Zero values
+or all-`nil` values store a keyless result. A keyed tuple has at least one
+non-null slot. An empty string is a valid string slot. Applying results rebuilds
+the Order sequence and the Order set bitmap together, using the keyed tuples for
+the set.
 
 ### 3. One worker pool
 
@@ -256,8 +259,9 @@ not limited to Logic evaluation.
 - **Seam 3, the Logic index.** Extracting evaluation inputs and applying
   evaluated outputs updates filters, groupers and orders, and drops stale
   evaluations on reload. It rebuilds both the Order sequence and the Order set
-  bitmap. Coverage includes an Order with `nil` hook results, an uncovered Media
-  type, an empty-list key, and the `default` Order set containing every Entity.
+  bitmap. Coverage includes an Order with trailing and middle `nil` slots, an
+  empty string slot, zero-value and all-`nil` keyless results, an uncovered Media
+  type, and the `default` Order set containing every Entity.
 - **Seam 4, the worker pool.** The sizing rule is a pure function: it never
   exceeds the item count and never drops to zero. The worker-count rule is
   checked at its four boundaries: configuration load, compile CLI, local update
@@ -318,7 +322,7 @@ not limited to Logic evaluation.
   correctness. The benchmark record under `exp/research/` carries the evidence
   that the speed gain is real.
 - **Two Order outputs.** The runtime stores the sequence over the full universe
-  and the set bitmap over non-null hook keys. The `default` Order set bitmap is
+  and the set bitmap over keyed hook tuples. The `default` Order set bitmap is
   the full universe bitmap.
 
 ## Glossary updates
@@ -335,5 +339,5 @@ Apply these to `GLOSSARY.md` when this spec is implemented.
   shared work cursor.
 - **Path memo**: the per-VM map from locator text to parsed steps used by
   `d.get`.
-- **Order set bitmap**: the bitmap rebuilt with an Order sequence from Entities
-  whose hook key is not the Null tail.
+- **Order set bitmap**: the bitmap rebuilt with an Order sequence from keyed
+  Entities whose hook tuple has at least one non-null slot.

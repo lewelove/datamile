@@ -52,15 +52,15 @@ TDD tests (in `datamile-domain` and `datamile-logic`):
   exposing raw JSON
 
 Acceptance criteria:
-- [ ] `EntityRecord` owns the full-lock chunk and one read chunk per distinct
+- [x] `EntityRecord` owns the full-lock chunk and one read chunk per distinct
   covering read locator
-- [ ] chunk building produces fresh-callable bytecode with the same JSON shapes
+- [x] chunk building produces fresh-callable bytecode with the same JSON shapes
   as the Lock decoder, and it fails loudly on bad input
-- [ ] compile, scan, and incremental ingest attach chunks to each Entity record
-- [ ] reload keeps unchanged chunks, adds new read chunks, and drops removed
+- [x] compile, scan, and incremental ingest attach chunks to each Entity record
+- [x] reload keeps unchanged chunks, adds new read chunks, and drops removed
   read chunks
-- [ ] evaluation inputs carry read chunk handles and no JSON work
-- [ ] the scoped `datamile-domain` and `datamile-logic` tests pass
+- [x] evaluation inputs carry read chunk handles and no JSON work
+- [x] the scoped `datamile-domain` and `datamile-logic` tests pass
 
 Checks: `devenv shell -- cargo test -p datamile-domain -p datamile-logic` once.
 
@@ -93,13 +93,13 @@ TDD tests (in `datamile-domain` and `datamile-server`):
 - the actor and worker paths both evaluate from read chunk handles
 
 Acceptance criteria:
-- [ ] the media VM evaluates Logic from read chunks and never decodes
+- [x] the media VM evaluates Logic from read chunks and never decodes
   `raw_json`
-- [ ] each read call builds a fresh Lua value, and malformed bytecode fails the
+- [x] each read call builds a fresh Lua value, and malformed bytecode fails the
   Entity
-- [ ] the full-lock chunk is not loaded for Logic evaluation
-- [ ] actor and worker requests carry read chunk handles and return ordered
+- [x] the full-lock chunk is not loaded for Logic evaluation
+- [x] actor and worker requests carry read chunk handles and return ordered
   results
-- [ ] the scoped `datamile-domain` and `datamile-server` tests pass
+- [x] the scoped `datamile-domain` and `datamile-server` tests pass
 
 Checks: `devenv shell -- cargo test -p datamile-domain -p datamile-server` once.

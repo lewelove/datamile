@@ -78,17 +78,17 @@ TDD tests (in `datamile-domain`, `datamile-server`, `datamile-tests`, and
   are updated with the new shape
 
 Acceptance criteria:
-- [ ] every layer uses `{ media, id, steps? }`, and the old target key shape is
+- [x] every layer uses `{ media, id, steps? }`, and the old target key shape is
   gone
-- [ ] one run receives every target in order with duplicates, a shared lock
+- [x] one run receives every target in order with duplicates, a shared lock
   table per Entity, and `value = d.get(lock[media], steps)`
-- [ ] `execute: true` uses the full-lock bytecode chunk once per distinct
+- [x] `execute: true` uses the full-lock bytecode chunk once per distinct
   `(media, id)`, and `execute: false` uses `raw_json` with no Lua or bytecode
-- [ ] request and target errors return the specified `400` or `404` statuses,
+- [x] request and target errors return the specified `400` or `404` statuses,
   and `execute: false` answers every caller the same way
-- [ ] the CLI accepts the new flag order and resolves locators with
+- [x] the CLI accepts the new flag order and resolves locators with
   `expand_locator`
-- [ ] the scoped domain, server, integration, and CLI tests pass
+- [x] the scoped domain, server, integration, and CLI tests pass
 
 Checks: `devenv shell -- cargo test -p datamile-domain -p datamile-server -p datamile-tests -p datamile` once.
 
@@ -111,8 +111,8 @@ TDD tests (bun tests in `interfaces/web-app`):
 - the client types no longer name the old target key shape
 
 Acceptance criteria:
-- [ ] a click sends one `{ media, id, steps: [] }` target with `execute: true`
-- [ ] the client has no old target key type or value
-- [ ] the bun tests pass
+- [x] a click sends one `{ media, id, steps: [] }` target with `execute: true`
+- [x] the client has no old target key type or value
+- [x] the bun tests pass
 
 Checks: `devenv shell -- bash -c 'cd interfaces/web-app && bun run test'` once.

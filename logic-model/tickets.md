@@ -153,7 +153,7 @@ Acceptance criteria:
 - [ ] the old `manifest` key stays until the contract ticket
 - [ ] the tests above pass
 
-## #7: [ ] Remove the old manifest and Library, Shelf, Cabinet
+## #7: [x] Remove the old manifest and Library, Shelf, Cabinet
 
 Scope: Remove the `manifest` wire key and the Library, Shelf and Cabinet
 configuration declarations once the client reads `logic` and `presets`.
@@ -167,5 +167,5 @@ TDD tests:
 - a config that declares a Library, Shelf or Cabinet fails the load
 
 Acceptance criteria:
-- [ ] the old key and the three old unit kinds are gone
-- [ ] the client reads only `logic` and `presets`
+- [x] the old key and the three old unit kinds are gone
+- [x] the client reads only `logic` and `presets`

@@ -63,7 +63,7 @@ Acceptance criteria:
 
 Checks: `devenv shell -- cargo test -p datamile-domain -p datamile-logic -p datamile-tests` once.
 
-## #2: [ ] The web app navigates Presets and drops the Library, Shelf, and Cabinet views
+## #2: [x] The web app navigates Presets and drops the Library, Shelf, and Cabinet views
 
 Scope: The web app reads `presets` and `logic` from `INIT` and `LOGIC_UPDATE`
 and reads no `manifest`. It renders a container Preset from its child
@@ -86,9 +86,9 @@ TDD tests (bun tests in `interfaces/web-app`):
 - the client reads no `manifest` and the Library, Shelf, and Cabinet views and navigation are gone
 
 Acceptance criteria:
-- [ ] the client reads only `presets` and `logic`, and no `manifest` read remains
-- [ ] container Presets render their children, query Presets drive `POST /api/view`, and menus keep the declared option order
-- [ ] the Library, Shelf, and Cabinet client views and navigation are gone
-- [ ] the bun tests pass
+- [x] the client reads only `presets` and `logic`, and no `manifest` read remains
+- [x] container Presets render their children, query Presets drive `POST /api/view`, and menus keep the declared option order
+- [x] the Library, Shelf, and Cabinet client views and navigation are gone
+- [x] the bun tests pass
 
 Checks: `bun run test` in `interfaces/web-app` once.

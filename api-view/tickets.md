@@ -136,7 +136,7 @@ Acceptance criteria:
 
 Checks: `devenv shell -- cargo test -p datamile-logic -p datamile-tests` once.
 
-## #4: [ ] The web app queries one screen through `POST /api/view` with Presets
+## #4: [x] The web app queries one screen through `POST /api/view` with Presets
 
 Scope: The web app sends one `POST /api/view` per screen. The request uses the
 active Preset's `set` and `sequence` from the `presets` wire, `branches` for
@@ -161,9 +161,9 @@ TDD tests (bun tests in `interfaces/web-app`, plus one TestServer scenario in `d
 - one TestServer scenario loads a config with one shelf Preset, reads it from `INIT`, sends its `set` and `sequence` to `/api/view`, and asserts the returned rows
 
 Acceptance criteria:
-- [ ] the web app fetches rows, tree data, and groups with one `POST /api/view` per screen
-- [ ] the query uses the active Preset's `set` and `sequence`
-- [ ] the client sends no old WebSocket view request, and the old frames, handlers, and tests are gone
-- [ ] the bun tests and the Preset-to-View TestServer scenario pass
+- [x] the web app fetches rows, tree data, and groups with one `POST /api/view` per screen
+- [x] the query uses the active Preset's `set` and `sequence`
+- [x] the client sends no old WebSocket view request, and the old frames, handlers, and tests are gone
+- [x] the bun tests and the Preset-to-View TestServer scenario pass
 
 Checks: `devenv shell -- cargo test -p datamile-tests` and `bun run test` in `interfaces/web-app`, once.

@@ -156,10 +156,9 @@ Acceptance criteria:
 ## #7: [ ] Remove the old manifest and Library, Shelf, Cabinet
 
 Scope: Remove the `manifest` wire key and the Library, Shelf and Cabinet
-configuration declarations once the client reads `logic`.
+configuration declarations once the client reads `logic` and `presets`.
 
-Blocked by: #6 and the client migration in `specs/api-view` and
-`specs/presets`
+Blocked by: #6, `specs/api-view` #4, and `specs/presets` #2
 
 Implement: `specs/logic-model/implement.md`.
 
@@ -169,4 +168,4 @@ TDD tests:
 
 Acceptance criteria:
 - [ ] the old key and the three old unit kinds are gone
-- [ ] the client reads only `logic`
+- [ ] the client reads only `logic` and `presets`

@@ -14,7 +14,7 @@ Verification is batched. Run the scoped test command once per ticket. Run `deven
 
 Every ticket follows `CODING_STANDARDS.md` and the values in `AGENTS.md`: one canonical owner, typed boundary parsing, no `get_*` names, no silent fallbacks, and delete with the replacement.
 
-## #1: [ ] `POST /api/view` returns ordered rows from a set and a sequence
+## #1: [x] `POST /api/view` returns ordered rows from a set and a sequence
 
 Scope: One new route, `POST /api/view`. The request carries `set` and
 `sequence`. Unknown keys are a `400`. `set` is optional and omitted means
@@ -48,15 +48,15 @@ TDD tests (one TestServer suite in `datamile-tests`, plus `datamile-logic`):
 - each row carries `media` and `id` and no `tree` or `groups` key
 
 Acceptance criteria:
-- [ ] `POST /api/view` answers ordered rows from `set` and `sequence` over `U`
-- [ ] omitted `set` means `true`; omitted `sequence` is the builtin identity sequence; `{ "reverse": false }` matches omitted
-- [ ] every unknown name, malformed set, `{}` sequence, and unknown key is a `400` that names the field
-- [ ] the view path runs no Lua
-- [ ] `datamile-logic` and the `datamile-tests` TestServer tests pass
+- [x] `POST /api/view` answers ordered rows from `set` and `sequence` over `U`
+- [x] omitted `set` means `true`; omitted `sequence` is the builtin identity sequence; `{ "reverse": false }` matches omitted
+- [x] every unknown name, malformed set, `{}` sequence, and unknown key is a `400` that names the field
+- [x] the view path runs no Lua
+- [x] `datamile-logic` and the `datamile-tests` TestServer tests pass
 
 Checks: `devenv shell -- cargo test -p datamile-logic -p datamile-tests` once.
 
-## #2: [ ] `branches` returns each row's View tree
+## #2: [x] `branches` returns each row's View tree
 
 Scope: Add `branches` to the `POST /api/view` request. It is a list of
 `Steps` paths that applies to every row, or a map from Media type to a list of
@@ -90,14 +90,14 @@ TDD tests (one TestServer suite in `datamile-tests`, plus `datamile-logic`):
 - `tree` is absent when `branches` was omitted
 
 Acceptance criteria:
-- [ ] list and map `branches` forms both work, and `tree` appears only when `branches` was requested
-- [ ] the tree rules match spec section 3
-- [ ] `branches: []` and `branches: [[]]` skip the thinning walk
-- [ ] invalid `Steps` lists and unknown branches map keys are `400`
+- [x] list and map `branches` forms both work, and `tree` appears only when `branches` was requested
+- [x] the tree rules match spec section 3
+- [x] `branches: []` and `branches: [[]]` skip the thinning walk
+- [x] invalid `Steps` lists and unknown branches map keys are `400`
 
 Checks: `devenv shell -- cargo test -p datamile-logic -p datamile-tests` once.
 
-## #3: [ ] `groupers` returns group positions and chained groups
+## #3: [x] `groupers` returns group positions and chained groups
 
 Scope: Add `groupers` to the `POST /api/view` request as a list of Grouper
 names. The response carries `groups` only when `groupers` was requested. A
@@ -129,10 +129,10 @@ TDD tests (one TestServer suite in `datamile-tests`, plus `datamile-logic`):
 - `groups` is absent when `groupers` was omitted
 
 Acceptance criteria:
-- [ ] groups are position lists over the returned rows, with the spec order and no count
-- [ ] chained Groupers nest and point at the top-level rows
-- [ ] `groups` appears only when `groupers` was requested
-- [ ] an unknown Grouper name is a `400`
+- [x] groups are position lists over the returned rows, with the spec order and no count
+- [x] chained Groupers nest and point at the top-level rows
+- [x] `groups` appears only when `groupers` was requested
+- [x] an unknown Grouper name is a `400`
 
 Checks: `devenv shell -- cargo test -p datamile-logic -p datamile-tests` once.
 

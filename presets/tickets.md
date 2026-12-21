@@ -14,7 +14,7 @@ Verification is batched. Run the scoped test command once per ticket. Run `deven
 
 Every ticket follows `CODING_STANDARDS.md` and the values in `AGENTS.md`: one canonical owner, typed boundary parsing, no `get_*` names, no silent fallbacks, and delete with the replacement.
 
-## #1: [ ] Preset declaration, validation, and the `presets` wire
+## #1: [x] Preset declaration, validation, and the `presets` wire
 
 Scope: Configuration declares a Preset with
 `datamile.preset({ role, name }, definition)`. The definition carries only
@@ -56,10 +56,10 @@ TDD tests (config load in `datamile-domain`, wire in `datamile-tests`):
 - `LOGIC_UPDATE` replaces the Preset map
 
 Acceptance criteria:
-- [ ] configuration declares Presets with one call, and the domain knows only the generic Preset
-- [ ] reference, duplicate, cycle, field, and set/sequence validation runs at configuration load and names the failing Preset and field
-- [ ] `INIT` and `LOGIC_UPDATE` carry the nested `presets` map beside `logic`, and `LOGIC_UPDATE` replaces it
-- [ ] Presets are validated as data and never evaluated
+- [x] configuration declares Presets with one call, and the domain knows only the generic Preset
+- [x] reference, duplicate, cycle, field, and set/sequence validation runs at configuration load and names the failing Preset and field
+- [x] `INIT` and `LOGIC_UPDATE` carry the nested `presets` map beside `logic`, and `LOGIC_UPDATE` replaces it
+- [x] Presets are validated as data and never evaluated
 
 Checks: `devenv shell -- cargo test -p datamile-domain -p datamile-logic -p datamile-tests` once.
 

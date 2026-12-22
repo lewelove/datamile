@@ -149,6 +149,7 @@ impl Server {
                 snapshot.state.config_path.clone(),
                 snapshot.manifest.clone(),
             );
+            logic.set_declared_media(snapshot.state.media_types());
             for (parsed, evaluation) in parsed.into_iter().zip(evaluations) {
                 let indexed =
                     crate::update::index_entity_with(&mut logic, parsed, evaluation);
@@ -156,6 +157,7 @@ impl Server {
                     return Err(error);
                 }
             }
+            startup_actor.apply_grouper_groups(&mut logic)?;
             logic.build_cache();
             let ui_state = load_state(&snapshot.state_root);
 
@@ -208,7 +210,7 @@ impl Server {
         )
         .await
         {
-            Ok(outcome) => state.broadcast_update(outcome),
+            Ok(outcome) => state.broadcast_update(outcome).await,
             Err(e) => log::error!("Startup auto-update error: {e}"),
         }
 

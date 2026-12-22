@@ -69,6 +69,7 @@ with no `match` function never matches.
 d.grouper("genre", {
     reads = "album.tags.genre",
     label = "Genre",
+    groups = function(groups) return groups end,
     select = function(genre) return genre end,
 })
 ```
@@ -88,14 +89,20 @@ type.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `groups` | natural order | A table of strings or a function that orders all group names. |
 | `index` | `false` | Show the bucket as an index entry. |
 | `count` | `true` when `index` is `false` | Record the Entity count per bucket. |
 | `reverse` | `false` | Reverse the bucket order. |
 
-Buckets sort by value in natural order, so `2` comes before `10`.
+`groups` is a table of strings or a function. A function receives the observed
+group names in natural order and returns the ordered list. An omitted field
+keeps natural order. The result must contain each observed group exactly once.
+A missing group, extra group, duplicate, non-string, or non-list result fails
+the whole pass and keeps the previous state.
 
-The daemon always sends a count per bucket, whatever `count` says. Only `index`
-changes the payload a client receives today.
+Buckets follow the ordered `groups` list. A value missing from the list falls
+back to natural order. The daemon always sends a count per bucket, whatever
+`count` says. Only `index` changes the payload a client receives today.
 
 ## `d.order`
 

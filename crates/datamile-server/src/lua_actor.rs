@@ -9,7 +9,7 @@
 //! synchronous. The actor thread never calls back into a caller, which is what
 //! keeps a command from deadlocking on the caller's own lock.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use datamile_domain::{
     MediaVm, WatchOutcome, evaluate_on_vm,
 };
 use datamile_lock::EntityKey;
-use datamile_logic::EvaluatedEntity;
+use datamile_logic::{EvaluatedEntity, LogicEngine};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many commands may wait while the actor serves one.
@@ -41,6 +41,10 @@ enum Command {
     EvaluateLogicBatch {
         requests: Vec<EvaluationRequest>,
         reply: oneshot::Sender<Result<Vec<Result<EvaluatedEntity>>>>,
+    },
+    EvaluateGrouperGroups {
+        observed: HashMap<String, Vec<String>>,
+        reply: oneshot::Sender<Result<HashMap<String, Vec<String>>>>,
     },
     ResolveWatch {
         paths: Vec<PathBuf>,
@@ -113,6 +117,34 @@ impl LuaActor {
         requests: Vec<EvaluationRequest>,
     ) -> Result<Vec<Result<EvaluatedEntity>>> {
         self.call(|reply| Command::EvaluateLogicBatch { requests, reply })?
+    }
+
+    /// Runs each Grouper `groups` hook once for a pass on the actor VM.
+    pub fn evaluate_grouper_groups(
+        &self,
+        observed: &HashMap<String, Vec<String>>,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        self.call(|reply| Command::EvaluateGrouperGroups {
+            observed: observed.clone(),
+            reply,
+        })?
+    }
+
+    /// Orders every Grouper's observed groups on the engine.
+    pub(crate) fn apply_grouper_groups(&self, logic: &mut LogicEngine) -> Result<()> {
+        self.apply_grouper_groups_with_change(logic)?;
+        Ok(())
+    }
+
+    /// Orders every Grouper's observed groups and reports whether a list
+    /// changed.
+    pub(crate) fn apply_grouper_groups_with_change(
+        &self,
+        logic: &mut LogicEngine,
+    ) -> Result<bool> {
+        let observed = logic.observed_groups();
+        let ordered = self.evaluate_grouper_groups(&observed)?;
+        Ok(logic.set_grouper_groups(ordered))
     }
 
     /// Resolves one batch of filesystem events against the caller's index.
@@ -195,6 +227,11 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
             Command::EvaluateLogicBatch { requests, reply } => {
                 let result =
                     require_vm(vm.as_ref()).map(|vm| evaluate_on_vm(vm, &requests));
+                let _ = reply.send(result);
+            }
+            Command::EvaluateGrouperGroups { observed, reply } => {
+                let result = require_vm(vm.as_ref())
+                    .and_then(|vm| vm.evaluate_grouper_groups(&observed));
                 let _ = reply.send(result);
             }
             Command::ResolveWatch {

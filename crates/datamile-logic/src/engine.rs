@@ -138,6 +138,7 @@ pub struct EvaluationInput {
 pub struct LogicEngine {
     pub(crate) config_path: PathBuf,
     pub manifest: LogicManifest,
+    pub(crate) declared_media: BTreeSet<String>,
     pub(crate) entities: HashMap<u32, EntityRecord>,
     pub(crate) id_to_uid: HashMap<(String, String), u32>,
     pub(crate) path_to_uid: HashMap<EntityKey, u32>,
@@ -163,6 +164,7 @@ impl LogicEngine {
         Self {
             config_path,
             manifest,
+            declared_media: BTreeSet::new(),
             entities: HashMap::new(),
             id_to_uid: HashMap::new(),
             path_to_uid: HashMap::new(),
@@ -180,6 +182,17 @@ impl LogicEngine {
             path_owners: HashMap::new(),
             next_uid: 1,
         }
+    }
+
+    /// Records the media types the configuration declares.
+    pub fn set_declared_media(&mut self, media_types: &[String]) {
+        self.declared_media = media_types.iter().cloned().collect();
+    }
+
+    /// Whether the configuration declares `media`.
+    #[must_use]
+    pub(crate) fn media_type_is_declared(&self, media: &str) -> bool {
+        self.declared_media.contains(media)
     }
 
     /// Every indexed entity's stored input for one evaluation pass.
@@ -245,6 +258,56 @@ impl LogicEngine {
         self.image_lookup.clear();
         self.path_owners.clear();
         self.next_uid = 1;
+    }
+
+    /// The observed group names of every declared Grouper, in natural order.
+    #[must_use]
+    pub fn observed_groups(&self) -> HashMap<String, Vec<String>> {
+        let mut observed: HashMap<String, Vec<String>> = self
+            .manifest
+            .groupers
+            .keys()
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
+
+        for eval in self.evaluated_logic.values() {
+            for (grouper_id, names) in &eval.groupers {
+                let Some(entry) = observed.get_mut(grouper_id) else {
+                    continue;
+                };
+                for name in names {
+                    if !name.is_empty() {
+                        entry.push(name.clone());
+                    }
+                }
+            }
+        }
+
+        for names in observed.values_mut() {
+            names.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
+            names.dedup();
+        }
+
+        observed
+    }
+
+    /// Stores the ordered group list of each Grouper on the manifest.
+    ///
+    /// Returns true when at least one list changed, so the caller can tell
+    /// clients to reload the logic wire.
+    pub fn set_grouper_groups(&mut self, ordered: HashMap<String, Vec<String>>) -> bool {
+        let mut changed = false;
+        for (name, groups) in ordered {
+            let Some(def) = self.manifest.groupers.get_mut(&name) else {
+                continue;
+            };
+            if def.groups != groups {
+                def.groups = groups;
+                changed = true;
+            }
+        }
+
+        changed
     }
 
     #[must_use]

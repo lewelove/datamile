@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use roaring::RoaringBitmap;
@@ -5,12 +6,11 @@ use roaring::RoaringBitmap;
 use crate::engine::{EntityRecord, LogicEngine};
 use crate::order::{OrderInput, sort_order};
 use crate::query::GrouperBucket;
-use crate::{SortKey, SortOrder, applies_to};
+use crate::{SortKey, applies_to};
 
 /// One flat grouper bucket: the value is both the key and the label.
 struct FlatBucket {
     pub value: String,
-    pub sort_key: SortKey,
     pub count: u64,
 }
 
@@ -39,15 +39,16 @@ impl LogicEngine {
         grouper_id: &str,
         view_mask: &RoaringBitmap,
     ) -> Vec<GrouperBucket> {
-        let order = if self
-            .manifest
-            .groupers
-            .get(grouper_id)
-            .is_some_and(|g| g.reverse)
-        {
-            SortOrder::Reverse
-        } else {
-            SortOrder::Forward
+        let def = self.manifest.groupers.get(grouper_id);
+        let reverse = def.is_some_and(|g| g.reverse);
+        let ranks: HashMap<&str, usize> = match def {
+            Some(g) => g
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(rank, name)| (name.as_str(), rank))
+                .collect(),
+            None => HashMap::new(),
         };
 
         let Some(groups) = self.groupers_cache.get(grouper_id) else {
@@ -63,18 +64,20 @@ impl LogicEngine {
                 }
                 Some(FlatBucket {
                     value: value.clone(),
-                    sort_key: SortKey::String(value.clone()),
                     count: intersection.len(),
                 })
             })
             .collect();
 
         buckets.sort_by(|a, b| {
-            a.sort_key
-                .cmp(&b.sort_key)
-                .then_with(|| alphanumeric_sort::compare_str(&a.value, &b.value))
+            match (ranks.get(a.value.as_str()), ranks.get(b.value.as_str())) {
+                (Some(a_rank), Some(b_rank)) => a_rank.cmp(b_rank),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => alphanumeric_sort::compare_str(&a.value, &b.value),
+            }
         });
-        if order == SortOrder::Reverse {
+        if reverse {
             buckets.reverse();
         }
 

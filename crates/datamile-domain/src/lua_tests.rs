@@ -1,6 +1,7 @@
 //! Contract of the media-agnostic Datamile Lua API: what `init.lua` may
 //! declare, how it round-trips into Rust, and how logic is evaluated.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1585,6 +1586,208 @@ fn a_multi_read_grouper_contributes_from_each_read() {
         )
         .expect("same group twice");
     assert_eq!(same.groupers["genre_or_style"], vec!["Noise".to_string()]);
+}
+
+/// The loader accepts a Grouper `groups` table or function.
+/// This catches a loader that rejects either ordering form.
+#[test]
+fn grouper_groups_accepts_a_table_or_function() {
+    for groups in [
+        r#"{ "A", "B" }"#,
+        r#"{ "" }"#,
+        r"function(groups) return groups end",
+    ] {
+        let declaration = format!(
+            r#"
+            d.media("album", {{}})
+            datamile.grouper("g", {{ reads = "album", groups = {groups} }})
+            "#
+        );
+        let (_dir, engine, path) = setup(&declaration);
+        engine
+            .evaluate_config(&path)
+            .unwrap_or_else(|err| panic!("groups = {groups}: {err:#}"));
+    }
+}
+
+/// A Grouper `groups` field of any other type fails the config load.
+/// This catches a wrong type that only fails when the pass runs instead of at
+/// the configuration boundary.
+#[test]
+fn grouper_groups_rejects_other_types() {
+    for groups in ["\"A\"", "1", "true", "{ \"A\", 1 }", "{ a = \"A\" }"] {
+        let declaration = format!(
+            r#"
+            d.media("album", {{}})
+            datamile.grouper("g", {{ reads = "album", groups = {groups} }})
+            "#
+        );
+        let (_dir, engine, path) = setup(&declaration);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("a bad groups field must fail the load");
+
+        assert!(
+            format!("{err:#}").contains("'groups'"),
+            "groups = {groups}: {err:#}"
+        );
+    }
+}
+
+/// A table or function orders the observed groups, and an omitted field keeps
+/// the observed order.
+/// This catches a hook that ignores its input or an omitted field that reorders
+/// the groups.
+#[test]
+fn grouper_groups_order_observed_names() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("table", {
+            reads = "album",
+            groups = { "B", "A" },
+        })
+        datamile.grouper("function", {
+            reads = "album",
+            groups = function(groups) return { groups[2], groups[1] } end,
+        })
+        datamile.grouper("omitted", { reads = "album" })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let ordered = engine
+        .evaluate_grouper_groups(&HashMap::from([
+            ("table".to_string(), vec!["A".to_string(), "B".to_string()]),
+            (
+                "function".to_string(),
+                vec!["A".to_string(), "B".to_string()],
+            ),
+            (
+                "omitted".to_string(),
+                vec!["A".to_string(), "B".to_string()],
+            ),
+        ]))
+        .expect("order groups");
+
+    assert_eq!(ordered["table"], vec!["B", "A"]);
+    assert_eq!(ordered["function"], vec!["B", "A"]);
+    assert_eq!(ordered["omitted"], vec!["A", "B"]);
+}
+
+/// A wrong groups result fails with the Grouper name and the reason.
+/// This catches a missing, extra, duplicate, non-string, or non-list result that
+/// would otherwise reach the wire.
+#[test]
+fn grouper_groups_reject_bad_results() {
+    for (body, expected) in [
+        (r#"return { "A" }"#, "missing group 'B'"),
+        (r#"return { "A", "B", "C" }"#, "unknown group 'C'"),
+        (r#"return { "A", "A", "B" }"#, "duplicate group 'A'"),
+        (r#"return { "A", "B", 3 }"#, "contains a number"),
+        (r#"return "A""#, "must be a list of strings"),
+        (r#"return { a = "A" }"#, "must be a list of strings"),
+        (r#"error("boom")"#, "boom"),
+    ] {
+        let declaration = format!(
+            r#"
+            d.media("album", {{}})
+            datamile.grouper("g", {{
+                reads = "album",
+                groups = function() {body} end,
+            }})
+            "#
+        );
+        let (_dir, engine, path) = setup(&declaration);
+        engine.evaluate_config(&path).expect("evaluate config");
+
+        let err = engine
+            .evaluate_grouper_groups(&HashMap::from([(
+                "g".to_string(),
+                vec!["A".to_string(), "B".to_string()],
+            )]))
+            .expect_err("a bad groups result must fail");
+        let message = format!("{err:#}");
+
+        assert!(message.contains("grouper 'g' groups"), "{message}");
+        assert!(
+            message.contains(expected),
+            "expected '{expected}' in {message}"
+        );
+    }
+
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("g", { reads = "album", groups = { "A" } })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let err = engine
+        .evaluate_grouper_groups(&HashMap::from([(
+            "g".to_string(),
+            vec!["A".to_string(), "B".to_string()],
+        )]))
+        .expect_err("a table missing a group must fail");
+    assert!(format!("{err:#}").contains("missing group 'B'"));
+}
+
+/// A Grouper `groups` hook runs once per pass, not once per observed name.
+/// This catches a per-Entity hook call that would multiply side effects.
+#[test]
+fn grouper_groups_hook_runs_once_per_pass() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        GROUPS_CALLS = 0
+        datamile.grouper("g", {
+            reads = "album",
+            groups = function(groups)
+                GROUPS_CALLS = GROUPS_CALLS + 1
+                return groups
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    engine
+        .evaluate_grouper_groups(&HashMap::from([(
+            "g".to_string(),
+            vec!["A".to_string(), "B".to_string()],
+        )]))
+        .expect("order groups");
+
+    let calls: usize = env_value(&engine, "GROUPS_CALLS");
+    assert_eq!(calls, 1);
+}
+
+/// A groups hook cannot shrink or grow the expected observed list.
+/// This catches validation against the mutated table the hook received.
+#[test]
+fn grouper_groups_hook_cannot_rewrite_the_observed_list() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("g", {
+            reads = "album",
+            groups = function(groups)
+                table.remove(groups, 1)
+                return groups
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let err = engine
+        .evaluate_grouper_groups(&HashMap::from([(
+            "g".to_string(),
+            vec!["A".to_string(), "B".to_string()],
+        )]))
+        .expect_err("a hook that drops a group must fail");
+
+    assert!(format!("{err:#}").contains("missing group 'A'"));
 }
 
 /// A compile guard hides lock files from every reader and drops its hold when

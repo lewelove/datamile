@@ -6,6 +6,8 @@ local GROUPER_EXPECTED = "a string, a list of strings or nil"
 local ORDER_EXPECTED = "strings, finite numbers, or nil"
 local READS_ERROR =
     "%s: 'reads' must be a non-empty string or list of non-empty strings"
+local GROUPS_ERROR =
+    "grouper '%s': 'groups' must be a table of strings or a function"
 
 local function read_parts(read)
     local dot = string.find(read, ".", 1, true)
@@ -51,6 +53,23 @@ local function unit_reads(kind, name, def)
     def.media = media
 
     return reads
+end
+
+-- A Grouper `groups` field is an ordered table or a function that receives
+-- the observed group names. Any other type is a config error.
+local function validate_groups(name, def)
+    local groups = def.groups
+    if groups == nil or type(groups) == "function" then
+        return
+    end
+    if type(groups) ~= "table" or not datamile.tbl.islist(groups) then
+        error(string.format(GROUPS_ERROR, name))
+    end
+    for _, entry in ipairs(groups) do
+        if type(entry) ~= "string" then
+            error(string.format(GROUPS_ERROR, name))
+        end
+    end
 end
 
 -- The old unit kinds still use a media list until their contract ticket.
@@ -185,10 +204,12 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
     end
     for k, v in pairs(REGISTRY.groupers or {}) do
         local reads = unit_reads("grouper", k, v)
+        validate_groups(k, v)
         manifest.groupers[k] = {
             media = v.media,
             reads = reads,
             label = v.label or k,
+            groups = {},
             index = v.index,
             count = v.count,
             reverse = v.reverse or false
@@ -323,4 +344,73 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     end
 
     return res
+end
+
+local function ordered_groups(name, observed, result)
+    if type(result) ~= "table" or not datamile.tbl.islist(result) then
+        error(string.format(
+            "grouper '%s' groups: result must be a list of strings", name), 0)
+    end
+
+    local expected = {}
+    for _, group in ipairs(observed) do
+        expected[group] = true
+    end
+
+    local seen, ordered = {}, {}
+    for _, group in ipairs(result) do
+        if type(group) ~= "string" then
+            error(string.format(
+                "grouper '%s' groups: result contains a %s, expected strings",
+                name, type(group)), 0)
+        end
+        if seen[group] then
+            error(string.format(
+                "grouper '%s' groups: duplicate group '%s'", name, group), 0)
+        end
+        if not expected[group] then
+            error(string.format(
+                "grouper '%s' groups: unknown group '%s'", name, group), 0)
+        end
+        seen[group] = true
+        table.insert(ordered, group)
+    end
+
+    for _, group in ipairs(observed) do
+        if not seen[group] then
+            error(string.format(
+                "grouper '%s' groups: missing group '%s'", name, group), 0)
+        end
+    end
+
+    return ordered
+end
+
+-- Runs each Grouper `groups` hook once for a whole evaluation pass.
+function __DATAMILE_ORDER_GROUPS(observed)
+    local result = {}
+    for k, v in pairs(REGISTRY.groupers or {}) do
+        local names = observed[k] or {}
+        local groups = v.groups
+        local returned
+        if groups == nil then
+            returned = names
+        elseif type(groups) == "function" then
+            local argument = {}
+            for _, group in ipairs(names) do
+                table.insert(argument, group)
+            end
+            local ok, value = pcall(groups, argument)
+            if not ok then
+                error(string.format(
+                    "grouper '%s' groups: %s", k, tostring(value)), 0)
+            end
+            returned = value
+        else
+            returned = groups
+        end
+        result[k] = ordered_groups(k, names, returned)
+    end
+
+    return result
 end

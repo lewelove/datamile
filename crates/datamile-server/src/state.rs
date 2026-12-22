@@ -33,7 +33,7 @@ use crate::api::websocket::{
 };
 use crate::lua_actor::LuaActor;
 use crate::update::{
-    PerTypeUpdates, Refused, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
+    IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
     scope_for_request,
 };
 use crate::{AllowList, Startup};
@@ -295,11 +295,7 @@ impl ServerState {
                 let manifest = self.logic.read().await.manifest.clone();
                 let actions = snapshot.actions.clone();
                 self.replace_config(Arc::clone(&snapshot)).await;
-                self.broadcast(&json!({
-                    "type": "LOGIC_UPDATE",
-                    "manifest": manifest,
-                    "actions": actions
-                }));
+                self.broadcast(&logic_update_payload(&manifest, &actions));
 
                 Ok(snapshot)
             }
@@ -318,8 +314,10 @@ impl ServerState {
         tokio::task::spawn_blocking(move || {
             let snapshot = crate::evaluate::reload_and_record_boot(&actor, &cost)?;
 
-            let mut logic = logic.blocking_write();
-            let inputs = logic.evaluation_inputs();
+            let mut current = logic.blocking_write();
+            let mut next = current.clone();
+            next.set_declared_media(snapshot.state.media_types());
+            let inputs = next.evaluation_inputs();
             let requests = crate::evaluate::requests_from_inputs(&inputs);
             let evaluations = crate::evaluate::evaluate_requests(
                 &actor,
@@ -334,11 +332,13 @@ impl ServerState {
                 .map(|(input, evaluation)| (input.uid, evaluation))
                 .collect();
 
-            logic.apply_evaluations(
+            next.apply_evaluations(
                 &snapshot.state.config_path,
                 snapshot.manifest.clone(),
                 results,
             );
+            actor.apply_grouper_groups(&mut next)?;
+            *current = next;
 
             Ok::<_, anyhow::Error>(Arc::new(snapshot))
         })
@@ -770,12 +770,14 @@ impl ServerState {
         )?;
         let mut next =
             LogicEngine::new(state.config_path.clone(), logic.manifest.clone());
+        next.set_declared_media(state.media_types());
         for (entity, evaluation) in parsed.into_iter().zip(evaluations) {
             let indexed = crate::update::index_entity_with(&mut next, entity, evaluation);
             if let Some(error) = indexed.error {
                 return Err(error);
             }
         }
+        self.actor.apply_grouper_groups(&mut next)?;
         next.build_cache();
         let count = next.entity_count();
         let manifest = next.manifest.clone();
@@ -788,10 +790,7 @@ impl ServerState {
     /// lock, and reports every entity the index refused.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn ingest(
-        &self,
-        outcome: &PassOutcome,
-    ) -> Result<(PerTypeUpdates, Vec<Refused>)> {
+    pub(crate) fn ingest(&self, outcome: &PassOutcome) -> Result<IngestResult> {
         let parsed = self.media.ingest(outcome)?;
         let actor = self.actor.clone();
         let mut logic = self.logic.blocking_write();
@@ -843,7 +842,7 @@ impl ServerState {
             let force = ForceMode::from(request.force);
 
             match run_scope_update(&state, scope, force, request.jobs, event_txs).await {
-                Ok(outcome) => state.broadcast_update(outcome),
+                Ok(outcome) => state.broadcast_update(outcome).await,
                 Err(e) => {
                     log::error!("Server update failed: {e}");
                     for tx in stream_txs {
@@ -856,10 +855,16 @@ impl ServerState {
         });
     }
 
-    /// Sends one `MEDIA_UPDATED` per media type that changed. The engine only
-    /// returns the data; the broadcast lives here so the lower layer stays
-    /// blind to WebSocket payloads.
-    pub(crate) fn broadcast_update(&self, outcome: UpdateOutcome) {
+    /// Sends the logic update and one `MEDIA_UPDATED` per changed media type.
+    /// The engine only returns the data; the broadcast lives here so the lower
+    /// layer stays blind to WebSocket payloads.
+    pub(crate) async fn broadcast_update(&self, outcome: UpdateOutcome) {
+        if outcome.logic_changed {
+            let manifest = self.logic.read().await.manifest.clone();
+            let actions = self.config.read().await.actions.clone();
+            self.broadcast(&logic_update_payload(&manifest, &actions));
+        }
+
         for update in outcome.updates {
             self.broadcast(&json!({
                 "type": "MEDIA_UPDATED",
@@ -870,6 +875,18 @@ impl ServerState {
             }));
         }
     }
+}
+
+/// The `LOGIC_UPDATE` frame shared by reload, reset, and a changed group list.
+pub(crate) fn logic_update_payload(
+    manifest: &LogicManifest,
+    actions: &ActionMap,
+) -> Value {
+    json!({
+        "type": "LOGIC_UPDATE",
+        "manifest": manifest,
+        "actions": actions
+    })
 }
 
 /// The media type a request targets: the request's own field, else the single

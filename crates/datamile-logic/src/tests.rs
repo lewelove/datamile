@@ -11,7 +11,7 @@ use crate::engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
     ImageUpsert, LocationOwner, LogicEngine,
 };
-use crate::{LogicManifest, SortKey, SortOrder, ViewParams};
+use crate::{LogicManifest, Sequence, SetExpr, SortKey, SortOrder, ViewParams};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -129,6 +129,7 @@ fn image(address: &str, source: &str) -> ImageUpsert {
 
 fn engine_with_two_entities() -> LogicEngine {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    engine.set_declared_media(&[ALBUM.to_string()]);
 
     engine
         .upsert_entity(
@@ -333,6 +334,11 @@ impl OrderCase {
 /// Builds an engine with one key per entity and order `alpha`.
 fn engine_with_order_keys(manifest: LogicManifest, entries: &[OrderCase]) -> LogicEngine {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
+    let mut media: Vec<String> =
+        entries.iter().map(|entry| entry.media.clone()).collect();
+    media.sort();
+    media.dedup();
+    engine.set_declared_media(&media);
     for entry in entries {
         let payload = EvaluatedEntity {
             orders: entry
@@ -862,6 +868,40 @@ fn request_group_is_flat_and_sorted() {
 
     let reversed_result = reversed.request_group(ALBUM, "all", None, "genre");
     assert_eq!(reversed_result[0].value, "Rock");
+}
+
+/// Observed group names are unique and in natural string order.
+/// This catches a hook input that repeats a group or arrives unsorted.
+#[test]
+fn observed_groups_are_natural_and_unique() {
+    let engine = engine_with_two_entities();
+
+    let observed = engine.observed_groups();
+
+    assert_eq!(
+        observed["genre"],
+        vec!["Jazz".to_string(), "Rock".to_string()]
+    );
+}
+
+/// The stored group order drives View buckets and the manifest wire.
+/// This catches View output and wire that disagree with the stored order.
+#[test]
+fn set_grouper_groups_orders_view_buckets_and_wire() {
+    let mut engine = engine_with_two_entities();
+    let groups = vec!["Rock".to_string(), "Jazz".to_string()];
+
+    assert!(
+        engine
+            .set_grouper_groups(HashMap::from([("genre".to_string(), groups.clone(),)]))
+    );
+    let result = engine.request_group(ALBUM, "all", None, "genre");
+    let values: Vec<&str> = result.iter().map(|bucket| bucket.value.as_str()).collect();
+    assert_eq!(values, vec!["Rock", "Jazz"]);
+
+    let wire = serde_json::to_value(&engine.manifest).expect("manifest json");
+    assert_eq!(wire["groupers"]["genre"]["groups"], json!(groups));
+    assert!(!engine.set_grouper_groups(HashMap::from([("genre".to_string(), groups,)])));
 }
 
 /// Removing by type and path also drops the owner and image lookups.
@@ -1644,6 +1684,292 @@ fn manifest_resolves_a_single_media_unit() {
     assert_eq!(manifest.shelf_media("one"), Some("album"));
     assert_eq!(manifest.shelf_media("many"), None);
     assert_eq!(manifest.shelf_media("missing"), None);
+}
+
+fn parse_set(value: Value) -> SetExpr {
+    serde_json::from_value(value).expect("set expression parses")
+}
+
+fn parse_sequence(value: Value) -> Sequence {
+    serde_json::from_value(value).expect("sequence parses")
+}
+
+fn identities(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|(media, id)| ((*media).to_string(), (*id).to_string()))
+        .collect()
+}
+
+fn set_identities(engine: &LogicEngine, expr: &SetExpr) -> Vec<(String, String)> {
+    let mut values: Vec<(String, String)> = engine
+        .evaluate_set(expr)
+        .expect("set evaluates")
+        .iter()
+        .map(|uid| {
+            let record = &engine.entities[&uid];
+            (record.media_type.clone(), record.id.clone())
+        })
+        .collect();
+    values.sort();
+    values
+}
+
+fn sequence_identities(
+    engine: &LogicEngine,
+    sequence: &Sequence,
+) -> Vec<(String, String)> {
+    engine
+        .sequence(sequence)
+        .expect("sequence walks")
+        .into_iter()
+        .map(|uid| {
+            let record = &engine.entities[&uid];
+            (record.media_type.clone(), record.id.clone())
+        })
+        .collect()
+}
+
+/// Every set leaf selects the right entities.
+/// This catches a leaf that reads the wrong cache or ignores its name.
+#[test]
+fn set_leaves_select_the_right_entities() {
+    let engine = engine_with_two_entities();
+
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "media": "album" }))),
+        identities(&[(ALBUM, "a"), (ALBUM, "b")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "media": "album", "id": "a" }))),
+        identities(&[(ALBUM, "a")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "filter": "owned" }))),
+        identities(&[(ALBUM, "a"), (ALBUM, "b")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "grouper": "genre" }))),
+        identities(&[(ALBUM, "a"), (ALBUM, "b")])
+    );
+    assert_eq!(
+        set_identities(
+            &engine,
+            &parse_set(json!({ "grouper": "genre", "group": "Jazz" }))
+        ),
+        identities(&[(ALBUM, "b")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "order": "alpha" }))),
+        identities(&[(ALBUM, "a"), (ALBUM, "b")])
+    );
+}
+
+/// Empty `and`, empty `or`, and `not` follow the one universe `U`.
+/// This catches a complement that ignores media types or empty combinators.
+#[test]
+fn set_combinators_use_the_universe() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    engine.set_declared_media(&[ALBUM.to_string(), BOOK.to_string()]);
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", "/library/a"),
+            Vec::new(),
+            EvaluatedEntity {
+                filters: BTreeSet::from(["owned".to_string()]),
+                ..EvaluatedEntity::default()
+            },
+        )
+        .expect("album ingests");
+    engine
+        .upsert_entity(
+            record(BOOK, "b", "/books/b"),
+            Vec::new(),
+            EvaluatedEntity::default(),
+        )
+        .expect("book ingests");
+    engine.build_cache();
+
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "and": [] }))),
+        identities(&[(ALBUM, "a"), (BOOK, "b")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "or": [] }))),
+        Vec::<(String, String)>::new()
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "not": { "filter": "owned" } }))),
+        identities(&[(BOOK, "b")])
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "not": true }))),
+        Vec::<(String, String)>::new()
+    );
+}
+
+/// Unknown set names fail validation, while a known media type with a missing
+/// id selects nothing.
+/// This catches a validator that guesses a default or rejects an absent id.
+#[test]
+fn set_names_validate_and_absent_ids_select_nothing() {
+    let mut engine = engine_with_two_entities();
+    engine.set_declared_media(&[ALBUM.to_string(), "film".to_string()]);
+
+    for (value, expected) in [
+        (json!({ "filter": "missing" }), "unknown filter 'missing'"),
+        (json!({ "grouper": "missing" }), "unknown grouper 'missing'"),
+        (
+            json!({ "grouper": "genre", "group": "Missing" }),
+            "unknown grouper group 'Missing'",
+        ),
+        (json!({ "order": "missing" }), "unknown order 'missing'"),
+        (
+            json!({ "media": "missing" }),
+            "unknown media type 'missing'",
+        ),
+    ] {
+        let expr = parse_set(value);
+        let err = engine
+            .evaluate_set(&expr)
+            .expect_err("an unknown name must fail");
+        assert!(
+            format!("{err:#}").contains(expected),
+            "expected '{expected}' in {err:#}"
+        );
+    }
+
+    assert_eq!(
+        set_identities(
+            &engine,
+            &parse_set(json!({ "media": "album", "id": "missing" }))
+        ),
+        Vec::<(String, String)>::new()
+    );
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "media": "film" }))),
+        Vec::<(String, String)>::new()
+    );
+}
+
+/// The Order set form holds keyed entities only and its sequence holds the
+/// full universe with a keyless tail.
+/// This catches a set form that includes keyless entities or a sequence that
+/// drops them.
+#[test]
+fn order_set_and_sequence_forms_match_the_spec() {
+    let entries = vec![
+        OrderCase::new(ALBUM, "b", Some(SortKey::String("A".to_string()))),
+        OrderCase::new(ALBUM, "a", None),
+        OrderCase::new(BOOK, "c", None),
+    ];
+    let engine = engine_with_order_keys(multi_media_manifest(), &entries);
+
+    assert_eq!(
+        set_identities(&engine, &parse_set(json!({ "order": "alpha" }))),
+        identities(&[(ALBUM, "b")])
+    );
+    assert_eq!(
+        sequence_identities(&engine, &parse_sequence(json!({ "order": "alpha" }))),
+        identities(&[(ALBUM, "b"), (ALBUM, "a"), (BOOK, "c")])
+    );
+    assert_eq!(
+        sequence_identities(
+            &engine,
+            &parse_sequence(json!({ "order": "alpha", "reverse": true }))
+        ),
+        identities(&[(BOOK, "c"), (ALBUM, "a"), (ALBUM, "b")])
+    );
+}
+
+/// An omitted sequence uses the builtin identity sequence, and `reverse`
+/// reverses the full sequence.
+/// This catches a default that uses uid order or drops the reverse flag.
+#[test]
+fn sequence_defaults_to_identity_and_reverses_the_full_universe() {
+    let entries = vec![
+        OrderCase::new(ALBUM, "b", None),
+        OrderCase::new(ALBUM, "a", None),
+        OrderCase::new(BOOK, "c", None),
+    ];
+    let engine = engine_with_order_keys(multi_media_manifest(), &entries);
+
+    let identity = identities(&[(ALBUM, "a"), (ALBUM, "b"), (BOOK, "c")]);
+    assert_eq!(sequence_identities(&engine, &Sequence::default()), identity);
+    assert_eq!(
+        sequence_identities(&engine, &parse_sequence(json!({ "reverse": false }))),
+        identity
+    );
+    assert_eq!(
+        sequence_identities(&engine, &parse_sequence(json!({ "reverse": true }))),
+        identities(&[(BOOK, "c"), (ALBUM, "b"), (ALBUM, "a")])
+    );
+}
+
+/// Bad set and sequence shapes name the field and its path.
+/// This catches a parser that drops unknown keys or reports a vague shape
+/// error.
+#[test]
+fn set_and_sequence_shape_errors_name_the_field_and_path() {
+    for (value, expected) in [
+        (json!({}), "must carry one form"),
+        (json!({ "unknown": "x" }), "unknown field 'unknown'"),
+        (
+            json!({ "filter": ["owned"] }),
+            "set expression at 'filter': expected a string, got array",
+        ),
+        (
+            json!({ "and": [{ "order": 3 }] }),
+            "set expression at 'and[0].order': expected a string, got number",
+        ),
+        (
+            json!({ "media": "album", "filter": "owned" }),
+            "field 'filter' is not allowed with 'media'",
+        ),
+        (
+            json!({ "and": [{ "filter": "missing" }] }),
+            "set expression at 'and[0]': unknown filter 'missing'",
+        ),
+    ] {
+        if let Ok(expr) = serde_json::from_value::<SetExpr>(value.clone()) {
+            let err = engine_with_two_entities()
+                .evaluate_set(&expr)
+                .expect_err("bad expression must fail");
+            assert!(
+                format!("{err:#}").contains(expected),
+                "expected '{expected}' in {err:#}"
+            );
+        } else {
+            let err = serde_json::from_value::<SetExpr>(value.clone())
+                .expect_err("bad expression must fail to parse");
+            assert!(
+                err.to_string().contains(expected),
+                "expected '{expected}' in {err}"
+            );
+        }
+    }
+
+    for (value, expected) in [
+        (json!({}), "must carry 'order' or 'reverse'"),
+        (
+            json!({ "reverse": "yes" }),
+            "sequence at 'reverse': expected a boolean, got string",
+        ),
+        (json!({ "other": true }), "unknown field 'other'"),
+    ] {
+        let err = serde_json::from_value::<Sequence>(value.clone())
+            .expect_err("bad sequence must fail to parse");
+        assert!(
+            err.to_string().contains(expected),
+            "expected '{expected}' in {err}"
+        );
+    }
+
+    let missing_order = parse_sequence(json!({ "order": "missing" }));
+    let err = engine_with_two_entities()
+        .sequence(&missing_order)
+        .expect_err("an unknown order must fail");
+    assert!(format!("{err:#}").contains("unknown order 'missing'"));
 }
 
 /// A manifest whose logic units are shared by two media types.

@@ -32,7 +32,7 @@ shape, so a caller reads them through the maps:
 | Type | Public fields |
 | --- | --- |
 | `FilterDef` | `media: Vec<String>`, `reads: Vec<String>`, `label: Option<String>` |
-| `GrouperDef` | `media`, `reads`, `label: Option<String>`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
+| `GrouperDef` | `media`, `reads`, `label: Option<String>`, `groups: Vec<String>`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
 | `OrderDef` | `media`, `reads`, `label: Option<String>`, `reverse: bool` |
 | `LibraryDef` | `media`, `label`, `filters: Vec<String>`, `groupers`, `orders` |
 | `ShelfDef` | `media`, `label`, `reverse: bool` |
@@ -119,6 +119,8 @@ pub fn apply_evaluations(
 );
 pub fn clear(&mut self);
 pub fn build_cache(&mut self);
+pub fn observed_groups(&self) -> HashMap<String, Vec<String>>;
+pub fn set_grouper_groups(&mut self, ordered: HashMap<String, Vec<String>>) -> bool;
 ```
 
 - `new` builds an empty engine with no entities.
@@ -132,6 +134,11 @@ pub fn build_cache(&mut self);
 - `build_cache` rebuilds the media type bitmaps, the identity order and rank,
   and every cache from the stored evaluations. Call it after a batch of
   `upsert_entity` calls.
+- `observed_groups` returns each declared Grouper's observed group names in
+  natural order, with duplicates removed. This is the input to the `groups`
+  hook.
+- `set_grouper_groups` stores the ordered group list on the manifest and
+  returns true when a list changed.
 
 ### Indexing
 
@@ -265,8 +272,9 @@ pub struct GrouperBucket {
 
 - An empty view returns no buckets.
 - A bucket appears only when at least one entity in the view holds its value.
-- Buckets sort by value in natural order. A grouper with `reverse` set reverses
-  the list.
+- Buckets follow the Grouper's stored `groups` list. A value missing from the
+  list falls back to natural order. A grouper with `reverse` set reverses the
+  list.
 - `children` is always empty today. The field keeps the shape the web app
   reads.
 
@@ -282,6 +290,46 @@ Resolves a query string to entity ids.
 - A query that names a library, a filter, or a shelf returns that unit's ids.
 - Any other query is a case-insensitive substring search over the entity id and
   its search texts.
+
+## Set and sequence primitives
+
+```rust
+pub enum SetExpr {
+    True,
+    False,
+    Media { media: String, id: Option<String> },
+    Filter(String),
+    Grouper { grouper: String, group: Option<String> },
+    Order(String),
+    And(Vec<SetExpr>),
+    Or(Vec<SetExpr>),
+    Not(Box<SetExpr>),
+}
+
+pub struct Sequence {
+    pub order: Option<String>,
+    pub reverse: bool,
+}
+```
+
+`SetExpr` and `Sequence` deserialize from the wire shapes in the Logic model
+spec. Shape errors name the field and its path. Unknown Filter, Grouper, Order,
+Media type, and Grouper group names fail validation.
+
+```rust
+pub fn validate_set(&self, expr: &SetExpr) -> anyhow::Result<()>;
+pub fn evaluate_set(&self, expr: &SetExpr) -> anyhow::Result<RoaringBitmap>;
+pub fn validate_sequence(&self, sequence: &Sequence) -> anyhow::Result<()>;
+pub fn sequence(&self, sequence: &Sequence) -> anyhow::Result<Vec<u32>>;
+```
+
+- Every set leaf is one bitmap over the one universe `U`.
+- Empty `and` is `U`, empty `or` is the empty bitmap, and `not` complements
+  inside `U`.
+- The Order set form contains keyed entities only.
+- A sequence walks the full Order sequence, including the keyless tail. An
+  omitted order uses the builtin identity sequence over `(media_type, id)`.
+- `reverse` reverses the full sequence.
 
 ## Records
 

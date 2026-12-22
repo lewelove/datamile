@@ -28,7 +28,9 @@ const KIND_NUMBER: u32 = 1;
 const KIND_STRING: u32 = 2;
 const KIND_NIL: u32 = 3;
 pub(crate) const RANK_LIMIT: usize = 1024;
-const NATURAL_KEY_THRESHOLD: usize = 10_000;
+/// Natural keys cost more to build than they save below this many keyed
+/// entities.
+const NATURAL_KEY_ENTITY_THRESHOLD: usize = 10_000;
 const NATURAL_DIGIT_MARKER: u8 = b'0' + 1;
 
 /// Whether direct string slots build order-preserving ASCII keys.
@@ -64,7 +66,7 @@ pub(crate) fn sort_order(inputs: &[OrderInput<'_>]) -> (Vec<u32>, RoaringBitmap)
         return (keyless, RoaringBitmap::new());
     }
 
-    let natural_keys = if keyed.len() >= NATURAL_KEY_THRESHOLD {
+    let natural_keys = if keyed.len() >= NATURAL_KEY_ENTITY_THRESHOLD {
         NaturalKeys::Build
     } else {
         NaturalKeys::Skip
@@ -220,20 +222,18 @@ impl SlotTable<'_> {
         let left = &self.strings[left_index];
         let right = &self.strings[right_index];
 
-        if left.ascii && right.ascii {
-            let left_span = self.key_spans[left_index];
-            let right_span = self.key_spans[right_index];
-            if left_span.len > 0 && right_span.len > 0 {
-                return self.key_bytes[left_span.start as usize
-                    ..(left_span.start + left_span.len) as usize]
-                    .cmp(
-                        &self.key_bytes[right_span.start as usize
-                            ..(right_span.start + right_span.len) as usize],
-                    );
-            }
+        let left_span = self.key_spans[left_index];
+        let right_span = self.key_spans[right_index];
+        if !left.ascii || !right.ascii || left_span.len == 0 || right_span.len == 0 {
+            return compare_str(left.text, right.text);
         }
 
-        compare_str(left.text, right.text)
+        self.key_bytes
+            [left_span.start as usize..(left_span.start + left_span.len) as usize]
+            .cmp(
+                &self.key_bytes[right_span.start as usize
+                    ..(right_span.start + right_span.len) as usize],
+            )
     }
 }
 
@@ -350,7 +350,6 @@ fn encode_value<K, V>(
 ) -> u32
 where
     K: Eq + Hash,
-    V: Copy,
 {
     let mut switch = false;
     let payload = {

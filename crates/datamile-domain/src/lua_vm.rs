@@ -258,6 +258,25 @@ impl MediaVm {
         })
     }
 
+    /// Runs each Grouper `groups` hook once over the observed group names.
+    ///
+    /// Observed names arrive in natural string order. A hook error or an
+    /// invalid result returns an error so the caller can keep the old state.
+    pub fn evaluate_grouper_groups(
+        &self,
+        observed: &HashMap<String, Vec<String>>,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let order_fn: mlua::Function =
+            self.lua.globals().get("__DATAMILE_ORDER_GROUPS")?;
+        let argument = self.encode(observed)?;
+        let value: mlua::Value = order_fn
+            .call(argument)
+            .context("Failed to order grouper groups")?;
+
+        self.decode(value)
+            .context("Grouper groups hook returned an invalid map")
+    }
+
     /// Runs Phase 1 discovery for one media root and returns the selected
     /// paths as text.
     pub(crate) fn select_media_roots(

@@ -101,6 +101,7 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 pub(crate) struct UpdateOutcome {
     pub(crate) result: PassResult,
     pub(crate) updates: Vec<MediaUpdate>,
+    pub(crate) logic_changed: bool,
 }
 
 /// One media type's changed entities, ready for the `MEDIA_UPDATED` payload.
@@ -283,6 +284,13 @@ pub(crate) struct Refused {
     error: String,
 }
 
+/// What one ingest pass changed in the entity index.
+pub(crate) struct IngestResult {
+    pub(crate) per_type: PerTypeUpdates,
+    pub(crate) refused: Vec<Refused>,
+    pub(crate) logic_changed: bool,
+}
+
 /// What indexing one parsed entity produced.
 pub(crate) struct Indexed {
     key: EntityKey,
@@ -390,6 +398,7 @@ pub(crate) async fn run_scope_update(
         };
         combined.result = outcome.result;
         combined.updates.extend(outcome.updates);
+        combined.logic_changed |= outcome.logic_changed;
 
         let Some(next) = state.update_queue.finish()? else {
             break;
@@ -439,24 +448,31 @@ async fn run_update_pass(
     .await??;
 
     let state_for_ingest = Arc::clone(state);
-    let (per_type, outcome, refused) = tokio::task::spawn_blocking(move || {
+    let (ingested, outcome) = tokio::task::spawn_blocking(move || {
         match state_for_ingest.ingest(&outcome) {
-            Ok((per_type, refused)) => (per_type, outcome, refused),
+            Ok(ingested) => (ingested, outcome),
             // A broken ingest is every compiled entity's failure, so the retry
             // rule drops all of their state entries.
             Err(e) => {
                 let refused = refuse_all(&outcome, &e.to_string());
-                (PerTypeUpdates::new(), outcome, refused)
+                (
+                    IngestResult {
+                        per_type: PerTypeUpdates::new(),
+                        refused,
+                        logic_changed: false,
+                    },
+                    outcome,
+                )
             }
         }
     })
     .await?;
 
     let mut result = outcome.result;
-    report_refused(state, &refused, &*sinks, &mut result);
+    report_refused(state, &ingested.refused, &*sinks, &mut result);
 
     let mut updates = Vec::new();
-    for (media_type, changes) in per_type {
+    for (media_type, changes) in ingested.per_type {
         if changes.updated.is_empty() && changes.removed.is_empty() {
             continue;
         }
@@ -471,7 +487,11 @@ async fn run_update_pass(
 
     sinks.event(&finished_event(&result));
 
-    Ok(UpdateOutcome { result, updates })
+    Ok(UpdateOutcome {
+        result,
+        updates,
+        logic_changed: ingested.logic_changed,
+    })
 }
 
 /// Ingests the compiled locks and returns every entity the index refused with
@@ -485,7 +505,7 @@ pub(crate) fn ingest_outcome(
     actor: &LuaActor,
     outcome: &PassOutcome,
     parsed: impl Iterator<Item = ParsedEntity>,
-) -> Result<(PerTypeUpdates, Vec<Refused>)> {
+) -> Result<IngestResult> {
     let mut next = logic.clone();
     let mut per_type = PerTypeUpdates::new();
     let mut refused = Vec::new();
@@ -536,10 +556,15 @@ pub(crate) fn ingest_outcome(
         }
     }
 
+    let logic_changed = actor.apply_grouper_groups_with_change(&mut next)?;
     next.build_cache();
     *logic = next;
 
-    Ok((per_type, refused))
+    Ok(IngestResult {
+        per_type,
+        refused,
+        logic_changed,
+    })
 }
 
 /// Ends every stream that queued behind the failed pass. Without this, a

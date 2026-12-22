@@ -3,6 +3,7 @@ mod engine;
 mod manifest;
 mod order;
 mod query;
+mod set;
 mod sort;
 
 #[cfg(test)]
@@ -14,4 +15,5 @@ pub use engine::{
 };
 pub use manifest::{LogicManifest, applies_to, single_media};
 pub use query::{GrouperBucket, ViewParams};
+pub use set::{Sequence, SetExpr};
 pub use sort::{SortKey, SortOrder, SortSection};

@@ -82,6 +82,8 @@ pub struct GrouperDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
     pub index: Option<bool>,
     #[serde(default)]
     pub count: Option<bool>,

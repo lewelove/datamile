@@ -124,11 +124,7 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     log::info!("Rebuilt Logic Engine in {elapsed}ms.");
 
     let actions = state.config_snapshot().await.actions.clone();
-    state.broadcast(&json!({
-        "type": "LOGIC_UPDATE",
-        "manifest": manifest,
-        "actions": actions
-    }));
+    state.broadcast(&crate::state::logic_update_payload(&manifest, &actions));
 
     Json(json!({"status": "ok"})).into_response()
 }

@@ -1,18 +1,18 @@
 //! Contract of the media-agnostic Datamile Lua API: what `init.lua` may
 //! declare, how it round-trips into Rust, and how logic is evaluated.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use datamile_lock::{LockFile, Step};
-use datamile_logic::SortKey;
+use datamile_logic::{BytecodeChunk, SortKey};
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::action::{ActionInput, ActionTarget};
+use crate::action::{ActionInput, ActionLock, ResolvedActionTarget};
 use crate::config::AllowedOrigin;
 use crate::evaluate::{EvaluationRequest, evaluate_in_parallel};
 use crate::lua_vm::MediaVm;
@@ -61,6 +61,31 @@ fn env_value<T: serde::de::DeserializeOwned>(engine: &MediaVm, name: &str) -> T 
     result
 }
 
+impl MediaVm {
+    /// Test helper: builds the Entity chunks and evaluates them.
+    fn evaluate_json(
+        &self,
+        media_type: &str,
+        raw_json: &str,
+    ) -> anyhow::Result<datamile_logic::EvaluatedEntity> {
+        let chunks = self.build_entity_chunks(media_type, raw_json)?;
+
+        self.evaluate_logic_chunks(media_type, &chunks.reads)
+    }
+}
+
+/// One batch request built from a Lock text and the test config.
+fn request(engine: &MediaVm, media_type: &str, raw_json: &str) -> EvaluationRequest {
+    let chunks = engine
+        .build_entity_chunks(media_type, raw_json)
+        .expect("build chunks");
+
+    EvaluationRequest {
+        media_type: Arc::from(media_type),
+        read_chunks: chunks.reads,
+    }
+}
+
 /// Writes `init.lua` into a fresh temp dir and returns a ready engine.
 fn setup(init: &str) -> (TempDir, MediaVm, PathBuf) {
     let dir = TempDir::new().expect("temp dir");
@@ -101,7 +126,7 @@ fn read_object(engine: &MediaVm, reader: &str, path: &Path) -> serde_json::Value
 /// Every declared section and key survives the Lua round-trip.
 #[test]
 fn config_reads_every_declared_section() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.config({
             storage = { cache = "/tmp/cache", state = "/tmp/state" },
@@ -129,7 +154,7 @@ fn config_reads_every_declared_section() {
 #[test]
 fn a_worker_count_above_this_machine_fails_config_load() {
     let too_many = crate::config::available_threads() + 1;
-    let (_dir, engine, path) = setup(&format!(
+    let (_dir, mut engine, path) = setup(&format!(
         "datamile.config({{ compiler = {{ jobs = {too_many} }} }})"
     ));
 
@@ -151,7 +176,7 @@ fn a_worker_count_above_this_machine_fails_config_load() {
 /// machine's limit, the same way a count above the limit does.
 #[test]
 fn a_worker_count_of_zero_fails_config_load() {
-    let (_dir, engine, path) = setup("datamile.config({ compiler = { jobs = 0 } })");
+    let (_dir, mut engine, path) = setup("datamile.config({ compiler = { jobs = 0 } })");
 
     let err = engine
         .evaluate_config(&path)
@@ -181,7 +206,7 @@ fn config_rejects_unknown_options() {
         ("compiler = { jobs = 1, threads = 3 }", "threads"),
         ("manifest = { audio_extensions = { \"flac\" } }", "manifest"),
     ] {
-        let (_dir, engine, path) =
+        let (_dir, mut engine, path) =
             setup(&format!("datamile.config({{ {declaration} }})"));
 
         let err = engine
@@ -200,7 +225,7 @@ fn config_rejects_unknown_options() {
 /// An empty config still loads with every section at its default.
 #[test]
 fn config_defaults_apply_when_nothing_is_declared() {
-    let (_dir, engine, path) = setup("");
+    let (_dir, mut engine, path) = setup("");
 
     let eval = engine.evaluate_config(&path).expect("evaluate config");
 
@@ -213,7 +238,7 @@ fn config_defaults_apply_when_nothing_is_declared() {
 /// An interface run function receives the context the caller passed.
 #[test]
 fn interface_runs_with_the_given_context() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.interface("probe", {
             label = "Probe",
@@ -236,7 +261,7 @@ fn interface_runs_with_the_given_context() {
 /// Running an interface the config never declared fails with its name.
 #[test]
 fn undeclared_interface_is_an_error() {
-    let (_dir, engine, path) = setup("");
+    let (_dir, mut engine, path) = setup("");
 
     engine.evaluate_config(&path).expect("evaluate config");
 
@@ -259,26 +284,32 @@ fn album_lock() -> LockFile {
     .expect("lock")
 }
 
-/// `run` receives every target with its media type, id, path, shared lock and
-/// the value at that path.
+/// `run` receives every target in request order with its media type, id,
+/// optional steps, shared lock, and `value = d.get(lock[media], steps)`.
 #[test]
 fn action_runs_with_the_target_context() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.action("probe", {
             run = function(ctx)
-                local target = ctx.targets[1]
-                _G.PROBE_MEDIA = target.media
-                _G.PROBE_ID = target.id
-                _G.PROBE_PATH = table.concat(target.path, ".")
-                _G.PROBE_LOCK_TITLE = target.lock.album.tags.title
-                _G.PROBE_VALUE_TITLE = target.value
-                _G.PROBE_SHARED_LOCK = target.lock == ctx.targets[2].lock
-                _G.PROBE_ROOT_VALUE = ctx.targets[2].value == ctx.targets[2].lock.album
-                _G.PROBE_DGET_MATCH = d.get(target.lock, target.path) == target.value
-                _G.PROBE_ROOT_DGET_MATCH = d.get(ctx.targets[2].lock, ctx.targets[2].path)
-                    == ctx.targets[2].value
+                local first = ctx.targets[1]
+                local second = ctx.targets[2]
+                local third = ctx.targets[3]
+                _G.PROBE_MEDIA = first.media
+                _G.PROBE_ID = first.id
+                _G.PROBE_STEPS = table.concat(first.steps, ".")
+                _G.PROBE_LOCK_TITLE = first.lock.album.tags.title
+                _G.PROBE_VALUE_TITLE = first.value
+                _G.PROBE_SHARED_LOCK = first.lock == second.lock
+                _G.PROBE_EMPTY_STEPS = type(second.steps) == "table" and #second.steps == 0
+                _G.PROBE_NIL_STEPS = third.steps == nil
+                _G.PROBE_ROOT_VALUE = second.value == second.lock.album
+                _G.PROBE_NIL_VALUE = third.value == third.lock.album
+                _G.PROBE_MISSING_VALUE = ctx.targets[4].value == nil
+                _G.PROBE_DGET_MATCH = d.get(first.lock.album, first.steps) == first.value
                 _G.PROBE_TARGETS = #ctx.targets
+                _G.PROBE_ORDER = first.id .. "," .. second.id .. ","
+                    .. third.id .. "," .. ctx.targets[4].id
                 _G.PROBE_OPTIONS = table.concat(ctx.options, ",")
                 _G.PROBE_ISATTY = ctx.isatty
             end
@@ -288,22 +319,33 @@ fn action_runs_with_the_target_context() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let input = ActionInput {
-        locks: vec![album_lock()],
+        locks: vec![ActionLock::Lock(album_lock())],
         targets: vec![
-            ActionTarget {
+            ResolvedActionTarget {
                 media: "album".to_string(),
                 id: "x".to_string(),
-                path: vec![
-                    Step::Key("album".to_string()),
+                steps: Some(vec![
                     Step::Key("tags".to_string()),
                     Step::Key("title".to_string()),
-                ],
+                ]),
                 lock_index: 1,
             },
-            ActionTarget {
+            ResolvedActionTarget {
                 media: "album".to_string(),
                 id: "x".to_string(),
-                path: vec![Step::Key("album".to_string())],
+                steps: Some(Vec::new()),
+                lock_index: 1,
+            },
+            ResolvedActionTarget {
+                media: "album".to_string(),
+                id: "x".to_string(),
+                steps: None,
+                lock_index: 1,
+            },
+            ResolvedActionTarget {
+                media: "album".to_string(),
+                id: "x".to_string(),
+                steps: Some(vec![Step::Key("missing".to_string())]),
                 lock_index: 1,
             },
         ],
@@ -315,37 +357,100 @@ fn action_runs_with_the_target_context() {
         .execute_action("probe", &input)
         .expect("action must run");
 
-    let media: String = env_value(&engine, "PROBE_MEDIA");
-    let id: String = env_value(&engine, "PROBE_ID");
-    let path: String = env_value(&engine, "PROBE_PATH");
-    let lock_title: String = env_value(&engine, "PROBE_LOCK_TITLE");
-    let value_title: String = env_value(&engine, "PROBE_VALUE_TITLE");
-    let shared_lock: bool = env_value(&engine, "PROBE_SHARED_LOCK");
-    let root_value: bool = env_value(&engine, "PROBE_ROOT_VALUE");
-    let dget_match: bool = env_value(&engine, "PROBE_DGET_MATCH");
-    let root_dget_match: bool = env_value(&engine, "PROBE_ROOT_DGET_MATCH");
-    let targets: usize = env_value(&engine, "PROBE_TARGETS");
-    let options: String = env_value(&engine, "PROBE_OPTIONS");
-    let isatty: bool = env_value(&engine, "PROBE_ISATTY");
+    assert_action_target_values(&engine);
+    assert_action_values(&engine);
+    assert_action_request_shape(&engine);
+}
+
+fn assert_action_target_values(engine: &MediaVm) {
+    let media: String = env_value(engine, "PROBE_MEDIA");
+    let id: String = env_value(engine, "PROBE_ID");
+    let steps: String = env_value(engine, "PROBE_STEPS");
+    let lock_title: String = env_value(engine, "PROBE_LOCK_TITLE");
+    let value_title: String = env_value(engine, "PROBE_VALUE_TITLE");
+    let shared_lock: bool = env_value(engine, "PROBE_SHARED_LOCK");
+    let empty_steps: bool = env_value(engine, "PROBE_EMPTY_STEPS");
+    let nil_steps: bool = env_value(engine, "PROBE_NIL_STEPS");
 
     assert_eq!(media, "album");
     assert_eq!(id, "x");
-    assert_eq!(path, "album.tags.title");
+    assert_eq!(steps, "tags.title");
     assert_eq!(lock_title, "Abbey Road");
     assert_eq!(value_title, "Abbey Road");
     assert!(shared_lock, "one entity shares one lock table");
-    assert!(root_value, "the root path unwraps the lock envelope");
-    assert!(dget_match, "value matches d.get(lock, path)");
-    assert!(root_dget_match, "the root value matches d.get too");
-    assert_eq!(targets, 2);
+    assert!(empty_steps, "steps: [] is an empty list");
+    assert!(nil_steps, "omitted steps is nil");
+}
+
+fn assert_action_values(engine: &MediaVm) {
+    let root_value: bool = env_value(engine, "PROBE_ROOT_VALUE");
+    let nil_value: bool = env_value(engine, "PROBE_NIL_VALUE");
+    let missing_value: bool = env_value(engine, "PROBE_MISSING_VALUE");
+    let dget_match: bool = env_value(engine, "PROBE_DGET_MATCH");
+
+    assert!(root_value, "steps: [] unwraps to the entity object");
+    assert!(nil_value, "omitted steps unwraps to the entity object");
+    assert!(missing_value, "a path that does not land gives nil");
+    assert!(dget_match, "value matches d.get(lock[media], steps)");
+}
+
+fn assert_action_request_shape(engine: &MediaVm) {
+    let targets: usize = env_value(engine, "PROBE_TARGETS");
+    let order: String = env_value(engine, "PROBE_ORDER");
+    let options: String = env_value(engine, "PROBE_OPTIONS");
+    let isatty: bool = env_value(engine, "PROBE_ISATTY");
+
+    assert_eq!(targets, 4);
+    assert_eq!(order, "x,x,x,x", "duplicates keep their order");
     assert_eq!(options, "--force,x");
     assert!(isatty);
+}
+
+/// An action run with a bytecode lock gets a fresh table each time.
+///
+/// This catches a cached lock table that carries one run's mutation into the
+/// next request.
+#[test]
+fn action_bytecode_lock_is_fresh_for_each_run() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        datamile.action("mutate", {
+            run = function(ctx)
+                local lock = ctx.targets[1].lock
+                _G.PROBE_TITLE = lock.album.tags.title
+                lock.album.tags.title = "Changed"
+            end
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let raw = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"tags":{"title":"Abbey Road"}}}"#;
+    let chunks = engine.build_entity_chunks("album", raw).expect("chunks");
+    let input = ActionInput {
+        locks: vec![ActionLock::Bytecode(chunks.full_lock)],
+        targets: vec![ResolvedActionTarget {
+            media: "album".to_string(),
+            id: "x".to_string(),
+            steps: Some(Vec::new()),
+            lock_index: 1,
+        }],
+        options: Vec::new(),
+        isatty: false,
+    };
+
+    for _ in 0..2 {
+        engine
+            .execute_action("mutate", &input)
+            .expect("action must run");
+        let title: String = env_value(&engine, "PROBE_TITLE");
+        assert_eq!(title, "Abbey Road", "each run gets a fresh lock table");
+    }
 }
 
 /// An action with no target still runs once, with an empty target list.
 #[test]
 fn action_runs_targetless_with_an_empty_list() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.action("probe", {
             run = function(ctx)
@@ -379,7 +484,7 @@ fn action_rejects_unknown_fields() {
         "config = {}",
         "match = function() return true end",
     ] {
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "datamile.action(\"probe\", {{ {field}, run = function(_ctx) end }})"
         ));
 
@@ -403,7 +508,7 @@ fn action_text_fields_are_static_non_empty_strings() {
         ("description", "function(_media) return \"x\" end"),
         ("description", "\"\""),
     ] {
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "datamile.action(\"probe\", {{ {field} = {value}, run = function(_ctx) end }})"
         ));
 
@@ -420,7 +525,7 @@ fn action_text_fields_are_static_non_empty_strings() {
 /// absent so a client can show its own fallback.
 #[test]
 fn action_map_is_flat_and_ordered() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.action("second", { label = "Second", run = function(_ctx) end })
         datamile.action("first", { description = "First action", run = function(_ctx) end })
@@ -446,7 +551,7 @@ fn action_map_is_flat_and_ordered() {
 /// Every declaration needs a callable body.
 #[test]
 fn action_without_a_run_function_is_refused() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.action("probe", { label = "Probe" })
         "#,
@@ -470,7 +575,7 @@ fn malformed_server_host_fails_config_load() {
         ("127.0.0.1:8000", "127.0.0.1:8000"),
         ("[fd00::1]", "[fd00::1]"),
     ] {
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "datamile.config({{ server = {{ host = \"{host}\" }} }})"
         ));
 
@@ -492,7 +597,7 @@ fn malformed_server_host_fails_config_load() {
 #[test]
 fn server_host_accepts_every_address_form() {
     for host in ["127.0.0.1", "0.0.0.0", "fd00::1", "::"] {
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "datamile.config({{ server = {{ host = \"{host}\" }} }})"
         ));
 
@@ -516,7 +621,7 @@ fn malformed_allowed_origins_fail_config_load() {
         ("10.0.0.5:8000", "10.0.0.5:8000"),
         ("[::1]:8000", "[::1]:8000"),
     ] {
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "datamile.config({{ server = {{ allowed_origins = {{ \"{entry}\" }} }} }})"
         ));
 
@@ -537,7 +642,7 @@ fn malformed_allowed_origins_fail_config_load() {
 /// Hostnames, addresses and CIDR blocks are all valid allowlist entries.
 #[test]
 fn allowed_origins_accept_hosts_and_cidrs() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.config({
             server = { allowed_origins = {
@@ -591,7 +696,7 @@ fn allowed_origin_matches_only_its_range() {
 /// Logic hooks receive the value their read selects, not the whole Lock.
 #[test]
 fn evaluate_logic_accepts_any_entity_table() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
@@ -606,7 +711,7 @@ fn evaluate_logic_accepts_any_entity_table() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album": {"n": 3}}"#)
+        .evaluate_json("album", r#"{"album": {"n": 3}}"#)
         .expect("evaluate logic");
 
     assert!(res.filters.contains("odd"));
@@ -620,8 +725,8 @@ fn evaluate_logic_accepts_any_entity_table() {
 /// This catches a decoder that turns a list into a map, drops a nested object,
 /// or keeps a `null` as a value.
 #[test]
-fn evaluate_logic_json_preserves_json_shapes() {
-    let (_dir, engine, path) = setup(
+fn logic_evaluation_preserves_json_shapes() {
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("shapes", { reads = "album", match = function(e)
@@ -643,7 +748,7 @@ fn evaluate_logic_json_preserves_json_shapes() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json(
+        .evaluate_json(
             "album",
             r#"{
                 "album": {
@@ -669,8 +774,8 @@ fn evaluate_logic_json_preserves_json_shapes() {
 /// This catches a decoder that accepts the whole wrapper as the entity, a
 /// wrong media type, or a second key.
 #[test]
-fn evaluate_logic_json_rejects_a_bad_envelope() {
-    let (_dir, engine, path) = setup(
+fn logic_evaluation_rejects_a_bad_envelope() {
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("probe", { reads = "album", match = function(e) return e.id == "a" end })
@@ -685,14 +790,181 @@ fn evaluate_logic_json_rejects_a_bad_envelope() {
         (r#"{"album": "a"}"#, "value is not an object"),
         (r#"{"album": {"id": "a""#, "broken json"),
     ] {
-        let err = engine.evaluate_logic_json("album", raw).expect_err(reason);
+        let err = engine.evaluate_json("album", raw).expect_err(reason);
         assert!(format!("{err:#}").contains("lock"), "{reason}: {err:#}");
     }
 
     let ok = engine
-        .evaluate_logic_json("album", r#"{"album": {"id": "a"}}"#)
+        .evaluate_json("album", r#"{"album": {"id": "a"}}"#)
         .expect("the matching envelope evaluates");
     assert!(ok.filters.contains("probe"));
+}
+
+/// Chunks carry every JSON shape: scalars, compacted lists, nested objects,
+/// nulls, and node lists. The full-lock chunk returns the whole envelope and
+/// a read path that does not land returns nil.
+///
+/// This catches a chunk builder that loses a shape or drops a read.
+#[test]
+fn built_chunks_return_the_expected_values() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("probe", {
+            reads = {
+                "album",
+                "album.text",
+                "album.count",
+                "album.ratio",
+                "album.flag",
+                "album.list",
+                "album.list_with_null",
+                "album.nested.inner",
+                "album.missing",
+                "album.nodes.track",
+                "album.nodes.track.1.tags.title",
+            },
+            match = function(_value) return true end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let raw = r#"{
+        "album": {
+            "text": "Abbey Road",
+            "count": 3,
+            "ratio": 1.5,
+            "flag": true,
+            "list": ["a", "b"],
+            "list_with_null": ["a", null, "c"],
+            "nested": { "inner": "x" },
+            "missing": null,
+            "nodes": { "track": [ { "tags": { "title": "One" } } ] }
+        }
+    }"#;
+    let chunks = engine.build_entity_chunks("album", raw).expect("chunks");
+
+    assert_full_lock_chunk(&engine, &chunks.full_lock);
+    assert_read_chunks(&engine, &chunks.reads);
+}
+
+fn load_test_chunk(engine: &MediaVm, chunk: &BytecodeChunk) -> mlua::Value {
+    engine
+        .lua
+        .load(chunk.bytes())
+        .set_name("test_chunk")
+        .eval()
+        .expect("load chunk")
+}
+
+fn assert_full_lock_chunk(engine: &MediaVm, chunk: &BytecodeChunk) {
+    let full = load_test_chunk(engine, chunk);
+    let mlua::Value::Table(full) = full else {
+        panic!("the full-lock chunk must return a table");
+    };
+    let album: mlua::Table = full.get("album").expect("album envelope");
+    assert_eq!(album.get::<String>("text").expect("text"), "Abbey Road");
+    assert_eq!(album.get::<i64>("count").expect("count"), 3);
+    assert_eq!(album.get::<f64>("ratio").expect("ratio"), 1.5);
+    assert!(album.get::<bool>("flag").expect("flag"));
+    let list: mlua::Table = album.get("list_with_null").expect("list");
+    assert_eq!(list.raw_len(), 2);
+    assert_eq!(list.get::<String>(1).expect("first"), "a");
+    assert_eq!(list.get::<String>(2).expect("second"), "c");
+    assert!(
+        album
+            .get::<mlua::Value>("missing")
+            .expect("missing")
+            .is_nil()
+    );
+}
+
+fn assert_read_chunks(
+    engine: &MediaVm,
+    reads: &std::collections::BTreeMap<String, BytecodeChunk>,
+) {
+    let read = |name: &str| load_test_chunk(engine, &reads[name]);
+    assert_eq!(
+        read("album.text"),
+        mlua::Value::String(engine.lua.create_string("Abbey Road").expect("string"))
+    );
+    assert_eq!(read("album.count"), mlua::Value::Integer(3));
+    assert_eq!(read("album.ratio"), mlua::Value::Number(1.5));
+    assert_eq!(read("album.flag"), mlua::Value::Boolean(true));
+    assert!(read("album.missing").is_nil());
+    let list_read = read("album.list_with_null");
+    let mlua::Value::Table(list_read) = list_read else {
+        panic!("the list read must return a table");
+    };
+    assert_eq!(list_read.raw_len(), 2);
+    assert_eq!(
+        read("album.nested.inner"),
+        mlua::Value::String(engine.lua.create_string("x").expect("string"))
+    );
+    let track: mlua::Table = read("album.nodes.track")
+        .as_table()
+        .cloned()
+        .expect("track list");
+    let first: mlua::Table = track.get(1).expect("first track");
+    let tags: mlua::Table = first.get("tags").expect("tags");
+    assert_eq!(tags.get::<String>("title").expect("title"), "One");
+    assert_eq!(
+        read("album.nodes.track.1.tags.title"),
+        mlua::Value::String(engine.lua.create_string("One").expect("string"))
+    );
+}
+
+/// Malformed bytecode fails the Entity loudly instead of looking like an
+/// empty result.
+///
+/// This catches a VM that ignores a bad chunk load.
+#[test]
+fn malformed_read_chunk_fails_the_entity() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("probe", {
+            reads = "album.tags.genre",
+            match = function(value) return value == "Noise" end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let chunks = engine
+        .build_entity_chunks("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("chunks");
+    let mut reads = (*chunks.reads).clone();
+    reads.insert(
+        "album.tags.genre".to_string(),
+        BytecodeChunk::from_bytes(b"not lua bytecode".to_vec()),
+    );
+
+    let err = engine
+        .evaluate_logic_chunks("album", &reads)
+        .expect_err("malformed bytecode must fail");
+    assert!(format!("{err:#}").contains("bytecode"), "{err:#}");
+}
+
+/// A read chunk whose path is absent returns nil to the hook.
+///
+/// This catches a missing path that fails the Entity instead of passing nil.
+#[test]
+fn an_absent_read_path_gives_nil() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("absent", {
+            reads = "album.tags.genre",
+            match = function(value) return value == nil end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_json("album", r#"{"album":{"tags":{}}}"#)
+        .expect("evaluate logic");
+    assert!(res.filters.contains("absent"));
 }
 
 /// A batch on one worker returns the same results, in the same order, as the
@@ -701,19 +973,17 @@ fn evaluate_logic_json_rejects_a_bad_envelope() {
 /// This catches a shared cursor that drops, duplicates or reorders entities.
 #[test]
 fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
-    let (_dir, _engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
         datamile.order("n", { reads = "album", sort = function(e) return e.n end })
         "#,
     );
+    engine.evaluate_config(&path).expect("evaluate config");
 
     let requests: Vec<EvaluationRequest> = (0..32)
-        .map(|n| EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
-        })
+        .map(|n| request(&engine, "album", &format!(r#"{{"album": {{"n": {n}}}}}"#)))
         .collect();
 
     let cost = PoolCost::new();
@@ -748,30 +1018,26 @@ fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
 /// A broken lock fails alone; its valid siblings still evaluate.
 #[test]
 fn evaluate_in_parallel_isolates_a_failing_entity() {
-    let (_dir, _engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
         "#,
     );
+    engine.evaluate_config(&path).expect("evaluate config");
 
+    let mut broken = request(&engine, "album", r#"{"album": {"n": 2}}"#);
+    let mut reads = (*broken.read_chunks).clone();
+    reads.insert(
+        "album".to_string(),
+        BytecodeChunk::from_bytes(b"not lua bytecode".to_vec()),
+    );
+    broken.read_chunks = Arc::new(reads);
     let requests = vec![
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album": {"n": 1}}"#),
-        },
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"book": {}}"#),
-        },
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album": {"n": 3}}"#),
-        },
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album": {"n": 5}}"#),
-        },
+        request(&engine, "album", r#"{"album": {"n": 1}}"#),
+        broken,
+        request(&engine, "album", r#"{"album": {"n": 3}}"#),
+        request(&engine, "album", r#"{"album": {"n": 5}}"#),
     ];
 
     let results = evaluate_in_parallel(
@@ -783,7 +1049,7 @@ fn evaluate_in_parallel_isolates_a_failing_entity() {
     .expect("batch");
 
     assert!(results[0].as_ref().expect("first").filters.contains("odd"));
-    assert!(results[1].is_err(), "the broken lock fails alone");
+    assert!(results[1].is_err(), "the broken chunk fails alone");
     assert!(results[2].as_ref().expect("third").filters.contains("odd"));
     assert!(results[3].as_ref().expect("fourth").filters.contains("odd"));
 }
@@ -797,18 +1063,16 @@ fn evaluate_in_parallel_isolates_a_failing_entity() {
 /// pool must hold; which thread gets which item is the scheduler's business.
 #[test]
 fn a_pass_opens_at_most_one_vm_per_worker_and_none_for_an_idle_thread() {
-    let (_dir, _engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("all", { reads = "album", match = function(_e) return true end })
         "#,
     );
+    engine.evaluate_config(&path).expect("evaluate config");
 
     let requests: Vec<EvaluationRequest> = (0..8)
-        .map(|n| EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
-        })
+        .map(|n| request(&engine, "album", &format!(r#"{{"album": {{"n": {n}}}}}"#)))
         .collect();
     let cost = PoolCost::new();
     let opened = AtomicUsize::new(0);
@@ -853,9 +1117,9 @@ fn counting_open<'a>(
 fn a_failing_vm_open_fails_the_whole_pass() {
     let (_dir, _engine, _path) = setup("d.config({})");
     let requests: Vec<EvaluationRequest> = (0..4)
-        .map(|n| EvaluationRequest {
+        .map(|_| EvaluationRequest {
             media_type: Arc::from("album"),
-            raw_json: Arc::from(format!(r#"{{"album": {{"n": {n}}}}}"#)),
+            read_chunks: Arc::new(BTreeMap::new()),
         })
         .collect();
 
@@ -872,7 +1136,7 @@ fn a_failing_vm_open_fails_the_whole_pass() {
 /// An extension loaded before `init.lua` can declare units the config sees.
 #[test]
 fn load_extension_runs_before_init_lua() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("from_init", { reads = "album", label = "I" })
@@ -909,7 +1173,7 @@ fn d_and_datamile_are_the_same_table() {
 /// Logic units only evaluate for the media type of their reads.
 #[test]
 fn logic_is_scoped_by_media_type() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         d.media("book", {})
@@ -923,13 +1187,13 @@ fn logic_is_scoped_by_media_type() {
     assert_eq!(eval.manifest.filters["legacy"].media, vec!["album"]);
 
     let album = engine
-        .evaluate_logic_json("album", r#"{"album": {}}"#)
+        .evaluate_json("album", r#"{"album": {}}"#)
         .expect("album logic");
     assert!(album.filters.contains("legacy"));
     assert!(!album.filters.contains("printed"));
 
     let book = engine
-        .evaluate_logic_json("book", r#"{"book": {}}"#)
+        .evaluate_json("book", r#"{"book": {}}"#)
         .expect("book logic");
     assert!(book.filters.contains("printed"));
     assert!(!book.filters.contains("legacy"));
@@ -938,7 +1202,7 @@ fn logic_is_scoped_by_media_type() {
 /// The `mpd` block is part of the domain config, not an opaque extra.
 #[test]
 fn config_reads_the_mpd_block() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         datamile.config({
             mpd = { enabled = false, host = "mpd.local", port = 7000, music_directory = "/music" }
@@ -958,7 +1222,7 @@ fn config_reads_the_mpd_block() {
 /// JSON conversion shift later fields forward.
 #[test]
 fn evaluate_logic_preserves_sparse_sort_tuples() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("sparse", { reads = "album", sort = function(e) return nil, e.id end })
@@ -969,7 +1233,7 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album": {"id": "a"}}"#)
+        .evaluate_json("album", r#"{"album": {"id": "a"}}"#)
         .expect("evaluate logic");
 
     assert_eq!(
@@ -986,7 +1250,7 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
 /// longer one with the same prefix.
 #[test]
 fn evaluate_logic_serializes_ordered_lua_keys() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("number", { reads = "album", sort = function() return 1 end })
@@ -1000,7 +1264,7 @@ fn evaluate_logic_serializes_ordered_lua_keys() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album": {}}"#)
+        .evaluate_json("album", r#"{"album": {}}"#)
         .expect("evaluate logic");
     let orders = &res.orders;
 
@@ -1042,11 +1306,11 @@ fn assert_invalid_keys_rejected(declaration: &str, unit: &str, scope: &str) {
             {declaration}("bad", {{ {scope}, sort = function() return {expression} end }})
             "#
         );
-        let (_dir, engine, path) = setup(&init);
+        let (_dir, mut engine, path) = setup(&init);
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
-            .evaluate_logic_json("album", r#"{"album": {}}"#)
+            .evaluate_json("album", r#"{"album": {}}"#)
             .expect_err(reason);
 
         assert!(
@@ -1066,7 +1330,7 @@ fn evaluate_logic_rejects_invalid_order_keys() {
 /// This catches a keyless entity that sorts before keyed entities.
 #[test]
 fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("zero", { reads = "album", sort = function() return end })
@@ -1077,7 +1341,7 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album": {}}"#)
+        .evaluate_json("album", r#"{"album": {}}"#)
         .expect("evaluate logic");
 
     assert_eq!(res.orders["zero"], SortKey::Null);
@@ -1093,7 +1357,7 @@ fn logic_units_require_reads() {
         r#"datamile.grouper("x", { label = "X" })"#,
         r#"datamile.order("x", { label = "X" })"#,
     ] {
-        let (_dir, engine, path) = setup(decl);
+        let (_dir, mut engine, path) = setup(decl);
         let err = engine
             .evaluate_config(&path)
             .expect_err("a unit without reads must fail");
@@ -1130,7 +1394,7 @@ fn logic_units_reject_blank_reads() {
         r#"datamile.grouper("x", { reads = {}, label = "X" })"#,
         r#"datamile.order("x", { reads = "", label = "X" })"#,
     ] {
-        let (_dir, engine, path) = setup(decl);
+        let (_dir, mut engine, path) = setup(decl);
         let err = engine
             .evaluate_config(&path)
             .expect_err("a blank read list must fail");
@@ -1145,7 +1409,7 @@ fn logic_units_reject_blank_reads() {
 /// Reads derive the media coverage and the reads list is kept as written.
 #[test]
 fn logic_units_accept_a_read_list() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         d.media("book", {})
@@ -1214,7 +1478,7 @@ fn logic_reads_fail_the_config_load() {
             "one key per entity",
         ),
     ] {
-        let (_dir, engine, path) = setup(declaration);
+        let (_dir, mut engine, path) = setup(declaration);
         let err = engine
             .evaluate_config(&path)
             .expect_err("a bad read must fail the load");
@@ -1232,7 +1496,7 @@ fn logic_reads_fail_the_config_load() {
 /// scalar, which would silently reject every matching entity.
 #[test]
 fn filter_match_receives_the_read_value() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("noise", {
@@ -1244,17 +1508,17 @@ fn filter_match_receives_the_read_value() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let noise = engine
-        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .evaluate_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
         .expect("noise entity");
     assert!(noise.filters.contains("noise"));
 
     let ambient = engine
-        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Ambient"}}}"#)
+        .evaluate_json("album", r#"{"album":{"tags":{"genre":"Ambient"}}}"#)
         .expect("ambient entity");
     assert!(!ambient.filters.contains("noise"));
 
     let missing = engine
-        .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+        .evaluate_json("album", r#"{"album":{"tags":{}}}"#)
         .expect("missing genre");
     assert!(!missing.filters.contains("noise"));
 }
@@ -1294,11 +1558,11 @@ fn logic_return_shapes_name_unit_locator_and_type() {
             "order 'albumartist' locator 'album.tags': sort returned a table, expected strings, finite numbers, or nil",
         ),
     ] {
-        let (_dir, engine, path) = setup(declaration);
+        let (_dir, mut engine, path) = setup(declaration);
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
-            .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+            .evaluate_json("album", r#"{"album":{"tags":{}}}"#)
             .expect_err("a wrong return shape must fail the entity");
         let message = format!("{err:#}");
 
@@ -1312,7 +1576,7 @@ fn logic_return_shapes_name_unit_locator_and_type() {
 /// A Grouper rejects an empty string and treats an empty list as no group.
 #[test]
 fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("bad", {
@@ -1324,7 +1588,7 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let err = engine
-        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .evaluate_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
         .expect_err("an empty group name must fail");
     let message = format!("{err:#}");
     assert!(
@@ -1334,7 +1598,7 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
         "{message}"
     );
 
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("none", {
@@ -1346,7 +1610,7 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .evaluate_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
         .expect("an empty list is no group");
     assert!(!res.groupers.contains_key("none"));
 }
@@ -1357,7 +1621,7 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
 /// unit and locator.
 #[test]
 fn order_sort_accepts_scalars_and_nil_and_rejects_bad_values() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("mixed", {
@@ -1373,7 +1637,7 @@ fn order_sort_accepts_scalars_and_nil_and_rejects_bad_values() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let res = engine
-        .evaluate_logic_json("album", r#"{"album":{}}"#)
+        .evaluate_json("album", r#"{"album":{}}"#)
         .expect("valid order values");
     assert_eq!(
         res.orders["mixed"],
@@ -1420,11 +1684,11 @@ fn order_sort_accepts_scalars_and_nil_and_rejects_bad_values() {
             }})
             "#
         );
-        let (_dir, engine, path) = setup(&declaration);
+        let (_dir, mut engine, path) = setup(&declaration);
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
-            .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+            .evaluate_json("album", r#"{"album":{"tags":{}}}"#)
             .expect_err("a bad order value must fail the entity");
         let message = format!("{err:#}");
         let expected = format!("order 'bad' locator 'album.tags': {expected}");
@@ -1441,7 +1705,7 @@ fn order_sort_accepts_scalars_and_nil_and_rejects_bad_values() {
 /// so one hook cannot corrupt another run for the same entity.
 #[test]
 fn a_hook_cannot_change_the_value_seen_by_the_next_run() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("fresh", {
@@ -1458,9 +1722,12 @@ fn a_hook_cannot_change_the_value_seen_by_the_next_run() {
     );
     engine.evaluate_config(&path).expect("evaluate config");
 
+    let chunks = engine
+        .build_entity_chunks("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("chunks");
     for _ in 0..2 {
         let res = engine
-            .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+            .evaluate_logic_chunks("album", &chunks.reads)
             .expect("evaluate logic");
         assert!(res.filters.contains("fresh"));
     }
@@ -1471,7 +1738,7 @@ fn a_hook_cannot_change_the_value_seen_by_the_next_run() {
 /// Entities in the batch still evaluate.
 #[test]
 fn a_throwing_hook_fails_one_entity_and_keeps_the_rest() {
-    let (_dir, _engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("ok", {
@@ -1483,20 +1750,12 @@ fn a_throwing_hook_fails_one_entity_and_keeps_the_rest() {
         })
         "#,
     );
+    engine.evaluate_config(&path).expect("evaluate config");
 
     let requests = vec![
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"good"}}}"#),
-        },
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"boom"}}}"#),
-        },
-        EvaluationRequest {
-            media_type: Arc::from("album"),
-            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"good"}}}"#),
-        },
+        request(&engine, "album", r#"{"album":{"tags":{"genre":"good"}}}"#),
+        request(&engine, "album", r#"{"album":{"tags":{"genre":"boom"}}}"#),
+        request(&engine, "album", r#"{"album":{"tags":{"genre":"good"}}}"#),
     ];
 
     let results = evaluate_in_parallel(
@@ -1517,7 +1776,7 @@ fn a_throwing_hook_fails_one_entity_and_keeps_the_rest() {
 /// This checks that both reads contribute and that a repeated name lands once.
 #[test]
 fn a_multi_read_grouper_contributes_from_each_read() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("genre_or_style", {
@@ -1529,7 +1788,7 @@ fn a_multi_read_grouper_contributes_from_each_read() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let both = engine
-        .evaluate_logic_json(
+        .evaluate_json(
             "album",
             r#"{"album":{"tags":{"genre":"Electronic","styles":["Post Rock","Downtempo"]}}}"#,
         )
@@ -1544,7 +1803,7 @@ fn a_multi_read_grouper_contributes_from_each_read() {
     );
 
     let same = engine
-        .evaluate_logic_json(
+        .evaluate_json(
             "album",
             r#"{"album":{"tags":{"genre":"Noise","styles":"Noise"}}}"#,
         )
@@ -1567,7 +1826,7 @@ fn grouper_groups_accepts_a_table_or_function() {
             datamile.grouper("g", {{ reads = "album", groups = {groups} }})
             "#
         );
-        let (_dir, engine, path) = setup(&declaration);
+        let (_dir, mut engine, path) = setup(&declaration);
         engine
             .evaluate_config(&path)
             .unwrap_or_else(|err| panic!("groups = {groups}: {err:#}"));
@@ -1586,7 +1845,7 @@ fn grouper_groups_rejects_other_types() {
             datamile.grouper("g", {{ reads = "album", groups = {groups} }})
             "#
         );
-        let (_dir, engine, path) = setup(&declaration);
+        let (_dir, mut engine, path) = setup(&declaration);
         let err = engine
             .evaluate_config(&path)
             .expect_err("a bad groups field must fail the load");
@@ -1604,7 +1863,7 @@ fn grouper_groups_rejects_other_types() {
 /// the groups.
 #[test]
 fn grouper_groups_order_observed_names() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("table", {
@@ -1662,7 +1921,7 @@ fn grouper_groups_reject_bad_results() {
             }})
             "#
         );
-        let (_dir, engine, path) = setup(&declaration);
+        let (_dir, mut engine, path) = setup(&declaration);
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
@@ -1680,7 +1939,7 @@ fn grouper_groups_reject_bad_results() {
         );
     }
 
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("g", { reads = "album", groups = { "A" } })
@@ -1700,7 +1959,7 @@ fn grouper_groups_reject_bad_results() {
 /// This catches a per-Entity hook call that would multiply side effects.
 #[test]
 fn grouper_groups_hook_runs_once_per_pass() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         GROUPS_CALLS = 0
@@ -1730,7 +1989,7 @@ fn grouper_groups_hook_runs_once_per_pass() {
 /// This catches validation against the mutated table the hook received.
 #[test]
 fn grouper_groups_hook_cannot_rewrite_the_observed_list() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.grouper("g", {
@@ -1809,7 +2068,7 @@ fn declaration_names_reject_non_identifiers_and_all_digits() {
     for (kind, template) in NAME_UNITS {
         for name in ["Upper", "with-hyphen", "with.dot", "123", "a b", ""] {
             let declaration = template.replace("{name}", &format!("{name:?}"));
-            let (_dir, engine, path) =
+            let (_dir, mut engine, path) =
                 setup(&format!("d.media(\"album\", {{}})\n{declaration}"));
 
             let err = engine.evaluate_config(&path).unwrap_err();
@@ -1830,7 +2089,7 @@ fn declaration_names_accept_lowercase_identifiers() {
     for (kind, template) in NAME_UNITS {
         for name in ["ambient50", "a_1", "track"] {
             let declaration = template.replace("{name}", &format!("{name:?}"));
-            let (_dir, engine, path) =
+            let (_dir, mut engine, path) =
                 setup(&format!("d.media(\"album\", {{}})\n{declaration}"));
 
             engine
@@ -1846,7 +2105,7 @@ fn declaration_names_accept_lowercase_identifiers() {
 fn duplicate_declaration_names_are_refused() {
     for (kind, template) in NAME_UNITS {
         let declaration = template.replace("{name}", "\"probe\"");
-        let (_dir, engine, path) = setup(&format!(
+        let (_dir, mut engine, path) = setup(&format!(
             "d.media(\"album\", {{}})\n{declaration}\n{declaration}"
         ));
 
@@ -1862,7 +2121,7 @@ fn duplicate_declaration_names_are_refused() {
 
 /// A config error from one `init.lua` text, for Preset validation tests.
 fn preset_error(init: &str) -> String {
-    let (_dir, engine, path) = setup(init);
+    let (_dir, mut engine, path) = setup(init);
     let err = engine
         .evaluate_config(&path)
         .expect_err("the config must fail");
@@ -1874,7 +2133,7 @@ fn preset_error(init: &str) -> String {
 /// This catches a declaration that drops fields or reorders lists.
 #[test]
 fn presets_load_with_queries_lists_and_children() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("owned", { reads = "album", match = function() return true end })
@@ -1928,7 +2187,7 @@ fn presets_load_with_queries_lists_and_children() {
 /// This catches a loader that leaves a missing query field absent on the wire.
 #[test]
 fn preset_defaults_set_and_sequence() {
-    let (_dir, engine, path) = setup(
+    let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("alpha", { reads = "album", sort = function() return 1 end })

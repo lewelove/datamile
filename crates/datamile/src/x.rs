@@ -1,8 +1,9 @@
 //! The `x` subcommand: send targets to the daemon, then run the action here.
 //!
 //! The daemon owns the entity index, so it is the one authority for whether a
-//! target exists. The CLI only reads a lock file to learn the entity id that a
-//! `--lock` target names.
+//! target exists. The CLI reads a lock file only to learn its Media type and
+//! Entity id, and it runs the action in its own process so interactive actions
+//! keep the caller's terminal and working directory.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Args};
-use datamile_domain::{ActionInput, load_config_only};
+use datamile_domain::{ActionInput, ActionLock, ActionTarget, load_config_only};
 use datamile_fs::expand_path;
-use datamile_lock::{LOCK_SUFFIX, Step, TargetKey, expand_locator, is_lock_file};
+use datamile_lock::{LockFile, expand_locator, is_lock_file};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;
@@ -22,22 +23,22 @@ pub(crate) struct XArgs {
     /// Action name. A `-` and a `_` name the same action.
     #[arg(value_name = "NAME", required = true, index = 1)]
     name: String,
-    /// One exact target: the entity id and a path from the lock root.
+    /// One exact target: a lock-rooted locator and the entity id.
     #[arg(
         id = "target",
         short = 't',
         long = "target",
-        value_names = ["ID", "PATH"],
+        value_names = ["LOCATOR", "ID"],
         num_args = 2,
         action = clap::ArgAction::Append
     )]
     _targets: Vec<String>,
-    /// One lock file, and an optional path from the lock root.
+    /// One lock file, and an optional locator inside the lock.
     #[arg(
         id = "lock",
         short = 'l',
         long = "lock",
-        value_names = ["FILE", "PATH"],
+        value_names = ["FILE", "LOCATOR"],
         num_args = 1..=2,
         action = clap::ArgAction::Append
     )]
@@ -49,15 +50,21 @@ pub(crate) struct XArgs {
 
 /// One target flag, in the order the caller wrote it.
 enum TargetFlag {
-    Target { id: String, path: String },
-    Lock { file: PathBuf, path: Option<String> },
+    Target {
+        locator: String,
+        id: String,
+    },
+    Lock {
+        file: PathBuf,
+        locator: Option<String>,
+    },
 }
 
 impl TargetFlag {
-    fn into_target(self) -> Result<TargetKey> {
+    fn into_target(self) -> Result<ActionTarget> {
         match self {
-            Self::Target { id, path } => target_from_parts(id, &path),
-            Self::Lock { file, path } => target_from_lock(&file, path.as_deref()),
+            Self::Target { locator, id } => target_from_parts(id, &locator),
+            Self::Lock { file, locator } => target_from_lock(&file, locator.as_deref()),
         }
     }
 }
@@ -97,7 +104,7 @@ impl XArgs {
             let resolved = handle.block_on(client.fetch_targets(&request))?;
 
             let input = ActionInput {
-                locks: resolved.locks,
+                locks: resolved.locks.into_iter().map(ActionLock::Lock).collect(),
                 targets: resolved.targets,
                 options: self.options,
                 isatty: std::io::stdin().is_terminal(),
@@ -117,7 +124,7 @@ impl XArgs {
     ///
     /// Neither flag means the working directory decides: one lock there names
     /// the target, none runs targetless, and several are ambiguous.
-    fn targets(matches: &ArgMatches) -> Result<Vec<TargetKey>> {
+    fn targets(matches: &ArgMatches) -> Result<Vec<ActionTarget>> {
         let mut flags = target_flags(matches)?;
         flags.sort_by_key(|(index, _)| *index);
 
@@ -137,31 +144,31 @@ fn target_flags(matches: &ArgMatches) -> Result<Vec<(usize, TargetFlag)>> {
     let mut flags = Vec::new();
 
     for (index, values) in occurrences(matches, "target") {
-        let [id, path] = values.as_slice() else {
-            bail!("-t/--target needs an id and a path");
+        let [locator, id] = values.as_slice() else {
+            bail!("-t/--target needs a locator and an id");
         };
 
         flags.push((
             index,
             TargetFlag::Target {
+                locator: locator.clone(),
                 id: id.clone(),
-                path: path.clone(),
             },
         ));
     }
 
     for (index, values) in occurrences(matches, "lock") {
-        let (file, path) = match values.as_slice() {
+        let (file, locator) = match values.as_slice() {
             [file] => (file.clone(), None),
-            [file, path] => (file.clone(), Some(path.clone())),
-            _ => bail!("-l/--lock needs a file and at most one path"),
+            [file, locator] => (file.clone(), Some(locator.clone())),
+            _ => bail!("-l/--lock needs a file and at most one locator"),
         };
 
         flags.push((
             index,
             TargetFlag::Lock {
                 file: expand_path(&file),
-                path,
+                locator,
             },
         ));
     }
@@ -188,45 +195,60 @@ fn occurrences(matches: &ArgMatches, id: &str) -> Vec<(usize, Vec<String>)> {
     result
 }
 
-/// The target one lock file names, with an optional path from its root.
-fn target_from_lock(file: &Path, path: Option<&str>) -> Result<TargetKey> {
+/// The target one lock file names, with an optional locator inside it.
+fn target_from_lock(file: &Path, locator: Option<&str>) -> Result<ActionTarget> {
     let raw = std::fs::read_to_string(file)
         .with_context(|| format!("cannot read lock '{}'", file.display()))?;
-    let name = file
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .with_context(|| format!("lock '{}' has no name", file.display()))?;
-    let media = name
-        .strip_suffix(LOCK_SUFFIX)
-        .with_context(|| format!("'{}' is not a lock file", file.display()))?;
-
-    let json: serde_json::Value = serde_json::from_str(&raw)
+    let lock: LockFile = serde_json::from_str(&raw)
         .with_context(|| format!("cannot parse lock '{}'", file.display()))?;
-    let id = json
-        .get(media)
-        .and_then(|entity| entity.get("id"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty())
-        .with_context(|| format!("lock '{}' has no '{media}.id'", file.display()))?;
+    let media = lock.media_type;
+    let id = lock.entity.id;
 
-    target_from_parts(id.to_string(), path.unwrap_or(media))
+    let Some(locator) = locator else {
+        return Ok(ActionTarget {
+            media,
+            id,
+            steps: None,
+        });
+    };
+
+    let expanded = expand_locator(locator.into())?;
+    if expanded.media != media {
+        bail!(
+            "locator names media type '{}', but the lock is '{}'",
+            expanded.media,
+            media
+        );
+    }
+
+    Ok(ActionTarget {
+        media,
+        id,
+        steps: non_empty_steps(expanded.steps),
+    })
 }
 
 /// The target one id and one lock-rooted locator name.
-fn target_from_parts(id: String, path: &str) -> Result<TargetKey> {
-    let expanded = expand_locator(path.into())?;
-    let mut steps = Vec::with_capacity(expanded.steps.len() + 1);
-    steps.push(Step::Key(expanded.media));
-    steps.extend(expanded.steps);
+fn target_from_parts(id: String, locator: &str) -> Result<ActionTarget> {
+    let expanded = expand_locator(locator.into())?;
 
-    Ok(TargetKey::try_from((id, steps))?)
+    Ok(ActionTarget {
+        media: expanded.media,
+        id,
+        steps: non_empty_steps(expanded.steps),
+    })
+}
+
+/// An empty steps list means the whole Entity, so omit it like no locator.
+fn non_empty_steps(steps: Vec<datamile_lock::Step>) -> Option<Vec<datamile_lock::Step>> {
+    (!steps.is_empty()).then_some(steps)
 }
 
 /// The target the working directory decides.
 ///
 /// One lock names the target, no lock runs targetless, and several locks are
 /// ambiguous because the caller must say which one to use.
-fn default_targets() -> Result<Vec<TargetKey>> {
+fn default_targets() -> Result<Vec<ActionTarget>> {
     let cwd = std::env::current_dir().context("cannot read the working directory")?;
     let entries = std::fs::read_dir(&cwd)
         .with_context(|| format!("cannot read '{}'", cwd.display()))?;
@@ -255,7 +277,7 @@ fn default_targets() -> Result<Vec<TargetKey>> {
                 .collect();
 
             bail!(
-                "ambiguous locks in '{}' ({}); pass -t/--target <ID> <PATH> or -l/--lock <FILE>",
+                "ambiguous locks in '{}' ({}); pass -t/--target <LOCATOR> <ID> or -l/--lock <FILE>",
                 cwd.display(),
                 names.join(", ")
             )

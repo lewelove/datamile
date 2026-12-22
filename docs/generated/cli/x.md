@@ -1,7 +1,7 @@
 # `datamile x`
 
 ```text
-datamile x <NAME> [-t <ID> <PATH>]... [-l <FILE> [<PATH>]]... [-- <OPTION>...]
+datamile x <NAME> [-t <LOCATOR> <ID>]... [-l <FILE> [<LOCATOR>]]... [-- <OPTION>...]
 ```
 
 Runs one Action against one or more targets. The Daemon resolves the targets,
@@ -13,19 +13,21 @@ process, so an interactive Action keeps your terminal and working directory.
 | Argument | Meaning |
 | --- | --- |
 | `<NAME>` | Required. The Action name. A `-` becomes `_`, so `open-terminal` and `open_terminal` name the same Action. |
-| `-t/--target <ID> <PATH>` | One target: the Entity id and a path from the lock root. Repeat it for several targets. |
-| `-l/--lock <FILE> [<PATH>]` | One lock file, and an optional path from its root. Repeat it for several targets. |
+| `-t/--target <LOCATOR> <ID>` | One target: a lock-rooted locator and the Entity id. Repeat it for several targets. |
+| `-l/--lock <FILE> [<LOCATOR>]` | One lock file, and an optional locator inside its Lock. Repeat it for several targets. |
 | `-- <OPTION>...` | Everything after `--` reaches the Action unchanged. |
 
 - `<NAME>` comes first.
 - A `-` in the name becomes `_` before the daemon lookup, because a declaration
   name never carries a dash.
-- `-t` and `-l` may interleave. The command keeps the exact order you write.
-- A `PATH` is dot-separated. `album` is the Entity root,
-  `album.nodes.track.1` is the first track, and `album.tags.album` is a tag.
-  Indexes start at `1`.
-- `-l` expands `~`, reads `[name].id` from the lock, and uses the lock root
-  unless `PATH` follows it.
+- `-t` and `-l` may interleave. The command keeps the exact order you write,
+  including duplicates.
+- A `LOCATOR` is dot-separated. `album` names the Media type and gives the whole
+  Entity. `album.nodes.track.1` is the first track, and `album.tags.album` is a
+  tag. Indexes start at `1`.
+- `-l` expands `~`, reads the Media type and id from the lock envelope, and
+  uses the lock root unless `LOCATOR` follows it. A `LOCATOR` that names another
+  Media type fails before the request.
 
 ## What it does
 
@@ -61,8 +63,9 @@ The Action receives the context from `../config/actions.md`:
 | `options` | Everything after `--`, as a list of strings. |
 | `isatty` | `true` when standard input is a terminal. |
 
-The whole batch runs on one VM, so `init.lua` runs once and the targets share
-the globals the run writes.
+The CLI builds each target from the response: `lock` is `locks[lock_index - 1]`,
+`value` is `d.get(lock[media], steps)`, and `media`, `id`, and `steps` pass
+through. A path that does not land gives `value = nil`.
 
 ## Failures
 
@@ -73,10 +76,10 @@ A failure before the request prints the message and exits `1`. No Action runs.
 | the Action is not declared | `Action '<name>' is not registered.` |
 | the Entity is not indexed | `Entity ('<media>', '<id>') is not indexed; run 'datamile update'` |
 | the Media type is not declared | `Media type '<media>' is not registered.` |
-| a path does not exist in the lock | `Invalid target path: ...` |
-| a `PATH` has bad syntax | `Invalid target path: ...` |
+| a `LOCATOR` has bad syntax | `Invalid target path: ...` |
+| a `-l` locator names another Media type | `locator names media type '...', but the lock is '...'` |
 | the `-l` file cannot be read | `cannot read lock '<path>'` |
-| several locks in the working directory | `ambiguous locks in '<cwd>' (<files>); pass -t/--target <ID> <PATH> or -l/--lock <FILE>` |
+| several locks in the working directory | `ambiguous locks in '<cwd>' (<files>); pass -t/--target <LOCATOR> <ID> or -l/--lock <FILE>` |
 
 A `run(ctx)` that raises prints `error: ...` and exits `1`.
 
@@ -105,11 +108,11 @@ output, because that output is not a log line.
 
 ```sh
 # One album root, with two trailing options.
-datamile x open_album -t "Artist - SAW 85-92" album -- -f x
+datamile x open_album -t album "Artist - SAW 85-92" -- -f x
 
 # A node and a tag in one run.
-datamile x open_terminal -t "Artist - SAW 85-92" album.nodes.track.1 \
-  -t "Artist - SAW 85-92" album.tags.album
+datamile x open_terminal -t album.nodes.track.1 "Artist - SAW 85-92" \
+  -t album.tags.album "Artist - SAW 85-92"
 
 # Read the id from a lock file.
 datamile x open_album -l "~/music/SAW 85-92/album.lock.json"

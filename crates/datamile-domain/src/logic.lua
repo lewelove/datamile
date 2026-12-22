@@ -77,9 +77,13 @@ local function pack(...)
     return { n = select("#", ...), ... }
 end
 
--- Each run receives its own deep copy, so a hook cannot change the next run.
-local function fresh_value(entity, steps)
-    return datamile.tbl.deepcopy(datamile.get(entity, steps))
+-- Calls the read chunk for `read`, so each hook run gets a fresh value.
+local function fresh_value(read_fns, read)
+    local load = read_fns[read]
+    if load == nil then
+        error(string.format("no read chunk for '%s'", read), 0)
+    end
+    return load()
 end
 
 -- Runs `fn(read, steps)` once for each read whose media type matches.
@@ -201,7 +205,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
 end
 
 -- Evaluates each Filter, Grouper, and Order once per Entity per covering read.
-function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
+function __DATAMILE_EVALUATE_LOGIC(media_type, read_fns)
     local res = {
         filters = {},
         groupers = {},
@@ -211,7 +215,7 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     for k, v in pairs(REGISTRY.filters or {}) do
         if type(v.match) == "function" then
             for_each_covering_read(v, media_type, function(read, steps)
-                local value = fresh_value(entity, steps)
+                local value = fresh_value(read_fns, read)
                 local ok, match_res = pcall(v.match, value)
                 if not ok then
                     error(string.format(
@@ -228,7 +232,7 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
         if type(v.select) == "function" then
             local names, seen = {}, {}
             for_each_covering_read(v, media_type, function(read, steps)
-                local value = fresh_value(entity, steps)
+                local value = fresh_value(read_fns, read)
                 local ok, sel_res = pcall(v.select, value)
                 if not ok then
                     error(string.format(
@@ -250,7 +254,7 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     for k, v in pairs(REGISTRY.orders or {}) do
         if type(v.sort) == "function" then
             for_each_covering_read(v, media_type, function(read, steps)
-                local value = fresh_value(entity, steps)
+                local value = fresh_value(read_fns, read)
                 local results = pack(pcall(v.sort, value))
                 res.orders[k] = order_slots(k, read, results)
             end)

@@ -128,8 +128,9 @@ d.action("record", {
         local path = d.fs.joinpath(REGISTRY.config_dir, "../state/record.txt")
         local file = assert(io.open(path, "a"))
         for _, target in ipairs(ctx.targets) do
+            local steps = target.steps == nil and "nil" or table.concat(target.steps, ".")
             file:write(target.media .. "|" .. target.id .. "|"
-                .. table.concat(target.path, ".") .. "|"
+                .. steps .. "|"
                 .. tostring(target.value ~= nil) .. "\n")
         end
         file:close()

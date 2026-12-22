@@ -1,13 +1,12 @@
-// Measure /ws delivery and query latency against a running daemon.
+// Measure /ws delivery and View query latency against a running daemon.
 //
-// The runner reads the manifest from INIT and derives the library, grouper,
-// order and shelf names from it, so it works with any configuration.
+// The runner reads the first Preset from INIT and sends its set and sequence
+// to POST /api/view, so it works with any configuration.
 
-import type { LogicManifest, WsMessage } from "../interfaces/web-app/src/types";
+import type { ViewRequest, WsMessage } from "../interfaces/web-app/src/types";
 import { prepareDaemonUrl } from "./lib";
 import type { BenchOptions } from "./options";
 
-type JsonObject = Record<string, unknown>;
 type InitFrame = Extract<WsMessage, { type: "INIT" }>;
 type FrameType = WsMessage["type"];
 
@@ -100,10 +99,6 @@ class FrameStream {
     }
   }
 
-  send(request: JsonObject): void {
-    this.socket.send(JSON.stringify(request));
-  }
-
   discard(type: FrameType): void {
     for (let index = this.queue.length - 1; index >= 0; index--) {
       if (this.queue[index].type === type) {
@@ -166,25 +161,29 @@ function messageText(data: unknown): string {
   throw new Error(`unsupported /ws frame data: ${typeof data}`);
 }
 
-function firstKey<T>(
-  order: string[] | undefined,
-  map: Record<string, T> | undefined,
-): string | null {
-  if (order && order.length > 0) {
-    return order[0];
-  }
-  const keys = Object.keys(map ?? {});
-  return keys.length > 0 ? keys[0] : null;
-}
-
-async function query(
-  stream: FrameStream,
-  request: JsonObject,
-  responseType: FrameType,
+async function postJson(
+  baseUrl: string,
+  path: string,
+  body: ViewRequest,
+  hostHeader: string | null,
 ): Promise<number> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (hostHeader) {
+    headers.Host = hostHeader;
+  }
+
   const startedAt = performance.now();
-  stream.send(request);
-  await stream.next(responseType);
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`${path} answered ${response.status}`);
+  }
+  await response.json();
   return performance.now() - startedAt;
 }
 
@@ -292,72 +291,26 @@ export async function runWs(options: BenchOptions): Promise<void> {
   }
 
   const init: InitFrame = first.frame;
-  const manifest: LogicManifest = init.manifest ?? {};
-  const libraryKey = firstKey(manifest.libraries_order, manifest.libraries);
-  const library = libraryKey ? manifest.libraries?.[libraryKey] : undefined;
-  const grouperKey =
-    library?.groupers?.[0] ??
-    firstKey(manifest.groupers_order, manifest.groupers);
-  const orderKey =
-    library?.orders?.[0] ?? firstKey(manifest.orders_order, manifest.orders);
-  const shelfKey = firstKey(manifest.shelves_order, manifest.shelves);
+  const preset = init.presets
+    ? Object.values(init.presets).flatMap((presets) => Object.values(presets))[0]
+    : undefined;
+  const request: ViewRequest = preset
+    ? { set: preset.set, sequence: preset.sequence }
+    : {};
+  if (preset?.groupers?.[0]) {
+    request.groupers = [preset.groupers[0]];
+  }
 
   const rows: Row[] = [
     { label: "INIT delivery", ...summarize([first.deliveryMs]) },
     { label: "INIT parse", ...summarize([first.parseMs]) },
+    await measure(
+      "POST /api/view",
+      () => postJson(baseUrl, "/api/view", request, options.host),
+      options.runs,
+      options.warmup,
+    ),
   ];
-
-  if (libraryKey) {
-    const request: JsonObject = { type: "VIEW_REQUEST", library: libraryKey };
-    if (orderKey) {
-      request.sort = orderKey;
-    }
-    rows.push(
-      await measure(
-        "VIEW_REQUEST",
-        () => query(stream, request, "VIEW_DATA"),
-        options.runs,
-        options.warmup,
-      ),
-    );
-  } else {
-    console.log("skip VIEW_REQUEST: INIT has no library");
-  }
-
-  if (libraryKey && grouperKey) {
-    const request = {
-      type: "GROUP_REQUEST",
-      library: libraryKey,
-      key: grouperKey,
-    };
-    rows.push(
-      await measure(
-        "GROUP_REQUEST",
-        () => query(stream, request, "GROUP_RESULT"),
-        options.runs,
-        options.warmup,
-      ),
-    );
-  } else {
-    console.log("skip GROUP_REQUEST: INIT has no library or grouper");
-  }
-
-  if (shelfKey) {
-    const request: JsonObject = { type: "SHELF_REQUEST", shelf: shelfKey };
-    if (orderKey) {
-      request.order = orderKey;
-    }
-    rows.push(
-      await measure(
-        "SHELF_REQUEST",
-        () => query(stream, request, "SHELF_DATA"),
-        options.runs,
-        options.warmup,
-      ),
-    );
-  } else {
-    console.log("skip SHELF_REQUEST: INIT has no shelf");
-  }
 
   rows.push(
     await measure(

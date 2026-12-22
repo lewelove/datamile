@@ -14,6 +14,7 @@ use datamile_lock::{
     EntityKey, EntityLocation, ImageEdit, ImageEntry, ImageSource, ImageSourceFile,
     Images, Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
 };
+use datamile_logic::EntityChunks;
 use serde::Deserialize;
 
 use crate::lua_sort::lua_to_sort_key;
@@ -29,6 +30,8 @@ pub struct CompiledRoot {
     /// The same lock serialized once, for [`LockFile::write_if_changed`] and
     /// for the entity record's `raw_json`.
     pub lock_json: Arc<str>,
+    /// The Entity's full-lock and read bytecode chunks built from `lock_json`.
+    pub(crate) chunks: EntityChunks,
     pub dependencies: Vec<PathBuf>,
     pub modified: bool,
     /// Stat of the lock on disk after writing or verifying it. This is what the
@@ -304,6 +307,7 @@ fn compile_root_impl(
         entity,
     };
     let lock_json = lock.to_json_pretty()?;
+    let chunks = engine.build_entity_chunks(media_type, &lock_json)?;
     let lock_path = lock_path(&root_canon, media_type);
 
     let modified = match mode {
@@ -325,6 +329,7 @@ fn compile_root_impl(
         dir: root_canon,
         lock,
         lock_json: Arc::from(lock_json),
+        chunks,
         dependencies: external_deps,
         modified,
         lock_stat,

@@ -6,7 +6,6 @@
 //! indexes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::LockError;
 
@@ -60,59 +59,6 @@ impl From<Steps> for Locator {
 pub struct ExpandedLocator {
     pub media: String,
     pub steps: Steps,
-}
-
-/// One exact place inside a compiled lock: the entity id and the path to it.
-///
-/// On the wire it is the pair `[id, path]`. The first path step is always the
-/// media type, so a caller can name the media type without reading the lock.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "(String, Vec<Step>)", into = "(String, Vec<Step>)")]
-pub struct TargetKey {
-    pub id: String,
-    pub path: Steps,
-}
-
-impl TargetKey {
-    /// The media type named by the first path step.
-    ///
-    /// [`TryFrom`] guarantees the first step is a non-empty key, so this never
-    /// fails for a value built through the public constructor.
-    #[must_use]
-    pub fn media_type(&self) -> &str {
-        let Some(Step::Key(media)) = self.path.first() else {
-            unreachable!("a target key always starts with a media type key")
-        };
-
-        media
-    }
-}
-
-impl TryFrom<(String, Vec<Step>)> for TargetKey {
-    type Error = LockError;
-
-    fn try_from((id, path): (String, Vec<Step>)) -> Result<Self, Self::Error> {
-        if id.is_empty() {
-            return Err(invalid("target id must not be empty"));
-        }
-
-        if first_key(&path).is_none() {
-            return Err(invalid(format!(
-                "target path for '{id}' must start with a media type key"
-            )));
-        }
-
-        validate_steps(&path)
-            .map_err(|reason| invalid(format!("target path for '{id}' has {reason}")))?;
-
-        Ok(Self { id, path })
-    }
-}
-
-impl From<TargetKey> for (String, Vec<Step>) {
-    fn from(key: TargetKey) -> Self {
-        (key.id, key.path)
-    }
 }
 
 /// Reads a dotted locator string into steps.
@@ -236,76 +182,4 @@ fn validate_steps(steps: &[Step]) -> Result<(), String> {
 
 fn invalid(message: impl Into<String>) -> LockError {
     LockError::InvalidTargetPath(message.into())
-}
-
-/// Walks `path` from the root of one lock and fails when a step does not land.
-///
-/// The first step must name this lock's media type. Every later key reads an
-/// object field and every later index reads an array item, so the walk never
-/// guesses between a string key and a number key.
-pub(crate) fn validate_path(
-    media_type: &str,
-    entity: &crate::EntityLock,
-    path: &[Step],
-) -> Result<(), LockError> {
-    let Some(media) = first_key(path) else {
-        return Err(invalid("target path must start with a media type key"));
-    };
-
-    if media != media_type {
-        return Err(invalid(format!(
-            "target path names media type '{media}', but this lock is '{media_type}'"
-        )));
-    }
-
-    validate_steps(path)
-        .map_err(|reason| invalid(format!("target path has {reason}")))?;
-
-    let root = serde_json::to_value(entity)?;
-    let mut current = &root;
-
-    for step in &path[1..] {
-        current = walk(current, step)?;
-    }
-
-    Ok(())
-}
-
-fn walk<'a>(current: &'a Value, step: &Step) -> Result<&'a Value, LockError> {
-    match step {
-        Step::Key(key) => {
-            let Value::Object(map) = current else {
-                return Err(invalid(format!(
-                    "cannot read key '{key}' from {}",
-                    value_kind(current)
-                )));
-            };
-
-            map.get(key)
-                .ok_or_else(|| invalid(format!("lock has no key '{key}'")))
-        }
-        Step::Index(index) => {
-            let Value::Array(items) = current else {
-                return Err(invalid(format!(
-                    "cannot read index {index} from {}",
-                    value_kind(current)
-                )));
-            };
-
-            items
-                .get(index - 1)
-                .ok_or_else(|| invalid(format!("lock array has no item {index}")))
-        }
-    }
-}
-
-fn value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
-    }
 }

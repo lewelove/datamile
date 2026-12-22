@@ -1,5 +1,6 @@
 mod action;
 mod audio;
+mod bytecode;
 mod compiler;
 mod config;
 mod deps;
@@ -7,7 +8,6 @@ mod engine;
 mod evaluate;
 mod ingest;
 mod load;
-mod lock_json;
 mod lua_bridge;
 mod lua_sort;
 mod lua_state;
@@ -26,7 +26,9 @@ mod lua_tests;
 #[cfg(test)]
 mod tests;
 
-pub use action::{ActionInput, ActionTarget, ActionTargets};
+pub use action::{
+    ActionInput, ActionLock, ActionTarget, ActionTargets, ResolvedActionTarget,
+};
 pub use compiler::preview_root;
 pub use config::{
     ActionDef, ActionMap, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef,

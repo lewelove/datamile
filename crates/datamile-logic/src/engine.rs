@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use roaring::RoaringBitmap;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::{LogicManifest, SortKey};
+use crate::{BytecodeChunk, EntityChunks, LogicManifest, SortKey};
 
 /// The resize that produced an image, or `None` for an untouched copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +99,8 @@ pub struct EntityRecord {
     pub search_texts: Vec<String>,
     pub locations: Vec<LocationOwner>,
     pub image_namespaces: Vec<(String, String)>,
+    /// The Lua bytecode chunks this Entity owns in the index.
+    pub chunks: EntityChunks,
 }
 
 /// One entity's logic hook results, already typed.
@@ -115,14 +117,27 @@ pub struct EvaluatedEntity {
 
 /// One entity's stored input for a logic evaluation pass.
 ///
-/// `media_type` and `raw_json` are refcount clones of values the index already
-/// holds, so reading these inputs does no JSON work. `uid` keys the result that
-/// [`LogicEngine::apply_evaluations`] receives.
+/// `media_type` and `read_chunks` are refcount clones of values the index
+/// already holds, so reading these inputs does no JSON work. `uid` keys the
+/// result that [`LogicEngine::apply_evaluations`] receives.
 #[derive(Clone, Debug)]
 pub struct EvaluationInput {
     pub uid: u32,
     pub media_type: Arc<str>,
+    pub read_chunks: Arc<BTreeMap<String, BytecodeChunk>>,
+}
+
+/// One Entity's missing read chunks for a new manifest.
+///
+/// The caller builds exactly these chunks, then hands them back to
+/// [`LogicEngine::sync_read_chunks`]. `reads` maps each missing read locator
+/// text to the steps inside the Entity.
+#[derive(Clone, Debug)]
+pub struct ReadChunkJob {
+    pub uid: u32,
+    pub media_type: String,
     pub raw_json: Arc<str>,
+    pub reads: BTreeMap<String, Steps>,
 }
 
 /// The one entity index across every media type.
@@ -200,11 +215,96 @@ impl LogicEngine {
             inputs.push(EvaluationInput {
                 uid,
                 media_type: Arc::from(record.media_type.as_str()),
-                raw_json: Arc::clone(&record.raw_json),
+                read_chunks: Arc::clone(&record.chunks.reads),
             });
         }
 
         inputs
+    }
+
+    /// Lists the read chunks each Entity misses for `manifest`.
+    ///
+    /// A read set that did not change produces no jobs, so a reload that only
+    /// edits hook bodies rebuilds no chunk.
+    pub fn read_chunk_gaps(
+        &self,
+        manifest: &LogicManifest,
+    ) -> anyhow::Result<Vec<ReadChunkJob>> {
+        let locators = manifest.read_locators()?;
+        let mut jobs = Vec::new();
+
+        for (&uid, record) in &self.entities {
+            let Some(required) = locators.get(&record.media_type) else {
+                continue;
+            };
+            let missing: BTreeMap<String, Steps> = required
+                .iter()
+                .filter(|(read, _)| !record.chunks.reads.contains_key(*read))
+                .map(|(read, steps)| (read.clone(), steps.clone()))
+                .collect();
+
+            if !missing.is_empty() {
+                jobs.push(ReadChunkJob {
+                    uid,
+                    media_type: record.media_type.clone(),
+                    raw_json: Arc::clone(&record.raw_json),
+                    reads: missing,
+                });
+            }
+        }
+
+        jobs.sort_by_key(|job| job.uid);
+        Ok(jobs)
+    }
+
+    /// Replaces every Entity's read chunks with the set `manifest` requires.
+    ///
+    /// Existing chunks stay when their read is still required, `built` supplies
+    /// the newly required reads, and removed reads are dropped. A missing chunk
+    /// is an error, so a reload cannot evaluate an Entity with half a read set.
+    pub fn sync_read_chunks(
+        &mut self,
+        manifest: &LogicManifest,
+        built: &HashMap<u32, BTreeMap<String, BytecodeChunk>>,
+    ) -> anyhow::Result<()> {
+        let locators = manifest.read_locators()?;
+
+        for (&uid, record) in &mut self.entities {
+            let existing = Arc::clone(&record.chunks.reads);
+            let required = locators.get(&record.media_type);
+            let same_keys = match required {
+                Some(required) => {
+                    existing.len() == required.len()
+                        && existing.keys().eq(required.keys())
+                }
+                None => existing.is_empty(),
+            };
+            if same_keys {
+                continue;
+            }
+
+            let mut next = BTreeMap::new();
+            if let Some(required) = required {
+                let built_for_uid = built.get(&uid);
+                for read in required.keys() {
+                    let chunk = existing
+                        .get(read)
+                        .or_else(|| built_for_uid.and_then(|map| map.get(read)));
+                    let Some(chunk) = chunk else {
+                        anyhow::bail!(
+                            "missing read chunk '{read}' for {} '{}'",
+                            record.media_type,
+                            record.id
+                        );
+                    };
+                    next.insert(read.clone(), chunk.clone());
+                }
+            }
+
+            record.chunks.reads = Arc::new(next);
+        }
+
+        Ok(())
     }
 
     /// Applies one evaluation pass and rebuilds every cache.

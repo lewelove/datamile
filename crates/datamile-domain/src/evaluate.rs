@@ -5,23 +5,24 @@
 //! worker instead of once per entity. The caller decides when a pass is worth a
 //! pool at all.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use datamile_logic::EvaluatedEntity;
+use datamile_logic::{BytecodeChunk, EvaluatedEntity};
 
 use crate::load::load_config_only;
 use crate::lua_vm::MediaVm;
 use crate::worker_pool::{self, PoolCost};
 
-/// One stored entity to evaluate: its media type and its lock JSON.
+/// One stored entity to evaluate: its media type and its read chunk handles.
 #[derive(Clone, Debug)]
 pub struct EvaluationRequest {
     pub media_type: Arc<str>,
-    pub raw_json: Arc<str>,
+    pub read_chunks: Arc<BTreeMap<String, BytecodeChunk>>,
 }
 
 /// Evaluates one batch on one already-open VM, in request order.
@@ -32,7 +33,9 @@ pub fn evaluate_on_vm(
 ) -> Vec<Result<EvaluatedEntity>> {
     requests
         .iter()
-        .map(|request| vm.evaluate_logic_json(&request.media_type, &request.raw_json))
+        .map(|request| {
+            vm.evaluate_logic_chunks(&request.media_type, &request.read_chunks)
+        })
         .collect()
 }
 
@@ -111,7 +114,7 @@ where
         };
 
         let request = &requests[index];
-        let result = vm.evaluate_logic_json(&request.media_type, &request.raw_json);
+        let result = vm.evaluate_logic_chunks(&request.media_type, &request.read_chunks);
         engine = Some(vm);
         results.push((index, result));
     }

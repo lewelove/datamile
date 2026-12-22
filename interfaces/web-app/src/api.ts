@@ -1,4 +1,4 @@
-import type { TargetKey, ViewRequest, ViewResponse } from "./types.ts";
+import type { ActionTarget, ViewRequest, ViewResponse } from "./types.ts";
 
 export function getSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -128,7 +128,7 @@ export async function jumpToQueueIndex(index: string | number): Promise<unknown>
  */
 export async function executeAction(
   name: string,
-  targets: TargetKey[] = [],
+  targets: ActionTarget[] = [],
   options: string[] | null = null
 ): Promise<unknown> {
   const response = await fetch("/api/x", {

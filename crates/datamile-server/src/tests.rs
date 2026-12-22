@@ -3,24 +3,26 @@
 //! Everything that drives HTTP, actions, images or hot reload against a real
 //! daemon lives in `crates/datamile-tests/`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use datamile_domain::worker_pool::PoolCost;
-use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
-use datamile_lock::{Step, TargetKey};
+use datamile_domain::{
+    ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest, MediaEngine,
+};
+use datamile_lock::Step;
 use datamile_logic::{
-    EntityRecord, EvaluatedEntity, LocationOwner, LogicEngine, LogicManifest,
-    OwnerTarget, SortKey,
+    BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
+    LogicEngine, LogicManifest, OwnerTarget, SortKey,
 };
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::state::{ImageClaim, ImageTaskRegistry, ServerState};
+use crate::state::{ActionMode, ImageClaim, ImageTaskRegistry, ServerState};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -54,6 +56,13 @@ fn lock_json(media_type: &str, id: &str, tracks: &[(&str, Value)]) -> Value {
     })
 }
 
+fn record_chunks() -> EntityChunks {
+    EntityChunks::new(
+        BytecodeChunk::from_bytes(b"full-lock".to_vec()),
+        BTreeMap::new(),
+    )
+}
+
 fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
     EntityRecord {
         media_type: media_type.to_string(),
@@ -71,6 +80,7 @@ fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
             is_file: false,
         }],
         image_namespaces: Vec::new(),
+        chunks: record_chunks(),
     }
 }
 
@@ -227,9 +237,9 @@ fn evaluate_requests_returns_one_result_per_request_on_both_paths() {
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
     actor.reload().expect("reload");
 
-    let request = |index: usize| EvaluationRequest {
+    let request = |_index: usize| EvaluationRequest {
         media_type: Arc::from("album"),
-        raw_json: Arc::from(format!(r#"{{"album": {{"id": "{index}"}}}}"#)),
+        read_chunks: Arc::new(BTreeMap::new()),
     };
     let cost = PoolCost::new();
     cost.record_per_item(Duration::from_millis(1));
@@ -263,17 +273,35 @@ fn evaluate_requests_returns_one_result_per_request_on_both_paths() {
 #[test]
 fn action_targets_resolve_from_the_index_only() {
     let state = test_state(engine_with(&[(ALBUM, "A", album_eval())]));
-    let target =
-        TargetKey::try_from(("A".to_string(), vec![Step::Key(ALBUM.to_string())]))
-            .expect("target key");
+    let target = ActionTarget {
+        media: ALBUM.to_string(),
+        id: "A".to_string(),
+        steps: None,
+    };
 
     let resolved = state
-        .resolve_action_targets(&[target])
+        .resolve_action(std::slice::from_ref(&target), ActionMode::Delegate)
         .expect("resolve from the index");
+    let crate::state::ActionResolution::Delegated(resolved) = resolved else {
+        panic!("a delegated call must return locks");
+    };
 
     assert_eq!(resolved.locks.len(), 1);
     assert_eq!(resolved.locks[0].entity.id, "A");
     assert_eq!(resolved.targets[0].lock_index, 1);
+    assert!(resolved.targets[0].steps.is_none());
+
+    let chunks = state
+        .resolve_action(&[target], ActionMode::Execute)
+        .expect("resolve chunks from the index");
+    let crate::state::ActionResolution::Executing(chunks) = chunks else {
+        panic!("an executing call must return chunks");
+    };
+    assert_eq!(chunks.locks.len(), 1);
+    let ActionLock::Bytecode(chunk) = &chunks.locks[0] else {
+        panic!("an executing action must use the full-lock chunk");
+    };
+    assert_eq!(chunk.bytes(), b"full-lock");
 }
 
 /// A stop report must not erase the file MPD played last.

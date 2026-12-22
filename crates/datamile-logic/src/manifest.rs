@@ -5,10 +5,10 @@
 //! web app wire format, and validated by Phase 0 before any directory is
 //! touched.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Result, bail};
-use datamile_lock::{Locator, expand_locator};
+use datamile_lock::{Locator, Steps, expand_locator};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +108,46 @@ impl LogicManifest {
         sort_ordered_map(&mut self.filters, &mut self.filters_order);
         sort_ordered_map(&mut self.groupers, &mut self.groupers_order);
         sort_ordered_map(&mut self.orders, &mut self.orders_order);
+    }
+
+    /// Every distinct read locator in the manifest, grouped by Media type.
+    ///
+    /// A read contributes to the Media type its first step names, not to the
+    /// unit's `media` field. The returned map is keyed by the read locator text
+    /// so a VM can hand each chunk to the hook that declared that text.
+    pub fn read_locators(&self) -> Result<BTreeMap<String, BTreeMap<String, Steps>>> {
+        let mut by_media: BTreeMap<String, BTreeMap<String, Steps>> = BTreeMap::new();
+        let mut add_unit = |kind: &str, name: &str, reads: &[String]| -> Result<()> {
+            for read in reads {
+                let expanded =
+                    expand_locator(Locator::from(read.as_str())).map_err(|error| {
+                        anyhow::anyhow!("{kind} '{name}' read '{read}': {error}")
+                    })?;
+                by_media
+                    .entry(expanded.media)
+                    .or_default()
+                    .insert(read.clone(), expanded.steps);
+            }
+
+            Ok(())
+        };
+
+        for (name, def) in &self.filters {
+            add_unit("filter", name, &def.reads)?;
+        }
+        for (name, def) in &self.groupers {
+            add_unit("grouper", name, &def.reads)?;
+        }
+        for (name, def) in &self.orders {
+            add_unit("order", name, &def.reads)?;
+        }
+
+        Ok(by_media)
+    }
+
+    /// The read locators that cover one Media type.
+    pub fn read_locators_for(&self, media_type: &str) -> Result<BTreeMap<String, Steps>> {
+        Ok(self.read_locators()?.remove(media_type).unwrap_or_default())
     }
 
     /// Checks every Filter, Grouper, and Order read against the declared media

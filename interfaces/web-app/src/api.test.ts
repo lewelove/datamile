@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { executeAction, imageUrl, postView } from "./api.ts";
+import { albumTargets, entityTargets } from "./library/actions.ts";
 
 describe("imageUrl", () => {
   // The grid key is the browser bitmap cache key and the daemon file name at
@@ -105,11 +106,10 @@ describe("postView", () => {
 });
 
 describe("executeAction", () => {
-  // The daemon resolves targets by `[id, path]`, so the body must carry the
-  // target list and the options.
-  test("posts the action name, targets and options", async () => {
+  // One click sends one target object with its steps and the action options.
+  test("posts the action name, target objects and options", async () => {
     const posted = await captureAction(() =>
-      executeAction("open_terminal", [["A", ["album"]]], ["-f"])
+      executeAction("open_terminal", albumTargets("A"), ["-f"])
     );
 
     expect(posted).toEqual([
@@ -117,12 +117,22 @@ describe("executeAction", () => {
         url: "/api/x",
         body: {
           name: "open_terminal",
-          targets: [["A", ["album"]]],
+          targets: [{ media: "album", id: "A", steps: [] }],
           options: ["-f"],
           execute: true
         }
       }
     ]);
+  });
+
+  // One entity target defaults to the whole Entity, and a missing id sends no
+  // target at all.
+  test("builds one target object or none", () => {
+    expect(entityTargets("album", "A")).toEqual([{ media: "album", id: "A", steps: [] }]);
+    expect(entityTargets("album", "A", ["tags", "album"])).toEqual([
+      { media: "album", id: "A", steps: ["tags", "album"] }
+    ]);
+    expect(entityTargets("album", null)).toEqual([]);
   });
 
   // A targetless action sends an empty target list and `null` options, which

@@ -129,19 +129,37 @@ The **Lock** value returned by a View after applying **Branches**. The response 
 **Group**:
 A group name and the 0-based positions of the **View rows** in that group.
 
+**Read chunk**:
+Lua bytecode for one **Entity** and one read. It returns the value at the read's steps, or nil.
+
+**Full-lock chunk**:
+Lua bytecode for one **Entity** that returns the whole **Lock** envelope, `{ [media] = entity }`. **Actions** use it.
+
+**Bytecode cache**:
+The in-memory full-lock and read chunks stored in the **Entity index**. Build-tied and never written to disk.
+
+**Worker pool**:
+The shared pool shape that runs one Lua VM per thread over a shared work cursor.
+
+**Path memo**:
+The per-VM map from locator text to parsed steps used by `d.get`.
+
+**Order set bitmap**:
+The bitmap rebuilt with an **Order** sequence from keyed **Entities** whose hook tuple has at least one non-null slot.
+
 ## Actions & Interfaces
 
 **Daemon**:
 The long-running server process hosting the **Entity index**, **Hot reload** watcher, and HTTP/WebSocket API.
 
-**Target key**:
-The `[id, path]` pair addressing one exact subsection of a compiled **Lock**, using 1-based step arrays whose first step is always the **Media type**.
+**Action target**:
+`{ media, id, steps? }`. `steps` is optional. An omitted `steps` and `steps: []` select the unwrapped **Lock**, the whole **Entity** object. A non-empty `steps` selects one value path.
 
 **Action**:
-A named user-defined Lua operation invoked once over resolved **Target keys** (or targetlessly) with a runtime **Action context** and trailing **Options**.
+A named user-defined Lua operation invoked once over every **Action target** (or targetlessly) with a runtime **Action context** and trailing **Options**.
 
 **Action context**:
-The runtime table passed to an **Action**: `{ targets, options, isatty }`, holding every resolved target (`{ media, id, path, lock, value }`), the **Options**, and the terminal flag.
+`{ targets, options, isatty }`. Each target carries `media`, `id`, optional `steps`, `lock`, and `value`, in request order with duplicates preserved.
 
 **Action map**:
 The flat map of declared **Actions** broadcast to clients, keyed by name in declaration order, each holding an optional label and description.
@@ -161,7 +179,7 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - A **Logic manifest** defines **Filters**, **Groupers**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
-- An **Action** receives an **Action context** whose **Target keys** are resolved from the **Entity index**
+- An **Action** receives an **Action context** whose **Action targets** are resolved from the **Entity index**
 - An **Action map** lists declared **Actions** for clients
 
 ## Flagged ambiguities

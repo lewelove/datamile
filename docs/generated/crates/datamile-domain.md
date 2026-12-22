@@ -147,18 +147,29 @@ pub type ActionMap = IndexMap<String, ActionDef>;
 pub struct ActionTarget {
     pub media: String,
     pub id: String,
-    pub path: Vec<Step>,
+    pub steps: Option<Steps>,
+}
+
+pub struct ResolvedActionTarget {
+    pub media: String,
+    pub id: String,
+    pub steps: Option<Steps>,
     pub lock_index: usize,
 }
 
 pub struct ActionTargets {
     pub locks: Vec<LockFile>,
-    pub targets: Vec<ActionTarget>,
+    pub targets: Vec<ResolvedActionTarget>,
+}
+
+pub enum ActionLock {
+    Lock(LockFile),
+    Bytecode(BytecodeChunk),
 }
 
 pub struct ActionInput {
-    pub locks: Vec<LockFile>,
-    pub targets: Vec<ActionTarget>,
+    pub locks: Vec<ActionLock>,
+    pub targets: Vec<ResolvedActionTarget>,
     pub options: Vec<String>,
     pub isatty: bool,
 }
@@ -172,10 +183,13 @@ pub struct InterfaceDef {
 - `ActionDef` is what a client shows. A field the config leaves out stays
   absent.
 - `ActionMap` keeps declaration order.
-- `ActionTarget` names one target. `lock_index` is a 1-based index into the
-  `locks` list, so Lua reads it without a conversion.
+- `ActionTarget` is one request target. `steps` is optional; omitted and `[]`
+  both select the whole Entity object.
+- `ResolvedActionTarget` adds the 1-based `lock_index` into the `locks` list.
 - `ActionTargets` is the `execute: false` answer: each lock once, and every
-  target in request order.
+  target in request order with duplicates kept.
+- `ActionLock` is one lock source: typed locks from a delegated response, or the
+  Entity's full-lock bytecode chunk for a daemon run.
 - `ActionInput` is one run: the locks, the targets, the options, and the terminal
   flag.
 
@@ -244,11 +258,17 @@ pub struct MediaVm { /* the Lua VM is private */ }
 impl MediaVm {
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> anyhow::Result<()>;
     pub fn execute_action(&self, name: &str, input: &ActionInput) -> anyhow::Result<()>;
-    pub fn evaluate_logic<E: Serialize>(
+    pub fn evaluate_logic_chunks(
         &self,
         media_type: &str,
-        entity: &E,
+        read_chunks: &BTreeMap<String, BytecodeChunk>,
     ) -> anyhow::Result<EvaluatedEntity>;
+    pub fn build_read_chunks(
+        &self,
+        media_type: &str,
+        raw_json: &str,
+        read_locators: &BTreeMap<String, Steps>,
+    ) -> anyhow::Result<BTreeMap<String, BytecodeChunk>>;
 }
 ```
 
@@ -260,12 +280,15 @@ A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
 
 - `execute_interface` runs one registered interface by name.
 - `execute_action` runs one action once over every target in `input`. It builds
-  `ctx = { targets, options, isatty }`, converts each lock to one Lua table,
-  shares that table across targets of one entity, and sets `value` to the value
-  at `path`. An unknown name or a missing `run` function is an error that names
+  `ctx = { targets, options, isatty }`, turns each lock source into one Lua table
+  per distinct Entity, shares that table across its targets, and sets `value` to
+  `d.get(lock[media], steps)`. A bytecode lock is loaded and called fresh for
+  each run. An unknown name or a missing `run` function is an error that names
   the entry.
-- `evaluate_logic` runs the logic hooks against one entity and returns the
-  typed result.
+- `evaluate_logic_chunks` loads the Entity's read chunks, calls them per read,
+  and returns the typed result. A malformed chunk fails that Entity.
+- `build_read_chunks` builds read chunks for the given locators from the stored
+  Lock text.
 
 One VM belongs to one thread. It is not `Send`.
 
@@ -279,7 +302,10 @@ impl MediaEngine {
     pub fn shared(&self) -> Arc<MediaShared>;
     pub fn load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
     pub fn state(&self) -> anyhow::Result<MediaState>;
-    pub fn scan_locks(&self) -> anyhow::Result<impl Iterator<Item = ParsedEntity>>;
+    pub fn scan_locks<'a>(
+        &self,
+        vm: &'a MediaVm,
+    ) -> anyhow::Result<impl Iterator<Item = ParsedEntity> + 'a>;
     pub fn ingest<'a>(
         &self,
         outcome: &'a PassOutcome,
@@ -317,9 +343,10 @@ entity index.
   keeps that VM for logic, discovery, and actions, so the config runs once.
 - `state` returns the state the last load installed. It fails when nothing is
   loaded.
-- `scan_locks` parses every lock on disk, one at a time. A missing or unreadable
-  lock is skipped: a lock is never an input. The iterator owns its state, so
-  only one parsed lock exists after each step.
+- `scan_locks` parses every lock on disk, one at a time, and builds its
+  bytecode chunks on `vm`. A missing or unreadable lock is skipped: a lock is
+  never an input. The iterator owns its state, so only one parsed lock exists
+  after each step.
 - `ingest` parses the locks one pass compiled. It checks every schema before it
   builds the iterator, so the entity index never takes half a pass and then
   stops.

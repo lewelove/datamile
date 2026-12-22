@@ -111,7 +111,7 @@ impl MediaState {
 
 /// Opens a Lua VM with the whole DSL installed and `init.lua` evaluated.
 pub(crate) fn open_engine(state: &MediaState) -> Result<MediaVm> {
-    let vm = MediaVm::new()?;
+    let mut vm = MediaVm::new()?;
     vm.evaluate_config(&state.config_path)
         .context("Failed to evaluate init.lua for the media engine")?;
 

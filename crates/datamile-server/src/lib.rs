@@ -25,11 +25,12 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use datamile_domain::worker_pool::PoolCost;
 pub use datamile_domain::{
-    ActionDef, ActionInput, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot,
-    ForceMode, MediaEngine, UpdateScope, default_port,
+    ActionDef, ActionInput, ActionLock, ActionMap, ActionTarget, ActionTargets,
+    ConfigSnapshot, ForceMode, MediaEngine, ResolvedActionTarget, UpdateScope,
+    default_port,
 };
 use datamile_domain::{AllowedOrigin, ParsedEntity};
-pub use datamile_lock::{EntityKey, Step, TargetKey};
+pub use datamile_lock::{EntityKey, Step};
 use datamile_logic::LogicEngine;
 pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
@@ -123,7 +124,6 @@ impl Server {
         let media = Arc::new(MediaEngine::new(config_path));
         let actor = LuaActor::start(Arc::clone(&media))?;
 
-        let loader = Arc::clone(&media);
         let startup_actor = actor.clone();
         // The cost of a logic pass outlives startup: later reloads and resets
         // reuse the measurement to choose between the actor and the pool.
@@ -135,7 +135,7 @@ impl Server {
                     .context("Failed to load application configuration")?;
             create_directories(&snapshot.state.cache_root, &snapshot.state_root);
 
-            let parsed: Vec<ParsedEntity> = loader.scan_locks()?.collect();
+            let parsed: Vec<ParsedEntity> = startup_actor.scan_locks()?;
             let requests = crate::evaluate::requests_from_parsed(&parsed);
             let evaluations = crate::evaluate::evaluate_requests(
                 &startup_actor,

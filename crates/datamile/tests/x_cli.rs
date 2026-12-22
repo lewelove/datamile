@@ -257,7 +257,8 @@ datamile.action("open_album", {{
 datamile.action("show", {{
     run = function(ctx)
         for _, target in ipairs(ctx.targets) do
-            print(target.media .. ":" .. table.concat(target.path, ".") .. ":" .. type(target.value))
+            local steps = target.steps == nil and "nil" or table.concat(target.steps, ".")
+            print(target.media .. ":" .. steps .. ":" .. type(target.value))
         end
     end,
 }})
@@ -305,7 +306,7 @@ fn lines(output: &Output) -> Vec<String> {
 async fn refuses_to_run_without_a_daemon() {
     let fixture = Fixture::single();
 
-    let output = fixture.x(&["open_album", "-t", "Alpha", "album"]).await;
+    let output = fixture.x(&["open_album", "-t", "album", "Alpha"]).await;
 
     assert!(!output.status.success(), "expected a non-zero exit");
     assert!(
@@ -335,7 +336,7 @@ async fn the_daemon_check_comes_before_lock_reading() {
 /// Repeated `-t` flags run the action once with every target, in argument
 /// order, and the trailing options reach the action unchanged.
 #[tokio::test]
-async fn repeated_targets_run_once_in_argument_order() {
+async fn repeated_targets_keep_order_and_duplicates() {
     let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
 
@@ -343,11 +344,14 @@ async fn repeated_targets_run_once_in_argument_order() {
         .x(&[
             "open_album",
             "-t",
+            "album",
             "Beta",
-            "album",
             "-t",
-            "Alpha",
             "album",
+            "Alpha",
+            "-t",
+            "album",
+            "Beta",
             "--",
             "-f",
             "x",
@@ -355,7 +359,10 @@ async fn repeated_targets_run_once_in_argument_order() {
         .await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(lines(&output), ["album:Beta:-f,x", "album:Alpha:-f,x"]);
+    assert_eq!(
+        lines(&output),
+        ["album:Beta:-f,x", "album:Alpha:-f,x", "album:Beta:-f,x"]
+    );
 }
 
 /// A dash in the CLI name reaches the underscore declaration, because a
@@ -365,7 +372,7 @@ async fn a_dash_name_runs_the_underscore_action() {
     let fixture = Fixture::single();
     let _daemon = fixture.start_daemon().await;
 
-    let output = fixture.x(&["open-album", "-t", "Alpha", "album"]).await;
+    let output = fixture.x(&["open-album", "-t", "album", "Alpha"]).await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(lines(&output), ["album:Alpha:"]);
@@ -382,17 +389,20 @@ async fn target_paths_name_any_lock_subsection() {
         .x(&[
             "show",
             "-t",
-            "Alpha",
             "album",
-            "-t",
             "Alpha",
+            "-t",
             "album.tags.name",
-            "-t",
             "Alpha",
+            "-t",
             "album.nodes.track.1",
-            "-t",
             "Alpha",
+            "-t",
             "album.objects.info.owned",
+            "Alpha",
+            "-t",
+            "album.missing",
+            "Alpha",
         ])
         .await;
 
@@ -400,10 +410,11 @@ async fn target_paths_name_any_lock_subsection() {
     assert_eq!(
         lines(&output),
         [
-            "album:album:table",
-            "album:album.tags.name:string",
-            "album:album.nodes.track.1:table",
-            "album:album.objects.info.owned:boolean",
+            "album:nil:table",
+            "album:tags.name:string",
+            "album:nodes.track.1:table",
+            "album:objects.info.owned:boolean",
+            "album:missing:nil",
         ]
     );
 }
@@ -436,7 +447,7 @@ async fn lock_flag_takes_an_optional_path() {
         .await;
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert_eq!(lines(&output), ["album:album.tags.name:string"]);
+    assert_eq!(lines(&output), ["album:tags.name:string"]);
 }
 
 /// A relative `-l` file resolves against the shell's working directory.
@@ -466,8 +477,8 @@ async fn repeated_locks_and_targets_keep_their_order() {
         .x(&[
             "show",
             "-t",
-            "Alpha",
             "album",
+            "Alpha",
             "-l",
             &alpha.to_string_lossy(),
             "album.tags.name",
@@ -480,9 +491,9 @@ async fn repeated_locks_and_targets_keep_their_order() {
     assert_eq!(
         lines(&output),
         [
-            "album:album:table",
-            "album:album.tags.name:string",
-            "album:album:table",
+            "album:nil:table",
+            "album:tags.name:string",
+            "album:nil:table",
         ]
     );
 }
@@ -515,8 +526,8 @@ async fn target_and_lock_flags_keep_their_interleaved_order() {
             "-l",
             &lock.to_string_lossy(),
             "-t",
-            "Alpha",
             "album",
+            "Alpha",
         ])
         .await;
 
@@ -647,7 +658,7 @@ async fn a_raising_run_keeps_earlier_output() {
     let _daemon = fixture.start_daemon().await;
 
     let output = fixture
-        .x(&["pick", "-t", "Beta", "album", "-t", "Alpha", "album"])
+        .x(&["pick", "-t", "album", "Beta", "-t", "album", "Alpha"])
         .await;
 
     assert!(!output.status.success(), "expected a non-zero exit");
@@ -662,6 +673,39 @@ async fn a_raising_run_keeps_earlier_output() {
         "unexpected stderr: {}",
         stderr(&output)
     );
+}
+
+/// `-t` needs both a locator and an id, so a locator without an id fails at
+/// argument parsing.
+#[tokio::test]
+async fn a_target_locator_without_an_id_fails() {
+    let fixture = Fixture::single();
+
+    let output = fixture.x(&["open_album", "-t", "album"]).await;
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    assert!(stdout(&output).is_empty(), "no run started");
+}
+
+/// A `-l` locator that names another Media type fails in the CLI before the
+/// request reaches the daemon.
+#[tokio::test]
+async fn a_lock_locator_with_another_media_type_fails_before_the_request() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+    let lock = fixture.album_lock("Alpha");
+
+    let output = fixture
+        .x(&["show", "-l", &lock.to_string_lossy(), "cd.tags.name"])
+        .await;
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    assert!(
+        stderr(&output).contains("media type"),
+        "unexpected stderr: {}",
+        stderr(&output)
+    );
+    assert!(stdout(&output).is_empty(), "no run started");
 }
 
 /// A flag outside the declared set fails argument parsing before any run.

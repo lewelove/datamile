@@ -6,15 +6,14 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use datamile_domain::{ActionInput, ActionTargets};
-use datamile_lock::TargetKey;
+use datamile_domain::{ActionInput, ActionTarget, ActionTargets};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::error_response;
-use crate::state::{ActionTargetError, ServerState};
+use crate::state::{ActionMode, ActionResolution, ActionTargetError, ServerState};
 
 const UPDATE_HINT: &str = "run 'datamile update'";
 
@@ -25,7 +24,7 @@ const UPDATE_HINT: &str = "run 'datamile update'";
 pub struct XRequest {
     pub name: String,
     #[serde(default)]
-    pub targets: Vec<TargetKey>,
+    pub targets: Vec<ActionTarget>,
     /// `null` and an omitted field both mean no options.
     #[serde(default)]
     pub options: Option<Vec<String>>,
@@ -46,7 +45,6 @@ pub type XResponse = ActionTargets;
 /// (`execute: false`).
 pub(crate) async fn run(
     State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
     payload: Result<Json<XRequest>, JsonRejection>,
 ) -> Response {
     let request = match payload {
@@ -67,22 +65,21 @@ pub(crate) async fn run(
         );
     }
 
-    if !request.execute && is_browser(&headers) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "execute=false is restricted to CLI callers",
-        );
-    }
-
-    let resolved = resolve_in_background(&state, request.targets.clone()).await;
-    let resolved = match resolved {
-        Ok(targets) => targets,
+    let mode = if request.execute {
+        ActionMode::Execute
+    } else {
+        ActionMode::Delegate
+    };
+    let resolution = resolve_in_background(&state, &request.targets, mode).await;
+    let resolution = match resolution {
+        Ok(resolution) => resolution,
         Err(error) => return target_error_response(error),
     };
 
-    if !request.execute {
-        return Json(resolved).into_response();
-    }
+    let resolved = match resolution {
+        ActionResolution::Delegated(targets) => return Json(targets).into_response(),
+        ActionResolution::Executing(resolved) => resolved,
+    };
 
     let input = ActionInput {
         locks: resolved.locks,
@@ -111,24 +108,29 @@ pub(crate) async fn run(
     }
 }
 
-/// Resolves every target on a blocking thread.
+/// Resolves targets on a blocking thread.
 ///
 /// The entity index is behind a blocking lock and reading `raw_json` can parse
 /// a lock, so the whole batch runs on one blocking thread. No lock is held
 /// across an await.
 async fn resolve_in_background(
     state: &Arc<ServerState>,
-    targets: Vec<TargetKey>,
-) -> Result<ActionTargets, ActionTargetError> {
+    targets: &[ActionTarget],
+    mode: ActionMode,
+) -> Result<ActionResolution, ActionTargetError> {
     let state = Arc::clone(state);
+    let targets = targets.to_vec();
 
-    tokio::task::spawn_blocking(move || state.resolve_action_targets(&targets))
+    tokio::task::spawn_blocking(move || state.resolve_action(&targets, mode))
         .await
         .map_err(|error| ActionTargetError::Task(error.to_string()))?
 }
 
 fn target_error_response(error: ActionTargetError) -> Response {
     match error {
+        ActionTargetError::InvalidTarget(message) => {
+            error_response(StatusCode::BAD_REQUEST, &message)
+        }
         ActionTargetError::UnknownMedia(media) => error_response(
             StatusCode::BAD_REQUEST,
             &format!("Media type '{media}' is not registered."),
@@ -141,9 +143,6 @@ fn target_error_response(error: ActionTargetError) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("The stored lock for ('{media}', '{id}') is unreadable: {message}"),
         ),
-        ActionTargetError::InvalidPath(message) => {
-            error_response(StatusCode::BAD_REQUEST, &message)
-        }
         ActionTargetError::Task(message) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("target resolution failed: {message}"),
@@ -151,17 +150,12 @@ fn target_error_response(error: ActionTargetError) -> Response {
     }
 }
 
-/// A non-JSON body is `415`; anything else the extractor rejects is `422`.
+/// A non-JSON body is `415`, a shape error in the JSON body is `400`, and a
+/// broken JSON body is `422`.
 const fn json_error_status(rejection: &JsonRejection) -> StatusCode {
-    if matches!(rejection, JsonRejection::MissingJsonContentType(_)) {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    match rejection {
+        JsonRejection::MissingJsonContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        JsonRejection::JsonDataError(_) => StatusCode::BAD_REQUEST,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
     }
-
-    StatusCode::UNPROCESSABLE_ENTITY
-}
-
-/// A browser always sends `Origin` or `Sec-Fetch-Site`; `datamile x` sends
-/// neither.
-fn is_browser(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site")
 }

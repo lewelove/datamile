@@ -43,7 +43,7 @@ pub struct DiscoveredStandalone {
 /// Discovery walks every media root, so doing it for a config the daemon
 /// already loaded costs a full library walk for nothing.
 pub fn load_config_only(config_path: &Path) -> Result<ConfigOnly> {
-    let vm = MediaVm::new()?;
+    let mut vm = MediaVm::new()?;
     let evaluated = vm.evaluate_config(config_path)?;
 
     Ok(ConfigOnly {
@@ -83,7 +83,7 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
 
-    let vm = MediaVm::new()?;
+    let mut vm = MediaVm::new()?;
     let evaluated = vm.evaluate_config(config_path)?;
     let media = read_media_manifest(&vm)?;
     validate_media_schema(&media, &evaluated.manifest)?;

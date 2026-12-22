@@ -23,7 +23,7 @@ path is built.
 always an output. A discovery walk skips these files, and a compile cannot read
 one, so a lock never feeds the next lock.
 
-## Locators and target paths
+## Locators and steps
 
 ```rust
 pub enum Step {
@@ -43,11 +43,6 @@ pub struct ExpandedLocator {
     pub steps: Steps,
 }
 
-pub struct TargetKey {
-    pub id: String,
-    pub path: Steps,
-}
-
 pub fn parse_locator(locator: Locator) -> Result<Steps, LockError>;
 pub fn expand_locator(locator: Locator) -> Result<ExpandedLocator, LockError>;
 ```
@@ -63,20 +58,6 @@ of the key. These fail: `""`, `.a`, `a.`, `a..b`, `0`, `01`, an index above
 
 `expand_locator` splits a lock-rooted locator into its media type and the steps
 inside the entity. It knows no declared media types.
-
-`TargetKey` is the pair `[id, path]`. A parse rejects an empty id, an empty path,
-a first step that is not a non-empty Media type key, an empty key, index `0`,
-and an index above `2^53 - 1`.
-
-### `LockFile::validate_path`
-
-```rust
-pub fn validate_path(&self, path: &[Step]) -> Result<(), LockError>;
-```
-
-Walks `path` from the lock root. The first step must name this lock's Media type.
-Every later key reads an object field and every later index reads an array item.
-A missing key or an out-of-bounds index returns `LockError::InvalidTargetPath`.
 
 ## `LockFile`
 
@@ -104,7 +85,6 @@ pub fn write_if_changed(
 ) -> Result<WriteOutcome, LockError>;
 pub fn truncate(&mut self, depth: usize);
 pub fn truncated(&self, depth: usize) -> Self;
-pub fn validate_path(&self, path: &[Step]) -> Result<(), LockError>;
 ```
 
 - `read` reads `<dir>/<media_type>.lock.json` and checks that the envelope names

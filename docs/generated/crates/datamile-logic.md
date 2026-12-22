@@ -42,11 +42,16 @@ The Lua loader derives `media` from the first step of each read, and an absent
 
 ```rust
 pub fn normalize(&mut self);
+pub fn read_locators(&self) -> anyhow::Result<BTreeMap<String, BTreeMap<String, Steps>>>;
+pub fn read_locators_for(&self, media_type: &str) -> anyhow::Result<BTreeMap<String, Steps>>;
 pub fn validate_reads(&self, declared_media: &[String]) -> anyhow::Result<()>;
 pub fn validate_presets(&self, declared_media: &[String]) -> anyhow::Result<()>;
 ```
 
 - `normalize` sorts every map into declaration order.
+- `read_locators` collects every distinct read locator from every unit's reads,
+  grouped by the Media type its first step names.
+- `read_locators_for` returns the read locator map for one Media type.
 - `validate_reads` fails when a Filter, Grouper, or Order has no read, when a
   locator does not parse or names an undeclared media type, when a locator
   repeats in one unit, or when an Order takes more than one read for one media
@@ -83,6 +88,15 @@ reads and query results only.
 ```rust
 pub fn new(config_path: PathBuf, manifest: LogicManifest) -> Self;
 pub fn evaluation_inputs(&self) -> Vec<EvaluationInput>;
+pub fn read_chunk_gaps(
+    &self,
+    manifest: &LogicManifest,
+) -> anyhow::Result<Vec<ReadChunkJob>>;
+pub fn sync_read_chunks(
+    &mut self,
+    manifest: &LogicManifest,
+    built: &HashMap<u32, BTreeMap<String, BytecodeChunk>>,
+) -> anyhow::Result<()>;
 pub fn apply_evaluations(
     &mut self,
     config_path: &Path,
@@ -96,8 +110,11 @@ pub fn set_grouper_groups(&mut self, ordered: HashMap<String, Vec<String>>) -> b
 ```
 
 - `new` builds an empty engine with no entities.
-- `evaluation_inputs` returns each entity's uid, media type, and stored lock
-  text for one evaluation pass.
+- `evaluation_inputs` returns each Entity's uid, Media type, and read chunk
+  handles for one evaluation pass.
+- `read_chunk_gaps` lists each Entity's missing read chunks for a new manifest.
+- `sync_read_chunks` keeps unchanged chunks, installs the built new chunks, and
+  drops removed reads. A missing required chunk is an error.
 - `apply_evaluations` stores the typed results, swaps the config path and
   manifest, and rebuilds every cache. An entity with no result loses its old
   evaluation, and every entity keeps its uid.

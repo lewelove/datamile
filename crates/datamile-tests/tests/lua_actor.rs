@@ -45,10 +45,10 @@ d.action("probe", {
 })
 "#;
 
-/// The target key that names one album root. `add_album` writes the same
+/// The target that names one album root. `add_album` writes the same
 /// albumartist for every album, so the id is `Artist - <name>`.
 fn album_target(name: &str) -> Value {
-    json!([format!("Artist - {name}"), ["album"]])
+    json!({ "media": "album", "id": format!("Artist - {name}"), "steps": [] })
 }
 
 /// Runs `probe` over the named albums and returns the error the action raised.

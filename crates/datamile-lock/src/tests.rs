@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use crate::entity::EntityLocation;
 use crate::{
-    EntityKey, EntityLock, LOCK_SUFFIX, Locator, LockFile, Step, TargetKey,
-    expand_locator, is_lock_file, lock_path, parse_locator,
+    EntityKey, EntityLock, LOCK_SUFFIX, Locator, LockFile, Step, expand_locator,
+    is_lock_file, lock_path, parse_locator,
 };
 
 fn minimal() -> LockFile {
@@ -581,58 +581,6 @@ fn expand_locator_rejects_an_empty_locator_and_an_index_first_step() {
     assert!(expand_locator("1.tags".into()).is_err());
 }
 
-/// A target key is the JSON pair `[id, path]`. Its path always starts with the
-/// media type, so a reader can name the media type without parsing the lock.
-#[test]
-fn target_key_is_a_two_tuple_with_a_media_first_path() {
-    let path = vec![
-        Step::Key("album".to_string()),
-        Step::Key("nodes".to_string()),
-        Step::Key("track".to_string()),
-        Step::Index(1),
-    ];
-    let key = TargetKey::try_from(("x".to_string(), path.clone())).expect("target");
-
-    assert_eq!(key.media_type(), "album");
-
-    let json = serde_json::to_value(&key).expect("serialize");
-    assert_eq!(json, json!(["x", ["album", "nodes", "track", 1]]));
-    assert_eq!(
-        serde_json::from_value::<TargetKey>(json).expect("deserialize"),
-        key
-    );
-}
-
-/// An id and a path are both required, the first step is the media type, and a
-/// path never carries an empty key, a zero index or an index above `2^53 - 1`.
-#[test]
-fn target_key_rejects_an_empty_id_path_or_step() {
-    let album = Step::Key("album".to_string());
-
-    for (id, path) in [
-        (String::new(), vec![album.clone()]),
-        ("x".to_string(), Vec::new()),
-        ("x".to_string(), vec![Step::Index(1)]),
-        ("x".to_string(), vec![Step::Key(String::new())]),
-        ("x".to_string(), vec![album.clone(), Step::Index(0)]),
-    ] {
-        assert!(
-            TargetKey::try_from((id.clone(), path.clone())).is_err(),
-            "{id:?} {path:?} must be rejected"
-        );
-    }
-
-    for invalid in [
-        json!(["x", []]),
-        json!(["x", ["album", 9_007_199_254_740_992u64]]),
-    ] {
-        assert!(
-            serde_json::from_value::<TargetKey>(invalid.clone()).is_err(),
-            "{invalid} must be rejected on the wire"
-        );
-    }
-}
-
 /// A node location path must be absolute. The error names the media type, the
 /// entity id and the path, and tells the user to recompile.
 #[test]
@@ -647,103 +595,4 @@ fn lock_with_a_relative_node_path_is_refused() {
     assert!(error.contains('x'), "{error}");
     assert!(error.contains("a.flac"), "{error}");
     assert!(error.contains("recompile"), "{error}");
-}
-
-/// A valid path walks the compiled entity: root, tags, objects, images and
-/// nodes, by key or by 1-based index.
-#[test]
-fn validate_path_walks_the_compiled_entity() {
-    let raw = r#"{"album":{
-        "id":"x",
-        "location":{"kind":"dir","path":"/lib/A"},
-        "tags":{"album":"A"},
-        "objects":{"info":{"a":1}},
-        "images":{"main":[{
-            "source":{"file":{"mtime":7,"byte_size":3,"path":"cover.jpg"}},
-            "address":"abc","width":4,"height":4
-        }]},
-        "nodes":{"track":[{"tags":{"title":"t"}}]}
-    }}"#;
-    let lock = parse(raw).expect("valid lock");
-
-    for path in [
-        vec![Step::Key("album".to_string())],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("location".to_string()),
-            Step::Key("path".to_string()),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("tags".to_string()),
-            Step::Key("album".to_string()),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("objects".to_string()),
-            Step::Key("info".to_string()),
-            Step::Key("a".to_string()),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("images".to_string()),
-            Step::Key("main".to_string()),
-            Step::Index(1),
-            Step::Key("address".to_string()),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("nodes".to_string()),
-            Step::Key("track".to_string()),
-            Step::Index(1),
-            Step::Key("tags".to_string()),
-            Step::Key("title".to_string()),
-        ],
-    ] {
-        assert!(lock.validate_path(&path).is_ok(), "{path:?} must resolve");
-    }
-}
-
-/// A path that names another media type, a missing key, an out-of-bounds
-/// index, a zero index or an index into an object is refused.
-#[test]
-fn validate_path_rejects_missing_keys_and_bad_indexes() {
-    let lock = nested();
-
-    for path in [
-        Vec::new(),
-        vec![Step::Key("vinyl".to_string())],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("missing".to_string()),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("nodes".to_string()),
-            Step::Key("track".to_string()),
-            Step::Index(2),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("nodes".to_string()),
-            Step::Key("track".to_string()),
-            Step::Index(0),
-        ],
-        vec![Step::Key("album".to_string()), Step::Index(1)],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("tags".to_string()),
-            Step::Index(1),
-        ],
-        vec![
-            Step::Key("album".to_string()),
-            Step::Key("id".to_string()),
-            Step::Key("deeper".to_string()),
-        ],
-    ] {
-        assert!(
-            lock.validate_path(&path).is_err(),
-            "{path:?} must be rejected"
-        );
-    }
 }

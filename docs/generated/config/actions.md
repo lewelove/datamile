@@ -59,13 +59,13 @@ Each entry in `ctx.targets` is one table.
 | --- | --- |
 | `media` | The Media type of the entity. |
 | `id` | The Entity id. |
-| `path` | The 1-based path from the lock root, as a Lua list. |
-| `lock` | The whole lock table, `{ [media_type] = EntityLock }`. |
-| `value` | The value at `path`. |
+| `steps` | The optional steps inside the Entity. It is `nil` when the request omitted it, and an empty list when the request sent `[]`. |
+| `lock` | The whole Lock envelope table, `{ [media] = EntityLock }`. |
+| `value` | `d.get(lock[media], steps)`. |
 
-Every target in one entity shares one `lock` table. `value` is the value at
-`path`, unwrapped past the top media key, so
-`d.get(target.lock, target.path) == target.value` always holds.
+Every target in one Entity shares one `lock` table. An omitted `steps` and
+`steps: []` give the whole Entity object as `value`. A non-empty `steps` gives
+the value at that path, or `nil` when the path does not land.
 
 ```lua
 d.action("open_terminal", {
@@ -79,9 +79,9 @@ d.action("open_terminal", {
 })
 ```
 
-A root target (`["album"]`) gives the EntityLock table as `value`. A node target
-(`["album", "nodes", "track", 1]`) gives that node. A tag target
-(`["album", "tags", "album"]`) gives the tag value.
+An omitted `steps` or `steps: []` gives the EntityLock table as `value`. A
+steps list `["nodes", "track", 1]` gives that node. A steps list
+`["tags", "album"]` gives the tag value.
 
 ## The action map
 

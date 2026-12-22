@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +11,10 @@ use crate::engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
     ImageUpsert, LocationOwner, LogicEngine,
 };
-use crate::{LogicManifest, PresetDef, Sequence, SetExpr, SortKey, ViewRequest};
+use crate::{
+    BytecodeChunk, EntityChunks, LogicManifest, PresetDef, Sequence, SetExpr, SortKey,
+    ViewRequest,
+};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -25,6 +28,19 @@ fn manifest() -> LogicManifest {
     .expect("manifest fixture parses");
     manifest.normalize();
     manifest
+}
+
+fn test_chunk(label: &str) -> BytecodeChunk {
+    BytecodeChunk::from_bytes(label.as_bytes().to_vec())
+}
+
+fn test_chunks(reads: &[&str]) -> EntityChunks {
+    let reads = reads
+        .iter()
+        .map(|read| ((*read).to_string(), test_chunk(read)))
+        .collect();
+
+    EntityChunks::new(test_chunk("full-lock"), reads)
 }
 
 fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
@@ -49,6 +65,7 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
             is_file: false,
         }],
         image_namespaces: vec![("main".to_string(), format!("{id}-img"))],
+        chunks: test_chunks(&["album.tags.genre"]),
     }
 }
 
@@ -119,29 +136,151 @@ fn engine_with_two_entities() -> LogicEngine {
     engine
 }
 
-/// A reload reads each entity's stored text and media type without parsing
-/// the lock.
+/// A reload reads each entity's uid, media type, and read chunk handles
+/// without parsing the lock.
 ///
-/// This catches an input builder that re-serializes a typed lock or loses the
-/// media type.
+/// This catches an input builder that re-serializes a typed lock, drops the
+/// media type, or hands out raw JSON instead of chunk handles.
 #[test]
-fn evaluation_inputs_hand_out_the_stored_json() {
+fn evaluation_inputs_hand_out_read_chunk_handles() {
     let engine = engine_with_two_entities();
     let mut uids = BTreeSet::new();
-    let mut ids = Vec::new();
 
     for input in engine.evaluation_inputs() {
         assert_eq!(&*input.media_type, ALBUM);
         uids.insert(input.uid);
-
-        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
-        let id = lock[ALBUM]["id"].as_str().expect("entity id");
-        ids.push(id.to_string());
+        assert_eq!(
+            input.read_chunks["album.tags.genre"].bytes(),
+            b"album.tags.genre"
+        );
     }
 
-    ids.sort();
-    assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
     assert_eq!(uids.len(), 2, "every entity has its own uid");
+}
+
+/// Read locators come from every unit's reads across Media types and ignore
+/// each unit's `media` field.
+///
+/// This catches a read set that filters by the unit's `media` field or drops
+/// the second Media type in a multi-media read.
+#[test]
+fn read_locators_cover_every_media_type_from_reads_alone() {
+    let manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "f": { "reads": ["album.tags.genre", "book.tags.title"] } },
+        "groupers": { "g": { "reads": ["album.tags.genre", "album.nodes.track"] } },
+        "orders": { "o": { "reads": ["book.id"] } }
+    }))
+    .expect("manifest");
+
+    let locators = manifest.read_locators().expect("read locators");
+    let album = &locators[ALBUM];
+    assert_eq!(
+        album.keys().cloned().collect::<Vec<_>>(),
+        vec![
+            "album.nodes.track".to_string(),
+            "album.tags.genre".to_string()
+        ]
+    );
+    assert_eq!(
+        album["album.tags.genre"],
+        vec![
+            Step::Key("tags".to_string()),
+            Step::Key("genre".to_string()),
+        ]
+    );
+    let book = &locators[BOOK];
+    assert_eq!(
+        book.keys().cloned().collect::<Vec<_>>(),
+        vec!["book.id".to_string(), "book.tags.title".to_string()]
+    );
+}
+
+/// A read-set change lists only missing reads, keeps existing chunks, adds new
+/// chunks, and drops removed reads.
+///
+/// This catches a reload that rebuilds every chunk or leaves a removed read
+/// behind in the Entity record.
+#[test]
+fn read_chunk_sync_keeps_adds_and_drops_chunks() {
+    let mut engine = engine_with_two_entities();
+    let expanded: LogicManifest = serde_json::from_value(json!({
+        "filters": {
+            "f": { "reads": ["album.tags.genre", "album.tags.styles"] }
+        }
+    }))
+    .expect("manifest");
+
+    let gaps = engine.read_chunk_gaps(&expanded).expect("gaps");
+    assert_eq!(gaps.len(), 2, "one job per Entity");
+    for job in &gaps {
+        assert_eq!(job.reads.len(), 1);
+        assert!(job.reads.contains_key("album.tags.styles"));
+    }
+
+    let built = gaps
+        .iter()
+        .map(|job| {
+            (
+                job.uid,
+                BTreeMap::from([("album.tags.styles".to_string(), test_chunk("styles"))]),
+            )
+        })
+        .collect();
+    engine.sync_read_chunks(&expanded, &built).expect("sync");
+
+    for record in engine.entities.values() {
+        assert_eq!(
+            record.chunks.reads["album.tags.genre"].bytes(),
+            b"album.tags.genre"
+        );
+        assert_eq!(record.chunks.reads["album.tags.styles"].bytes(), b"styles");
+        assert_eq!(record.chunks.reads.len(), 2);
+    }
+
+    let reduced = manifest();
+    assert!(engine.read_chunk_gaps(&reduced).expect("gaps").is_empty());
+    engine
+        .sync_read_chunks(&reduced, &HashMap::new())
+        .expect("drop removed reads");
+    for record in engine.entities.values() {
+        assert!(record.chunks.reads.is_empty());
+    }
+}
+
+/// A required read chunk with no existing or newly built chunk fails loudly.
+///
+/// This catches a reload that silently evaluates an Entity with a missing
+/// read.
+#[test]
+fn read_chunk_sync_rejects_a_missing_chunk() {
+    let mut engine = engine_with_two_entities();
+    let expanded: LogicManifest = serde_json::from_value(json!({
+        "filters": { "f": { "reads": ["album.tags.year"] } }
+    }))
+    .expect("manifest");
+
+    let error = engine
+        .sync_read_chunks(&expanded, &HashMap::new())
+        .expect_err("missing chunk must fail");
+    assert!(error.to_string().contains("missing read chunk"), "{error}");
+}
+
+/// A changed Lock replaces the Entity's chunks in the index.
+///
+/// This catches an upsert that keeps the previous Lock's read chunks.
+#[test]
+fn upsert_replaces_entity_chunks() {
+    let mut engine = engine_with_two_entities();
+    let mut changed = record(ALBUM, "a", "/library/a");
+    changed.chunks = test_chunks(&["album.tags.year"]);
+
+    engine
+        .upsert_entity(changed, Vec::new(), eval("owned", "Rock", "Beta"))
+        .expect("replace");
+
+    let record = engine.entity_record(ALBUM, "a").expect("record");
+    assert!(record.chunks.reads.contains_key("album.tags.year"));
+    assert!(!record.chunks.reads.contains_key("album.tags.genre"));
 }
 
 /// An entity keeps its uid when an evaluation pass swaps the manifest.
@@ -149,7 +288,7 @@ fn evaluation_inputs_hand_out_the_stored_json() {
 #[test]
 fn an_entity_keeps_one_uid_across_a_reload() {
     let mut engine = engine_with_two_entities();
-    let before = entity_uids(&engine);
+    let before = engine.id_to_uid.clone();
 
     let results: HashMap<u32, EvaluatedEntity> = engine
         .evaluation_inputs()
@@ -158,24 +297,7 @@ fn an_entity_keeps_one_uid_across_a_reload() {
         .collect();
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
 
-    assert_eq!(before, entity_uids(&engine));
-}
-
-/// Maps each entity identity to its uid.
-fn entity_uids(engine: &LogicEngine) -> HashMap<(String, String), u32> {
-    engine
-        .evaluation_inputs()
-        .iter()
-        .map(|input| {
-            let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
-            let media = input.media_type.to_string();
-            let id = lock[media.as_str()]["id"]
-                .as_str()
-                .expect("entity id")
-                .to_string();
-            ((media, id), input.uid)
-        })
-        .collect()
+    assert_eq!(before, engine.id_to_uid);
 }
 
 /// Applying a pass swaps the manifest and rebuilds the views. An entity with
@@ -189,8 +311,7 @@ fn apply_evaluations_drops_stale_results() {
     let mut results = HashMap::new();
 
     for input in engine.evaluation_inputs() {
-        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
-        if lock[ALBUM]["id"] == json!("a") {
+        if engine.entities[&input.uid].id == "a" {
             results.insert(input.uid, eval("owned", "Rock", "Beta"));
         }
     }
@@ -218,8 +339,7 @@ fn apply_evaluations_isolates_one_failed_entity() {
     let mut results = HashMap::new();
 
     for input in engine.evaluation_inputs() {
-        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
-        let evaluation = if lock[ALBUM]["id"] == json!("a") {
+        let evaluation = if engine.entities[&input.uid].id == "a" {
             eval("owned", "Rock", "Beta")
         } else {
             EvaluatedEntity::default()
@@ -1194,8 +1314,7 @@ fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
 
     let mut results = HashMap::new();
     for input in engine.evaluation_inputs() {
-        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
-        if lock[ALBUM]["id"] == json!("a") {
+        if engine.entities[&input.uid].id == "a" {
             results.insert(input.uid, eval("owned", "Rock", "Beta"));
         }
     }
@@ -1678,6 +1797,7 @@ fn record_from_lock(
             is_file: false,
         }],
         image_namespaces: Vec::new(),
+        chunks: test_chunks(&["album.tags.genre"]),
     }
 }
 

@@ -7,11 +7,12 @@ use datamile_lock::{
     EntityLock, Images, Location, LockFile, Nodes, Objects, Steps, Tags,
 };
 use datamile_logic::{
-    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, LocationOwner,
+    EntityChunks, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, LocationOwner,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use crate::lua_vm::MediaVm;
 use crate::schema::{MediaNodeSchema, MediaRootSchema};
 
 type ImageEntries = Vec<ImageUpsert>;
@@ -134,14 +135,16 @@ pub fn parse_lock(
     media_type: &str,
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
+    vm: &MediaVm,
 ) -> Result<Option<ParsedEntity>> {
     let lock = match LockFile::from_json_str(media_type, &lock_json) {
         Ok(lock) => lock,
         Err(datamile_lock::LockError::MediaTypeMismatch { .. }) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    let chunks = vm.build_entity_chunks(media_type, &lock_json)?;
 
-    Ok(Some(from_lock(&lock, lock_json, schema)))
+    Ok(Some(from_lock(&lock, lock_json, schema, chunks)))
 }
 
 /// Turns a typed lock into the media-agnostic index records.
@@ -152,6 +155,7 @@ pub fn from_lock(
     lock: &LockFile,
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
+    chunks: EntityChunks,
 ) -> ParsedEntity {
     let media_type = lock.media_type.clone();
     let entity = &lock.entity;
@@ -200,6 +204,7 @@ pub fn from_lock(
             .collect(),
         locations,
         image_namespaces,
+        chunks,
     };
 
     ParsedEntity {

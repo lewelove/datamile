@@ -32,7 +32,7 @@ use crate::state::{MediaState, open_engine, state_path};
 use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_discovered};
 
 fn engine_and_data(config_path: &Path) -> (MediaVm, EvaluatedDomainData) {
-    let engine = MediaVm::new().expect("engine");
+    let mut engine = MediaVm::new().expect("engine");
     let evaluated = engine
         .evaluate_config(config_path)
         .expect("evaluate config");
@@ -487,7 +487,8 @@ fn discovery_allows_cross_type_nesting() {
 /// paths, with the steps from the root to the owning node.
 #[test]
 fn locations_include_the_root_and_absolute_node_paths() {
-    let (_f, lock, media) = compiled_album();
+    let (f, lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
     let schema = media.roots.get("album").expect("album schema");
     let dir = lock["album"]["location"]["path"]
         .as_str()
@@ -496,9 +497,10 @@ fn locations_include_the_root_and_absolute_node_paths() {
         .as_str()
         .expect("track path");
 
-    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
-        .expect("parse")
-        .expect("entity");
+    let parsed =
+        crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema, &vm)
+            .expect("parse")
+            .expect("entity");
 
     assert_eq!(parsed.entity.path, PathBuf::from(dir));
     assert_eq!(parsed.entity.locations.len(), 2);
@@ -521,12 +523,14 @@ fn locations_include_the_root_and_absolute_node_paths() {
 /// entity without parsing its lock, matching `GET /api/media/{type}`.
 #[test]
 fn entity_dict_is_the_surface_projection() {
-    let (_f, lock, media) = compiled_album();
+    let (f, lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
     let schema = media.roots.get("album").expect("album schema");
 
-    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
-        .expect("parse")
-        .expect("entity");
+    let parsed =
+        crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema, &vm)
+            .expect("parse")
+            .expect("entity");
 
     let dict: Value =
         serde_json::from_str(parsed.entity.dict_raw.get()).expect("dict json");
@@ -546,14 +550,16 @@ fn entity_dict_is_the_surface_projection() {
 /// so no caller joins it with the entity root.
 #[test]
 fn locations_keep_an_outside_node_absolute() {
-    let (_f, mut lock, media) = compiled_album();
+    let (f, mut lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
     let schema = media.roots.get("album").expect("album schema");
     let outside = "/elsewhere/02.flac";
     lock["album"]["nodes"]["track"][0]["location"]["path"] = json!(outside);
 
-    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
-        .expect("parse")
-        .expect("entity");
+    let parsed =
+        crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema, &vm)
+            .expect("parse")
+            .expect("entity");
 
     assert_eq!(parsed.entity.locations[1].path, PathBuf::from(outside));
 }
@@ -562,7 +568,8 @@ fn locations_keep_an_outside_node_absolute() {
 /// would be guesses.
 #[test]
 fn lock_without_an_absolute_dir_location_is_refused() {
-    let (_f, _lock, media) = compiled_album();
+    let (f, _lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
     let schema = media.roots.get("album").expect("album schema");
 
     for raw in [
@@ -570,7 +577,7 @@ fn lock_without_an_absolute_dir_location_is_refused() {
         r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/a"}}}"#,
         r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#,
     ] {
-        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema);
+        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema, &vm);
 
         assert!(result.is_err(), "a lock with {raw} must not index");
     }
@@ -1360,7 +1367,7 @@ fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, BTreeSet<EntityKey>, Media
         .expect("pass");
 
     let indexed = engine
-        .scan_locks()
+        .scan_locks(&vm)
         .expect("scan")
         .map(|parsed| EntityKey {
             media_type: parsed.entity.media_type,
@@ -1540,7 +1547,7 @@ fn a_pass_and_its_ingest_need_no_logic_engine() {
     assert_eq!(outcome.result.added, 2);
 
     let mut scanned: Vec<String> = engine
-        .scan_locks()
+        .scan_locks(&vm)
         .expect("scan")
         .map(|parsed| parsed.entity.id)
         .collect();
@@ -1570,7 +1577,7 @@ fn scan_locks_reads_one_lock_at_a_time() {
         )
         .expect("pass");
 
-    let mut scan = engine.scan_locks().expect("scan");
+    let mut scan = engine.scan_locks(&vm).expect("scan");
     assert!(scan.next().is_some(), "the first lock is read");
 
     // Remove the locks after the iterator exists. A scan that collected every

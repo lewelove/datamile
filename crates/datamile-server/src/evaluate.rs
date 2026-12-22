@@ -99,7 +99,7 @@ pub(crate) fn requests_from_inputs(inputs: &[EvaluationInput]) -> Vec<Evaluation
         .iter()
         .map(|input| EvaluationRequest {
             media_type: Arc::clone(&input.media_type),
-            raw_json: Arc::clone(&input.raw_json),
+            read_chunks: Arc::clone(&input.read_chunks),
         })
         .collect()
 }
@@ -110,7 +110,7 @@ pub(crate) fn requests_from_parsed(parsed: &[ParsedEntity]) -> Vec<EvaluationReq
         .iter()
         .map(|parsed| EvaluationRequest {
             media_type: Arc::from(parsed.entity.media_type.as_str()),
-            raw_json: Arc::clone(&parsed.entity.raw_json),
+            read_chunks: Arc::clone(&parsed.entity.chunks.reads),
         })
         .collect()
 }

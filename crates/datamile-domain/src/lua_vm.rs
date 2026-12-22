@@ -1,16 +1,16 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_lock::Step;
 use datamile_logic::{
-    EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey,
+    BytecodeChunk, EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey,
 };
 use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
 
-use crate::action::ActionInput;
+use crate::action::{ActionInput, ActionLock};
 use crate::config::{ActionDef, ActionMap, DomainConfig, InterfaceDef};
 use crate::lua_state::{CompileGuard, EngineState};
 
@@ -25,6 +25,7 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 /// through the field; nothing outside `datamile-domain` can touch Lua types.
 pub struct MediaVm {
     pub(crate) lua: Lua,
+    pub(crate) manifest: Option<LogicManifest>,
 }
 
 #[derive(Debug)]
@@ -62,7 +63,10 @@ impl MediaVm {
         datamile_stdlib::enable_memo(&lua);
         crate::lua_state::install_hooks(&lua)?;
 
-        let vm = Self { lua };
+        let vm = Self {
+            lua,
+            manifest: None,
+        };
 
         for (name, script) in [
             ("core.lua", LUA_CORE),
@@ -84,7 +88,7 @@ impl MediaVm {
             .context(format!("Failed to load {name}"))
     }
 
-    pub(crate) fn evaluate_config(&self, path: &Path) -> Result<EvaluatedDomainData> {
+    pub(crate) fn evaluate_config(&mut self, path: &Path) -> Result<EvaluatedDomainData> {
         let content = std::fs::read_to_string(path)
             .context(format!("Failed to read {}", path.display()))?;
 
@@ -128,6 +132,7 @@ impl MediaVm {
         // Everything the config declared is now known, so a compile that adds
         // a global by accident can be told apart from the config's own globals.
         self.config_loaded()?;
+        self.manifest = Some(manifest.clone());
 
         Ok(EvaluatedDomainData {
             config,
@@ -175,7 +180,8 @@ impl MediaVm {
     /// Runs one action once over every target in `input`.
     ///
     /// Each lock becomes one Lua table, and each target keeps a reference to
-    /// that table, so two targets in one entity share one table.
+    /// that table, so two targets in one entity share one table. A bytecode
+    /// lock is loaded and called here, once per distinct Entity in the call.
     pub fn execute_action(&self, name: &str, input: &ActionInput) -> Result<()> {
         let run_fn = self.run_function("actions", "Action", name)?;
         let ctx = self.action_context(input)?;
@@ -189,14 +195,31 @@ impl MediaVm {
 
     /// Builds the `ctx` table one action run receives.
     ///
-    /// `value` walks the lock table along the target path. A path always starts
-    /// with the media type, so `value` is unwrapped past the lock envelope and
-    /// `d.get(target.lock, target.path) == target.value` holds.
+    /// `lock` is always the full Lock envelope. `value` is `d.get(lock[media],
+    /// steps)`, a reference into that shared lock table. Omitted `steps` and an
+    /// empty list both give the whole Entity object.
     fn action_context(&self, input: &ActionInput) -> Result<Table> {
         let mut lock_tables = Vec::with_capacity(input.locks.len());
         for lock in &input.locks {
-            let mlua::Value::Table(table) = self.encode(lock)? else {
-                anyhow::bail!("a lock must encode as a table");
+            let table = match lock {
+                ActionLock::Lock(lock) => {
+                    let mlua::Value::Table(table) = self.encode(lock)? else {
+                        anyhow::bail!("a lock must encode as a table");
+                    };
+                    table
+                }
+                ActionLock::Bytecode(chunk) => {
+                    let function = self
+                        .load_chunk(chunk.bytes())
+                        .context("Failed to load the action full-lock chunk")?;
+                    let value: mlua::Value = function
+                        .call(())
+                        .context("Failed to call the action full-lock chunk")?;
+                    let mlua::Value::Table(table) = value else {
+                        anyhow::bail!("an action full-lock chunk must return a table");
+                    };
+                    table
+                }
             };
             lock_tables.push(table);
         }
@@ -204,21 +227,20 @@ impl MediaVm {
         let targets = self.lua.create_table()?;
         for (index, target) in input.targets.iter().enumerate() {
             let lock = lock_table(&lock_tables, target.lock_index)?;
-
-            let path = self.lua.create_table()?;
-            for (step_index, step) in target.path.iter().enumerate() {
-                match step {
-                    Step::Key(key) => path.set(step_index + 1, key.clone())?,
-                    Step::Index(value) => path.set(step_index + 1, *value)?,
-                }
-            }
-
-            let value = walk_path(lock, &target.path)?;
-
             let entry = self.lua.create_table()?;
             entry.set("media", target.media.clone())?;
             entry.set("id", target.id.clone())?;
-            entry.set("path", path)?;
+
+            if let Some(steps) = &target.steps {
+                let table = self.steps_table(steps)?;
+                entry.set("steps", table)?;
+            }
+
+            let entity: mlua::Value = lock.get(target.media.as_str())?;
+            let value = match &target.steps {
+                Some(steps) => walk_steps(entity, steps)?,
+                None => entity,
+            };
             entry.set("lock", lock.clone())?;
             entry.set("value", value)?;
             targets.set(index + 1, entry)?;
@@ -230,6 +252,18 @@ impl MediaVm {
         ctx.set("isatty", input.isatty)?;
 
         Ok(ctx)
+    }
+
+    fn steps_table(&self, steps: &[Step]) -> Result<Table> {
+        let table = self.lua.create_table()?;
+        for (index, step) in steps.iter().enumerate() {
+            match step {
+                Step::Key(key) => table.set(index + 1, key.clone())?,
+                Step::Index(value) => table.set(index + 1, *value)?,
+            }
+        }
+
+        Ok(table)
     }
 
     /// The `run` function of one registered interface or action.
@@ -250,30 +284,43 @@ impl MediaVm {
             .map_err(|_| anyhow::anyhow!("{label} '{name}' has no run function."))
     }
 
-    /// Runs `logic.lua` against one entity stored as lock JSON.
+    /// Runs `logic.lua` against one Entity from its read bytecode chunks.
     ///
-    /// The stored text is the envelope the compiler wrote, so this reads the
-    /// inner `<media_type>` entity and hands it to the hooks. A malformed or
-    /// mismatched envelope is an error, not an empty result.
-    pub fn evaluate_logic_json(
+    /// Each read locator becomes one loaded chunk function. The Logic script
+    /// calls that function for every covering read, so every hook run gets a
+    /// fresh Lua value and never sees the Lock tree or the chunk itself.
+    pub fn evaluate_logic_chunks(
         &self,
         media_type: &str,
-        raw_json: &str,
+        read_chunks: &BTreeMap<String, BytecodeChunk>,
     ) -> Result<EvaluatedEntity> {
-        let entity = crate::lock_json::decode_lock(&self.lua, media_type, raw_json)
-            .context("Failed to decode the stored lock for logic evaluation")?;
+        let read_fns = self.lua.create_table()?;
+        for (read, chunk) in read_chunks {
+            let function = self
+                .load_chunk(chunk.bytes())
+                .with_context(|| format!("Failed to load the read chunk for '{read}'"))?;
+            read_fns.set(read.as_str(), function)?;
+        }
 
-        self.run_logic(media_type, mlua::Value::Table(entity))
+        self.run_logic(media_type, read_fns)
+    }
+
+    fn load_chunk(&self, bytes: &[u8]) -> Result<mlua::Function> {
+        self.lua
+            .load(bytes)
+            .set_name("lock_chunk")
+            .into_function()
+            .context("Failed to load a lock bytecode chunk")
     }
 
     fn run_logic(
         &self,
         media_type: &str,
-        entity: mlua::Value,
+        read_fns: mlua::Table,
     ) -> Result<EvaluatedEntity> {
         let eval_fn: mlua::Function =
             self.lua.globals().get("__DATAMILE_EVALUATE_LOGIC")?;
-        let res: mlua::Table = eval_fn.call((media_type, entity))?;
+        let res: mlua::Table = eval_fn.call((media_type, read_fns))?;
 
         Ok(EvaluatedEntity {
             filters: true_names(&res, "filters")?,
@@ -423,14 +470,12 @@ fn lock_table(lock_tables: &[Table], lock_index: usize) -> Result<&Table> {
         .with_context(|| format!("action target lock index {lock_index} is out of range"))
 }
 
-/// Walks `path` from one lock table to the value a target selects.
+/// Walks `steps` inside one Entity value and returns the value or `nil`.
 ///
 /// A step that does not land gives `nil`, the same as `d.get`, so
-/// `d.get(target.lock, target.path) == target.value` always holds.
-fn walk_path(root: &Table, path: &[Step]) -> Result<mlua::Value> {
-    let mut current = mlua::Value::Table(root.clone());
-
-    for step in path {
+/// `value == d.get(lock[media], steps)` holds for every target.
+fn walk_steps(mut current: mlua::Value, steps: &[Step]) -> Result<mlua::Value> {
+    for step in steps {
         let mlua::Value::Table(table) = &current else {
             return Ok(mlua::Value::Nil);
         };

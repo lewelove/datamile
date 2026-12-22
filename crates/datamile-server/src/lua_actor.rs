@@ -9,17 +9,17 @@
 //! synchronous. The actor thread never calls back into a caller, which is what
 //! keeps a command from deadlocking on the caller's own lock.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_domain::{
     ActionInput, ConfigSnapshot, Discovery, EvaluationRequest, MediaEngine, MediaState,
-    MediaVm, WatchOutcome, evaluate_on_vm,
+    MediaVm, ParsedEntity, WatchOutcome, evaluate_on_vm,
 };
 use datamile_lock::EntityKey;
-use datamile_logic::{EvaluatedEntity, LogicEngine};
+use datamile_logic::{BytecodeChunk, EvaluatedEntity, LogicEngine, ReadChunkJob};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many commands may wait while the actor serves one.
@@ -35,7 +35,7 @@ enum Command {
     },
     EvaluateLogic {
         media_type: String,
-        raw_json: Arc<str>,
+        read_chunks: Arc<BTreeMap<String, BytecodeChunk>>,
         reply: oneshot::Sender<Result<EvaluatedEntity>>,
     },
     EvaluateLogicBatch {
@@ -52,6 +52,13 @@ enum Command {
         dependencies: HashSet<PathBuf>,
         indexed: BTreeSet<EntityKey>,
         reply: oneshot::Sender<Result<WatchOutcome>>,
+    },
+    ScanLocks {
+        reply: oneshot::Sender<Result<Vec<ParsedEntity>>>,
+    },
+    BuildReadChunks {
+        jobs: Vec<ReadChunkJob>,
+        reply: oneshot::Sender<Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>>>,
     },
     ExecuteAction {
         name: String,
@@ -95,17 +102,30 @@ impl LuaActor {
         self.call(|reply| Command::Discover { reply })?
     }
 
-    /// Evaluates the logic hooks for one entity's stored lock JSON on the VM.
+    /// Evaluates the logic hooks for one entity from its read chunks.
     pub fn evaluate_logic(
         &self,
         media_type: &str,
-        raw_json: Arc<str>,
+        read_chunks: Arc<BTreeMap<String, BytecodeChunk>>,
     ) -> Result<EvaluatedEntity> {
         self.call(|reply| Command::EvaluateLogic {
             media_type: media_type.to_string(),
-            raw_json,
+            read_chunks,
             reply,
         })?
+    }
+
+    /// Reads every lock file on disk and builds its Entity record and chunks.
+    pub fn scan_locks(&self) -> Result<Vec<ParsedEntity>> {
+        self.call(|reply| Command::ScanLocks { reply })?
+    }
+
+    /// Builds the missing read chunks for a manifest reload.
+    pub fn build_read_chunks(
+        &self,
+        jobs: Vec<ReadChunkJob>,
+    ) -> Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>> {
+        self.call(|reply| Command::BuildReadChunks { jobs, reply })?
     }
 
     /// Evaluates one batch of stored locks on the warm VM in one command.
@@ -208,11 +228,11 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
             }
             Command::EvaluateLogic {
                 media_type,
-                raw_json,
+                read_chunks,
                 reply,
             } => {
                 let result = require_vm(vm.as_ref())
-                    .and_then(|vm| vm.evaluate_logic_json(&media_type, &raw_json));
+                    .and_then(|vm| vm.evaluate_logic_chunks(&media_type, &read_chunks));
                 let _ = reply.send(result);
             }
             Command::EvaluateLogicBatch { requests, reply } => {
@@ -234,6 +254,26 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
             } => {
                 let result = require_vm(vm.as_ref()).and_then(|vm| {
                     media.resolve_watch(&paths, &config_dir, &dependencies, &indexed, vm)
+                });
+                let _ = reply.send(result);
+            }
+            Command::ScanLocks { reply } => {
+                let result = require_vm(vm.as_ref())
+                    .and_then(|vm| media.scan_locks(vm).map(Iterator::collect));
+                let _ = reply.send(result);
+            }
+            Command::BuildReadChunks { jobs, reply } => {
+                let result = require_vm(vm.as_ref()).and_then(|vm| {
+                    let mut built = HashMap::new();
+                    for job in jobs {
+                        let chunks = vm.build_read_chunks(
+                            &job.media_type,
+                            &job.raw_json,
+                            &job.reads,
+                        )?;
+                        built.insert(job.uid, chunks);
+                    }
+                    Ok(built)
                 });
                 let _ = reply.send(result);
             }

@@ -134,10 +134,17 @@ impl MediaEngine {
     /// caller that evaluates the whole set before it upserts holds every record
     /// until the pass ends. A missing or unreadable lock is skipped: a lock is
     /// never an input.
-    pub fn scan_locks(&self) -> Result<impl Iterator<Item = ParsedEntity>> {
+    pub fn scan_locks<'a>(
+        &self,
+        vm: &'a MediaVm,
+    ) -> Result<impl Iterator<Item = ParsedEntity> + 'a> {
         let state = self.state()?;
 
-        Ok(ScanLocks { state, index: 0 })
+        Ok(ScanLocks {
+            state,
+            vm,
+            index: 0,
+        })
     }
 
     /// Parses every lock the pass compiled into index records, one at a time.
@@ -257,12 +264,13 @@ impl MediaEngine {
 ///
 /// The state is owned, so the iterator outlives the borrow of the engine and
 /// only one parsed lock exists after each step.
-struct ScanLocks {
+struct ScanLocks<'a> {
     state: MediaState,
+    vm: &'a MediaVm,
     index: usize,
 }
 
-impl Iterator for ScanLocks {
+impl Iterator for ScanLocks<'_> {
     type Item = ParsedEntity;
 
     fn next(&mut self) -> Option<ParsedEntity> {
@@ -288,6 +296,7 @@ impl Iterator for ScanLocks {
                 &root.media_type,
                 Arc::from(lock_json),
                 schema,
+                self.vm,
             ) {
                 Ok(Some(entity)) => return Some(entity),
                 Ok(None) => {}
@@ -312,5 +321,6 @@ fn parse_compiled(state: &MediaState, compiled: &CompiledRoot) -> Result<ParsedE
         &compiled.lock,
         Arc::clone(&compiled.lock_json),
         schema,
+        compiled.chunks.clone(),
     ))
 }

@@ -182,7 +182,7 @@ matches the entity index keys.
 ```rust
 pub struct XRequest {
     pub name: String,
-    pub targets: Vec<TargetKey>,
+    pub targets: Vec<ActionTarget>,
     pub options: Option<Vec<String>>,
     pub execute: bool,
 }
@@ -192,17 +192,21 @@ pub type XResponse = ActionTargets;
 
 The `POST /api/x` body and answer.
 
-- The body is closed: a field outside these four names is a `422`.
+- The body is closed: an unknown field or malformed target shape is a `400`.
 - `execute` defaults to `true`. A CLI sets it to `false` to receive the resolved
-  locks instead of running the action. A browser cannot use `false`.
+  locks instead of running the action. Every caller gets the same `execute:
+  false` response.
 - `options` is a string list or `null`; `null` and an omitted field both mean no
   options.
-- Every target resolves against the stored lock text in the index, never the
-  file on disk. An unknown Media type or a missing path is `400`, a missing
-  Action or Entity is `404`, and an unreadable stored lock is `500`.
-- `execute: true` runs the action once and answers `{ "status": "ok" }`.
-- `execute: false` answers `ActionTargets`: each lock once, and every target in
-  request order with its 1-based `lock_index`.
+- Every target is checked against the in-memory index, never the file on disk.
+  The target shape and Media type check answers `400`, a missing Action or
+  Entity is `404`, and an unreadable stored lock is `500`.
+- `execute: true` loads and calls each Entity's full-lock bytecode chunk once
+  per distinct `(media, id)`, runs the action once, and answers
+  `{ "status": "ok" }`.
+- `execute: false` loads no bytecode and runs no Lua. It answers `ActionTargets`
+  from `raw_json`: each lock once, and every target in request order with its
+  optional `steps` and 1-based `lock_index`.
 
 ## Re-exports
 
@@ -210,8 +214,8 @@ The crate re-exports the types a caller needs to drive it:
 
 | Re-export | Source |
 | --- | --- |
-| `EntityKey`, `Step`, `TargetKey` | `datamile-lock` |
-| `ActionDef`, `ActionInput`, `ActionMap`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `UpdateScope`, `default_port` | `datamile-domain` |
+| `EntityKey`, `Step` | `datamile-lock` |
+| `ActionDef`, `ActionInput`, `ActionLock`, `ActionMap`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `ResolvedActionTarget`, `UpdateScope`, `default_port` | `datamile-domain` |
 | `XRequest`, `XResponse` | this crate's action API |
 | `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
 | `ShutdownSignal` | this crate's state |

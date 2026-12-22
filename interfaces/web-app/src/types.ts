@@ -334,8 +334,12 @@ export type ActionMap = Record<string, ActionDef>;
 /** One step of a target path: an object key or a 1-based array index. */
 export type PathStep = string | number;
 
-/** One exact place inside a lock: the entity id and the path to it. */
-export type TargetKey = [string, PathStep[]];
+/** One action target: the media type, entity id, and optional steps. */
+export interface ActionTarget {
+  media: string;
+  id: string;
+  steps?: PathStep[];
+}
 
 /** One owner of a path: the media type, id and optional steps. */
 export interface OwnerTarget {

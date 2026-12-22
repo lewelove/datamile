@@ -18,14 +18,14 @@ async fn run_action(server: &TestServer, body: &Value) -> Result<(StatusCode, Va
     Ok((status, body))
 }
 
-/// The target key that names one entity root.
+/// One target that names one Entity root with an empty steps list.
 fn root(id: &str) -> Value {
-    json!([id, ["album"]])
+    json!({ "media": "album", "id": id, "steps": [] })
 }
 
 /// `execute: true` runs `run(ctx)` once over every target, and each target
 /// resolves against the stored lock. This catches a resolver that reads disk
-/// instead of the index, and a path walk that stops at the media envelope.
+/// instead of the index, and a value walk that stops at the media envelope.
 #[tokio::test]
 async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
@@ -38,11 +38,12 @@ async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
         &json!({
             "name": "record",
             "targets": [
-                [ALBUM_A, ["album"]],
-                [ALBUM_A, ["album", "nodes", "track", 1]],
-                [ALBUM_A, ["album", "tags", "album"]],
-                [ALBUM_A, ["album", "objects", "info", "owned"]],
-                [ALBUM_A, ["album", "images", "main", 1]],
+                { "media": "album", "id": ALBUM_A },
+                { "media": "album", "id": ALBUM_A, "steps": [] },
+                { "media": "album", "id": ALBUM_A, "steps": ["nodes", "track", 1] },
+                { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"] },
+                { "media": "album", "id": ALBUM_A, "steps": ["objects", "info", "owned"] },
+                { "media": "album", "id": ALBUM_A, "steps": ["images", "main", 1] },
             ],
             "execute": true
         }),
@@ -53,11 +54,43 @@ async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
     assert_eq!(body, json!({ "status": "ok" }));
     assert_eq!(
         env.marker("record")?,
-        "album|Artist - A|album|true\n\
-         album|Artist - A|album.nodes.track.1|true\n\
-         album|Artist - A|album.tags.album|true\n\
-         album|Artist - A|album.objects.info.owned|true\n\
-         album|Artist - A|album.images.main.1|true\n"
+        "album|Artist - A|nil|true\n\
+         album|Artist - A||true\n\
+         album|Artist - A|nodes.track.1|true\n\
+         album|Artist - A|tags.album|true\n\
+         album|Artist - A|objects.info.owned|true\n\
+         album|Artist - A|images.main.1|true\n"
+    );
+
+    server.shutdown().await
+}
+
+/// A well-formed path that does not land gives `value = nil` and still reaches
+/// the action.
+#[tokio::test]
+async fn a_path_that_does_not_land_gives_nil() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, _) = run_action(
+        &server,
+        &json!({
+            "name": "record",
+            "targets": [
+                { "media": "album", "id": ALBUM_A, "steps": ["missing"] },
+                { "media": "album", "id": ALBUM_A, "steps": ["nodes", "track", 2] },
+            ],
+            "execute": true
+        }),
+    )
+    .await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        env.marker("record")?,
+        "album|Artist - A|missing|false\n\
+         album|Artist - A|nodes.track.2|false\n"
     );
 
     server.shutdown().await
@@ -85,7 +118,7 @@ async fn accepts_options_as_a_list_null_or_omitted() -> Result<()> {
     server.shutdown().await
 }
 
-/// A raw string is not a list of options, so the extractor rejects it.
+/// A raw string is not a list of options, so the request shape is refused.
 #[tokio::test]
 async fn rejects_raw_string_options() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
@@ -93,32 +126,61 @@ async fn rejects_raw_string_options() -> Result<()> {
 
     let (status, _) =
         run_action(&server, &json!({ "name": "open_folder", "options": "-f" })).await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     server.shutdown().await
 }
 
-/// A target key needs an id, a non-empty path, and a positive first index. The
-/// wire rejects a bad key before the handler sees it.
+/// Every invalid target shape is a `400`, including null and malformed steps.
 #[tokio::test]
-async fn rejects_invalid_target_keys() -> Result<()> {
+async fn rejects_invalid_target_shapes() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
 
     for target in [
-        json!(["", ["album"]]),
-        json!([ALBUM_A, []]),
-        json!([ALBUM_A, ["album", 0]]),
-        json!([ALBUM_A, ["album", ""]]),
-        json!([ALBUM_A, [1]]),
+        json!({ "id": ALBUM_A }),
+        json!({ "media": "", "id": ALBUM_A }),
+        json!({ "media": 3, "id": ALBUM_A }),
+        json!({ "media": "album" }),
+        json!({ "media": "album", "id": "" }),
+        json!({ "media": "album", "id": null }),
+        json!({ "media": "album", "id": ALBUM_A, "steps": null }),
+        json!({ "media": "album", "id": ALBUM_A, "steps": [""] }),
+        json!({ "media": "album", "id": ALBUM_A, "steps": [0] }),
+        json!({ "media": "album", "id": ALBUM_A, "steps": [9_007_199_254_740_992u64] }),
+        json!({ "media": "album", "id": ALBUM_A, "path": ["album"] }),
     ] {
         let (status, _) = run_action(
             &server,
             &json!({ "name": "open_folder", "targets": [target] }),
         )
         .await?;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{target}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
     }
+
+    server.shutdown().await
+}
+
+/// Every target shape is checked before any index lookup, so a malformed later
+/// target answers `400` even when an earlier target is missing.
+#[tokio::test]
+async fn a_malformed_later_target_is_400_before_a_missing_earlier_entity() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, _) = run_action(
+        &server,
+        &json!({
+            "name": "open_folder",
+            "targets": [
+                root("no-such-id"),
+                { "media": "album", "id": ALBUM_A, "steps": [0] },
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     server.shutdown().await
 }
@@ -136,18 +198,27 @@ async fn rejects_unknown_request_keys() -> Result<()> {
         json!({ "name": "open_folder", "unknown": true }),
     ] {
         let (status, _) = run_action(&server, &body).await?;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
     server.shutdown().await
 }
 
-/// A browser may run an action, but it may not ask the daemon to hand locks
-/// back to a caller.
+/// `execute: false` returns the same response with browser headers as without
+/// them.
 #[tokio::test]
-async fn browser_delegation_is_rejected() -> Result<()> {
+async fn delegate_returns_the_same_response_to_every_caller() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
+    let body = json!({
+        "name": "open_folder",
+        "targets": [root(ALBUM_A)],
+        "execute": false
+    });
+
+    let (status, plain) = run_action(&server, &body).await?;
+    assert_eq!(status, StatusCode::OK);
 
     for (header, value) in [
         ("origin", "http://localhost:5173"),
@@ -158,10 +229,12 @@ async fn browser_delegation_is_rejected() -> Result<()> {
             .post(server.url("/api/x"))
             .header("content-type", "application/json")
             .header(header, value)
-            .json(&json!({ "name": "open_folder", "execute": false }))
+            .json(&body)
             .send()
             .await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{header}");
+        assert_eq!(response.status(), StatusCode::OK, "{header}");
+        let with_header: Value = response.json().await?;
+        assert_eq!(with_header, plain, "{header}");
     }
 
     server.shutdown().await
@@ -176,35 +249,14 @@ async fn unknown_media_type_is_rejected() -> Result<()> {
 
     let (status, body) = run_action(
         &server,
-        &json!({ "name": "open_folder", "targets": [[ALBUM_A, ["movie"]]] }),
+        &json!({
+            "name": "open_folder",
+            "targets": [{ "media": "movie", "id": ALBUM_A }],
+        }),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().expect("error").contains("movie"));
-
-    server.shutdown().await
-}
-
-/// A path that does not exist in the lock is a bad request, not a missing
-/// entity. A bad index is refused the same way.
-#[tokio::test]
-async fn invalid_lock_paths_are_rejected() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    for path in [
-        json!(["album", "missing"]),
-        json!(["album", "nodes", "track", 2]),
-        json!(["album", "tags", "album", "deeper"]),
-    ] {
-        let (status, _) = run_action(
-            &server,
-            &json!({ "name": "open_folder", "targets": [[ALBUM_A, path]] }),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-    }
 
     server.shutdown().await
 }
@@ -260,7 +312,7 @@ async fn a_raising_run_returns_500() -> Result<()> {
 }
 
 /// `execute: false` returns each referenced lock once, in first-reference
-/// order, and each target carries the 1-based index of its lock.
+/// order, and each target carries its request steps and lock index.
 #[tokio::test]
 async fn delegate_returns_deduplicated_locks_and_targets() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
@@ -273,9 +325,10 @@ async fn delegate_returns_deduplicated_locks_and_targets() -> Result<()> {
         &json!({
             "name": "open_folder",
             "targets": [
-                [ALBUM_A, ["album"]],
-                [ALBUM_A, ["album", "tags", "album"]],
-                [ALBUM_B, ["album"]],
+                { "media": "album", "id": ALBUM_A },
+                { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"] },
+                { "media": "album", "id": ALBUM_A, "steps": [] },
+                { "media": "album", "id": ALBUM_B, "steps": ["tags", "album"] },
             ],
             "execute": false
         }),
@@ -289,9 +342,10 @@ async fn delegate_returns_deduplicated_locks_and_targets() -> Result<()> {
     assert_eq!(
         body["targets"],
         json!([
-            { "media": "album", "id": ALBUM_A, "path": ["album"], "lock_index": 1 },
-            { "media": "album", "id": ALBUM_A, "path": ["album", "tags", "album"], "lock_index": 1 },
-            { "media": "album", "id": ALBUM_B, "path": ["album"], "lock_index": 2 },
+            { "media": "album", "id": ALBUM_A, "lock_index": 1 },
+            { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"], "lock_index": 1 },
+            { "media": "album", "id": ALBUM_A, "steps": [], "lock_index": 1 },
+            { "media": "album", "id": ALBUM_B, "steps": ["tags", "album"], "lock_index": 2 },
         ])
     );
 

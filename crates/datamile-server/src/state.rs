@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
-    ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
-    ParsedEntity, PassOutcome, UpdateScope, UpdateSink,
+    ActionLock, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode,
+    MediaEngine, ParsedEntity, PassOutcome, ResolvedActionTarget, UpdateScope,
+    UpdateSink,
 };
-use datamile_lock::{EntityKey, LockFile, TargetKey};
+use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
     CachedImageLookup, EntityRecord, LogicEngine, LogicManifest, OwnerTarget, PresetDef,
     ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
@@ -38,6 +39,7 @@ use crate::{AllowList, Startup};
 /// Why one action target could not resolve.
 #[derive(Debug)]
 pub(crate) enum ActionTargetError {
+    InvalidTarget(String),
     UnknownMedia(String),
     MissingEntity {
         media: String,
@@ -48,8 +50,32 @@ pub(crate) enum ActionTargetError {
         id: String,
         message: String,
     },
-    InvalidPath(String),
     Task(String),
+}
+
+/// Which lock source one action resolution needs.
+#[derive(Clone, Copy)]
+pub(crate) enum ActionMode {
+    Delegate,
+    Execute,
+}
+
+/// The deduplicated chunks and coordinates one executing action needs.
+pub(crate) struct ResolvedActionChunks {
+    pub(crate) locks: Vec<ActionLock>,
+    pub(crate) targets: Vec<ResolvedActionTarget>,
+}
+
+/// The resolved locks and coordinates for one action request.
+pub(crate) enum ActionResolution {
+    Delegated(ActionTargets),
+    Executing(ResolvedActionChunks),
+}
+
+/// The validated targets in request order plus the distinct Entities.
+struct TargetPlan {
+    targets: Vec<ResolvedActionTarget>,
+    entities: Vec<(String, String)>,
 }
 
 pub enum ImageClaim {
@@ -313,6 +339,13 @@ impl ServerState {
             let mut current = logic.blocking_write();
             let mut next = current.clone();
             next.set_declared_media(snapshot.state.media_types());
+            let gaps = next.read_chunk_gaps(&snapshot.manifest)?;
+            let built = if gaps.is_empty() {
+                HashMap::new()
+            } else {
+                actor.build_read_chunks(gaps)?
+            };
+            next.sync_read_chunks(&snapshot.manifest, &built)?;
             let inputs = next.evaluation_inputs();
             let requests = crate::evaluate::requests_from_inputs(&inputs);
             let evaluations = crate::evaluate::evaluate_requests(
@@ -580,72 +613,65 @@ impl ServerState {
         self.logic.blocking_read().entity_keys()
     }
 
-    /// Resolves every action target against the in-memory index.
+    /// Resolves targets for one action call from the in-memory index.
     ///
-    /// The stored `raw_json` is the only source, so resolution never touches
-    /// disk and cannot disagree with what the daemon serves. Locks are
-    /// deduplicated by `(media, id)` in order of first reference, and each
-    /// target carries the 1-based index of its lock.
+    /// A delegated call parses each distinct stored lock from `raw_json` and
+    /// loads no bytecode or Lua. An executing call hands each distinct Entity's
+    /// full-lock chunk to the Lua actor. Both paths keep request order and
+    /// duplicates, and deduplicate locks by `(media, id)` in first-reference
+    /// order.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn resolve_action_targets(
+    pub(crate) fn resolve_action(
         &self,
-        targets: &[TargetKey],
-    ) -> Result<ActionTargets, ActionTargetError> {
+        targets: &[ActionTarget],
+        mode: ActionMode,
+    ) -> Result<ActionResolution, ActionTargetError> {
         let config = self.config.blocking_read();
-        let registered = config.state.media_types();
+        let declared = config.state.media_types();
         let logic = self.logic.blocking_read();
+        let plan = plan_targets(declared, &logic, targets)?;
+        let mut delegated_locks = Vec::new();
+        let mut chunk_locks = Vec::new();
 
-        let mut locks: Vec<LockFile> = Vec::new();
-        let mut resolved: Vec<ActionTarget> = Vec::new();
-        let mut lock_indices: HashMap<(String, String), usize> = HashMap::new();
-
-        for target in targets {
-            let media = target.media_type();
-            if !registered.iter().any(|declared| declared == media) {
-                return Err(ActionTargetError::UnknownMedia(media.to_string()));
-            }
-
-            let Some(record) = logic.entity_record(media, &target.id) else {
+        for (media, id) in &plan.entities {
+            let Some(record) = logic.entity_record(media, id) else {
                 return Err(ActionTargetError::MissingEntity {
-                    media: media.to_string(),
-                    id: target.id.clone(),
+                    media: media.clone(),
+                    id: id.clone(),
                 });
             };
 
-            let lock =
-                LockFile::from_json_str(media, &record.raw_json).map_err(|error| {
-                    ActionTargetError::CorruptLock {
-                        media: media.to_string(),
-                        id: target.id.clone(),
-                        message: error.to_string(),
-                    }
-                })?;
-            lock.validate_path(&target.path)
-                .map_err(|error| ActionTargetError::InvalidPath(error.to_string()))?;
-
-            let key = (media.to_string(), target.id.clone());
-            let lock_index = if let Some(index) = lock_indices.get(&key) {
-                *index
-            } else {
-                let index = locks.len() + 1;
-                lock_indices.insert(key, index);
-                locks.push(lock);
-                index
-            };
-
-            resolved.push(ActionTarget {
-                media: media.to_string(),
-                id: target.id.clone(),
-                path: target.path.clone(),
-                lock_index,
-            });
+            match mode {
+                ActionMode::Delegate => {
+                    let lock = LockFile::from_json_str(media, &record.raw_json).map_err(
+                        |error| ActionTargetError::CorruptLock {
+                            media: media.clone(),
+                            id: id.clone(),
+                            message: error.to_string(),
+                        },
+                    )?;
+                    delegated_locks.push(lock);
+                }
+                ActionMode::Execute => {
+                    chunk_locks
+                        .push(ActionLock::Bytecode(record.chunks.full_lock.clone()));
+                }
+            }
         }
 
-        Ok(ActionTargets {
-            locks,
-            targets: resolved,
-        })
+        match mode {
+            ActionMode::Delegate => Ok(ActionResolution::Delegated(ActionTargets {
+                locks: delegated_locks,
+                targets: plan.targets,
+            })),
+            ActionMode::Execute => {
+                Ok(ActionResolution::Executing(ResolvedActionChunks {
+                    locks: chunk_locks,
+                    targets: plan.targets,
+                }))
+            }
+        }
     }
 
     /// Rebuilds the whole entity index from the lock files on disk.
@@ -657,7 +683,7 @@ impl ServerState {
         // concurrent update pass would be wiped. Hold the write lock for the
         // whole rebuild.
         let mut logic = self.logic.blocking_write();
-        let parsed: Vec<ParsedEntity> = self.media.scan_locks()?.collect();
+        let parsed: Vec<ParsedEntity> = self.actor.scan_locks()?;
         let requests = crate::evaluate::requests_from_parsed(&parsed);
         let evaluations = crate::evaluate::evaluate_requests(
             &self.actor,
@@ -884,6 +910,62 @@ fn start_failure_lines(error: &str) -> [String; 2] {
     });
 
     [failed.to_string(), finished.to_string()]
+}
+
+/// Validates every target and builds the deduplicated lock order.
+///
+/// Request order and duplicates stay in `targets`; `entities` holds one key per
+/// distinct `(media, id)` in first-reference order.
+fn plan_targets(
+    declared: &[String],
+    logic: &LogicEngine,
+    targets: &[ActionTarget],
+) -> Result<TargetPlan, ActionTargetError> {
+    // Check every request shape before any index lookup, so a malformed later
+    // target still answers 400 when an earlier target is missing.
+    for target in targets {
+        target
+            .validate()
+            .map_err(ActionTargetError::InvalidTarget)?;
+        if !declared.iter().any(|media| media == &target.media) {
+            return Err(ActionTargetError::UnknownMedia(target.media.clone()));
+        }
+    }
+
+    let mut resolved = Vec::with_capacity(targets.len());
+    let mut entities: Vec<(String, String)> = Vec::new();
+    let mut lock_indices: HashMap<(String, String), usize> = HashMap::new();
+
+    for target in targets {
+        if logic.entity_record(&target.media, &target.id).is_none() {
+            return Err(ActionTargetError::MissingEntity {
+                media: target.media.clone(),
+                id: target.id.clone(),
+            });
+        }
+
+        let key = (target.media.clone(), target.id.clone());
+        let lock_index = if let Some(index) = lock_indices.get(&key) {
+            *index
+        } else {
+            entities.push(key.clone());
+            let index = entities.len();
+            lock_indices.insert(key, index);
+            index
+        };
+
+        resolved.push(ResolvedActionTarget {
+            media: target.media.clone(),
+            id: target.id.clone(),
+            steps: target.steps.clone(),
+            lock_index,
+        });
+    }
+
+    Ok(TargetPlan {
+        targets: resolved,
+        entities,
+    })
 }
 
 /// The path an MPD URI names, joined with `music_directory` when it is relative.

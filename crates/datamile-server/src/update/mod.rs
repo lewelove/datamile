@@ -317,7 +317,7 @@ pub(crate) fn index_entity(
     let eval = actor
         .evaluate_logic(
             &parsed.entity.media_type,
-            Arc::clone(&parsed.entity.raw_json),
+            Arc::clone(&parsed.entity.chunks.reads),
         )
         .unwrap_or_else(|error| {
             log::error!(

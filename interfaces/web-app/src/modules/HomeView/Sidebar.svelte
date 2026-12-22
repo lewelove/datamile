@@ -6,21 +6,31 @@ import { menuItems, presetKey } from "../../library/presets.ts";
 import type { GrouperTreeNode, PresetRef } from "../../types.ts";
 
 let isPresetMenuOpen = $state(false);
+let isCabinetMenuOpen = $state(false);
 let isFilterMenuOpen = $state(false);
 let isSortMenuOpen = $state(false);
 let isGroupMenuOpen = $state(false);
 const expandedNodes = new SvelteSet<string>();
 
+let isCabinetsMode = $derived(view.isCabinetsMode);
+let libraries = $derived(view.libraryPresets);
+let cabinets = $derived(view.cabinetPresets);
+let shelves = $derived(view.cabinetChildren);
 let activeDef = $derived(view.activeDef);
-let roots = $derived(view.presetRoots);
-let children = $derived(view.presetChildren);
-let hasChildren = $derived(children.length > 0);
+let cabinetDef = $derived(view.cabinetDef);
 
-let filterItems = $derived(menuItems(collection.logic, activeDef, "filters"));
-let grouperItems = $derived(menuItems(collection.logic, activeDef, "groupers"));
-let orderItems = $derived(menuItems(collection.logic, activeDef, "orders"));
+let filterItems = $derived(isCabinetsMode ? [] : menuItems(collection.logic, activeDef, "filters"));
+let grouperItems = $derived(
+  isCabinetsMode ? [] : menuItems(collection.logic, activeDef, "groupers")
+);
+let orderItems = $derived(
+  isCabinetsMode
+    ? menuItems(collection.logic, cabinetDef, "orders")
+    : menuItems(collection.logic, activeDef, "orders")
+);
 
 let presetLabel = $derived(view.activePresetLabel);
+let cabinetLabel = $derived(view.activeCabinetLabel);
 let filterLabel = $derived(
   view.activeFilter
     ? (filterItems.find((item) => item.key === view.activeFilter)?.label ?? view.activeFilter)
@@ -35,17 +45,32 @@ let groupLabel = $derived(
 let sortLabel = $derived(
   view.activeOrder
     ? (orderItems.find((item) => item.key === view.activeOrder)?.label ?? view.activeOrder)
-    : activeDef?.sequence?.order
-      ? (collection.logic.orders[activeDef.sequence.order]?.label ?? activeDef.sequence.order)
-      : "Default"
+    : isCabinetsMode
+      ? "Original"
+      : activeDef?.sequence?.order
+        ? (collection.logic.orders[activeDef.sequence.order]?.label ?? activeDef.sequence.order)
+        : "Default"
 );
 
 let isReverse = $derived(view.activeReverse);
 let items = $derived(view.groups);
 
-function selectPreset(ref: PresetRef) {
-  view.selectPreset(ref);
+function toggleSubView() {
+  view.toggleHomeSubView();
+}
+
+function selectLibrary(ref: PresetRef) {
+  view.selectLibrary(ref);
   document.getElementById("preset-menu")?.hidePopover();
+}
+
+function selectCabinet(ref: PresetRef) {
+  view.selectCabinet(ref);
+  document.getElementById("cabinet-menu")?.hidePopover();
+}
+
+function selectShelf(ref: PresetRef) {
+  view.selectShelf(ref);
 }
 
 function selectFilter(key: string) {
@@ -61,6 +86,19 @@ function selectGrouper(key: string) {
 function selectOrder(key: string) {
   view.setPresetOrder(key);
   document.getElementById("sort-menu")?.hidePopover();
+}
+
+function selectCabinetOrder(key: string | null) {
+  view.setCabinetOrder(key);
+  document.getElementById("sort-menu")?.hidePopover();
+}
+
+function selectOrderItem(key: string) {
+  if (isCabinetsMode) {
+    selectCabinetOrder(key);
+  } else {
+    selectOrder(key);
+  }
 }
 
 function toggleDirection() {
@@ -127,40 +165,90 @@ function toggleExpand(value: string) {
 <div class="v-sidebar-container">
   <div class="v-sidebar-controls">
     <div class="v-control-row">
-      <div class="v-button-wrapper v-flex-grow">
-        <button
-          type="button"
-          class="v-btn-icon v-sidebar-button v-btn-menu"
-          popovertarget="preset-menu"
-          title="Preset"
-          class:active={isPresetMenuOpen}
-        >
-          <span class="v-truncate btn-label iconless">{presetLabel}</span>
-          <span class="icon end-icon">{isPresetMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
-          >
-        </button>
+      <button
+        type="button"
+        class="v-btn-icon v-sidebar-button"
+        onclick={toggleSubView}
+        title={isCabinetsMode ? "Cabinets" : "Libraries"}
+      >
+        <span class="icon">{isCabinetsMode ? "shelves" : "auto_stories"}</span>
+      </button>
 
-        <div
-          id="preset-menu"
-          class="v-menu"
-          popover="auto"
-          ontoggle={(e) => {
-            isPresetMenuOpen = e.newState === "open";
-          }}
-        >
-          {#each roots as entry (presetKey(entry.ref))}
+      {#if isCabinetsMode}
+        {#if cabinets.length > 0}
+          <div class="v-button-wrapper v-flex-grow">
             <button
               type="button"
-              class="v-menu-item"
-              class:selected={view.activePreset !== null &&
-                presetKey(view.activePreset) === presetKey(entry.ref)}
-              onclick={() => selectPreset(entry.ref)}
+              class="v-btn-icon v-sidebar-button v-btn-menu"
+              popovertarget="cabinet-menu"
+              title="Cabinet"
+              class:active={isCabinetMenuOpen}
             >
-              {entry.label}
+              <span class="v-truncate btn-label iconless">{cabinetLabel}</span>
+              <span class="icon end-icon"
+                >{isCabinetMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+              >
             </button>
-          {/each}
+
+            <div
+              id="cabinet-menu"
+              class="v-menu"
+              popover="auto"
+              ontoggle={(e) => {
+                isCabinetMenuOpen = e.newState === "open";
+              }}
+            >
+              {#each cabinets as entry (presetKey(entry.ref))}
+                <button
+                  type="button"
+                  class="v-menu-item"
+                  class:selected={view.activeCabinet !== null &&
+                    presetKey(view.activeCabinet) === presetKey(entry.ref)}
+                  onclick={() => selectCabinet(entry.ref)}
+                >
+                  {entry.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      {:else}
+        <div class="v-button-wrapper v-flex-grow">
+          <button
+            type="button"
+            class="v-btn-icon v-sidebar-button v-btn-menu"
+            popovertarget="preset-menu"
+            title="Library"
+            class:active={isPresetMenuOpen}
+          >
+            <span class="v-truncate btn-label iconless">{presetLabel}</span>
+            <span class="icon end-icon"
+              >{isPresetMenuOpen ? "arrow_drop_up" : "arrow_drop_down"}</span
+            >
+          </button>
+
+          <div
+            id="preset-menu"
+            class="v-menu"
+            popover="auto"
+            ontoggle={(e) => {
+              isPresetMenuOpen = e.newState === "open";
+            }}
+          >
+            {#each libraries as entry (presetKey(entry.ref))}
+              <button
+                type="button"
+                class="v-menu-item"
+                class:selected={view.activePreset !== null &&
+                  presetKey(view.activePreset) === presetKey(entry.ref)}
+                onclick={() => selectLibrary(entry.ref)}
+              >
+                {entry.label}
+              </button>
+            {/each}
+          </div>
         </div>
-      </div>
+      {/if}
     </div>
 
     {#if filterItems.length > 0}
@@ -267,12 +355,22 @@ function toggleExpand(value: string) {
               isSortMenuOpen = e.newState === "open";
             }}
           >
+            {#if isCabinetsMode}
+              <button
+                type="button"
+                class="v-menu-item"
+                class:selected={view.activeOrder === null}
+                onclick={() => selectCabinetOrder(null)}
+              >
+                Original
+              </button>
+            {/if}
             {#each orderItems as { key, label } (key)}
               <button
                 type="button"
                 class="v-menu-item"
                 class:selected={view.activeOrder === key}
-                onclick={() => selectOrder(key)}
+                onclick={() => selectOrderItem(key)}
               >
                 {label}
               </button>
@@ -294,16 +392,16 @@ function toggleExpand(value: string) {
 
   <div class="v-sidebar-body">
     <div class="v-sidebar-scroll">
-      {#if hasChildren}
-        {#each children as child (presetKey(child.ref))}
+      {#if isCabinetsMode}
+        {#each shelves as shelf (presetKey(shelf.ref))}
           <button
             type="button"
             class="v-sidebar-item"
             class:active={view.activePreset !== null &&
-              presetKey(view.activePreset) === presetKey(child.ref)}
-            onclick={() => view.selectPreset(child.ref)}
+              presetKey(view.activePreset) === presetKey(shelf.ref)}
+            onclick={() => selectShelf(shelf.ref)}
           >
-            <span class="v-truncate label" title={child.label}>{child.label}</span>
+            <span class="v-truncate label" title={shelf.label}>{shelf.label}</span>
           </button>
         {/each}
       {:else}

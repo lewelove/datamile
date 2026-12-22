@@ -171,6 +171,7 @@ export interface AlbumDictEntry extends Omit<EntityDictEntry, "tags" | "objects"
 export interface GrouperTreeNode {
   value: string;
   label: string;
+  indices: number[];
   sublabel?: string | null;
   sort?: string | number;
   count?: number;
@@ -311,6 +312,9 @@ export interface PresetUiState {
 
 export interface PersistedState {
   activeTab?: string;
+  homeSubView?: "libraries" | "cabinets";
+  activeCabinet?: PresetRef | null;
+  activeLibrary?: PresetRef | null;
   activePreset?: PresetRef | null;
   presetStates?: Record<string, PresetUiState>;
   isShaderEnabled?: boolean;

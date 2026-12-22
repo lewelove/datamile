@@ -5,12 +5,14 @@ import { applyPersistedState, persistState } from "./persistence.svelte.ts";
 import {
   cardsFromView,
   containerChildren,
+  groupIndices,
   groupTree,
   normalizePresetState,
   presetAt,
   presetKey,
   presetLabel,
-  rootPresets,
+  presetsWithRole,
+  rowsForGroup,
   viewRequest
 } from "./presets.ts";
 import { postView } from "../api.ts";
@@ -24,17 +26,23 @@ import type {
   WsMessage
 } from "../types.ts";
 
+export type SidebarMode = "libraries" | "cabinets";
+
 export class ViewState {
   isLoading: boolean = $state(true);
   isConnected: boolean = $state(false);
+  homeSubView: SidebarMode = $state("libraries");
 
   focusedAlbum: FullAlbum | null = $state(null);
   focusedTarget: { media: string; id: string } | null = $state(null);
 
   activePreset: PresetRef | null = $state(null);
+  activeLibrary: PresetRef | null = $state(null);
+  activeCabinet: PresetRef | null = $state(null);
   presetStates: Record<string, PresetUiState> = $state({});
 
   rows: AlbumCardItem[] = $state([]);
+  allRows: AlbumCardItem[] = $state([]);
   groups: GrouperTreeNode[] = $state([]);
   viewVersion: number = $state(0);
   viewResetVersion: number = $state(0);
@@ -69,12 +77,24 @@ export class ViewState {
     return presetAt(collection.presets, this.activePreset);
   }
 
-  get presetRoots() {
-    return rootPresets(collection.presets);
+  get cabinetDef() {
+    return presetAt(collection.presets, this.activeCabinet);
   }
 
-  get presetChildren() {
-    return containerChildren(collection.presets, this.activePreset);
+  get isCabinetsMode(): boolean {
+    return this.homeSubView === "cabinets";
+  }
+
+  get libraryPresets() {
+    return presetsWithRole(collection.presets, "library");
+  }
+
+  get cabinetPresets() {
+    return presetsWithRole(collection.presets, "cabinet");
+  }
+
+  get cabinetChildren() {
+    return containerChildren(collection.presets, this.activeCabinet);
   }
 
   get activePresetLabel(): string {
@@ -82,6 +102,13 @@ export class ViewState {
       return "";
     }
     return presetLabel(this.activePreset[1], this.activeDef);
+  }
+
+  get activeCabinetLabel(): string {
+    if (!this.activeCabinet) {
+      return "";
+    }
+    return presetLabel(this.activeCabinet[1], this.cabinetDef);
   }
 
   get isShaderActive() {
@@ -138,7 +165,14 @@ export class ViewState {
   loadPresetState(ref: PresetRef) {
     const key = presetKey(ref);
     const preset = presetAt(collection.presets, ref);
-    const state = normalizePresetState(collection.logic, preset, this.presetStates[key]);
+    const ordersOverride =
+      this.homeSubView === "cabinets" ? (this.cabinetDef?.orders ?? []) : undefined;
+    const state = normalizePresetState(
+      collection.logic,
+      preset,
+      this.presetStates[key],
+      ordersOverride
+    );
     this.presetStates[key] = state;
     this.applyPresetState(state);
   }
@@ -156,15 +190,50 @@ export class ViewState {
   }
 
   validateAndNormalizePreset() {
-    const current = this.activePreset;
-    if (current && presetAt(collection.presets, current)) {
-      this.loadPresetState(current);
+    if (this.homeSubView === "cabinets") {
+      this.validateCabinet();
       return;
     }
-    const first = rootPresets(collection.presets)[0] ?? null;
-    this.activePreset = first ? first.ref : null;
-    if (first) {
-      this.loadPresetState(first.ref);
+    this.validateLibrary();
+  }
+
+  private validateLibrary() {
+    const libraries = this.libraryPresets;
+    const current = this.activeLibrary;
+    const valid =
+      current !== null && libraries.some((entry) => presetKey(entry.ref) === presetKey(current));
+    if (!valid) {
+      this.activeLibrary = libraries[0]?.ref ?? null;
+    }
+    this.activePreset = this.activeLibrary;
+    if (this.activePreset) {
+      this.loadPresetState(this.activePreset);
+    } else {
+      this.resetSelections();
+    }
+  }
+
+  private validateCabinet() {
+    const cabinets = this.cabinetPresets;
+    const currentCabinet = this.activeCabinet;
+    const validCabinet =
+      currentCabinet !== null &&
+      cabinets.some((entry) => presetKey(entry.ref) === presetKey(currentCabinet));
+    if (!validCabinet) {
+      this.activeCabinet = cabinets[0]?.ref ?? null;
+    }
+
+    const children = this.cabinetChildren;
+    const currentShelf = this.activePreset;
+    const validShelf =
+      currentShelf !== null &&
+      children.some((entry) => presetKey(entry.ref) === presetKey(currentShelf));
+    if (!validShelf) {
+      this.activePreset = children[0]?.ref ?? null;
+    }
+
+    if (this.activePreset) {
+      this.loadPresetState(this.activePreset);
     } else {
       this.resetSelections();
     }
@@ -188,8 +257,10 @@ export class ViewState {
       if (seq !== this.viewSeq) {
         return;
       }
-      this.rows = cardsFromView(response);
+      this.allRows = cardsFromView(response);
       this.groups = groupTree(response);
+      this.reconcileGroupFilter();
+      this.updateRows();
       this.viewVersion++;
       if (resetScroll) {
         this.viewResetVersion++;
@@ -200,14 +271,82 @@ export class ViewState {
         return;
       }
       console.error(error);
+      this.allRows = [];
       this.rows = [];
       this.groups = [];
       this.isLoading = false;
     }
   }
 
-  selectPreset(ref: PresetRef) {
+  private reconcileGroupFilter() {
+    const { key, val } = this.activeGroupFilter;
+    if (
+      !key ||
+      !val ||
+      key !== this.activeSidebarGrouper ||
+      groupIndices(this.groups, val) === null
+    ) {
+      this.activeGroupFilter = { key: null, val: null };
+    }
+  }
+
+  private updateRows() {
+    this.rows = rowsForGroup(this.allRows, this.groups, this.activeGroupFilter);
+  }
+
+  toggleHomeSubView() {
     this.saveCurrentPresetState();
+    this.homeSubView = this.homeSubView === "libraries" ? "cabinets" : "libraries";
+    this.validateAndNormalizePreset();
+    this.focusedAlbum = null;
+    this.focusedTarget = null;
+    this.refreshView(true);
+    this.persistState();
+  }
+
+  selectLibrary(ref: PresetRef) {
+    this.saveCurrentPresetState();
+    this.homeSubView = "libraries";
+    this.activeLibrary = ref;
+    this.activePreset = ref;
+    this.loadPresetState(ref);
+    this.focusedAlbum = null;
+    this.focusedTarget = null;
+    this.refreshView(true);
+    this.persistState();
+  }
+
+  selectCabinet(ref: PresetRef) {
+    this.saveCurrentPresetState();
+    const sameCabinet =
+      this.activeCabinet !== null && presetKey(this.activeCabinet) === presetKey(ref);
+    this.homeSubView = "cabinets";
+    this.activeCabinet = ref;
+
+    const children = this.cabinetChildren;
+    const currentShelf = this.activePreset;
+    const keepShelf =
+      sameCabinet &&
+      currentShelf !== null &&
+      children.some((entry) => presetKey(entry.ref) === presetKey(currentShelf));
+    if (!keepShelf) {
+      this.activePreset = children[0]?.ref ?? null;
+    }
+
+    if (this.activePreset) {
+      this.loadPresetState(this.activePreset);
+    } else {
+      this.resetSelections();
+    }
+    this.focusedAlbum = null;
+    this.focusedTarget = null;
+    this.refreshView(true);
+    this.persistState();
+  }
+
+  selectShelf(ref: PresetRef) {
+    this.saveCurrentPresetState();
+    this.homeSubView = "cabinets";
     this.activePreset = ref;
     this.loadPresetState(ref);
     this.focusedAlbum = null;
@@ -227,6 +366,12 @@ export class ViewState {
 
   setPresetOrder(key: string) {
     this.activeOrder = this.activeOrder === key ? null : key;
+    this.refreshView(true);
+    this.persistState();
+  }
+
+  setCabinetOrder(key: string | null) {
+    this.activeOrder = key;
     this.refreshView(true);
     this.persistState();
   }
@@ -258,7 +403,9 @@ export class ViewState {
     }
     this.focusedAlbum = null;
     this.focusedTarget = null;
-    this.refreshView(true);
+    this.updateRows();
+    this.viewVersion++;
+    this.viewResetVersion++;
     this.persistState();
   }
 

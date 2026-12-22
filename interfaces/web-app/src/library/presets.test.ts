@@ -1,17 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
   ROW_BRANCHES,
+  asPresetRef,
   cardsFromView,
   containerChildren,
   entityViewRequest,
-  groupRows,
+  groupIndices,
   groupTree,
   logicFromMessage,
   menuItems,
   normalizePresetState,
   presetLabel,
   presetsFromMessage,
-  rootPresets,
+  presetsWithRole,
+  rowsForGroup,
   viewRequest
 } from "./presets.ts";
 import type { LogicWire, PresetMap, ViewResponse, WsMessage } from "../types.ts";
@@ -26,6 +28,13 @@ const logic: LogicWire = {
 };
 
 const presets: PresetMap = {
+  library: {
+    all: {
+      label: "All",
+      set: { media: "album" },
+      sequence: { reverse: false }
+    }
+  },
   shelf: {
     ambient: {
       label: "Ambient 50",
@@ -113,9 +122,26 @@ describe("preset navigation", () => {
     ]);
   });
 
-  // The top menu offers roots only; children appear inside their container.
-  test("root presets leave out child references", () => {
-    expect(rootPresets(presets).map((entry) => entry.ref)).toEqual([["cabinet", "music"]]);
+  // The role menus list every Preset of that role in wire order.
+  test("presets of one role keep their wire order", () => {
+    expect(presetsWithRole(presets, "library").map((entry) => entry.ref)).toEqual([
+      ["library", "all"]
+    ]);
+    expect(presetsWithRole(presets, "cabinet").map((entry) => entry.ref)).toEqual([
+      ["cabinet", "music"]
+    ]);
+    expect(presetsWithRole(presets, "shelf").map((entry) => entry.label)).toEqual([
+      "Ambient 50",
+      "recent"
+    ]);
+  });
+
+  // A saved Preset reference is accepted only as two strings.
+  test("a preset reference is a two-string pair", () => {
+    expect(asPresetRef(["library", "all"])).toEqual(["library", "all"]);
+    expect(asPresetRef("all_albums")).toBeNull();
+    expect(asPresetRef(["library"])).toBeNull();
+    expect(asPresetRef(["library", 1])).toBeNull();
   });
 
   // A query Preset shows its label, or its name when it declares none.
@@ -162,7 +188,8 @@ describe("view request", () => {
     });
   });
 
-  // The filter menu narrows the set and the group filter adds the grouper leaf.
+  // The filter menu narrows the set. The group selection stays out of the
+  // request so the same response carries the full sidebar.
   test("applies the filter, order, reverse, and group selection", () => {
     expect(
       viewRequest(presets["shelf"]["ambient"], {
@@ -173,16 +200,19 @@ describe("view request", () => {
         group: { key: "genre", val: "Rock" }
       })
     ).toEqual({
-      set: {
-        and: [
-          { and: [{ filter: "owned" }, { filter: "recent" }] },
-          { grouper: "genre", group: "Rock" }
-        ]
-      },
+      set: { and: [{ filter: "owned" }, { filter: "recent" }] },
       sequence: { order: "year", reverse: true },
       branches: ROW_BRANCHES,
       groupers: ["genre"]
     });
+  });
+
+  // A shelf uses the cabinet order list when it declares none of its own.
+  test("a cabinet order replaces the shelf sequence order", () => {
+    const shelf = presets["shelf"]["recent"];
+    const state = normalizePresetState(logic, shelf, { order: "year", reverse: true }, ["year"]);
+    expect(state.order).toBe("year");
+    expect(viewRequest(shelf, state).sequence).toEqual({ order: "year", reverse: true });
   });
   // A saved group filter survives only while the Grouper still lists the group.
   test("a stale group filter is dropped after a reload", () => {
@@ -221,19 +251,32 @@ describe("view response", () => {
     expect(cards[0].images?.main?.[0]?.address).toBe("abc");
   });
 
-  // Groups resolve through the returned rows: positions index `targets`.
-  test("groups carry counts and point at the returned rows", () => {
+  // Groups resolve through the returned rows: positions index `targets`, and
+  // the client keeps them so a group click filters the grid without another
+  // request.
+  test("groups carry counts and row positions", () => {
     const tree = groupTree(view);
     expect(tree).toEqual([
       {
         value: "Rock",
         label: "Rock",
         count: 1,
-        children: [{ value: "2001", label: "2001", count: 1, children: undefined }]
+        indices: [1],
+        children: [{ value: "2001", label: "2001", count: 1, indices: [1], children: undefined }]
       },
-      { value: "Jazz", label: "Jazz", count: 1, children: undefined }
+      { value: "Jazz", label: "Jazz", count: 1, indices: [0], children: undefined }
     ]);
-    const rock = view.groups?.[0];
-    expect(rock && groupRows(view, rock).map((row) => row.id)).toEqual(["Artist - Zeta"]);
+
+    expect(groupIndices(tree, "Rock")).toEqual([1]);
+    expect(groupIndices(tree, "Noise")).toBeNull();
+
+    const cards = cardsFromView(view);
+    expect(rowsForGroup(cards, tree, { key: "genre", val: "Rock" }).map((row) => row.id)).toEqual([
+      "Artist - Zeta"
+    ]);
+    expect(rowsForGroup(cards, tree, null).map((row) => row.id)).toEqual([
+      "Artist - Alpha",
+      "Artist - Zeta"
+    ]);
   });
 });

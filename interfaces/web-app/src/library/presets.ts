@@ -65,25 +65,25 @@ export interface PresetEntry {
   def: PresetDef | null;
 }
 
-function allEntries(presets: PresetMap): PresetEntry[] {
-  const entries: PresetEntry[] = [];
-  for (const [role, names] of Object.entries(presets)) {
-    for (const [name, def] of Object.entries(names)) {
-      entries.push({ ref: [role, name], label: presetLabel(name, def), def });
-    }
-  }
-  return entries;
+/** The Presets of one role in wire order. */
+export function presetsWithRole(presets: PresetMap, role: string): PresetEntry[] {
+  return Object.entries(presets[role] ?? {}).map(([name, def]) => ({
+    ref: [role, name],
+    label: presetLabel(name, def),
+    def
+  }));
 }
 
-/** The Presets a client selects from the top menu: those that are not a child. */
-export function rootPresets(presets: PresetMap): PresetEntry[] {
-  const childKeys = new Set<string>();
-  for (const entry of allEntries(presets)) {
-    for (const ref of entry.def?.presets ?? []) {
-      childKeys.add(presetKey(ref));
-    }
+/** A saved Preset reference, or `null` when the value is not a two-string pair. */
+export function asPresetRef(value: unknown): PresetRef | null {
+  if (!Array.isArray(value) || value.length !== 2) {
+    return null;
   }
-  return allEntries(presets).filter((entry) => !childKeys.has(presetKey(entry.ref)));
+  const [role, name] = value;
+  if (typeof role !== "string" || typeof name !== "string") {
+    return null;
+  }
+  return [role, name];
 }
 
 /** The child Presets of one container, in declared order. */
@@ -126,18 +126,19 @@ export function defaultPresetState(preset: PresetDef | null): PresetUiState {
   };
 }
 
-/** Fits a saved UI state to the Preset's declared option lists and the logic wire. */
+/** Fits a saved UI state to the Preset's option lists and the logic wire. */
 export function normalizePresetState(
   logic: LogicWire,
   preset: PresetDef | null,
-  state: PresetUiState | undefined
+  state: PresetUiState | undefined,
+  ordersOverride?: string[]
 ): PresetUiState {
   const base = defaultPresetState(preset);
   if (!state) {
     return base;
   }
   const filters = preset?.filters ?? [];
-  const orders = preset?.orders ?? [];
+  const orders = ordersOverride ?? preset?.orders ?? [];
   const groupers = preset?.groupers ?? [];
   const grouper = state.grouper && groupers.includes(state.grouper) ? state.grouper : base.grouper;
   const groups = grouper ? (logic.groupers[grouper]?.groups ?? []) : [];
@@ -170,9 +171,6 @@ export function viewRequest(preset: PresetDef | null, state: PresetUiState): Vie
   let set: SetExpr = preset?.set ?? true;
   if (state.filter) {
     set = { and: [set, { filter: state.filter }] };
-  }
-  if (state.group?.key && state.group.val) {
-    set = { and: [set, { grouper: state.group.key, group: state.group.val }] };
   }
 
   const presetSequence = preset?.sequence ?? { reverse: false };
@@ -236,6 +234,7 @@ function groupNode(group: ViewGroup): GrouperTreeNode {
   return {
     value: group.group,
     label: group.group,
+    indices: group.indices,
     count: group.indices.length,
     children: children && children.length > 0 ? children : undefined
   };
@@ -246,9 +245,32 @@ export function groupTree(response: ViewResponse): GrouperTreeNode[] {
   return (response.groups ?? []).map(groupNode);
 }
 
-/** The rows one group names, in the response order. */
-export function groupRows(response: ViewResponse, group: ViewGroup): ViewRow[] {
-  return group.indices
-    .map((index) => response.targets[index])
-    .filter((row): row is ViewRow => Boolean(row));
+/** The row positions of one group in a sidebar tree, or `null` when absent. */
+export function groupIndices(groups: GrouperTreeNode[], value: string): number[] | null {
+  for (const group of groups) {
+    if (group.value === value) {
+      return group.indices;
+    }
+    const nested = group.children ? groupIndices(group.children, value) : null;
+    if (nested !== null) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+/** The grid rows for one selected group, in base row order. */
+export function rowsForGroup(
+  rows: AlbumCardItem[],
+  groups: GrouperTreeNode[],
+  group: GroupFilter | null
+): AlbumCardItem[] {
+  if (!group?.val) {
+    return rows;
+  }
+  const indices = groupIndices(groups, group.val);
+  if (indices === null) {
+    return rows;
+  }
+  return indices.map((index) => rows[index]).filter((row): row is AlbumCardItem => Boolean(row));
 }

@@ -124,6 +124,7 @@ in
     trap 'rm -rf "$HOME"' EXIT
 
     cargo test --workspace
+    (cd "$ROOT/actions/python/rename" && python3 -m unittest discover -p 'test_*.py')
     (cd "$ROOT/interfaces/web-app" && bun run test && bun run lint)
   '';
 

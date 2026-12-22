@@ -109,6 +109,30 @@ def process_album(target_dir, auto_apply, server_url):
     if not rename_tasks:
         return True
 
+    destinations = set()
+    for task in rename_tasks:
+        new_path = task["new_path"]
+        if new_path.exists() or new_path.is_symlink():
+            print(f"\033[31mError: destination already exists: {new_path}\033[0m")
+            return False
+        if new_path in destinations:
+            print(f"\033[31mError: two tracks would write {new_path}\033[0m")
+            return False
+        destinations.add(new_path)
+
+    all_paths = {task["old_path"] for task in rename_tasks} | destinations
+    for idx, task in enumerate(rename_tasks):
+        old_path = task["old_path"]
+        temp_path = old_path.with_name(f"{old_path.name}.tmp_rename_{idx}")
+        if (
+            temp_path.exists()
+            or temp_path.is_symlink()
+            or temp_path in all_paths
+        ):
+            print(f"\033[31mError: temporary path already in use: {temp_path}\033[0m")
+            return False
+        task["temp_path"] = temp_path
+
     print(f"\n\033[1;36m{target_dir.name}\033[0m")
     for task in rename_tasks:
         print(f"\033[1m🎵 {task['rel_path']}\033[0m")
@@ -125,16 +149,35 @@ def process_album(target_dir, auto_apply, server_url):
         except Exception:
             return True
 
-    temp_tasks = []
-    for idx, task in enumerate(rename_tasks):
-        old_p = task["old_path"]
-        new_p = task["new_path"]
-        temp_p = old_p.with_name(f"{old_p.name}.tmp_rename_{idx}")
-        old_p.rename(temp_p)
-        temp_tasks.append((temp_p, new_p))
+    staged = []
+    finalized = []
+    try:
+        for task in rename_tasks:
+            old_p = task["old_path"]
+            temp_p = task["temp_path"]
+            old_p.rename(temp_p)
+            staged.append((temp_p, old_p))
 
-    for temp_p, new_p in temp_tasks:
-        temp_p.rename(new_p)
+        for task in rename_tasks:
+            temp_p = task["temp_path"]
+            new_p = task["new_path"]
+            temp_p.rename(new_p)
+            finalized.append((new_p, task["old_path"]))
+    except OSError as error:
+        print(f"\033[31mError: rename failed: {error}\033[0m")
+        for current, old_p in reversed(finalized):
+            try:
+                current.rename(old_p)
+            except OSError as restore_error:
+                print(f"\033[31mError: could not restore {old_p}: {restore_error}\033[0m")
+        for temp_p, old_p in reversed(staged):
+            if not temp_p.exists():
+                continue
+            try:
+                temp_p.rename(old_p)
+            except OSError as restore_error:
+                print(f"\033[31mError: could not restore {old_p}: {restore_error}\033[0m")
+        return False
 
     print("\033[32m✔ Done.\033[0m")
     if album_id and server_url:

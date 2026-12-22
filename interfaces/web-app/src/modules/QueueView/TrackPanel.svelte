@@ -13,7 +13,7 @@ let currentFile = $derived(displayed?.file ?? null);
 let activeId = $derived(displayed?.mediaId ?? null);
 let activeTrackIdx = $derived(displayed?.nodeIndex ?? null);
 
-let fullAlbum = $derived(activeId ? collection.fullAlbumCache[activeId] : null);
+let fullAlbum = $derived(activeId ? collection.cachedEntity("album", activeId) : null);
 let currentTrackFull = $derived(
   activeTrackIdx !== null ? (tracksOf(fullAlbum?.album)[activeTrackIdx] ?? null) : null
 );

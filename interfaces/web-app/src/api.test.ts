@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { executeAction, imageUrl, postView } from "./api.ts";
+import { executeAction, imageUrl, postView, updateMedia } from "./api.ts";
 import { albumTargets, entityTargets } from "./library/actions.ts";
 
 describe("imageUrl", () => {
@@ -99,6 +99,39 @@ describe("postView", () => {
 
     try {
       await expect(postView({})).rejects.toThrow("unknown grouper");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+describe("rejected requests", () => {
+  // A missing Action returns a 404 with an error body. The caller must enter
+  // its catch path instead of treating the error object as a success value.
+  test("executeAction throws the daemon error text", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "Action 'missing' is not registered." }), {
+        status: 404
+      })) as unknown as typeof fetch;
+
+    try {
+      await expect(executeAction("missing")).rejects.toThrow("Action 'missing' is not registered.");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  // A failed media update must reject instead of returning the error body.
+  test("updateMedia throws the daemon error text", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "Media 'album' not found" }), {
+        status: 404
+      })) as unknown as typeof fetch;
+
+    try {
+      await expect(updateMedia("album", "missing")).rejects.toThrow("Media 'album' not found");
     } finally {
       globalThis.fetch = original;
     }

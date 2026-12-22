@@ -52,6 +52,20 @@ export function imageUrl(
 }
 
 /**
+ * Reads one JSON response and throws the daemon error on a non-2xx status.
+ *
+ * Every helper uses this function, so an error body never becomes a success
+ * value.
+ */
+async function responseJson(response: Response, fallback: string): Promise<unknown> {
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `${fallback} with ${response.status}`);
+  }
+  return await response.json();
+}
+
+/**
  * Sends one View request and returns the ordered rows and groups.
  *
  * A rejected request throws, so the caller never renders a stale screen as if
@@ -63,11 +77,7 @@ export async function postView(request: ViewRequest): Promise<ViewResponse> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request)
   });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error || `View request failed with ${response.status}`);
-  }
-  return (await response.json()) as ViewResponse;
+  return (await responseJson(response, "View request failed")) as ViewResponse;
 }
 
 export async function playMedia(
@@ -91,7 +101,7 @@ export async function playMedia(
   const response = await fetch(`/api/media/${type}/play/${encodedId}${suffix}`, {
     method: "POST"
   });
-  return await response.json();
+  return await responseJson(response, "Playback request failed");
 }
 
 export async function queueMedia(
@@ -112,12 +122,12 @@ export async function queueMedia(
   const response = await fetch(`/api/media/${type}/queue/${encodedId}${suffix}`, {
     method: "POST"
   });
-  return await response.json();
+  return await responseJson(response, "Queue request failed");
 }
 
 export async function jumpToQueueIndex(index: string | number): Promise<unknown> {
   const response = await fetch(`/api/playback/jump/${index}`, { method: "POST" });
-  return await response.json();
+  return await responseJson(response, "Playback request failed");
 }
 
 /**
@@ -136,11 +146,11 @@ export async function executeAction(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, targets, options, execute: true })
   });
-  return await response.json();
+  return await responseJson(response, "Action request failed");
 }
 
 export async function updateMedia(type: string, id: string): Promise<unknown> {
   const encodedId = encodeURIComponent(id);
   const response = await fetch(`/api/media/${type}/update/${encodedId}`, { method: "POST" });
-  return await response.json();
+  return await responseJson(response, "Media update failed");
 }

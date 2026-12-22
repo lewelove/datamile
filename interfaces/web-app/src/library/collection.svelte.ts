@@ -61,6 +61,7 @@ class CollectionStore {
   handleMessage(json: WsMessage) {
     if (json.type === "INIT") {
       this.dict = json.media?.album || {};
+      this.fullAlbumCache = {};
       if (json.actions) {
         this.actions = json.actions;
       }
@@ -76,22 +77,27 @@ class CollectionStore {
       if (json.removed) {
         for (const id of json.removed) {
           if (!json.updated || !json.updated[id]) {
-            delete this.dict[id];
+            if (json.media_type === "album") {
+              delete this.dict[id];
+            }
             delete this.fullAlbumCache[entityKey(json.media_type, id)];
           }
         }
       }
       if (json.updated) {
         for (const [id, dictEntry] of Object.entries(json.updated)) {
-          if (dictEntry && Object.keys(dictEntry).length > 0) {
-            this.dict[id] = dictEntry;
-          } else {
-            delete this.dict[id];
+          if (json.media_type === "album") {
+            if (dictEntry && Object.keys(dictEntry).length > 0) {
+              this.dict[id] = dictEntry;
+            } else {
+              delete this.dict[id];
+            }
           }
           delete this.fullAlbumCache[entityKey(json.media_type, id)];
         }
       }
     } else if (json.type === "LOGIC_UPDATE") {
+      this.fullAlbumCache = {};
       if (json.actions) {
         this.actions = json.actions;
       }

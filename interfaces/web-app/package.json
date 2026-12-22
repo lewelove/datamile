@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "bun test",
+    "test": "bun test --preload ./src/test-preload.ts",
     "lint:logic": "eslint .",
     "lint:css": "stylelint '**/*.{css,svelte}'",
     "lint": "bun run check && bun run lint:logic && bun run lint:css",

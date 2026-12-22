@@ -71,6 +71,17 @@ impl MediaEngine {
     /// The returned VM already evaluated `init.lua`. The caller keeps it for
     /// logic evaluation, discovery and actions, so the config runs once.
     pub fn load(&self) -> Result<(ConfigSnapshot, MediaVm)> {
+        let (snapshot, vm) = self.prepare_load()?;
+        self.install_state(&snapshot.state)?;
+
+        Ok((snapshot, vm))
+    }
+
+    /// Re-reads the config and discovery without installing the media state.
+    ///
+    /// A reload prepares the snapshot and VM first, then calls
+    /// [`Self::install_state`] only after every fallible step succeeds.
+    pub fn prepare_load(&self) -> Result<(ConfigSnapshot, MediaVm)> {
         let config_path = self.config_path.clone();
 
         let DiscoveredStandalone {
@@ -100,10 +111,6 @@ impl MediaEngine {
             }
         };
 
-        // No persisted dependency graph: the reverse index is rebuilt from the
-        // state files, which already hold the external entries.
-        self.shared.install(&state)?;
-
         let snapshot = ConfigSnapshot {
             server: ServerConfig {
                 host,
@@ -120,6 +127,11 @@ impl MediaEngine {
         };
 
         Ok((snapshot, vm))
+    }
+
+    /// Installs one prepared media state and rebuilds the external index.
+    pub fn install_state(&self, state: &MediaState) -> Result<()> {
+        self.shared.install(state)
     }
 
     /// The state the last load installed.

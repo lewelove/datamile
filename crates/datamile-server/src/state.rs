@@ -225,6 +225,8 @@ pub struct ServerState {
     /// Why the last config reload failed, if it did. `/api/identity` reports it
     /// so a CLI refuses to delegate to a daemon with a stale config.
     last_reload_error: RwLock<Option<String>>,
+    /// One config reload at a time, so a second caller waits for the first.
+    reload_lock: tokio::sync::Mutex<()>,
     /// One broadcast channel for every `/ws` client.
     pub(crate) events: broadcast::Sender<String>,
     /// The MPD command sink. Its actor owns the connection and reconnects.
@@ -279,6 +281,7 @@ impl ServerState {
             allow,
             playing: RwLock::new(String::new()),
             last_reload_error: RwLock::new(None),
+            reload_lock: tokio::sync::Mutex::new(()),
             events,
             mpd,
             images: Arc::new(ImageTaskRegistry::default()),
@@ -312,6 +315,7 @@ impl ServerState {
     /// `GET /api/identity`, so a CLI refuses to delegate to a daemon that
     /// serves a config the disk no longer has.
     pub(crate) async fn reload_config(&self) -> Result<Arc<ConfigSnapshot>> {
+        let _reload = self.reload_lock.lock().await;
         match self.reload_snapshot().await {
             Ok(snapshot) => {
                 let manifest = self.logic.read().await.manifest.clone();
@@ -334,39 +338,50 @@ impl ServerState {
         let cost = Arc::clone(&self.logic_cost);
 
         tokio::task::spawn_blocking(move || {
-            let snapshot = crate::evaluate::reload_and_record_boot(&actor, &cost)?;
+            let (token, snapshot) =
+                crate::evaluate::prepare_reload_and_record_boot(&actor, &cost)?;
 
             let mut current = logic.blocking_write();
             let mut next = current.clone();
-            next.set_declared_media(snapshot.state.media_types());
-            let gaps = next.read_chunk_gaps(&snapshot.manifest)?;
-            let built = if gaps.is_empty() {
-                HashMap::new()
-            } else {
-                actor.build_read_chunks(gaps)?
-            };
-            next.sync_read_chunks(&snapshot.manifest, &built)?;
-            let inputs = next.evaluation_inputs();
-            let requests = crate::evaluate::requests_from_inputs(&inputs);
-            let evaluations = crate::evaluate::evaluate_requests(
-                &actor,
-                &snapshot.state.config_path,
-                snapshot.state.compiler_jobs(),
-                requests,
-                &cost,
-            )?;
-            let results = inputs
-                .into_iter()
-                .zip(evaluations)
-                .map(|(input, evaluation)| (input.uid, evaluation))
-                .collect();
+            let built = (|| -> Result<()> {
+                next.set_declared_media(snapshot.state.media_types());
+                let gaps = next.read_chunk_gaps(&snapshot.manifest)?;
+                let built = if gaps.is_empty() {
+                    HashMap::new()
+                } else {
+                    actor.build_read_chunks_pending(token, gaps)?
+                };
+                next.sync_read_chunks(&snapshot.manifest, &built)?;
+                let inputs = next.evaluation_inputs();
+                let requests = crate::evaluate::requests_from_inputs(&inputs);
+                let evaluations = crate::evaluate::evaluate_requests_with(
+                    |batch| actor.evaluate_logic_batch_pending(token, batch),
+                    &snapshot.state.config_path,
+                    snapshot.state.compiler_jobs(),
+                    requests,
+                    &cost,
+                )?;
+                let results = inputs
+                    .into_iter()
+                    .zip(evaluations)
+                    .map(|(input, evaluation)| (input.uid, evaluation))
+                    .collect();
 
-            next.apply_evaluations(
-                &snapshot.state.config_path,
-                snapshot.manifest.clone(),
-                results,
-            );
-            actor.apply_grouper_groups(&mut next)?;
+                next.apply_evaluations(
+                    &snapshot.state.config_path,
+                    snapshot.manifest.clone(),
+                    results,
+                );
+                actor.apply_grouper_groups_pending(token, &mut next)?;
+                Ok(())
+            })();
+
+            if let Err(error) = built {
+                actor.abort_reload(token);
+                return Err(error);
+            }
+
+            actor.commit_reload(token)?;
             *current = next;
 
             Ok::<_, anyhow::Error>(Arc::new(snapshot))

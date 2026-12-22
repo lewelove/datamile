@@ -25,9 +25,30 @@ pub(crate) fn evaluate_requests(
     actor: &LuaActor,
     config_path: &Path,
     workers: Option<usize>,
-    mut requests: Vec<EvaluationRequest>,
+    requests: Vec<EvaluationRequest>,
     cost: &PoolCost,
 ) -> Result<Vec<EvaluatedEntity>> {
+    evaluate_requests_with(
+        |batch| actor.evaluate_logic_batch(batch),
+        config_path,
+        workers,
+        requests,
+        cost,
+    )
+}
+
+/// Evaluates every request on the supplied batch evaluator and returns one
+/// result per request, in order.
+pub(crate) fn evaluate_requests_with<F>(
+    evaluate_batch: F,
+    config_path: &Path,
+    workers: Option<usize>,
+    mut requests: Vec<EvaluationRequest>,
+    cost: &PoolCost,
+) -> Result<Vec<EvaluatedEntity>>
+where
+    F: Fn(Vec<EvaluationRequest>) -> Result<Vec<Result<EvaluatedEntity>>>,
+{
     let count = requests.len();
     if count == 0 {
         return Ok(Vec::new());
@@ -45,7 +66,7 @@ pub(crate) fn evaluate_requests(
     let rest = requests.split_off(1);
 
     let started = Instant::now();
-    let first = actor.evaluate_logic_batch(requests)?;
+    let first = evaluate_batch(requests)?;
     cost.record_per_item(started.elapsed());
 
     let remaining = if rest.is_empty() {
@@ -53,7 +74,7 @@ pub(crate) fn evaluate_requests(
     } else if cost.pool_wins(rest.len(), threads) {
         evaluate_in_parallel(|| open_logic_vm(config_path), &rest, threads, cost)?
     } else {
-        actor.evaluate_logic_batch(rest)?
+        evaluate_batch(rest)?
     };
 
     let results: Vec<Result<EvaluatedEntity>> =
@@ -91,6 +112,18 @@ pub(crate) fn reload_and_record_boot(
     cost.record_boot(started.elapsed());
 
     Ok(snapshot)
+}
+
+/// Prepares a reload and records what the load cost.
+pub(crate) fn prepare_reload_and_record_boot(
+    actor: &LuaActor,
+    cost: &PoolCost,
+) -> Result<(u64, ConfigSnapshot)> {
+    let started = Instant::now();
+    let prepared = actor.prepare_reload()?;
+    cost.record_boot(started.elapsed());
+
+    Ok(prepared)
 }
 
 /// One request per indexed input, in the same order.

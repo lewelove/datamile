@@ -30,6 +30,32 @@ enum Command {
     Reload {
         reply: oneshot::Sender<Result<ConfigSnapshot>>,
     },
+    PrepareReload {
+        reply: oneshot::Sender<Result<(u64, ConfigSnapshot)>>,
+    },
+    BuildReadChunksPending {
+        token: u64,
+        jobs: Vec<ReadChunkJob>,
+        reply: oneshot::Sender<Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>>>,
+    },
+    EvaluateLogicBatchPending {
+        token: u64,
+        requests: Vec<EvaluationRequest>,
+        reply: oneshot::Sender<Result<Vec<Result<EvaluatedEntity>>>>,
+    },
+    EvaluateGrouperGroupsPending {
+        token: u64,
+        observed: HashMap<String, Vec<String>>,
+        reply: oneshot::Sender<Result<HashMap<String, Vec<String>>>>,
+    },
+    CommitReload {
+        token: u64,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    AbortReload {
+        token: u64,
+        reply: oneshot::Sender<()>,
+    },
     Discover {
         reply: oneshot::Sender<Result<(MediaState, Discovery)>>,
     },
@@ -55,10 +81,6 @@ enum Command {
     },
     ScanLocks {
         reply: oneshot::Sender<Result<Vec<ParsedEntity>>>,
-    },
-    BuildReadChunks {
-        jobs: Vec<ReadChunkJob>,
-        reply: oneshot::Sender<Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>>>,
     },
     ExecuteAction {
         name: String,
@@ -94,6 +116,68 @@ impl LuaActor {
         self.call(|reply| Command::Reload { reply })?
     }
 
+    /// Loads a new VM and keeps it off to the side until [`Self::commit_reload`].
+    pub fn prepare_reload(&self) -> Result<(u64, ConfigSnapshot)> {
+        self.call(|reply| Command::PrepareReload { reply })?
+    }
+
+    /// Builds read chunks on one prepared reload VM.
+    pub fn build_read_chunks_pending(
+        &self,
+        token: u64,
+        jobs: Vec<ReadChunkJob>,
+    ) -> Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>> {
+        self.call(|reply| Command::BuildReadChunksPending { token, jobs, reply })?
+    }
+
+    /// Evaluates one batch on one prepared reload VM.
+    pub fn evaluate_logic_batch_pending(
+        &self,
+        token: u64,
+        requests: Vec<EvaluationRequest>,
+    ) -> Result<Vec<Result<EvaluatedEntity>>> {
+        self.call(|reply| Command::EvaluateLogicBatchPending {
+            token,
+            requests,
+            reply,
+        })?
+    }
+
+    /// Orders every Grouper's observed groups on one prepared reload VM.
+    pub fn evaluate_grouper_groups_pending(
+        &self,
+        token: u64,
+        observed: &HashMap<String, Vec<String>>,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        self.call(|reply| Command::EvaluateGrouperGroupsPending {
+            token,
+            observed: observed.clone(),
+            reply,
+        })?
+    }
+
+    /// Applies the prepared VM's group order to the index.
+    pub(crate) fn apply_grouper_groups_pending(
+        &self,
+        token: u64,
+        logic: &mut LogicEngine,
+    ) -> Result<()> {
+        let observed = logic.observed_groups();
+        let ordered = self.evaluate_grouper_groups_pending(token, &observed)?;
+        logic.set_grouper_groups(ordered);
+        Ok(())
+    }
+
+    /// Installs the prepared media state and swaps the prepared VM in.
+    pub fn commit_reload(&self, token: u64) -> Result<()> {
+        self.call(|reply| Command::CommitReload { token, reply })?
+    }
+
+    /// Drops one prepared reload without changing the active state.
+    pub fn abort_reload(&self, token: u64) {
+        let _ = self.call(|reply| Command::AbortReload { token, reply });
+    }
+
     /// Runs discovery over the loaded schema.
     ///
     /// The state comes back with the roots, so the caller compiles them
@@ -118,14 +202,6 @@ impl LuaActor {
     /// Reads every lock file on disk and builds its Entity record and chunks.
     pub fn scan_locks(&self) -> Result<Vec<ParsedEntity>> {
         self.call(|reply| Command::ScanLocks { reply })?
-    }
-
-    /// Builds the missing read chunks for a manifest reload.
-    pub fn build_read_chunks(
-        &self,
-        jobs: Vec<ReadChunkJob>,
-    ) -> Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>> {
-        self.call(|reply| Command::BuildReadChunks { jobs, reply })?
     }
 
     /// Evaluates one batch of stored locks on the warm VM in one command.
@@ -202,86 +278,220 @@ impl LuaActor {
     }
 }
 
+/// One prepared VM and media state waiting for the reload commit.
+struct PendingReload {
+    token: u64,
+    vm: MediaVm,
+    state: MediaState,
+}
+
+/// The VM and the one prepared reload that the actor thread owns.
+struct ActorState {
+    vm: Option<MediaVm>,
+    pending: Option<PendingReload>,
+    next_token: u64,
+}
+
+impl ActorState {
+    fn new() -> Self {
+        Self {
+            vm: None,
+            pending: None,
+            next_token: 1,
+        }
+    }
+
+    /// Re-reads the config and swaps the VM immediately.
+    fn reload(&mut self, media: &MediaEngine) -> Result<ConfigSnapshot> {
+        let (snapshot, new_vm) = media.load()?;
+        self.vm = Some(new_vm);
+
+        Ok(snapshot)
+    }
+
+    /// Loads a new VM and keeps it off to the side.
+    fn prepare(&mut self, media: &MediaEngine) -> Result<(u64, ConfigSnapshot)> {
+        if self.pending.is_some() {
+            return Err(anyhow::anyhow!("a config reload is already prepared"));
+        }
+
+        let (snapshot, new_vm) = media.prepare_load()?;
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.pending = Some(PendingReload {
+            token,
+            vm: new_vm,
+            state: snapshot.state.clone(),
+        });
+
+        Ok((token, snapshot))
+    }
+
+    /// Returns the pending VM when its token matches.
+    fn pending_vm(&self, token: u64) -> Result<&MediaVm> {
+        let Some(pending) = self.pending.as_ref() else {
+            return Err(anyhow::anyhow!("no prepared reload is waiting"));
+        };
+        if pending.token != token {
+            return Err(anyhow::anyhow!("the prepared reload token does not match"));
+        }
+
+        Ok(&pending.vm)
+    }
+
+    /// Installs the prepared media state and swaps the prepared VM in.
+    fn commit(&mut self, media: &MediaEngine, token: u64) -> Result<()> {
+        match self.pending.take() {
+            Some(prepared) if prepared.token == token => {
+                media.install_state(&prepared.state)?;
+                self.vm = Some(prepared.vm);
+                Ok(())
+            }
+            Some(prepared) => {
+                self.pending = Some(prepared);
+                Err(anyhow::anyhow!("the prepared reload token does not match"))
+            }
+            None => Err(anyhow::anyhow!("no prepared reload is waiting")),
+        }
+    }
+
+    /// Drops one prepared reload without changing the active state.
+    fn abort(&mut self, token: u64) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|prepared| prepared.token == token)
+        {
+            self.pending = None;
+        }
+    }
+}
+
+/// Builds read chunks on one VM.
+fn build_chunks(
+    vm: &MediaVm,
+    jobs: Vec<ReadChunkJob>,
+) -> Result<HashMap<u32, BTreeMap<String, BytecodeChunk>>> {
+    let mut built = HashMap::new();
+    for job in jobs {
+        let chunks = vm.build_read_chunks(&job.media_type, &job.raw_json, &job.reads)?;
+        built.insert(job.uid, chunks);
+    }
+
+    Ok(built)
+}
+
 /// The actor loop: one VM, one command at a time.
 fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
-    let mut vm: Option<MediaVm> = None;
+    let mut state = ActorState::new();
 
     while let Some(command) = rx.blocking_recv() {
         match command {
-            Command::Reload { reply } => match media.load() {
-                Ok((snapshot, new_vm)) => {
-                    vm = Some(new_vm);
-                    let _ = reply.send(Ok(snapshot));
-                }
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
-            },
-            Command::Discover { reply } => {
-                let result = require_vm(vm.as_ref()).and_then(|vm| {
-                    let state = media.state()?;
-                    let discovery = state.discover(vm)?;
-
-                    Ok((state, discovery))
-                });
+            Command::Reload { reply } => {
+                let _ = reply.send(state.reload(media));
+            }
+            Command::PrepareReload { reply } => {
+                let _ = reply.send(state.prepare(media));
+            }
+            Command::BuildReadChunksPending { token, jobs, reply } => {
+                let result = state
+                    .pending_vm(token)
+                    .and_then(|vm| build_chunks(vm, jobs));
                 let _ = reply.send(result);
             }
-            Command::EvaluateLogic {
-                media_type,
-                read_chunks,
+            Command::EvaluateLogicBatchPending {
+                token,
+                requests,
                 reply,
             } => {
-                let result = require_vm(vm.as_ref())
-                    .and_then(|vm| vm.evaluate_logic_chunks(&media_type, &read_chunks));
+                let result = state
+                    .pending_vm(token)
+                    .map(|vm| evaluate_on_vm(vm, &requests));
                 let _ = reply.send(result);
             }
-            Command::EvaluateLogicBatch { requests, reply } => {
-                let result =
-                    require_vm(vm.as_ref()).map(|vm| evaluate_on_vm(vm, &requests));
-                let _ = reply.send(result);
-            }
-            Command::EvaluateGrouperGroups { observed, reply } => {
-                let result = require_vm(vm.as_ref())
+            Command::EvaluateGrouperGroupsPending {
+                token,
+                observed,
+                reply,
+            } => {
+                let result = state
+                    .pending_vm(token)
                     .and_then(|vm| vm.evaluate_grouper_groups(&observed));
                 let _ = reply.send(result);
             }
-            Command::ResolveWatch {
-                paths,
-                config_dir,
-                dependencies,
-                indexed,
-                reply,
-            } => {
-                let result = require_vm(vm.as_ref()).and_then(|vm| {
-                    media.resolve_watch(&paths, &config_dir, &dependencies, &indexed, vm)
-                });
-                let _ = reply.send(result);
+            Command::CommitReload { token, reply } => {
+                let _ = reply.send(state.commit(media, token));
             }
-            Command::ScanLocks { reply } => {
-                let result = require_vm(vm.as_ref())
-                    .and_then(|vm| media.scan_locks(vm).map(Iterator::collect));
-                let _ = reply.send(result);
+            Command::AbortReload { token, reply } => {
+                state.abort(token);
+                let _ = reply.send(());
             }
-            Command::BuildReadChunks { jobs, reply } => {
-                let result = require_vm(vm.as_ref()).and_then(|vm| {
-                    let mut built = HashMap::new();
-                    for job in jobs {
-                        let chunks = vm.build_read_chunks(
-                            &job.media_type,
-                            &job.raw_json,
-                            &job.reads,
-                        )?;
-                        built.insert(job.uid, chunks);
-                    }
-                    Ok(built)
-                });
-                let _ = reply.send(result);
-            }
-            Command::ExecuteAction { name, input, reply } => {
-                let result = require_vm(vm.as_ref())
-                    .and_then(|vm| vm.execute_action(&name, &input));
-                let _ = reply.send(result);
-            }
+            other => handle_command(&mut state, media, other),
+        }
+    }
+}
+
+/// Serves one command that reads or writes the active VM.
+fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command) {
+    match command {
+        Command::Discover { reply } => {
+            let result = require_vm(state.vm.as_ref()).and_then(|vm| {
+                let state = media.state()?;
+                let discovery = state.discover(vm)?;
+
+                Ok((state, discovery))
+            });
+            let _ = reply.send(result);
+        }
+        Command::EvaluateLogic {
+            media_type,
+            read_chunks,
+            reply,
+        } => {
+            let result = require_vm(state.vm.as_ref())
+                .and_then(|vm| vm.evaluate_logic_chunks(&media_type, &read_chunks));
+            let _ = reply.send(result);
+        }
+        Command::EvaluateLogicBatch { requests, reply } => {
+            let result =
+                require_vm(state.vm.as_ref()).map(|vm| evaluate_on_vm(vm, &requests));
+            let _ = reply.send(result);
+        }
+        Command::EvaluateGrouperGroups { observed, reply } => {
+            let result = require_vm(state.vm.as_ref())
+                .and_then(|vm| vm.evaluate_grouper_groups(&observed));
+            let _ = reply.send(result);
+        }
+        Command::ResolveWatch {
+            paths,
+            config_dir,
+            dependencies,
+            indexed,
+            reply,
+        } => {
+            let result = require_vm(state.vm.as_ref()).and_then(|vm| {
+                media.resolve_watch(&paths, &config_dir, &dependencies, &indexed, vm)
+            });
+            let _ = reply.send(result);
+        }
+        Command::ScanLocks { reply } => {
+            let result = require_vm(state.vm.as_ref())
+                .and_then(|vm| media.scan_locks(vm).map(Iterator::collect));
+            let _ = reply.send(result);
+        }
+        Command::ExecuteAction { name, input, reply } => {
+            let result = require_vm(state.vm.as_ref())
+                .and_then(|vm| vm.execute_action(&name, &input));
+            let _ = reply.send(result);
+        }
+        Command::Reload { .. }
+        | Command::PrepareReload { .. }
+        | Command::BuildReadChunksPending { .. }
+        | Command::EvaluateLogicBatchPending { .. }
+        | Command::EvaluateGrouperGroupsPending { .. }
+        | Command::CommitReload { .. }
+        | Command::AbortReload { .. } => {
+            unreachable!("reload commands are handled by the actor loop")
         }
     }
 }

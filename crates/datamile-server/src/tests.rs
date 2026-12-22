@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
-    ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest, MediaEngine,
+    ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest, MediaEngine,
 };
 use datamile_lock::Step;
 use datamile_logic::{
@@ -522,6 +522,148 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
         assert!(message.contains("stopping"), "message: {message}");
     }
 }
+
+/// A reload that fails at Grouper ordering keeps all old state active.
+/// This catches a reload that swaps the VM or media state before every
+/// fallible step finishes.
+#[tokio::test]
+async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
+    let root = tempfile::TempDir::new().expect("temp dir");
+    let config_dir = root.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    for dir in ["cache", "state", "library"] {
+        std::fs::create_dir_all(root.path().join(dir)).expect("storage dir");
+    }
+    let config_path = config_dir.join("init.lua");
+    std::fs::write(&config_path, OLD_RELOAD_CONFIG).expect("write old config");
+
+    let media = Arc::new(MediaEngine::new(config_path.clone()));
+    let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
+    let load_actor = actor.clone();
+    let snapshot = tokio::task::spawn_blocking(move || load_actor.reload())
+        .await
+        .expect("join load task")
+        .expect("load old config");
+    let mut logic = LogicEngine::new(
+        snapshot.state.config_path.clone(),
+        snapshot.manifest.clone(),
+    );
+    logic.set_declared_media(snapshot.state.media_types());
+    logic.build_cache();
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let state = Arc::new(ServerState::new(
+        crate::Startup {
+            logic,
+            snapshot,
+            ui_state: json!({}),
+        },
+        actor,
+        media,
+        MpdEngine::new(tx),
+        crate::ShutdownSignal::default(),
+        Arc::new(PoolCost::new()),
+    ));
+
+    std::fs::write(&config_path, NEW_RELOAD_CONFIG).expect("write new config");
+    assert!(state.reload_config().await.is_err(), "the reload must fail");
+    assert!(state.reload_error().await.is_some());
+
+    let config = state.config_snapshot().await;
+    assert!(config.actions.contains_key("open_folder"));
+    assert!(!config.actions.contains_key("new_action"));
+    assert_eq!(config.state.media_types(), ["album"]);
+
+    let init = state.init_snapshot().await;
+    assert!(init.manifest.filters.contains_key("old_filter"));
+    assert!(!init.manifest.filters.contains_key("new_filter"));
+    assert!(init.manifest.groupers.contains_key("old_grouper"));
+    assert!(!init.manifest.groupers.contains_key("boom"));
+
+    let media_state = state.media.state().expect("media state");
+    assert_eq!(media_state.media_types(), ["album"]);
+
+    let input = ActionInput {
+        locks: Vec::new(),
+        targets: Vec::new(),
+        options: Vec::new(),
+        isatty: false,
+    };
+    let action_actor = state.actor.clone();
+    tokio::task::spawn_blocking(move || {
+        action_actor
+            .execute_action("open_folder", input.clone())
+            .expect("the old action VM must stay active");
+        assert!(
+            action_actor.execute_action("new_action", input).is_err(),
+            "the new action VM must not be active"
+        );
+    })
+    .await
+    .expect("join action task");
+}
+
+/// The old config before a failing reload.
+const OLD_RELOAD_CONFIG: &str = r#"
+d.config({
+    storage = { cache = "../cache", state = "../state" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+d.media("album", {
+    init = "../library",
+    select = function() return {} end,
+    id = function() return "x" end,
+})
+d.filter("old_filter", {
+    reads = "album.tags",
+    match = function(_) return true end,
+})
+d.grouper("old_grouper", { reads = "album.tags" })
+d.action("open_folder", {
+    label = "Open folder",
+    run = function(_ctx) end,
+})
+"#;
+
+/// The new config fails while the Grouper groups hook runs.
+const NEW_RELOAD_CONFIG: &str = r#"
+d.config({
+    storage = { cache = "../cache", state = "../state" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+d.media("album", {
+    init = "../library",
+    select = function() return {} end,
+    id = function() return "x" end,
+})
+d.media("book", {
+    init = "../library",
+    select = function() return {} end,
+    id = function() return "x" end,
+})
+d.filter("old_filter", {
+    reads = "album.tags",
+    match = function(_) return true end,
+})
+d.filter("new_filter", {
+    reads = "album.tags",
+    match = function(_) return true end,
+})
+d.grouper("old_grouper", { reads = "album.tags" })
+d.grouper("boom", {
+    reads = "album.tags",
+    groups = function(_groups) error("boom") end,
+})
+d.action("open_folder", {
+    label = "Open folder",
+    run = function(_ctx) error("new vm is active") end,
+})
+d.action("new_action", {
+    label = "New action",
+    run = function(_ctx) end,
+})
+"#;
 
 /// INIT carries both media types, even when they share an id.
 #[tokio::test]

@@ -6,10 +6,10 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use datamile_fs::write_atomic;
 use datamile_images::{
-    FilterType, FitMode, ImageError, ImageWireFormat, MAX_IMAGE_DIMENSION,
-    derivative_filename, master_dir, master_path, parse_filter, parse_fit_mode,
-    parse_wire_format, read_master_dimension, render_derivative_from_master,
-    write_master_at_size, write_master_qoi,
+    FilterType, ImageError, ImageWireFormat, MAX_IMAGE_DIMENSION, derivative_filename,
+    master_dir, master_path, parse_filter, parse_fit_mode, parse_wire_format,
+    read_master_dimension, render_derivative_from_master, write_master_at_size,
+    write_master_qoi,
 };
 use serde::Deserialize;
 
@@ -120,7 +120,26 @@ async fn ensure_master_image(
     // A missing `edit` in the lock means the master is an untouched copy. When
     // it is present, the lock carries the rendered size, not the box, so render
     // straight to it.
-    let edit = lookup.spec.edit.clone();
+    let render = match lookup.spec.edit.clone() {
+        Some(edit) => {
+            let Some(fit) = parse_fit_mode(&edit.fit) else {
+                log::error!("image '{address}' has unknown fit '{}'", edit.fit);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Corrupt image edit: unknown fit",
+                ));
+            };
+            let Some(filter) = parse_filter(&edit.filter) else {
+                log::error!("image '{address}' has unknown filter '{}'", edit.filter);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Corrupt image edit: unknown filter",
+                ));
+            };
+            Some((fit, filter, edit.width, edit.height))
+        }
+        None => None,
+    };
 
     let blob_path_clone = master_qoi.clone();
 
@@ -128,29 +147,62 @@ async fn ensure_master_image(
     // release the claim while the image is still being rendered.
     let gen_result = tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        match edit {
-            Some(edit) => write_master_at_size(
+        let result = match render {
+            Some((fit, filter, width, height)) => write_master_at_size(
                 &original_path,
                 &blob_path_clone,
-                parse_fit_mode(&edit.fit).unwrap_or(FitMode::Inside),
-                parse_filter(&edit.filter).unwrap_or(FilterType::CatmullRom),
-                edit.width,
-                edit.height,
-            )
-            .ok()?,
-            None => write_master_qoi(&original_path, &blob_path_clone, None).ok()?,
-        }
-        Some(())
+                fit,
+                filter,
+                width,
+                height,
+            ),
+            None => write_master_qoi(&original_path, &blob_path_clone, None),
+        };
+        result.map_err(|error| master_render_error(&error))
     })
     .await;
 
     match gen_result {
-        Ok(Some(())) => Ok(master_qoi),
-        Ok(None) => Err(not_found),
+        Ok(Ok(())) => Ok(master_qoi),
+        Ok(Err(error)) => Err(error),
         Err(_) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             "Image render task failed",
         )),
+    }
+}
+
+/// Maps one master render failure to the response status and message.
+///
+/// A missing source is `404`. Every other failure is a server error.
+fn master_render_error(error: &ImageError) -> (StatusCode, &'static str) {
+    match error {
+        ImageError::SourceRead { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            (StatusCode::NOT_FOUND, "Image not found")
+        }
+        ImageError::Io(_) => {
+            log::error!("failed to write an image master: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Image cache is not writable",
+            )
+        }
+        ImageError::SourceRead { .. } | ImageError::Decode { .. } => {
+            log::error!("failed to read an image source: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Image source cannot be read",
+            )
+        }
+        _ => {
+            log::error!("failed to render an image master: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Image master render failed",
+            )
+        }
     }
 }
 
@@ -181,11 +233,16 @@ async fn master_dimension(
             )
         })?
         .map_err(|error| match error {
-            ImageError::Io(_) => (StatusCode::NOT_FOUND, "Failed to read master image"),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Invalid master image header",
-            ),
+            ImageError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
+                (StatusCode::NOT_FOUND, "Image not found")
+            }
+            _ => {
+                log::error!("failed to read the image master header: {error}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Invalid master image header",
+                )
+            }
         })
 }
 

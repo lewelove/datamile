@@ -8,7 +8,7 @@ use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, media};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, ETAG};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// First two bytes of every BMP file.
 const BMP_MAGIC: [u8; 2] = *b"BM";
@@ -51,6 +51,86 @@ fn add_images(env: &TestEnv) -> Result<()> {
 fn read_derivative(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path)
         .map_err(|error| anyhow::anyhow!("read {}: {error}", path.display()))
+}
+
+/// A corrupt Lock edit returns `500` and names the bad field.
+/// This catches a silent default that renders with the wrong settings.
+#[tokio::test]
+async fn corrupt_lock_edit_values_return_500_and_name_the_field() -> Result<()> {
+    let env = TestEnv::new("images")?;
+    add_images(&env)?;
+    let mut server = TestServer::start(&env).await?;
+    let original = env.read_lock("A", "album")?;
+    let address = address(&original, "album", "main");
+    let lock_path = env.path("library/A/album.lock.json");
+    std::fs::remove_dir_all(env.cache().join("images"))?;
+
+    for (field, value) in [("fit", json!("bogus")), ("filter", json!("bogus"))] {
+        let mut lock = original.clone();
+        lock["album"]["images"]["main"][0]["edit"][field] = value;
+        std::fs::write(&lock_path, serde_json::to_string(&lock)?)?;
+
+        let reset = server.post_json("/api/reset", &json!({})).await?;
+        assert_eq!(reset.status(), StatusCode::OK);
+
+        let response = server.get(&format!("/api/images/{address}.png")).await?;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value = response.json().await?;
+        let error = body["error"].as_str().unwrap_or("");
+        assert!(
+            error.contains(field),
+            "the error must name the corrupt '{field}' field: {body}"
+        );
+    }
+
+    server.shutdown().await
+}
+
+/// A master write failure returns `500` instead of a missing image.
+/// This catches a cache error that is reported as `404`.
+#[tokio::test]
+async fn master_write_failure_returns_500() -> Result<()> {
+    let env = TestEnv::new("images")?;
+    add_images(&env)?;
+    let mut server = TestServer::start(&env).await?;
+    let lock = env.read_lock("A", "album")?;
+    let address = address(&lock, "album", "main");
+
+    let master_dir = env.cache().join("images").join(&address);
+    std::fs::remove_dir_all(env.cache().join("images"))?;
+    std::fs::create_dir_all(&master_dir)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&master_dir, std::fs::Permissions::from_mode(0o500))?;
+    }
+
+    let response = server.get(&format!("/api/images/{address}.png")).await?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&master_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    server.shutdown().await
+}
+
+/// A missing image source still returns `404`.
+/// This catches a server error that hides a real missing file.
+#[tokio::test]
+async fn missing_image_source_returns_404() -> Result<()> {
+    let env = TestEnv::new("images")?;
+    add_images(&env)?;
+    let mut server = TestServer::start(&env).await?;
+    let lock = env.read_lock("A", "album")?;
+    let address = address(&lock, "album", "main");
+
+    std::fs::remove_dir_all(env.cache().join("images"))?;
+    env.remove("library/A/cover.png")?;
+
+    let response = server.get(&format!("/api/images/{address}.png")).await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    server.shutdown().await
 }
 
 /// A resized master is built on the first request and served.

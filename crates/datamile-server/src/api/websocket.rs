@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::state::ServerState;
+use crate::state::{ServerState, logic_payload};
 
 /// The library a request falls back to when it names none.
 pub(crate) const DEFAULT_LIBRARY: &str = "library";
@@ -31,11 +31,14 @@ pub(crate) async fn ws_handler(
 
 pub(crate) async fn init_payload(state: &ServerState) -> String {
     let init = state.init_snapshot().await;
+    let logic = logic_payload(&init.manifest);
+    let manifest = init.manifest.legacy_wire();
 
     json!({
         "type": "INIT",
         "media": init.media,
-        "manifest": init.manifest,
+        "manifest": manifest,
+        "logic": logic,
         "actions": init.actions,
         "shelves": init.shelves,
         "ui_state": init.ui_state

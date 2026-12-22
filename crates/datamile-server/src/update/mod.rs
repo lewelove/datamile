@@ -556,7 +556,18 @@ pub(crate) fn ingest_outcome(
         }
     }
 
-    let logic_changed = actor.apply_grouper_groups_with_change(&mut next)?;
+    let old_groups: HashMap<String, Vec<String>> = next
+        .manifest
+        .groupers
+        .iter()
+        .map(|(name, def)| (name.clone(), def.groups.clone()))
+        .collect();
+    actor.apply_grouper_groups(&mut next)?;
+    let logic_changed = next
+        .manifest
+        .groupers
+        .iter()
+        .any(|(name, def)| old_groups.get(name) != Some(&def.groups));
     next.build_cache();
     *logic = next;
 

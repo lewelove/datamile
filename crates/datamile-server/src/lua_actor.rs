@@ -132,19 +132,10 @@ impl LuaActor {
 
     /// Orders every Grouper's observed groups on the engine.
     pub(crate) fn apply_grouper_groups(&self, logic: &mut LogicEngine) -> Result<()> {
-        self.apply_grouper_groups_with_change(logic)?;
-        Ok(())
-    }
-
-    /// Orders every Grouper's observed groups and reports whether a list
-    /// changed.
-    pub(crate) fn apply_grouper_groups_with_change(
-        &self,
-        logic: &mut LogicEngine,
-    ) -> Result<bool> {
         let observed = logic.observed_groups();
         let ordered = self.evaluate_grouper_groups(&observed)?;
-        Ok(logic.set_grouper_groups(ordered))
+        logic.set_grouper_groups(ordered);
+        Ok(())
     }
 
     /// Resolves one batch of filesystem events against the caller's index.

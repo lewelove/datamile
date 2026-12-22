@@ -17,6 +17,7 @@ datamile-logic = { workspace = true }
 datamile-mpd = { workspace = true }
 datamile-domain = { workspace = true }
 
+alphanumeric-sort = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 dirs = { workspace = true }

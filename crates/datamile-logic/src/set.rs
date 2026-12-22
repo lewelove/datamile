@@ -4,8 +4,6 @@
 //! evaluates to one bitmap over `U`; `and`, `or`, and `not` combine bitmaps.
 //! A sequence walks an Order sequence or the builtin identity sequence.
 
-use std::collections::HashMap;
-
 use anyhow::{Result, bail};
 use roaring::RoaringBitmap;
 use serde::de::Error as _;
@@ -88,10 +86,7 @@ impl LogicEngine {
         self.validate_sequence(sequence)?;
 
         let mut uids = match &sequence.order {
-            Some(order) => match self.orders_cache.get(order) {
-                Some(uids) => uids.clone(),
-                None => Vec::new(),
-            },
+            Some(order) => sequence_or_empty(self.orders_cache.get(order)),
             None => self.identity_order.clone(),
         };
         if sequence.reverse {
@@ -169,19 +164,16 @@ impl LogicEngine {
                     }
                     bitmap
                 }
-                None => bitmap_or_empty(&self.media_bitmaps, media),
+                None => bitmap_or_empty(self.media_bitmaps.get(media)),
             },
-            SetExpr::Filter(name) => bitmap_or_empty(&self.filters_cache, name),
+            SetExpr::Filter(name) => bitmap_or_empty(self.filters_cache.get(name)),
             SetExpr::Grouper { grouper, group } => {
                 if let Some(group) = group {
-                    match self
-                        .groupers_cache
-                        .get(grouper)
-                        .and_then(|groups| groups.get(group))
-                    {
-                        Some(bitmap) => bitmap.clone(),
-                        None => RoaringBitmap::new(),
-                    }
+                    bitmap_or_empty(
+                        self.groupers_cache
+                            .get(grouper)
+                            .and_then(|groups| groups.get(group)),
+                    )
                 } else {
                     let mut bitmap = RoaringBitmap::new();
                     if let Some(groups) = self.groupers_cache.get(grouper) {
@@ -192,7 +184,7 @@ impl LogicEngine {
                     bitmap
                 }
             }
-            SetExpr::Order(name) => bitmap_or_empty(&self.order_sets_cache, name),
+            SetExpr::Order(name) => bitmap_or_empty(self.order_sets_cache.get(name)),
             SetExpr::And(children) => {
                 let mut bitmap = self.universe_bitmap();
                 for child in children {
@@ -246,10 +238,17 @@ impl LogicEngine {
     }
 }
 
-fn bitmap_or_empty(cache: &HashMap<String, RoaringBitmap>, key: &str) -> RoaringBitmap {
-    match cache.get(key) {
+fn bitmap_or_empty(bitmap: Option<&RoaringBitmap>) -> RoaringBitmap {
+    match bitmap {
         Some(bitmap) => bitmap.clone(),
         None => RoaringBitmap::new(),
+    }
+}
+
+fn sequence_or_empty(uids: Option<&Vec<u32>>) -> Vec<u32> {
+    match uids {
+        Some(uids) => uids.clone(),
+        None => Vec::new(),
     }
 }
 

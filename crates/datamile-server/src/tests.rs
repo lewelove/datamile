@@ -584,6 +584,90 @@ async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
     assert_eq!(payload["manifest"]["libraries"], json!({}));
 }
 
+/// INIT carries the `logic` object beside the legacy manifest.
+/// This catches maps that leak declaration arrays or non-logic units, or
+/// labels and group order that do not match the configuration.
+#[tokio::test]
+async fn init_payload_carries_the_logic_wire_shape() {
+    let mut custom: LogicManifest = serde_json::from_value(json!({
+        "filters": {
+            "filter10": { "media": "album", "label": "Ten" },
+            "filter2": { "media": "album" }
+        },
+        "groupers": {
+            "g10": { "media": "album", "groups": ["Rock", "Jazz"] },
+            "g2": { "media": "album", "label": "Two" }
+        },
+        "orders": {
+            "order10": { "media": "album" },
+            "order2": { "media": "album", "label": "Two" }
+        },
+        "libraries": { "all": { "media": "album", "label": "All" } },
+        "shelves": { "recent": { "media": "album", "label": "Recent" } },
+        "cabinets": { "default": { "media": "album", "label": "Music" } }
+    }))
+    .expect("manifest fixture");
+    custom.normalize();
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), custom);
+    engine.build_cache();
+    let state = test_state(engine);
+
+    let payload: Value =
+        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
+            .expect("init payload");
+    let logic = &payload["logic"];
+    let keys = |value: &Value| -> Vec<String> {
+        value.as_object().expect("object").keys().cloned().collect()
+    };
+
+    assert_eq!(keys(logic), ["filters", "groupers", "orders"]);
+    assert_eq!(keys(&logic["filters"]), ["filter2", "filter10"]);
+    assert!(logic["filters"]["filter2"].get("label").is_none());
+    assert_eq!(logic["filters"]["filter10"]["label"], json!("Ten"));
+    assert_eq!(keys(&logic["groupers"]), ["g2", "g10"]);
+    assert!(logic["groupers"]["g10"].get("label").is_none());
+    assert_eq!(logic["groupers"]["g10"]["groups"], json!(["Rock", "Jazz"]));
+    assert_eq!(logic["groupers"]["g2"]["label"], json!("Two"));
+    assert_eq!(keys(&logic["orders"]), ["order2", "order10"]);
+    assert!(logic["orders"]["order10"].get("label").is_none());
+    assert!(logic.get("filters_order").is_none());
+    assert!(logic.get("groupers_order").is_none());
+    assert!(logic.get("orders_order").is_none());
+    assert!(logic.get("libraries").is_none());
+    assert!(logic.get("shelves").is_none());
+    assert!(logic.get("cabinets").is_none());
+    assert_eq!(
+        payload["manifest"]["filters"]["filter2"]["label"],
+        json!("filter2")
+    );
+    assert!(payload["manifest"]["libraries"].is_object());
+}
+
+/// `LOGIC_UPDATE` replaces the `logic` maps with the new manifest.
+/// This catches a payload that keeps old entries or drops the `logic` key.
+#[test]
+fn logic_update_payload_replaces_the_logic_maps() {
+    let mut first: LogicManifest = serde_json::from_value(json!({
+        "filters": { "old": { "media": "album" } }
+    }))
+    .expect("first manifest");
+    first.normalize();
+    let mut second: LogicManifest = serde_json::from_value(json!({
+        "filters": { "new": { "media": "album", "label": "New" } }
+    }))
+    .expect("second manifest");
+    second.normalize();
+    let actions = datamile_domain::ActionMap::new();
+
+    let first_payload = crate::state::logic_update_payload(&first, &actions);
+    assert!(first_payload["logic"]["filters"].get("old").is_some());
+    assert!(first_payload["logic"]["filters"].get("new").is_none());
+
+    let second_payload = crate::state::logic_update_payload(&second, &actions);
+    assert!(second_payload["logic"]["filters"].get("new").is_some());
+    assert!(second_payload["logic"]["filters"].get("old").is_none());
+}
+
 /// A request that names no media type resolves from a single-media library or
 /// shelf, so the unambiguous case keeps working.
 #[tokio::test]

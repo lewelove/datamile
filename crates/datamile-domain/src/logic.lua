@@ -199,7 +199,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         manifest.filters[k] = {
             media = v.media,
             reads = reads,
-            label = v.label or k
+            label = v.label
         }
     end
     for k, v in pairs(REGISTRY.groupers or {}) do
@@ -208,7 +208,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         manifest.groupers[k] = {
             media = v.media,
             reads = reads,
-            label = v.label or k,
+            label = v.label,
             groups = {},
             index = v.index,
             count = v.count,
@@ -220,7 +220,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         manifest.orders[k] = {
             media = v.media,
             reads = reads,
-            label = v.label or k,
+            label = v.label,
             reverse = v.reverse or false
         }
     end

@@ -125,6 +125,10 @@ async fn a_group_list_change_broadcasts_a_logic_update() -> Result<()> {
         init["manifest"]["groupers"]["genre"]["groups"],
         json!(["Rock"])
     );
+    assert_eq!(
+        init["logic"]["groupers"]["genre"]["groups"],
+        json!(["Rock"])
+    );
 
     // One request/response proves the socket has subscribed to broadcasts.
     socket
@@ -146,6 +150,10 @@ async fn a_group_list_change_broadcasts_a_logic_update() -> Result<()> {
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
     assert_eq!(
         event["manifest"]["groupers"]["genre"]["groups"],
+        json!(["Rock", "Jazz"])
+    );
+    assert_eq!(
+        event["logic"]["groupers"]["genre"]["groups"],
         json!(["Rock", "Jazz"])
     );
 
@@ -181,7 +189,11 @@ async fn a_bad_groups_result_fails_the_pass_and_keeps_the_old_state() -> Result<
     add_genre_album(&env, "A", "A", "Rock")?;
     let mut server = TestServer::start(&env).await?;
     let mut socket = TestSocket::connect(&server).await?;
-    let _init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(
+        init["logic"]["groupers"]["genre"]["groups"],
+        json!(["Rock"])
+    );
 
     add_genre_album(&env, "B", "B", "Jazz")?;
     let events = server.post_ndjson("/api/update", &json!({})).await?;
@@ -197,6 +209,10 @@ async fn a_bad_groups_result_fails_the_pass_and_keeps_the_old_state() -> Result<
     let init: Value = serde_json::from_str(&fresh.next_text().await?)?;
     assert_eq!(
         init["manifest"]["groupers"]["genre"]["groups"],
+        json!(["Rock"])
+    );
+    assert_eq!(
+        init["logic"]["groupers"]["genre"]["groups"],
         json!(["Rock"])
     );
 

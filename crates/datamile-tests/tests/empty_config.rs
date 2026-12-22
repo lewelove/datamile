@@ -50,6 +50,10 @@ async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
     assert_eq!(init["media"], json!({}));
     assert_eq!(init["shelves"], json!({}));
     assert_eq!(init["manifest"]["libraries"], json!({}));
+    assert_eq!(
+        init["logic"],
+        json!({ "filters": {}, "groupers": {}, "orders": {} })
+    );
 
     drop(boot.socket);
     boot.server.shutdown().await

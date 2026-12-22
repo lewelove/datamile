@@ -44,9 +44,10 @@ entity, and a typo in the hook becomes `nil` at runtime.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `reads` | required | The lock-rooted locators the unit reads. |
-| `label` | the unit name | The text a client shows. |
+| `label` | none | Optional text a client shows. |
 
-The label falls back to the declared name when it is left out.
+If `label` is absent, the wire has no `label` key. A client falls back to the
+declared name.
 
 ## `d.filter`
 

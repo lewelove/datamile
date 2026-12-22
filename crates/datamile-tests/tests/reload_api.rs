@@ -19,6 +19,7 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    assert!(init["logic"]["filters"].get("reload_filter").is_none());
     assert_eq!(
         action_status(&server, "reload_probe").await?,
         StatusCode::NOT_FOUND
@@ -44,6 +45,10 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
     );
     assert_eq!(
         event["manifest"]["filters"]["reload_filter"]["label"],
+        json!("Reload filter")
+    );
+    assert_eq!(
+        event["logic"]["filters"]["reload_filter"]["label"],
         json!("Reload filter")
     );
 

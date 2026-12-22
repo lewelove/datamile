@@ -877,6 +877,55 @@ impl ServerState {
     }
 }
 
+/// The `logic` object shared by `INIT` and `LOGIC_UPDATE`.
+///
+/// The maps are in natural name order. An absent label has no key, and a
+/// Grouper always carries its ordered `groups` list.
+pub(crate) fn logic_payload(manifest: &LogicManifest) -> Value {
+    let mut filters: Vec<_> = manifest.filters.iter().collect();
+    filters.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+    let filter_map: Map<String, Value> = filters
+        .into_iter()
+        .map(|(name, def)| (name.clone(), unit_entry(def.label.as_deref(), None)))
+        .collect();
+
+    let mut groupers: Vec<_> = manifest.groupers.iter().collect();
+    groupers.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+    let grouper_map: Map<String, Value> = groupers
+        .into_iter()
+        .map(|(name, def)| {
+            (
+                name.clone(),
+                unit_entry(def.label.as_deref(), Some(def.groups.as_slice())),
+            )
+        })
+        .collect();
+
+    let mut orders: Vec<_> = manifest.orders.iter().collect();
+    orders.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+    let order_map: Map<String, Value> = orders
+        .into_iter()
+        .map(|(name, def)| (name.clone(), unit_entry(def.label.as_deref(), None)))
+        .collect();
+
+    json!({
+        "filters": Value::Object(filter_map),
+        "groupers": Value::Object(grouper_map),
+        "orders": Value::Object(order_map)
+    })
+}
+
+fn unit_entry(label: Option<&str>, groups: Option<&[String]>) -> Value {
+    let mut entry = Map::new();
+    if let Some(label) = label {
+        entry.insert("label".to_string(), json!(label));
+    }
+    if let Some(groups) = groups {
+        entry.insert("groups".to_string(), json!(groups));
+    }
+    Value::Object(entry)
+}
+
 /// The `LOGIC_UPDATE` frame shared by reload, reset, and a changed group list.
 pub(crate) fn logic_update_payload(
     manifest: &LogicManifest,
@@ -884,7 +933,8 @@ pub(crate) fn logic_update_payload(
 ) -> Value {
     json!({
         "type": "LOGIC_UPDATE",
-        "manifest": manifest,
+        "manifest": manifest.legacy_wire(),
+        "logic": logic_payload(manifest),
         "actions": actions
     })
 }

@@ -818,6 +818,7 @@ dependencies = [
 name = "datamile-server"
 version = "0.1.0"
 dependencies = [
+ "alphanumeric-sort",
  "anyhow",
  "axum",
  "datamile-domain",

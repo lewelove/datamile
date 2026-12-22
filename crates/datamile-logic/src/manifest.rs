@@ -298,6 +298,29 @@ impl LogicManifest {
         Ok(())
     }
 
+    /// Returns a copy with absent Filter, Grouper, and Order labels set to
+    /// their unit names for the legacy manifest wire.
+    #[must_use]
+    pub fn legacy_wire(&self) -> Self {
+        let mut copy = self.clone();
+        for (name, def) in &mut copy.filters {
+            if def.label.is_none() {
+                def.label = Some(name.clone());
+            }
+        }
+        for (name, def) in &mut copy.groupers {
+            if def.label.is_none() {
+                def.label = Some(name.clone());
+            }
+        }
+        for (name, def) in &mut copy.orders {
+            if def.label.is_none() {
+                def.label = Some(name.clone());
+            }
+        }
+        copy
+    }
+
     /// The one media type a library declares, or `None` when the name is
     /// unknown or the library spans several media types.
     #[must_use]

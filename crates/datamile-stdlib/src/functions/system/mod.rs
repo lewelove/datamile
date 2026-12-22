@@ -280,6 +280,16 @@ fn parse_opts(opts: Option<Table>) -> mlua::Result<SystemOpts> {
         StdioMode::Null
     };
     let (stdin, stdin_mode) = parse_stdin_option(&tbl, default_stdin)?;
+    let timeout: Option<u64> = tbl.get("timeout")?;
+
+    if detach && (stdout == StdioMode::Pipe || stderr == StdioMode::Pipe) {
+        return Err(mlua::Error::runtime(
+            "detach: stdout and stderr cannot use pipe",
+        ));
+    }
+    if detach && timeout.is_some() {
+        return Err(mlua::Error::runtime("detach: timeout is not supported"));
+    }
 
     let cwd = tbl
         .get::<Option<String>>("cwd")?
@@ -293,7 +303,7 @@ fn parse_opts(opts: Option<Table>) -> mlua::Result<SystemOpts> {
         stdin_mode,
         stdout,
         stderr,
-        timeout: tbl.get("timeout")?,
+        timeout,
         mode: if detach {
             ExecutionMode::Detach
         } else {
@@ -464,10 +474,10 @@ fn wait_without_reaping(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// Sends SIGKILL to a child the waiter has not reaped yet.
-fn kill(pid: u32) -> std::io::Result<()> {
-    // SAFETY: `kill` reads only the pid and the signal number.
-    let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+/// Sends SIGKILL to the child's process group.
+fn kill_group(pid: u32) -> std::io::Result<()> {
+    // SAFETY: `kill` reads only the process group id and the signal number.
+    let result = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
 
     if result == 0 {
         return Ok(());
@@ -475,7 +485,7 @@ fn kill(pid: u32) -> std::io::Result<()> {
 
     let err = std::io::Error::last_os_error();
     if err.raw_os_error() == Some(libc::ESRCH) {
-        // The child exited between the deadline and the signal; the waiter
+        // The group exited between the deadline and the signal; the waiter
         // reports the real status.
         return Ok(());
     }
@@ -515,7 +525,7 @@ fn wait_for_exit(
             Ok(false)
         }
         Err(RecvTimeoutError::Timeout) => {
-            kill(pid).map_err(mlua::Error::external)?;
+            kill_group(pid).map_err(mlua::Error::external)?;
             wait_for_child_status(rx)?;
 
             Ok(true)
@@ -530,6 +540,7 @@ fn execute_sync(
     lua: &Lua,
 ) -> mlua::Result<Value> {
     apply_stdio(&mut command, &opts);
+    command.process_group(0);
 
     let mut child = command.spawn().map_err(mlua::Error::external)?;
     let pid = child.id();

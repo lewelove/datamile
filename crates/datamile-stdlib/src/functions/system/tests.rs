@@ -362,6 +362,26 @@ fn a_timeout_kills_the_child() {
     );
 }
 
+/// A timeout kills background children in the same process group.
+/// This catches a timeout that returns only after a background child exits.
+#[test]
+fn a_timeout_kills_the_whole_process_group() {
+    let lua = lua();
+
+    let start = Instant::now();
+    let result: Table = lua
+        .load(r#"return d.system({ "sh", "-c", "sleep 2 & sleep 2" }, { timeout = 50 })"#)
+        .eval()
+        .expect("run with a timeout");
+    let elapsed = start.elapsed();
+
+    assert!(!result.get::<bool>("ok").expect("ok"));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "the timeout must not wait for a background child: {elapsed:?}"
+    );
+}
+
 /// A child killed by a signal reports `code = nil` and the signal number.
 /// Catches a regression that would report `code = 0` or drop the signal.
 #[test]
@@ -391,6 +411,23 @@ fn detach_returns_a_pid() {
 
     assert!(result.get::<u32>("pid").expect("pid") > 0);
     assert!(result.get::<bool>("ok").expect("ok"));
+}
+
+/// Detach refuses output pipes and a timeout.
+/// This catches options that would leave a pipe with no reader or a timeout
+/// that nobody enforces.
+#[test]
+fn detach_rejects_pipe_output_and_timeout() {
+    let lua = lua();
+
+    for code in [
+        r#"return d.system({ "sleep", "0.01" }, { detach = true, stdout = "pipe" })"#,
+        r#"return d.system({ "sleep", "0.01" }, { detach = true, stderr = "pipe" })"#,
+        r#"return d.system({ "sleep", "0.01" }, { detach = true, stdio = "pipe" })"#,
+        r#"return d.system({ "sleep", "0.01" }, { detach = true, timeout = 100 })"#,
+    ] {
+        assert!(lua.load(code).eval::<Table>().is_err(), "{code} must fail");
+    }
 }
 
 /// A detached child still receives and closes its stdin. Catches a regression

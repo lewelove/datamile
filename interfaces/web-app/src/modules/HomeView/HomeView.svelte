@@ -1,8 +1,7 @@
 <script lang="ts">
 import { view } from "../../library/view.svelte.ts";
 import NavigationBar from "../NavigationBar.svelte";
-import LibrariesView from "./LibrariesView.svelte";
-import CabinetsView from "./CabinetsView.svelte";
+import AlbumGrid from "./AlbumGrid/AlbumGrid.svelte";
 import Sidebar from "./Sidebar.svelte";
 import ModalDrawer from "./ModalDrawer/ModalDrawer.svelte";
 
@@ -32,17 +31,13 @@ function startResizing() {
 
   <div class="workspace">
     <section class="plane home-grid" class:resizing={isResizing}>
-      {#if view.homeSubView === "cabinets"}
-        <CabinetsView
-          activeAlbumId={view.focusedAlbum?.album?.id}
-          onfocus={(album) => view.setFocus(album)}
-        />
-      {:else}
-        <LibrariesView
-          activeAlbumId={view.focusedAlbum?.album?.id}
-          onfocus={(album) => view.setFocus(album)}
-        />
-      {/if}
+      <AlbumGrid
+        albums={view.rows}
+        version={view.viewVersion}
+        resetVersion={view.viewResetVersion}
+        activeAlbumId={view.focusedTarget?.id ?? null}
+        onfocus={(row) => view.setFocus(row)}
+      />
     </section>
 
     <aside class="sidebar-shell right" class:dormant={isModalVisible}>
@@ -62,7 +57,11 @@ function startResizing() {
 
   {#if view.focusedAlbum}
     <div class="modal-layer">
-      <ModalDrawer album={view.focusedAlbum} onclose={() => view.closeFocus()} />
+      <ModalDrawer
+        album={view.focusedAlbum}
+        media={view.focusedTarget?.media ?? "album"}
+        onclose={() => view.closeFocus()}
+      />
     </div>
   {/if}
 </div>

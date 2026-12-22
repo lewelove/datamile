@@ -96,27 +96,17 @@ Recompiling affected **Entities** or reloading configuration automatically in re
 ## Logic
 
 **Logic manifest**:
-The declared set of **Libraries**, **Filters**, **Groupers**, **Orders**, **Shelves**, and **Cabinets** in configuration.
+The declared set of **Filters**, **Groupers**, **Orders**, and **Presets** in configuration.
 _Avoid_: manifest (unqualified)
 
-**Library**:
-A named **View** configuration, scoped to one or more **Media types**, pairing an eligibility predicate with allowed **Filters**, **Groupers**, and **Orders**.
-_Avoid_: collection, init
-
 **Filter**:
-A named predicate restricting which **Entities** appear in a **Library** **View**.
+A named predicate restricting which **Entities** appear in a **View**.
 
 **Grouper**:
 A named selector extracting bucket keys from each **Entity** for sidebar grouping.
 
 **Order**:
-A named sort-key selector defining how **Entities** are ordered in a **View** or **Shelf**.
-
-**Shelf**:
-A named, ordered subset of **Entities**, scoped to one or more **Media types**.
-
-**Cabinet**:
-A named collection of **Shelves** and **Orders** grouped together for an **Interface**.
+A named sort-key selector defining how **Entities** are ordered in a **View**.
 
 **Preset**:
 A named container record with identity `(role, name)` that carries a ready-made View query, ordered option lists, and child **Preset** references. The logic layer validates it at configuration evaluation time and the server emits it. It never evaluates it.
@@ -128,7 +118,7 @@ The first part of a **Preset** identity. The client uses it to choose a renderer
 A two-element array `[role, name]` that names one **Preset**.
 
 **View**:
-The ordered list of **Entity** ids produced by intersecting a **Library**, optional **Filter**, and search query, then applying an **Order**.
+The ordered rows a **View** query returns: the **Entities** in the query's set, in the query's sequence order, with optional row trees and groups.
 
 **View row**:
 One entry in a View response `targets` array. It carries `media`, the resolved `id`, and an optional `tree`.
@@ -138,9 +128,6 @@ The **Lock** value returned by a View after applying **Branches**. The response 
 
 **Group**:
 A group name and the 0-based positions of the **View rows** in that group.
-
-**Shelf view**:
-A **Shelf**'s ordered **Entity** ids, optionally re-sorted by an **Order**.
 
 ## Actions & Interfaces
 
@@ -171,7 +158,7 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - An **Entity** is keyed by its **Entity key**, lives in an **Entity dir**, and compiles to one **Lock**
 - An **Entity** contains nested **Nodes**, **Tags**, **Objects**, and **Images**
 - An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
-- A **Logic manifest** defines **Libraries**, **Filters**, **Groupers**, **Orders**, **Shelves**, and **Cabinets** scoped by **Media type**
+- A **Logic manifest** defines **Filters**, **Groupers**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
 - An **Action** receives an **Action context** whose **Target keys** are resolved from the **Entity index**
@@ -179,7 +166,6 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 
 ## Flagged ambiguities
 
-- **Library**: overloaded between a logic **Library** (`d.library`) and the user's whole collection or **Init** directory. Use **Library** only for the logic unit; use collection or **Init** for the rest.
 - **Root**: overloaded between **Media root**, **Init** directory, **Entity dir**, and the filesystem root. Always qualify it.
 - **Manifest**: overloaded between **Entity manifest** (`album.toml`) and **Logic manifest**. Always qualify it.
 - **Index**: overloaded between **Entity index** and **External index**. Always qualify it.

@@ -12,7 +12,7 @@ import type { MappedQueueTrack, QueueGroup } from "../../types.ts";
 let mappedTracks = $derived(
   player.queue.map((item): MappedQueueTrack => {
     const { mediaId, nodeIndex: index } = albumTarget(item.owners);
-    const fullAlbum = mediaId ? collection.fullAlbumCache[mediaId] : null;
+    const fullAlbum = mediaId ? collection.cachedEntity("album", mediaId) : null;
     const meta = index !== null ? (tracksOf(fullAlbum?.album)[index] ?? null) : null;
 
     return {

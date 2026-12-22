@@ -295,24 +295,13 @@ fn schema_rejects_missing_select_and_id() {
 /// A logic declaration that names an undeclared media type is refused.
 #[test]
 fn schema_rejects_unknown_logic_media() {
-    let dir = TempDir::new().expect("temp");
-    let config = dir.path().join("init.lua");
-    write(
-        &config,
-        r#"
-        d.media("album", {
-            init = "/tmp",
-            select = function() return {} end,
-            id = function() return "x" end
-        })
-        d.library("movies", { media = "movie", match = function() return true end })
-        "#,
-    );
-    let (engine, evaluated) = engine_and_data(&config);
-    let media = read_media_manifest(&engine).expect("manifest");
+    let media = two_root_manifest();
+    let logic: LogicManifest = serde_json::from_value(json!({
+        "filters": { "movies": { "media": "movie" } }
+    }))
+    .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &evaluated.manifest)
-        .expect_err("unknown media must fail");
+    let err = validate_media_schema(&media, &logic).expect_err("unknown media must fail");
     assert!(err.to_string().contains("movie"), "unexpected: {err}");
 }
 
@@ -326,74 +315,6 @@ fn two_root_manifest() -> MediaManifest {
         }
     }))
     .expect("media manifest")
-}
-
-/// A library target that does not exist is a typo, not a silent drop from the
-/// web app's allowed list.
-#[test]
-fn schema_rejects_an_unknown_library_target() {
-    let media = two_root_manifest();
-    let logic: LogicManifest = serde_json::from_value(json!({
-        "libraries": {
-            "all": { "media": "album", "label": "All", "filters": ["missing"] }
-        }
-    }))
-    .expect("logic manifest");
-
-    let err =
-        validate_media_schema(&media, &logic).expect_err("an unknown target must fail");
-    assert!(
-        err.to_string().contains("unknown filter 'missing'"),
-        "unexpected: {err}"
-    );
-}
-
-/// A target must cover every media type of the library that references it.
-#[test]
-fn schema_rejects_a_cross_media_library_target() {
-    let media = two_root_manifest();
-    let logic: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": "album", "label": "Owned" } },
-        "libraries": {
-            "all": {
-                "media": ["album", "book"],
-                "label": "All",
-                "filters": ["owned"]
-            }
-        }
-    }))
-    .expect("logic manifest");
-
-    let err = validate_media_schema(&media, &logic)
-        .expect_err("a cross-media target must fail");
-    assert!(
-        err.to_string().contains("does not declare media: book"),
-        "unexpected: {err}"
-    );
-}
-
-/// A cabinet shelf target must cover every cabinet media type too.
-#[test]
-fn schema_rejects_a_cross_media_cabinet_shelf() {
-    let media = two_root_manifest();
-    let logic: LogicManifest = serde_json::from_value(json!({
-        "shelves": { "recent": { "media": "album", "label": "Recent" } },
-        "cabinets": {
-            "shelf": {
-                "media": ["album", "book"],
-                "label": "Shelf",
-                "shelves": ["recent"]
-            }
-        }
-    }))
-    .expect("logic manifest");
-
-    let err =
-        validate_media_schema(&media, &logic).expect_err("a cross-media shelf must fail");
-    assert!(
-        err.to_string().contains("does not declare media: book"),
-        "unexpected: {err}"
-    );
 }
 
 /// A logic unit with no media never applies, so Phase 0 refuses it.

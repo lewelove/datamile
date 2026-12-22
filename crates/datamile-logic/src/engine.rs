@@ -104,17 +104,13 @@ pub struct EntityRecord {
 /// One entity's logic hook results, already typed.
 ///
 /// The caches are built from these fields, so a hook result never travels as a
-/// JSON map. A library, filter or shelf appears only when its hook returned
-/// `true`.
+/// JSON map. A filter appears only when its hook returned `true`.
 #[derive(Clone, Debug, Default)]
 pub struct EvaluatedEntity {
-    pub libraries: BTreeSet<String>,
     pub filters: BTreeSet<String>,
-    pub shelves: BTreeSet<String>,
     /// The bucket names each grouper returned, in the order the hook gave them.
     pub groupers: HashMap<String, Vec<String>>,
     pub orders: HashMap<String, SortKey>,
-    pub shelf_sorts: HashMap<String, SortKey>,
 }
 
 /// One entity's stored input for a logic evaluation pass.
@@ -146,12 +142,10 @@ pub struct LogicEngine {
     pub(crate) identity_order: Vec<u32>,
     pub(crate) identity_rank: Vec<u32>,
     pub(crate) media_bitmaps: HashMap<String, RoaringBitmap>,
-    pub(crate) libraries_cache: HashMap<String, RoaringBitmap>,
     pub(crate) filters_cache: HashMap<String, RoaringBitmap>,
     pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
     pub(crate) orders_cache: HashMap<String, Vec<u32>>,
     pub(crate) order_sets_cache: HashMap<String, RoaringBitmap>,
-    pub(crate) shelves_cache: HashMap<String, Vec<u32>>,
     pub image_lookup: HashMap<String, CachedImageLookup>,
     /// Every owner of one canonical path, sorted by media type, id and steps.
     pub path_owners: HashMap<PathBuf, Vec<OwnerTarget>>,
@@ -172,12 +166,10 @@ impl LogicEngine {
             identity_order: Vec::new(),
             identity_rank: Vec::new(),
             media_bitmaps: HashMap::new(),
-            libraries_cache: HashMap::new(),
             filters_cache: HashMap::new(),
             groupers_cache: HashMap::new(),
             orders_cache: HashMap::new(),
             order_sets_cache: HashMap::new(),
-            shelves_cache: HashMap::new(),
             image_lookup: HashMap::new(),
             path_owners: HashMap::new(),
             next_uid: 1,
@@ -249,12 +241,10 @@ impl LogicEngine {
         self.identity_order.clear();
         self.identity_rank.clear();
         self.media_bitmaps.clear();
-        self.libraries_cache.clear();
         self.filters_cache.clear();
         self.groupers_cache.clear();
         self.orders_cache.clear();
         self.order_sets_cache.clear();
-        self.shelves_cache.clear();
         self.image_lookup.clear();
         self.path_owners.clear();
         self.next_uid = 1;
@@ -384,9 +374,6 @@ impl LogicEngine {
         if let Some(bitmap) = self.media_bitmaps.get_mut(media_type) {
             bitmap.remove(uid);
         }
-        for bitmap in self.libraries_cache.values_mut() {
-            bitmap.remove(uid);
-        }
         for bitmap in self.filters_cache.values_mut() {
             bitmap.remove(uid);
         }
@@ -399,9 +386,6 @@ impl LogicEngine {
             bitmap.remove(uid);
         }
         for uids in self.orders_cache.values_mut() {
-            uids.retain(|item| *item != uid);
-        }
-        for uids in self.shelves_cache.values_mut() {
             uids.retain(|item| *item != uid);
         }
     }

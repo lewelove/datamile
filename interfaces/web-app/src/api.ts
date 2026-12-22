@@ -1,4 +1,4 @@
-import type { FullAlbum, TargetKey } from "./types.ts";
+import type { TargetKey, ViewRequest, ViewResponse } from "./types.ts";
 
 export function getSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -51,18 +51,23 @@ export function imageUrl(
   return `/api/images/${address}.bmp${query ? `?${query}` : ""}`;
 }
 
-export async function fetchMedia(
-  type: string,
-  id: string,
-  depth?: number
-): Promise<FullAlbum | null> {
-  const encodedId = encodeURIComponent(id);
-  const suffix = depth !== undefined ? `?depth=${depth}` : "";
-  const response = await fetch(`/api/media/${type}/${encodedId}${suffix}`);
+/**
+ * Sends one View request and returns the ordered rows and groups.
+ *
+ * A rejected request throws, so the caller never renders a stale screen as if
+ * it were the new answer.
+ */
+export async function postView(request: ViewRequest): Promise<ViewResponse> {
+  const response = await fetch("/api/view", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request)
+  });
   if (!response.ok) {
-    return null;
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `View request failed with ${response.status}`);
   }
-  return (await response.json()) as FullAlbum;
+  return (await response.json()) as ViewResponse;
 }
 
 export async function playMedia(

@@ -50,21 +50,6 @@ book.tag("title", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "book.toml")).title
 end)
 
-d.library("all", {
-    media = "album",
-    label = "All albums",
-    match = function(_album)
-        return true
-    end,
-})
-d.library("books", {
-    media = "book",
-    label = "All books",
-    match = function(_book)
-        return true
-    end,
-})
-
 local function mark(name, ctx)
     local path = d.fs.joinpath(REGISTRY.config_dir, "../state/" .. name .. ".txt")
     local file = assert(io.open(path, "a"))

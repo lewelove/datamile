@@ -4,16 +4,12 @@
 d.filter(name, def)
 d.grouper(name, def)
 d.order(name, def)
-d.library(name, def)
-d.shelf(name, def)
-d.cabinet(name, def)
 d.preset({ role, name }, def)
 ```
 
-The logic manifest: the filters, groupers, orders, libraries, shelves, and
-cabinets a configuration declares. A logic unit is pure data plus hooks. The
-engine evaluates it after a Lock is compiled, and the Entity index keeps the
-result.
+The logic manifest: the filters, groupers, orders, and Presets a configuration
+declares. A logic unit is pure data plus hooks. The engine evaluates it after a
+Lock is compiled, and the Entity index keeps the result.
 
 ## Reads
 
@@ -92,9 +88,6 @@ type.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `groups` | natural order | A table of strings or a function that orders all group names. |
-| `index` | `false` | Show the bucket as an index entry. |
-| `count` | `true` when `index` is `false` | Record the Entity count per bucket. |
-| `reverse` | `false` | Reverse the bucket order. |
 
 `groups` is a table of strings or a function. A function receives the observed
 group names in natural order and returns the ordered list. An omitted field
@@ -102,9 +95,8 @@ keeps natural order. The result must contain each observed group exactly once.
 A missing group, extra group, duplicate, non-string, or non-list result fails
 the whole pass and keeps the previous state.
 
-Buckets follow the ordered `groups` list. A value missing from the list falls
-back to natural order. The daemon always sends a count per bucket, whatever
-`count` says. Only `index` changes the payload a client receives today.
+The logic wire carries the ordered `groups` list. A value missing from the
+list is ignored in a View group response.
 
 ## `d.order`
 
@@ -125,10 +117,6 @@ function produces no key.
 A table, boolean, function, thread, `NaN`, or infinity fails that Entity with an
 error that names the unit, the locator, and the received type.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `reverse` | `false` | Reverse the finished list. |
-
 ### Sort keys
 
 A sort key is a tuple of hook return values, compared slot by slot:
@@ -141,77 +129,6 @@ A sort key is a tuple of hook return values, compared slot by slot:
    on insertion order.
 
 A keyless Entity forms a tail after every keyed Entity.
-
-## `d.library`
-
-```lua
-d.library("library", {
-    media = "album",
-    label = "Library",
-    filters = { "owned" },
-    groupers = { "genre" },
-    orders = { "alpha" },
-    match = function(_entity) return true end,
-})
-```
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `match` | none | The eligibility predicate. |
-| `filters` | empty | Filter names a view can apply. |
-| `groupers` | empty | Grouper names a view can group by. |
-| `orders` | empty | Order names a view can sort by. |
-
-`match` receives one entity and returns any truthy value. A library with no
-`match` function never contains an entity.
-
-The three name lists are the targets a client can offer for this library. Each
-name must exist, and its media scope must cover every media type of the library.
-A broken target fails the load.
-
-The filter, grouper, and order lists do not decide the view. They limit what a
-client can ask for.
-
-## `d.shelf`
-
-```lua
-d.shelf("recent", {
-    media = "album",
-    label = "Recent",
-    match = function(_entity) return true end,
-    sort = function(entity) return entity.tags.date end,
-})
-```
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `match` | none | Which entities the shelf holds. |
-| `sort` | none | The shelf's own order. |
-| `reverse` | `false` | Reverse the shelf order. |
-
-`sort` uses the same sort values as an order. A shelf view can be re-sorted by a
-declared order, which keeps only the entities the shelf holds.
-
-## `d.cabinet`
-
-```lua
-d.cabinet("default", {
-    media = "album",
-    label = "Music",
-    shelves = { "recent" },
-    orders = { "alpha" },
-})
-```
-
-A cabinet groups the shelves and orders a client offers together.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `shelves` | empty | Shelf names the cabinet offers. |
-| `orders` | empty | Order names the cabinet offers. |
-
-Each name must exist, and its media scope must cover every media type of the
-cabinet. A broken name fails the load.
 
 ## `d.preset`
 
@@ -288,9 +205,9 @@ d.filter("has_tracks", {
 The engine runs each Filter, Grouper, and Order once per Entity per covering
 read.
 
-- `match` runs for filters, libraries, and shelves.
+- `match` runs for filters.
 - `select` runs for groupers.
-- `sort` runs for orders and for a shelf's own sort.
+- `sort` runs for orders.
 - A hook that raises an error fails the evaluation of that entity. The daemon
   logs the error and indexes the entity with no logic result, so one broken
   hook does not stop the pass.
@@ -313,21 +230,11 @@ Phase 0 checks every logic unit before discovery.
 | the first step names a declared media type | the unit reads an undeclared media type |
 | no locator appears twice | the unit declares a duplicate read |
 | an Order has one read per media type | the order takes one read per media type |
-| a library or cabinet target exists | the unit references an unknown target |
-| the target covers the unit's media types | the target does not declare a media type |
+| Preset references, lists, cycles, and queries | the Preset and field are named |
 
 ## A full example
 
 ```lua
-d.library("library", {
-    media = "album",
-    label = "Library",
-    filters = { "owned" },
-    groupers = { "genre" },
-    orders = { "alpha" },
-    match = function(_album) return true end,
-})
-
 d.filter("owned", {
     reads = "album.objects.info",
     label = "Owned",
@@ -346,17 +253,12 @@ d.order("alpha", {
     sort = function(album) return album end,
 })
 
-d.shelf("recent", {
-    media = "album",
-    label = "Recent",
-    match = function(_album) return true end,
-    sort = function(album) return album.tags.date end,
-})
-
-d.cabinet("default", {
-    media = "album",
-    label = "Music",
-    shelves = { "recent" },
+d.preset({ "shelf", "ambient" }, {
+    label = "Ambient",
+    set = { filter = "owned" },
+    sequence = { order = "alpha" },
+    filters = { "owned" },
     orders = { "alpha" },
+    groupers = { "genre" },
 })
 ```

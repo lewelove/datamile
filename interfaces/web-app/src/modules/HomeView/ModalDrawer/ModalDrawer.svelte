@@ -5,17 +5,22 @@ import { view } from "../../../library/view.svelte.ts";
 import { collection } from "../../../library/collection.svelte.ts";
 import { tracksOf } from "../../../library/tracks.ts";
 import { imageUrl, playMedia, executeAction, updateMedia } from "../../../api.ts";
-import { albumTargets } from "../../../library/actions.ts";
+import { entityTargets } from "../../../library/actions.ts";
+import { entityArtist, entityTitle } from "../../../library/presets.ts";
 import ClearCover from "../../ClearCover.svelte";
 import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
 import type { FullAlbum } from "../../../types.ts";
 
-let { album, onclose }: { album: FullAlbum; onclose: () => void } = $props();
+let {
+  album,
+  media = "album",
+  onclose
+}: { album: FullAlbum; media?: string; onclose: () => void } = $props();
 
 let windowWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
 let leftColumnWidth = $derived(Math.round(0.36 * windowWidth));
 
-let albumData = $derived(album.album || {});
+let albumData = $derived(album.album || Object.values(album)[0] || {});
 let albumId = $derived(albumData.id || "");
 
 // One entry per album control the config may declare. The name, icon, and
@@ -30,8 +35,8 @@ let albumTracks = $derived(tracksOf(albumData));
 let infoData = $derived(albumData.objects?.info || {});
 
 let imageHash = $derived(albumData.images?.main?.[0]?.address || "");
-let title = $derived(albumData.tags?.album || "Untitled");
-let artist = $derived(albumData.tags?.albumartist || "Unknown");
+let title = $derived(entityTitle(albumData.tags, "Untitled"));
+let artist = $derived(entityArtist(albumData.tags, "Unknown"));
 let dateString = $derived(String(albumData.tags?.date || ""));
 
 let discCount = $derived(Number(infoData.total_discs) || 1);
@@ -88,13 +93,13 @@ function discIndices(discNumber: number): number[] {
 
 async function handlePlay() {
   try {
-    await playMedia("album", albumId);
+    await playMedia(media, albumId);
   } catch {}
 }
 
 async function handleUpdate() {
   try {
-    await updateMedia("album", albumId);
+    await updateMedia(media, albumId);
   } catch {}
 }
 
@@ -110,7 +115,7 @@ async function handlePlayTrack(index: number) {
       return;
     }
 
-    await playMedia("album", albumId, {
+    await playMedia(media, albumId, {
       start: indices[0],
       count: indices.length,
       offset: indices.indexOf(index)
@@ -124,7 +129,7 @@ async function handlePlayDisc(discNumber: number) {
     if (indices.length === 0) {
       return;
     }
-    await playMedia("album", albumId, { start: indices[0], count: indices.length });
+    await playMedia(media, albumId, { start: indices[0], count: indices.length });
   } catch {}
 }
 
@@ -193,7 +198,7 @@ function handleBackdropClick(e: MouseEvent) {
                     type="button"
                     class="v-btn-icon icon-btn"
                     onclick={() =>
-                      executeAction(action.name, albumTargets(albumId)).catch(() => {})}
+                      executeAction(action.name, entityTargets(media, albumId)).catch(() => {})}
                     title={collection.actionLabel(action.name) || action.fallback}
                   >
                     <span class="icon">{action.icon}</span>

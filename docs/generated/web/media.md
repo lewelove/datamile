@@ -36,7 +36,7 @@ The response is a list, in Entity index order:
 The `q` rules, in order:
 
 1. An empty or absent `q` returns every id of the Media type.
-2. A `q` that names a Library, a Filter, or a Shelf returns that unit's ids.
+2. A `q` that names a Filter returns that Filter's ids.
 3. Any other `q` is a case-insensitive substring search over the Entity id and
    its tag text.
 

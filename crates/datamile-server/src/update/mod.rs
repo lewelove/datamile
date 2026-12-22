@@ -109,7 +109,6 @@ pub(crate) struct MediaUpdate {
     pub(crate) media_type: String,
     pub(crate) updated: HashMap<String, Box<RawValue>>,
     pub(crate) removed: Vec<String>,
-    pub(crate) shelves: HashMap<String, Vec<String>>,
 }
 
 /// Forwards serialized events to one HTTP client. The queue is bounded: a
@@ -476,12 +475,10 @@ async fn run_update_pass(
         if changes.updated.is_empty() && changes.removed.is_empty() {
             continue;
         }
-        let shelves = state.shelves(&media_type).await;
         updates.push(MediaUpdate {
             media_type,
             updated: changes.updated,
             removed: changes.removed,
-            shelves,
         });
     }
 

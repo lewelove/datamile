@@ -19,9 +19,8 @@ use datamile_domain::{
 };
 use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
-    OwnerTarget, PresetDef, SortOrder, ViewError, ViewParams,
-    ViewRequest as ViewQueryRequest, ViewResponse, single_media,
+    CachedImageLookup, EntityRecord, LogicEngine, LogicManifest, OwnerTarget, PresetDef,
+    ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
@@ -29,9 +28,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
 
-use crate::api::websocket::{
-    DEFAULT_LIBRARY, DEFAULT_SORT, GroupRequest, ShelfRequest, ViewRequest,
-};
 use crate::lua_actor::LuaActor;
 use crate::update::{
     IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
@@ -174,7 +170,6 @@ impl ShutdownSignal {
 pub(crate) struct InitSnapshot {
     pub(crate) media: BTreeMap<String, BTreeMap<String, Box<RawValue>>>,
     pub(crate) manifest: LogicManifest,
-    pub(crate) shelves: Map<String, Value>,
     pub(crate) actions: ActionMap,
     pub(crate) ui_state: Value,
 }
@@ -550,99 +545,9 @@ impl ServerState {
         self.logic.blocking_read().view(request)
     }
 
-    /// One library view, resolved and sorted.
-    ///
-    /// Returns the media type the request resolved to, and the matching ids.
-    pub(crate) async fn view(
-        &self,
-        request: &ViewRequest,
-    ) -> (Option<String>, Vec<String>) {
-        let logic = self.logic.read().await;
-        let library = request.library.as_deref().unwrap_or(DEFAULT_LIBRARY);
-        let Some(media_type) =
-            library_media_type(&logic, request.media_type.as_deref(), library)
-        else {
-            return (None, Vec::new());
-        };
-
-        let ids = logic.request_view(ViewParams {
-            media_type: &media_type,
-            library,
-            library_filter: request.library_filter.as_deref(),
-            sort: request.sort.as_deref().unwrap_or(DEFAULT_SORT),
-            filter: request.grouper_filter(),
-            order: request.reverse.order(),
-        });
-
-        (Some(media_type), ids)
-    }
-
-    /// One shelf, resolved and ordered.
-    ///
-    /// Returns the media type the shelf resolved to, and the matching ids. An
-    /// unknown shelf, or one that spans several media types, resolves to
-    /// `None`.
-    pub(crate) async fn shelf(
-        &self,
-        request: &ShelfRequest,
-    ) -> (Option<String>, Vec<String>) {
-        let logic = self.logic.read().await;
-        let shelf_name = request.shelf.as_deref().unwrap_or("");
-        let resolved = request
-            .media_type
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                logic
-                    .manifest
-                    .shelf_media(shelf_name)
-                    .map(ToString::to_string)
-            });
-
-        let Some(media_type) = resolved else {
-            return (None, Vec::new());
-        };
-
-        let ids = logic.request_shelf_view(
-            &media_type,
-            shelf_name,
-            request.order.as_deref(),
-            request.reverse.order(),
-        );
-
-        (Some(media_type), ids)
-    }
-
-    /// One sidebar grouping, resolved.
-    ///
-    /// Returns the media type the request resolved to, and the buckets of the
-    /// requested grouper.
-    pub(crate) async fn group(
-        &self,
-        request: &GroupRequest,
-    ) -> (Option<String>, Vec<GrouperBucket>) {
-        let logic = self.logic.read().await;
-        let library = request.library.as_deref().unwrap_or(DEFAULT_LIBRARY);
-        let Some(media_type) =
-            library_media_type(&logic, request.media_type.as_deref(), library)
-        else {
-            return (None, Vec::new());
-        };
-
-        let result = logic.request_group(
-            &media_type,
-            library,
-            request.library_filter.as_deref(),
-            request.key.as_deref().unwrap_or(""),
-        );
-
-        (Some(media_type), result)
-    }
-
     /// Everything the first `/ws` frame carries, read once.
     pub(crate) async fn init_snapshot(&self) -> InitSnapshot {
-        let (media, manifest, shelves) = {
+        let (media, manifest) = {
             let logic = self.logic.read().await;
 
             let mut media: BTreeMap<String, BTreeMap<String, Box<RawValue>>> =
@@ -654,19 +559,7 @@ impl ServerState {
                     .insert(record.id.clone(), record.dict_raw.clone());
             }
 
-            // Inserted in manifest order so shelves keep the order the user
-            // declared.
-            let mut shelves = Map::new();
-            for (key, def) in &logic.manifest.shelves {
-                let ids = if let Some(media_type) = single_media(&def.media) {
-                    logic.request_shelf_view(media_type, key, None, SortOrder::Forward)
-                } else {
-                    Vec::new()
-                };
-                shelves.insert(key.clone(), ids.into());
-            }
-
-            (media, logic.manifest.clone(), shelves)
+            (media, logic.manifest.clone())
         };
 
         let actions = self.config.read().await.actions.clone();
@@ -675,15 +568,9 @@ impl ServerState {
         InitSnapshot {
             media,
             manifest,
-            shelves,
             actions,
             ui_state,
         }
-    }
-
-    /// The shelf views of one media type, for the `MEDIA_UPDATED` payload.
-    pub(crate) async fn shelves(&self, media_type: &str) -> HashMap<String, Vec<String>> {
-        shelves_for(&*self.logic.read().await, media_type)
     }
 
     /// Every indexed entity key.
@@ -882,7 +769,6 @@ impl ServerState {
                 "media_type": update.media_type,
                 "updated": update.updated,
                 "removed": update.removed,
-                "shelves": update.shelves,
             }));
         }
     }
@@ -972,52 +858,10 @@ pub(crate) fn logic_update_payload(
 ) -> Value {
     json!({
         "type": "LOGIC_UPDATE",
-        "manifest": manifest.legacy_wire(),
         "logic": logic_payload(manifest),
         "presets": presets_payload(manifest),
         "actions": actions
     })
-}
-
-/// The media type a request targets: the request's own field, else the single
-/// media type the library declares.
-///
-/// An unknown library or one that declares several media types resolves to
-/// `None`: serving one of them would be a guess.
-fn library_media_type(
-    logic: &LogicEngine,
-    media_type: Option<&str>,
-    library: &str,
-) -> Option<String> {
-    if let Some(media_type) = media_type.filter(|value| !value.is_empty()) {
-        return Some(media_type.to_string());
-    }
-
-    logic
-        .manifest
-        .library_media(library)
-        .map(ToString::to_string)
-}
-
-/// The shelf views of one media type, keyed by shelf name.
-fn shelves_for(logic: &LogicEngine, media_type: &str) -> HashMap<String, Vec<String>> {
-    let mut shelves = HashMap::new();
-    for (key, def) in &logic.manifest.shelves {
-        if !datamile_logic::applies_to(&def.media, media_type) {
-            continue;
-        }
-        shelves.insert(
-            key.clone(),
-            logic.request_shelf_view(
-                media_type,
-                key,
-                None,
-                datamile_logic::SortOrder::Forward,
-            ),
-        );
-    }
-
-    shelves
 }
 
 /// The two lines that keep the update stream contract when a pass cannot even

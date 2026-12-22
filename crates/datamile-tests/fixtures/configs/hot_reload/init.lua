@@ -39,14 +39,6 @@ album.tag("genre", function(_ctx)
     return external and external.genre
 end)
 
-d.library("all", {
-    media = "album",
-    label = "All",
-    match = function(album)
-        return album.tags.album ~= nil
-    end,
-})
-
 d.action("open_folder", {
     label = "Open folder",
     run = function(_ctx)

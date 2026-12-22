@@ -69,7 +69,7 @@ async fn presets_wire_and_reload() -> Result<()> {
         .map(String::as_str)
         .collect();
     assert_eq!(keys, ["cabinet", "shelf"]);
-    assert!(init["manifest"].get("presets").is_none());
+    assert!(init.get("manifest").is_none());
     assert!(init["logic"]["filters"].is_object());
 
     env.write_config(&format!("{base}{NEXT_PRESETS}"))?;
@@ -78,7 +78,7 @@ async fn presets_wire_and_reload() -> Result<()> {
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert!(event["manifest"].get("presets").is_none());
+    assert!(event.get("manifest").is_none());
     assert_eq!(
         event["presets"],
         json!({
@@ -91,6 +91,42 @@ async fn presets_wire_and_reload() -> Result<()> {
             }
         })
     );
+
+    drop(socket);
+    server.shutdown().await
+}
+
+/// One shelf Preset from INIT drives a View request and returns its rows.
+/// This catches a Preset whose set or sequence cannot be sent straight to
+/// `POST /api/view`.
+#[tokio::test]
+async fn a_preset_drives_a_view() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let base = std::fs::read_to_string(env.config_path())?;
+    env.write_config(&format!(
+        "{base}\ndatamile.preset({{ \"shelf\", \"owned\" }}, {{\n    label = \"Owned\",\n    set = {{ filter = \"owned\" }},\n    sequence = {{ order = \"alpha\" }}\n}})\n"
+    ))?;
+    let mut server = TestServer::start(&env).await?;
+    let mut socket = TestSocket::connect(&server).await?;
+    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    let preset = &init["presets"]["shelf"]["owned"];
+    assert_eq!(preset["label"], json!("Owned"));
+
+    let response = server
+        .post_json(
+            "/api/view",
+            &json!({
+                "set": preset["set"],
+                "sequence": preset["sequence"],
+                "branches": [["tags", "album"]]
+            }),
+        )
+        .await?;
+    assert!(response.status().is_success());
+    let body: Value = response.json().await?;
+    assert_eq!(body["targets"][0]["media"], json!("album"));
+    assert!(body["targets"][0]["tree"]["tags"]["album"].is_string());
 
     drop(socket);
     server.shutdown().await

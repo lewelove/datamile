@@ -13,7 +13,7 @@ let isStopped = $derived(player.state === "stop");
 
 async function handleFocus() {
   if (activeId && isRegistered) {
-    await view.setFocus({ id: activeId }, true);
+    await view.setFocus({ media: "album", id: activeId }, true);
     await tick();
     await setTab("home");
   }

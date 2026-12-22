@@ -11,10 +11,7 @@ use crate::engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
     ImageUpsert, LocationOwner, LogicEngine,
 };
-use crate::{
-    LogicManifest, PresetDef, Sequence, SetExpr, SortKey, SortOrder, ViewParams,
-    ViewRequest,
-};
+use crate::{LogicManifest, PresetDef, Sequence, SetExpr, SortKey, ViewRequest};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -23,10 +20,7 @@ fn manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
         "filters": { "owned": { "media": "album", "label": "Owned" } },
         "groupers": { "genre": { "media": "album", "label": "Genre" } },
-        "orders": { "alpha": { "media": "album", "label": "A-Z" } },
-        "libraries": { "all": { "media": "album", "label": "All" } },
-        "shelves": { "recent": { "media": "album", "label": "Recent" } },
-        "cabinets": {}
+        "orders": { "alpha": { "media": "album", "label": "A-Z" } }
     }))
     .expect("manifest fixture parses");
     manifest.normalize();
@@ -58,42 +52,14 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
     }
 }
 
-fn eval(
-    library: &str,
-    filter: &str,
-    shelf: &str,
-    genre: &str,
-    title: &str,
-) -> EvaluatedEntity {
+fn eval(filter: &str, genre: &str, title: &str) -> EvaluatedEntity {
     EvaluatedEntity {
-        libraries: BTreeSet::from([library.to_string()]),
         filters: BTreeSet::from([filter.to_string()]),
-        shelves: BTreeSet::from([shelf.to_string()]),
         groupers: HashMap::from([("genre".to_string(), vec![genre.to_string()])]),
         orders: HashMap::from([(
             "alpha".to_string(),
             SortKey::String(title.to_string()),
         )]),
-        shelf_sorts: HashMap::from([(
-            shelf.to_string(),
-            SortKey::String(title.to_string()),
-        )]),
-    }
-}
-
-/// The default view request for one media type, library and sort key.
-fn view_params<'a>(
-    media_type: &'a str,
-    library: &'a str,
-    sort: &'a str,
-) -> ViewParams<'a> {
-    ViewParams {
-        media_type,
-        library,
-        library_filter: None,
-        sort,
-        filter: None,
-        order: SortOrder::Forward,
     }
 }
 
@@ -138,14 +104,14 @@ fn engine_with_two_entities() -> LogicEngine {
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
             vec![image("a-img", "/library/a/cover.jpg")],
-            eval("all", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("first entity ingests");
     engine
         .upsert_entity(
             record(ALBUM, "b", "/library/b"),
             vec![image("b-img", "/library/b/cover.jpg")],
-            eval("all", "owned", "recent", "Jazz", "Alpha"),
+            eval("owned", "Jazz", "Alpha"),
         )
         .expect("second entity ingests");
     engine.build_cache();
@@ -188,7 +154,7 @@ fn an_entity_keeps_one_uid_across_a_reload() {
     let results: HashMap<u32, EvaluatedEntity> = engine
         .evaluation_inputs()
         .iter()
-        .map(|input| (input.uid, eval("all", "owned", "recent", "Rock", "Beta")))
+        .map(|input| (input.uid, eval("owned", "Rock", "Beta")))
         .collect();
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
 
@@ -225,15 +191,18 @@ fn apply_evaluations_drops_stale_results() {
     for input in engine.evaluation_inputs() {
         let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
         if lock[ALBUM]["id"] == json!("a") {
-            results.insert(input.uid, eval("all", "owned", "recent", "Rock", "Beta"));
+            results.insert(input.uid, eval("owned", "Rock", "Beta"));
         }
     }
 
     engine.apply_evaluations(&PathBuf::from("/config/next.lua"), manifest(), results);
 
+    let response = engine
+        .view(&parse_view(json!({ "set": { "filter": "owned" } })))
+        .expect("view");
     assert_eq!(
-        engine.request_view(view_params(ALBUM, "all", "alpha")),
-        vec!["a".to_string()],
+        row_identities(&response),
+        identities(&[(ALBUM, "a")]),
         "only the evaluated entity stays in the view"
     );
     assert_eq!(engine.config_path, PathBuf::from("/config/next.lua"));
@@ -251,7 +220,7 @@ fn apply_evaluations_isolates_one_failed_entity() {
     for input in engine.evaluation_inputs() {
         let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
         let evaluation = if lock[ALBUM]["id"] == json!("a") {
-            eval("all", "owned", "recent", "Rock", "Beta")
+            eval("owned", "Rock", "Beta")
         } else {
             EvaluatedEntity::default()
         };
@@ -261,10 +230,13 @@ fn apply_evaluations_isolates_one_failed_entity() {
 
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
 
+    let response = engine
+        .view(&parse_view(json!({ "set": { "filter": "owned" } })))
+        .expect("view");
     assert_eq!(
-        engine.request_view(view_params(ALBUM, "all", "alpha")),
-        vec!["a".to_string()],
-        "the failed entity stays indexed but out of the library"
+        row_identities(&response),
+        identities(&[(ALBUM, "a")]),
+        "the failed entity stays indexed but out of the filter"
     );
     assert_eq!(engine.entity_count(), 2, "the failed entity is not dropped");
 }
@@ -287,7 +259,6 @@ fn order_ties_break_by_entity_id_across_uid_churn() {
 fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
     let payload = EvaluatedEntity {
-        libraries: BTreeSet::from(["all".to_string()]),
         orders: HashMap::from([("alpha".to_string(), key.clone())]),
         ..EvaluatedEntity::default()
     };
@@ -303,7 +274,17 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
     }
     engine.build_cache();
 
-    let before = engine.request_view(view_params(ALBUM, "all", "alpha"));
+    let ordered_ids = |engine: &LogicEngine| -> Vec<String> {
+        engine
+            .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+            .expect("view")
+            .targets
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    };
+
+    let before = ordered_ids(&engine);
 
     engine.remove_entity_by_id(ALBUM, "a");
     engine
@@ -311,7 +292,7 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
         .expect("entity re-ingests");
     engine.build_cache();
 
-    let after = engine.request_view(view_params(ALBUM, "all", "alpha"));
+    let after = ordered_ids(&engine);
 
     (before, after)
 }
@@ -693,7 +674,6 @@ fn order_places_null_keys_last() {
         ("b", SortKey::String("x".to_string())),
     ] {
         let payload = EvaluatedEntity {
-            libraries: BTreeSet::from(["all".to_string()]),
             orders: HashMap::from([("alpha".to_string(), key)]),
             ..EvaluatedEntity::default()
         };
@@ -707,46 +687,17 @@ fn order_places_null_keys_last() {
     }
     engine.build_cache();
 
+    let response = engine
+        .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+        .expect("view");
     assert_eq!(
-        engine.request_view(view_params(ALBUM, "all", "alpha")),
+        response
+            .targets
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
         vec!["b".to_string(), "a".to_string()]
     );
-}
-
-/// Shelf ties break by entity id for both `nil` and identical keys, and
-/// `reverse` simply flips the sorted list.
-#[test]
-fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
-    for key in [SortKey::Null, SortKey::Number(1)] {
-        let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
-        let payload = EvaluatedEntity {
-            shelves: BTreeSet::from(["recent".to_string()]),
-            shelf_sorts: HashMap::from([("recent".to_string(), key.clone())]),
-            ..EvaluatedEntity::default()
-        };
-
-        for id in ["b", "c", "a"] {
-            engine
-                .upsert_entity(
-                    record(ALBUM, id, &format!("/library/{id}")),
-                    vec![],
-                    payload.clone(),
-                )
-                .expect("entity ingests");
-        }
-        engine.build_cache();
-
-        assert_eq!(
-            engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
-            vec!["a".to_string(), "b".to_string(), "c".to_string()],
-            "key {key:?} forward"
-        );
-        assert_eq!(
-            engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Reverse),
-            vec!["c".to_string(), "b".to_string(), "a".to_string()],
-            "key {key:?} reverse"
-        );
-    }
 }
 
 /// Ingestion registers the entity path owner and image addresses so lookups
@@ -772,107 +723,6 @@ fn upsert_entity_registers_lookups() {
     assert_eq!(parsed["id"], json!("a"));
 }
 
-/// A view is the intersection of library, filter and search, then ordered.
-#[test]
-fn request_view_filters_sorts_and_reverses() {
-    let engine = engine_with_two_entities();
-
-    assert_eq!(
-        engine.request_view(view_params(ALBUM, "all", "alpha")),
-        vec!["b".to_string(), "a".to_string()]
-    );
-    assert_eq!(
-        engine.request_view(ViewParams {
-            order: SortOrder::Reverse,
-            ..view_params(ALBUM, "all", "alpha")
-        }),
-        vec!["a".to_string(), "b".to_string()]
-    );
-    assert_eq!(
-        engine.request_view(ViewParams {
-            filter: Some(("search", "a")),
-            ..view_params(ALBUM, "all", "alpha")
-        }),
-        vec!["a".to_string()]
-    );
-    assert_eq!(
-        engine.request_view(ViewParams {
-            filter: Some(("genre", "Jazz")),
-            ..view_params(ALBUM, "all", "alpha")
-        }),
-        vec!["b".to_string()]
-    );
-}
-
-/// Search matches any indexed text, not only the id.
-#[test]
-fn search_uses_indexed_texts() {
-    let mut engine = engine_with_two_entities();
-    if let Some(uid) = engine
-        .id_to_uid
-        .get(&(ALBUM.to_string(), "a".to_string()))
-        .copied()
-        && let Some(record) = engine.entities.get_mut(&uid)
-    {
-        record.search_texts = vec!["beta artist".to_string()];
-    }
-
-    assert_eq!(
-        engine.request_view(ViewParams {
-            filter: Some(("search", "artist")),
-            ..view_params(ALBUM, "all", "alpha")
-        }),
-        vec!["a".to_string()]
-    );
-}
-
-/// Shelves keep their native order unless a named order is applied.
-#[test]
-fn request_shelf_view_honours_named_order() {
-    let engine = engine_with_two_entities();
-
-    assert_eq!(
-        engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
-        vec!["b".to_string(), "a".to_string()]
-    );
-    assert_eq!(
-        engine.request_shelf_view(ALBUM, "recent", Some("alpha"), SortOrder::Forward),
-        vec!["b".to_string(), "a".to_string()]
-    );
-    assert_eq!(
-        engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Reverse),
-        vec!["a".to_string(), "b".to_string()]
-    );
-}
-
-/// Groupers are flat buckets: `{ value, label, count, children: [] }`, sorted
-/// by the group key and reversed on demand.
-#[test]
-fn request_group_is_flat_and_sorted() {
-    let engine = engine_with_two_entities();
-
-    let result = engine.request_group(ALBUM, "all", None, "genre");
-
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[0].value, "Jazz");
-    assert_eq!(result[0].label, "Jazz");
-    assert_eq!(result[0].count, 1);
-    assert_eq!(result[0].children, Vec::new());
-
-    let mut reversed_manifest = manifest();
-    reversed_manifest
-        .groupers
-        .get_mut("genre")
-        .expect("grouper")
-        .reverse = true;
-    let mut reversed = engine_with_two_entities();
-    reversed.manifest = reversed_manifest;
-    reversed.build_cache();
-
-    let reversed_result = reversed.request_group(ALBUM, "all", None, "genre");
-    assert_eq!(reversed_result[0].value, "Rock");
-}
-
 /// Observed group names are unique and in natural string order.
 /// This catches a hook input that repeats a group or arrives unsorted.
 #[test]
@@ -887,10 +737,10 @@ fn observed_groups_are_natural_and_unique() {
     );
 }
 
-/// The stored group order drives View buckets and the manifest wire.
+/// The stored group order drives View group output and the manifest wire.
 /// This catches View output and wire that disagree with the stored order.
 #[test]
-fn set_grouper_groups_orders_view_buckets_and_wire() {
+fn set_grouper_groups_orders_view_groups_and_wire() {
     let mut engine = engine_with_two_entities();
     let groups = vec!["Rock".to_string(), "Jazz".to_string()];
 
@@ -898,8 +748,16 @@ fn set_grouper_groups_orders_view_buckets_and_wire() {
         engine
             .set_grouper_groups(HashMap::from([("genre".to_string(), groups.clone(),)]))
     );
-    let result = engine.request_group(ALBUM, "all", None, "genre");
-    let values: Vec<&str> = result.iter().map(|bucket| bucket.value.as_str()).collect();
+    let response = engine
+        .view(&parse_view(json!({ "groupers": ["genre"] })))
+        .expect("view");
+    let values: Vec<&str> = response
+        .groups
+        .as_ref()
+        .expect("groups")
+        .iter()
+        .map(|group| group.group.as_str())
+        .collect();
     assert_eq!(values, vec!["Rock", "Jazz"]);
 
     let wire = serde_json::to_value(&engine.manifest).expect("manifest json");
@@ -942,17 +800,14 @@ fn removal_by_type_and_path_keeps_the_sibling_media_type() {
         .upsert_entity(
             record(ALBUM, "shared", "/library/shared"),
             Vec::new(),
-            eval("all", "owned", "recent", "Rock", "Shared"),
+            eval("owned", "Rock", "Shared"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "shared", "/library/shared"),
             Vec::new(),
-            EvaluatedEntity {
-                libraries: BTreeSet::from(["all".to_string()]),
-                ..EvaluatedEntity::default()
-            },
+            EvaluatedEntity::default(),
         )
         .expect("book ingests");
 
@@ -975,7 +830,7 @@ fn path_owners_keeps_every_owning_media_type() {
         .upsert_entity(
             record(ALBUM, "shared", "/library/shared"),
             Vec::new(),
-            eval("all", "owned", "recent", "Rock", "Shared"),
+            eval("owned", "Rock", "Shared"),
         )
         .expect("album ingests");
     engine
@@ -1014,7 +869,7 @@ fn path_owners_replaces_one_owner_without_duplicates() {
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
             Vec::new(),
-            eval("all", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("re-ingest");
 
@@ -1134,7 +989,7 @@ fn image_lookup_shares_one_address_between_owners() {
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
             vec![image(address, "/library/a/cover.jpg")],
-            eval("all", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("first owner ingests");
     engine
@@ -1184,14 +1039,14 @@ fn image_lookup_replaces_one_owner_path_in_place() {
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
             vec![image(address, "/library/a/cover.jpg")],
-            eval("all", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("first ingest");
     engine
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
             vec![image(address, "/library/a/scan.jpg")],
-            eval("all", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("second ingest");
 
@@ -1210,17 +1065,14 @@ fn media_types_are_partitioned() {
         .upsert_entity(
             record(ALBUM, "Dune", "/library/Dune"),
             Vec::new(),
-            eval("all", "owned", "recent", "Rock", "Dune"),
+            eval("owned", "Rock", "Dune"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "Dune", "/books/Dune"),
             Vec::new(),
-            EvaluatedEntity {
-                libraries: BTreeSet::from(["all".to_string()]),
-                ..EvaluatedEntity::default()
-            },
+            EvaluatedEntity::default(),
         )
         .expect("book ingests");
     engine.build_cache();
@@ -1238,45 +1090,10 @@ fn media_types_are_partitioned() {
         engine.entity_id_by_path(BOOK, &PathBuf::from("/books/Dune")),
         Some("Dune")
     );
-    assert_eq!(
-        engine.request_view(view_params(BOOK, "all", "alpha")),
-        Vec::<String>::new()
-    );
 
     engine.remove_entity_by_id(BOOK, "Dune");
     assert!(engine.entity_record(BOOK, "Dune").is_none());
     assert!(engine.entity_record(ALBUM, "Dune").is_some());
-}
-
-/// Library caches only accept entities of the library's own media type.
-#[test]
-fn libraries_do_not_leak_across_types() {
-    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
-
-    engine
-        .upsert_entity(
-            record(BOOK, "b1", "/books/b1"),
-            Vec::new(),
-            EvaluatedEntity {
-                libraries: BTreeSet::from(["all".to_string()]),
-                filters: BTreeSet::from(["owned".to_string()]),
-                ..EvaluatedEntity::default()
-            },
-        )
-        .expect("book ingests");
-    engine.build_cache();
-
-    assert!(
-        engine
-            .request_view(view_params(BOOK, "all", "alpha"))
-            .is_empty(),
-        "an album library must not match a book"
-    );
-    assert_eq!(
-        engine.request_view(view_params(BOOK, "library", "alpha")),
-        vec!["b1".to_string()],
-        "the fallback library only contains the requested type"
-    );
 }
 
 /// `find_ids` is scoped by media type as well.
@@ -1315,67 +1132,19 @@ fn media_accepts_one_string_or_a_list() {
     assert_eq!(manifest.filters["two"].media, vec!["album", "book"]);
 }
 
-/// A unit declared for two media types indexes under both, and each type sees
-/// only its own entities.
-#[test]
-fn multi_media_units_index_under_every_declared_type() {
-    let mut engine =
-        LogicEngine::new(PathBuf::from("/config/init.lua"), multi_media_manifest());
-
-    engine
-        .upsert_entity(
-            record(ALBUM, "a", "/library/a"),
-            Vec::new(),
-            eval("shared", "owned", "recent", "Rock", "Beta"),
-        )
-        .expect("album ingests");
-    engine
-        .upsert_entity(
-            record(BOOK, "b", "/books/b"),
-            Vec::new(),
-            eval("shared", "owned", "recent", "Jazz", "Alpha"),
-        )
-        .expect("book ingests");
-    engine.build_cache();
-
-    assert_eq!(
-        engine.request_view(ViewParams {
-            library_filter: Some("owned"),
-            ..view_params(ALBUM, "shared", "alpha")
-        }),
-        vec!["a".to_string()]
-    );
-    assert_eq!(
-        engine.request_view(ViewParams {
-            library_filter: Some("owned"),
-            ..view_params(BOOK, "shared", "alpha")
-        }),
-        vec!["b".to_string()]
-    );
-    assert_eq!(
-        engine.request_shelf_view(ALBUM, "recent", None, SortOrder::Forward),
-        vec!["a".to_string()]
-    );
-    assert_eq!(
-        engine.request_shelf_view(BOOK, "recent", None, SortOrder::Forward),
-        vec!["b".to_string()]
-    );
-}
-
 /// A unit declared for one media type never indexes another type's entities,
 /// even when that type's evaluated logic claims the unit.
 #[test]
 fn single_media_units_stay_out_of_other_type_caches() {
     let mut manifest = multi_media_manifest();
     manifest.filters["owned"].media = vec![ALBUM.to_string()];
-    manifest.shelves["recent"].media = vec![ALBUM.to_string()];
 
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
     engine
         .upsert_entity(
             record(BOOK, "b", "/books/b"),
             Vec::new(),
-            eval("shared", "owned", "recent", "Jazz", "Alpha"),
+            eval("owned", "Jazz", "Alpha"),
         )
         .expect("book ingests");
     engine.build_cache();
@@ -1387,13 +1156,6 @@ fn single_media_units_stay_out_of_other_type_caches() {
             .get("owned")
             .is_some_and(|bitmap| bitmap.contains(book_uid)),
         "an album-only filter must not index a book"
-    );
-    assert!(
-        !engine
-            .shelves_cache
-            .get("recent")
-            .is_some_and(|uids| uids.contains(&book_uid)),
-        "an album-only shelf must not index a book"
     );
 }
 
@@ -1415,8 +1177,7 @@ fn media_types_keeps_a_type_after_its_last_entity_is_removed() {
 /// This checks that the Order sequence contains the full universe.
 #[test]
 fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
-    let mut manifest = manifest();
-    manifest.libraries.clear();
+    let manifest = manifest();
     let mut engine =
         LogicEngine::new(PathBuf::from("/config/init.lua"), manifest.clone());
 
@@ -1425,7 +1186,7 @@ fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
             .upsert_entity(
                 record(ALBUM, id, &format!("/library/{id}")),
                 Vec::new(),
-                eval("all", "owned", "recent", "Rock", "Beta"),
+                eval("owned", "Rock", "Beta"),
             )
             .expect("entity ingests");
     }
@@ -1435,13 +1196,20 @@ fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
     for input in engine.evaluation_inputs() {
         let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
         if lock[ALBUM]["id"] == json!("a") {
-            results.insert(input.uid, eval("all", "owned", "recent", "Rock", "Beta"));
+            results.insert(input.uid, eval("owned", "Rock", "Beta"));
         }
     }
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest, results);
 
+    let response = engine
+        .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+        .expect("view");
     assert_eq!(
-        engine.request_view(view_params(ALBUM, "library", "alpha")),
+        response
+            .targets
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
         vec!["a".to_string(), "b".to_string()]
     );
 }
@@ -1494,14 +1262,14 @@ fn an_order_over_two_media_types_orders_them_together() {
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
             Vec::new(),
-            eval("shared", "owned", "recent", "Rock", "Beta"),
+            eval("owned", "Rock", "Beta"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "b", "/books/b"),
             Vec::new(),
-            eval("shared", "owned", "recent", "Jazz", "Alpha"),
+            eval("owned", "Jazz", "Alpha"),
         )
         .expect("book ingests");
     engine.build_cache();
@@ -1512,77 +1280,6 @@ fn an_order_over_two_media_types_orders_them_together() {
     assert_eq!(engine.orders_cache["alpha"], vec![book_uid, album_uid]);
     assert!(engine.order_sets_cache["alpha"].contains(book_uid));
     assert!(engine.order_sets_cache["alpha"].contains(album_uid));
-}
-
-/// A target that covers every media type of its owner passes validation.
-#[test]
-fn validate_targets_accepts_a_covering_target() {
-    let manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": ["album", "book"], "label": "Owned" } },
-        "libraries": {
-            "all": { "media": "album", "label": "All", "filters": ["owned"] }
-        }
-    }))
-    .expect("manifest parses");
-
-    assert!(manifest.validate_targets().is_ok());
-}
-
-/// A target name that does not exist is a config bug, not a silent drop from
-/// the web app's allowed list.
-#[test]
-fn validate_targets_rejects_an_unknown_target() {
-    let manifest: LogicManifest = serde_json::from_value(json!({
-        "libraries": {
-            "all": { "media": "album", "label": "All", "filters": ["nope"] }
-        }
-    }))
-    .expect("manifest parses");
-
-    let error = manifest
-        .validate_targets()
-        .expect_err("unknown target must fail")
-        .to_string();
-    assert!(error.contains("unknown filter 'nope'"), "{error}");
-}
-
-/// A target whose media types do not cover the owner's types is rejected, for
-/// both a library and a cabinet.
-#[test]
-fn validate_targets_rejects_a_cross_media_target() {
-    let library: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": "album", "label": "Owned" } },
-        "libraries": {
-            "all": {
-                "media": ["album", "book"],
-                "label": "All",
-                "filters": ["owned"]
-            }
-        }
-    }))
-    .expect("manifest parses");
-    let error = library
-        .validate_targets()
-        .expect_err("cross-media target must fail")
-        .to_string();
-    assert!(error.contains("does not declare media: book"), "{error}");
-
-    let cabinet: LogicManifest = serde_json::from_value(json!({
-        "shelves": { "recent": { "media": "album", "label": "Recent" } },
-        "cabinets": {
-            "shelf": {
-                "media": "book",
-                "label": "Shelf",
-                "shelves": ["recent"]
-            }
-        }
-    }))
-    .expect("manifest parses");
-    let error = cabinet
-        .validate_targets()
-        .expect_err("cross-media cabinet shelf must fail")
-        .to_string();
-    assert!(error.contains("does not declare media: book"), "{error}");
 }
 
 /// Sort keys order by kind, numbers compare across integer and float, strings
@@ -1633,60 +1330,19 @@ fn a_nan_sort_key_still_has_an_order() {
     assert_eq!(nan.cmp(&nan), Ordering::Equal);
 }
 
-/// Normalization keeps declaration order, fills the grouper defaults and keeps
-/// only the known target names in the web app's allowed lists.
+/// Normalization keeps declaration order.
 #[test]
-fn normalize_keeps_declaration_order_and_allowed_targets() {
+fn normalize_keeps_declaration_order() {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
         "filters": { "b": { "label": "B" }, "a": { "label": "A" } },
         "groupers": { "g": { "label": "G" } },
-        "orders": { "z": { "label": "Z" }, "y": { "label": "Y" } },
-        "libraries": {
-            "lib": {
-                "label": "Lib",
-                "filters": ["a", "missing"],
-                "groupers": ["g"],
-                "orders": ["y"]
-            }
-        }
+        "orders": { "z": { "label": "Z" }, "y": { "label": "Y" } }
     }))
     .expect("manifest parses");
     manifest.normalize();
 
     assert_eq!(manifest.filters_order, vec!["b", "a"]);
     assert_eq!(manifest.orders_order, vec!["z", "y"]);
-
-    let grouper = &manifest.groupers["g"];
-    assert_eq!(grouper.index, Some(false));
-    assert_eq!(grouper.count, Some(true));
-
-    let library = &manifest.libraries["lib"];
-    assert_eq!(library.allowed_filters, vec!["a"]);
-    assert_eq!(library.allowed_groupers, vec!["g"]);
-    assert_eq!(library.allowed_orders, vec!["y"]);
-}
-
-/// A declared unit resolves to one media type only when it names exactly one.
-#[test]
-fn manifest_resolves_a_single_media_unit() {
-    let manifest: LogicManifest = serde_json::from_value(json!({
-        "libraries": {
-            "one": { "media": "album", "label": "One" },
-            "many": { "media": ["album", "book"], "label": "Many" }
-        },
-        "shelves": {
-            "one": { "media": "album", "label": "One" },
-            "many": { "media": ["album", "book"], "label": "Many" }
-        }
-    }))
-    .expect("manifest parses");
-
-    assert_eq!(manifest.library_media("one"), Some("album"));
-    assert_eq!(manifest.library_media("many"), None);
-    assert_eq!(manifest.library_media("missing"), None);
-    assert_eq!(manifest.shelf_media("one"), Some("album"));
-    assert_eq!(manifest.shelf_media("many"), None);
-    assert_eq!(manifest.shelf_media("missing"), None);
 }
 
 fn parse_set(value: Value) -> SetExpr {
@@ -1980,10 +1636,7 @@ fn multi_media_manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
         "filters": { "owned": { "media": ["album", "book"], "label": "Owned" } },
         "groupers": { "genre": { "media": ["album", "book"], "label": "Genre" } },
-        "orders": { "alpha": { "media": ["album", "book"], "label": "A-Z" } },
-        "libraries": { "shared": { "media": ["album", "book"], "label": "Shared" } },
-        "shelves": { "recent": { "media": ["album", "book"], "label": "Recent" } },
-        "cabinets": {}
+        "orders": { "alpha": { "media": ["album", "book"], "label": "A-Z" } }
     }))
     .expect("multi-media manifest parses");
     manifest.normalize();

@@ -10,7 +10,7 @@ class NowPlaying {
   item = $derived(displayedItem(player));
   mediaId = $derived(this.item?.mediaId ?? null);
   album = $derived(this.mediaId ? (collection.dict[this.mediaId] ?? null) : null);
-  fullAlbum = $derived(this.mediaId ? (collection.fullAlbumCache[this.mediaId] ?? null) : null);
+  fullAlbum = $derived(this.mediaId ? collection.cachedEntity("album", this.mediaId) : null);
   imageHash = $derived(this.album?.images?.main?.[0]?.address || "");
 
   palette = $derived.by(() => {

@@ -15,11 +15,10 @@ pub use engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, EvaluationInput, ImageEditMeta,
     ImageSpecMeta, ImageUpsert, LocationOwner, LogicEngine, OwnerTarget, PathConflict,
 };
-pub use manifest::{LogicManifest, applies_to, single_media};
+pub use manifest::{LogicManifest, applies_to};
 pub use presets::{PresetDef, PresetRef, PresetRegistry};
-pub use query::{GrouperBucket, ViewParams};
 pub use set::{Sequence, SetExpr};
-pub use sort::{SortKey, SortOrder, SortSection};
+pub use sort::SortKey;
 pub use view::{
     BranchList, Branches, ViewError, ViewGroup, ViewRequest, ViewResponse, ViewRow,
 };

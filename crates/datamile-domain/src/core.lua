@@ -12,12 +12,6 @@ _G.REGISTRY = {
     groupers_order = {},
     orders = {},
     orders_order = {},
-    libraries = {},
-    libraries_order = {},
-    shelves = {},
-    shelves_order = {},
-    cabinets = {},
-    cabinets_order = {},
     presets = {}
 }
 
@@ -65,42 +59,6 @@ end
 -- role or name.
 function __DATAMILE_ASSERT_NAME(kind, name)
     assert_name(kind, name)
-end
-
-local MEDIA_SCOPE_ERROR =
-    "%s: 'media' must be a non-empty string or list of non-empty strings"
-
--- The one media-scope rule every logic unit shares: a string is one type, a
--- list is several, and both are normalized to a deduplicated list. Empty
--- names, empty lists and other types are declaration mistakes.
-function __DATAMILE_SCOPE_MEDIA(owner, media)
-    if media == nil then
-        error(string.format(MEDIA_SCOPE_ERROR, owner))
-    end
-    if type(media) == "string" then
-        if media == "" then
-            error(string.format(MEDIA_SCOPE_ERROR, owner))
-        end
-        return { media }
-    end
-    if type(media) ~= "table" then
-        error(string.format(MEDIA_SCOPE_ERROR, owner))
-    end
-
-    local list, seen = {}, {}
-    for _, entry in ipairs(media) do
-        if type(entry) ~= "string" or entry == "" then
-            error(string.format(MEDIA_SCOPE_ERROR, owner))
-        end
-        if not seen[entry] then
-            seen[entry] = true
-            table.insert(list, entry)
-        end
-    end
-    if #list == 0 then
-        error(string.format(MEDIA_SCOPE_ERROR, owner))
-    end
-    return list
 end
 
 -- The client map, as a list in declaration order. A Lua map has no order, so

@@ -146,9 +146,6 @@ pub fn validate_media_schema(
         require_media(name, kind, media, manifest)
     };
 
-    for (name, def) in &logic.libraries {
-        require(name, "library", &def.media)?;
-    }
     for (name, def) in &logic.filters {
         require(name, "filter", &def.media)?;
     }
@@ -158,14 +155,6 @@ pub fn validate_media_schema(
     for (name, def) in &logic.orders {
         require(name, "order", &def.media)?;
     }
-    for (name, def) in &logic.shelves {
-        require(name, "shelf", &def.media)?;
-    }
-    for (name, def) in &logic.cabinets {
-        require(name, "cabinet", &def.media)?;
-    }
-
-    logic.validate_targets()?;
 
     Ok(())
 }

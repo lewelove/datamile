@@ -150,6 +150,7 @@ export interface TrackNode {
 export type FullAlbum = LockFile<AlbumLock>;
 
 export interface AlbumCardItem {
+  media: string;
   id: string;
   title?: string;
   artist?: string;
@@ -208,93 +209,110 @@ export interface QueueGroup {
   tracks: MappedQueueTrack[];
 }
 
-export interface FilterDef {
-  label: string;
+export interface LogicFilterDef {
+  label?: string;
 }
 
-export interface GrouperDef {
-  label: string;
-  index?: boolean;
-  count?: boolean;
+export interface LogicGrouperDef {
+  label?: string;
+  groups?: string[];
+}
+
+export interface LogicOrderDef {
+  label?: string;
+}
+
+/** The `logic` object shared by `INIT` and `LOGIC_UPDATE`. */
+export interface LogicWire {
+  filters: Record<string, LogicFilterDef>;
+  groupers: Record<string, LogicGrouperDef>;
+  orders: Record<string, LogicOrderDef>;
+}
+
+/** A set expression over the one universe `U`. */
+export type SetExpr = boolean | Record<string, unknown>;
+
+/** The sequence primitive of a View request or a Preset. */
+export interface Sequence {
+  order?: string;
   reverse?: boolean;
 }
 
-export interface OrderDef {
-  label: string;
-  reverse?: boolean;
-}
+/** One list of entity-rooted `Steps` paths. */
+export type BranchList = PathStep[][];
 
-export interface LibraryDef {
-  label: string;
+/** The tree projection: one path list for all rows, or one per Media type. */
+export type Branches = BranchList | Record<string, BranchList>;
+
+/** One Preset identity: `[role, name]`. */
+export type PresetRef = [string, string];
+
+/** One declared Preset, after defaults are applied. */
+export interface PresetDef {
+  label?: string;
+  set: SetExpr;
+  sequence: Sequence;
   filters?: string[];
+  orders?: string[];
   groupers?: string[];
-  orders?: string[];
-  allowed_filters?: string[];
-  allowed_groupers?: string[];
-  allowed_orders?: string[];
+  presets?: PresetRef[];
 }
 
-export interface ShelfDef {
-  label: string;
-  reverse?: boolean;
+/** Every Preset, nested by role and then name. */
+export type PresetMap = Record<string, Record<string, PresetDef>>;
+
+/** The projected tree of one View row. */
+export interface ViewTree {
+  id?: string;
+  location?: Location;
+  tags?: Tags;
+  objects?: Objects;
+  images?: Images;
+  nodes?: Nodes;
+  [key: string]: unknown;
 }
 
-export interface CabinetDef {
-  label: string;
-  shelves?: string[];
-  orders?: string[];
-  allowed_shelves?: string[];
-  allowed_orders?: string[];
+export interface ViewRow {
+  media: string;
+  id: string;
+  tree?: ViewTree;
 }
 
-export interface LogicManifest {
-  filters?: Record<string, FilterDef>;
-  libraries?: Record<string, LibraryDef>;
-  groupers?: Record<string, GrouperDef>;
-  orders?: Record<string, OrderDef>;
-  shelves?: Record<string, ShelfDef>;
-  cabinets?: Record<string, CabinetDef>;
-  filters_order?: string[];
-  libraries_order?: string[];
-  groupers_order?: string[];
-  orders_order?: string[];
-  shelves_order?: string[];
-  cabinets_order?: string[];
+export interface ViewGroup {
+  group: string;
+  indices: number[];
+  groups?: ViewGroup[];
 }
 
-export interface FilterState {
+export interface ViewResponse {
+  targets: ViewRow[];
+  groups?: ViewGroup[];
+}
+
+export interface ViewRequest {
+  set?: SetExpr;
+  sequence?: Sequence;
+  groupers?: string[];
+  branches?: Branches;
+}
+
+export interface GroupFilter {
   key: string | null;
   val: string | null;
 }
 
-export interface SortState {
-  key: string | null;
-  order: string;
-}
-
-export interface LibraryState {
-  activeLibraryFilter?: string | null;
-  activeFilter?: FilterState;
-  userSortPreference?: string | null;
-  userSortOrder?: string;
-  activeSidebarGrouper?: string | null;
-  activeSort?: SortState;
+export interface PresetUiState {
+  filter?: string | null;
+  order?: string | null;
+  reverse?: boolean;
+  grouper?: string | null;
+  group?: GroupFilter | null;
 }
 
 export interface PersistedState {
   activeTab?: string;
-  homeSubView?: "libraries" | "cabinets";
-  librariesState?: Record<string, LibraryState>;
-  activeLibrary?: string;
-  activeCabinet?: string;
-  activeLibraryFilter?: string | null;
-  sortKey?: string | null;
-  sortOrder?: string;
-  groupKey?: string | null;
-  filter?: FilterState;
-  activeShelf?: string | null;
-  activeShelfOrder?: string;
-  activeShelfOrderReverse?: boolean;
+  activePreset?: PresetRef | null;
+  presetStates?: Record<string, PresetUiState>;
   isShaderEnabled?: boolean;
   sidebarWidth?: number;
 }
@@ -303,10 +321,6 @@ export interface DropdownItem {
   key: string;
   label: string;
 }
-
-export type LibraryListItem = LibraryDef & { key: string };
-export type ShelfListItem = ShelfDef & { key: string };
-export type CabinetListItem = CabinetDef & { key: string };
 
 /** What a client shows for one declared action. */
 export interface ActionDef {
@@ -345,20 +359,21 @@ export type WsMessage =
   | {
       type: "INIT";
       media?: Record<string, Record<string, AlbumDictEntry>>;
-      manifest?: LogicManifest;
+      logic?: LogicWire;
+      presets?: PresetMap;
       actions?: ActionMap;
-      shelves?: Record<string, string[]>;
       ui_state?: PersistedState;
     }
-  | { type: "VIEW_DATA"; ids?: string[] }
-  | { type: "SHELF_DATA"; ids?: string[] }
-  | { type: "GROUP_RESULT"; key: string; result: GrouperTreeNode[] }
   | {
       type: "MEDIA_UPDATED";
       media_type: string;
       removed?: string[];
       updated?: Record<string, AlbumDictEntry>;
-      shelves?: Record<string, string[]>;
     }
-  | { type: "LOGIC_UPDATE"; manifest?: LogicManifest; actions?: ActionMap }
+  | {
+      type: "LOGIC_UPDATE";
+      logic?: LogicWire;
+      presets?: PresetMap;
+      actions?: ActionMap;
+    }
   | (MpdStatusPayload & { type: "MPD_STATUS" });

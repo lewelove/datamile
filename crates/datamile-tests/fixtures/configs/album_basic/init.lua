@@ -73,13 +73,6 @@ album.image("main", function(ctx)
     }
 end)
 
-d.library("library", {
-    media = "album",
-    label = "Library",
-    match = function(_album)
-        return true
-    end,
-})
 d.filter("owned", {
     reads = "album.objects.info",
     label = "Owned",
@@ -101,23 +94,6 @@ d.order("alpha", {
         return album
     end,
 })
-d.shelf("recent", {
-    media = "album",
-    label = "Recent",
-    match = function(_album)
-        return true
-    end,
-    sort = function(album)
-        return album.tags.date
-    end,
-})
-d.cabinet("default", {
-    media = "album",
-    label = "Music",
-    shelves = { "recent" },
-    orders = { "alpha" },
-})
-
 -- Actions write a marker instead of launching a program, so a test can see
 -- what ran without a terminal or a browser.
 local function mark(name, ctx)

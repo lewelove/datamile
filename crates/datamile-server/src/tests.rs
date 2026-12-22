@@ -13,14 +13,13 @@ use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
 use datamile_lock::{Step, TargetKey};
 use datamile_logic::{
     EntityRecord, EvaluatedEntity, LocationOwner, LogicEngine, LogicManifest,
-    OwnerTarget, SortKey, SortOrder,
+    OwnerTarget, SortKey,
 };
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::api::websocket::{WsRequest, request_response};
 use crate::state::{ImageClaim, ImageTaskRegistry, ServerState};
 
 const ALBUM: &str = "album";
@@ -79,17 +78,7 @@ fn manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
         "filters": { "owned": { "media": "album", "label": "Owned" } },
         "groupers": { "genre": { "media": "album", "label": "Genre" } },
-        "orders": { "alpha": { "media": "album", "label": "A-Z" } },
-        "libraries": {
-            "all": { "media": "album", "label": "All" },
-            "books": { "media": "book", "label": "Books" },
-            "shared": { "media": ["album", "book"], "label": "Shared" }
-        },
-        "shelves": {
-            "recent": { "media": "album", "label": "Recent" },
-            "both": { "media": ["album", "book"], "label": "Both" }
-        },
-        "cabinets": {}
+        "orders": { "alpha": { "media": "album", "label": "A-Z" } }
     }))
     .expect("manifest fixture");
     manifest.normalize();
@@ -106,24 +95,15 @@ fn empty_engine() -> LogicEngine {
 
 fn album_eval() -> EvaluatedEntity {
     EvaluatedEntity {
-        libraries: BTreeSet::from(["all".to_string()]),
         filters: BTreeSet::from(["owned".to_string()]),
-        shelves: BTreeSet::from(["recent".to_string()]),
         groupers: HashMap::from([("genre".to_string(), vec!["Rock".to_string()])]),
         orders: HashMap::from([("alpha".to_string(), SortKey::String("a".to_string()))]),
-        shelf_sorts: HashMap::from([(
-            "recent".to_string(),
-            SortKey::String("a".to_string()),
-        )]),
     }
 }
 
 /// The one-media book result the fixtures use.
 fn books_eval() -> EvaluatedEntity {
-    EvaluatedEntity {
-        libraries: BTreeSet::from(["books".to_string()]),
-        ..EvaluatedEntity::default()
-    }
+    EvaluatedEntity::default()
 }
 
 fn engine_with(entries: &[(&str, &str, EvaluatedEntity)]) -> LogicEngine {
@@ -342,16 +322,6 @@ async fn a_new_socket_subscribes_before_it_refreshes_mpd() {
     );
 }
 
-/// Parses one raw `/ws` frame exactly the way `handle_socket` does.
-fn ws_request(message: Value) -> WsRequest {
-    serde_json::from_value(message).expect("a valid ws request")
-}
-
-/// The response one parsed client message produces.
-async fn request(state: &ServerState, message: Value) -> Value {
-    request_response(state, ws_request(message)).await
-}
-
 /// One owner renders a path; the next waiter is told when the owner finishes.
 #[test]
 fn image_registry_singleflights_and_notifies() {
@@ -540,7 +510,6 @@ async fn init_payload_groups_media_by_type() {
     assert_eq!(payload["type"], json!("INIT"));
     assert_eq!(payload["media"][ALBUM]["Dune"]["id"], json!("Dune"));
     assert_eq!(payload["media"][BOOK]["Dune"]["id"], json!("Dune"));
-    assert_eq!(payload["shelves"]["recent"], json!(["Dune"]));
     assert_eq!(
         payload["actions"]["open_folder"]["label"],
         json!("Open folder")
@@ -568,8 +537,8 @@ async fn init_payload_sorts_media_keys() {
     assert_eq!(keys(&init["media"][ALBUM]), ["a", "b"]);
 }
 
-/// An empty config still produces the INIT skeleton: empty media and shelf
-/// maps, not a missing or invented one.
+/// An empty config still produces the INIT skeleton: empty media, logic, and
+/// Preset maps, not a missing or invented one.
 #[tokio::test]
 async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
     let state = test_state(empty_engine());
@@ -580,11 +549,12 @@ async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
 
     assert_eq!(payload["type"], json!("INIT"));
     assert_eq!(payload["media"], json!({}));
-    assert_eq!(payload["shelves"], json!({}));
-    assert_eq!(payload["manifest"]["libraries"], json!({}));
+    assert_eq!(payload["logic"]["filters"], json!({}));
+    assert_eq!(payload["presets"], json!({}));
+    assert!(payload.get("manifest").is_none());
 }
 
-/// INIT carries the `logic` object beside the legacy manifest.
+/// INIT carries the `logic` object with its three unit maps.
 /// This catches maps that leak declaration arrays or non-logic units, or
 /// labels and group order that do not match the configuration.
 #[tokio::test]
@@ -601,10 +571,7 @@ async fn init_payload_carries_the_logic_wire_shape() {
         "orders": {
             "order10": { "media": "album" },
             "order2": { "media": "album", "label": "Two" }
-        },
-        "libraries": { "all": { "media": "album", "label": "All" } },
-        "shelves": { "recent": { "media": "album", "label": "Recent" } },
-        "cabinets": { "default": { "media": "album", "label": "Music" } }
+        }
     }))
     .expect("manifest fixture");
     custom.normalize();
@@ -633,14 +600,7 @@ async fn init_payload_carries_the_logic_wire_shape() {
     assert!(logic.get("filters_order").is_none());
     assert!(logic.get("groupers_order").is_none());
     assert!(logic.get("orders_order").is_none());
-    assert!(logic.get("libraries").is_none());
-    assert!(logic.get("shelves").is_none());
-    assert!(logic.get("cabinets").is_none());
-    assert_eq!(
-        payload["manifest"]["filters"]["filter2"]["label"],
-        json!("filter2")
-    );
-    assert!(payload["manifest"]["libraries"].is_object());
+    assert!(payload.get("manifest").is_none());
 }
 
 /// `LOGIC_UPDATE` replaces the `logic` maps with the new manifest.
@@ -662,250 +622,12 @@ fn logic_update_payload_replaces_the_logic_maps() {
     let first_payload = crate::state::logic_update_payload(&first, &actions);
     assert!(first_payload["logic"]["filters"].get("old").is_some());
     assert!(first_payload["logic"]["filters"].get("new").is_none());
+    assert!(first_payload.get("manifest").is_none());
 
     let second_payload = crate::state::logic_update_payload(&second, &actions);
     assert!(second_payload["logic"]["filters"].get("new").is_some());
     assert!(second_payload["logic"]["filters"].get("old").is_none());
-}
-
-/// A request that names no media type resolves from a single-media library or
-/// shelf, so the unambiguous case keeps working.
-#[tokio::test]
-async fn websocket_resolves_an_omitted_media_type_from_a_single_media_unit() {
-    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
-
-    let view = request(&state, json!({ "type": "VIEW_REQUEST", "library": "all" })).await;
-    assert_eq!(view["media_type"], json!(ALBUM));
-    assert_eq!(view["ids"], json!(["Dune"]));
-
-    let shelf = request(
-        &state,
-        json!({ "type": "SHELF_REQUEST", "shelf": "recent" }),
-    )
-    .await;
-    assert_eq!(shelf["media_type"], json!(ALBUM));
-    assert_eq!(shelf["ids"], json!(["Dune"]));
-}
-
-/// An omitted media type on an unknown or multi-media library is not a guess:
-/// the response is empty and names no media type.
-#[tokio::test]
-async fn websocket_omitted_media_type_on_an_ambiguous_library_is_empty() {
-    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
-
-    for library in ["shared", "missing"] {
-        let view = request(
-            &state,
-            json!({ "type": "VIEW_REQUEST", "library": library }),
-        )
-        .await;
-        assert_eq!(view["media_type"], Value::Null, "library {library}");
-        assert_eq!(view["ids"], json!([]), "library {library}");
-
-        let group = request(
-            &state,
-            json!({ "type": "GROUP_REQUEST", "library": library, "key": "genre" }),
-        )
-        .await;
-        assert_eq!(group["media_type"], Value::Null, "library {library}");
-        assert_eq!(group["result"], json!([]), "library {library}");
-    }
-}
-
-/// An omitted media type on an unknown or multi-media shelf is empty too.
-#[tokio::test]
-async fn websocket_omitted_media_type_on_an_ambiguous_shelf_is_empty() {
-    let state = test_state(engine_with(&[(ALBUM, "Dune", album_eval())]));
-
-    for shelf in ["both", "missing"] {
-        let response =
-            request(&state, json!({ "type": "SHELF_REQUEST", "shelf": shelf })).await;
-        assert_eq!(response["media_type"], Value::Null, "shelf {shelf}");
-        assert_eq!(response["ids"], json!([]), "shelf {shelf}");
-    }
-}
-
-/// View, group and shelf responses are scoped by `media_type` and omit
-/// `sublabel`.
-#[tokio::test]
-async fn websocket_requests_are_scoped_by_media_type() {
-    let state = test_state(engine_with(&[
-        (ALBUM, "Dune", album_eval()),
-        (BOOK, "Dune", books_eval()),
-    ]));
-
-    let album_view = request(
-        &state,
-        json!({ "type": "VIEW_REQUEST", "media_type": "album", "library": "all" }),
-    )
-    .await;
-    assert_eq!(album_view["media_type"], json!(ALBUM));
-    assert_eq!(album_view["ids"], json!(["Dune"]));
-
-    let book_view = request(
-        &state,
-        json!({ "type": "VIEW_REQUEST", "media_type": "book", "library": "books" }),
-    )
-    .await;
-    assert_eq!(book_view["media_type"], json!(BOOK));
-    assert_eq!(book_view["ids"], json!(["Dune"]));
-
-    let group = request(
-        &state,
-        json!({
-            "type": "GROUP_REQUEST",
-            "media_type": "album",
-            "library": "all",
-            "key": "genre"
-        }),
-    )
-    .await;
-    assert_eq!(group["media_type"], json!(ALBUM));
-    assert_eq!(group["result"][0]["value"], json!("Rock"));
-    assert_eq!(group["result"][0]["children"], json!([]));
-    assert!(group["result"][0].get("sublabel").is_none());
-
-    let shelf = request(
-        &state,
-        json!({ "type": "SHELF_REQUEST", "media_type": "album", "shelf": "recent" }),
-    )
-    .await;
-    assert_eq!(shelf["media_type"], json!(ALBUM));
-    assert_eq!(shelf["ids"], json!(["Dune"]));
-}
-
-/// A view filter and the reverse flag reach the query, so the sidebar narrows
-/// and flips order through the same frame.
-///
-/// This catches a handler that drops the filter or the direction on its way to
-/// the engine.
-#[tokio::test]
-async fn websocket_view_applies_the_filter_and_reverse_flag() {
-    let state = test_state(engine_with(&[
-        (ALBUM, "A", album_eval()),
-        (
-            ALBUM,
-            "B",
-            EvaluatedEntity {
-                libraries: BTreeSet::from(["all".to_string()]),
-                groupers: HashMap::from([(
-                    "genre".to_string(),
-                    vec!["Jazz".to_string()],
-                )]),
-                orders: HashMap::from([(
-                    "alpha".to_string(),
-                    SortKey::String("z".to_string()),
-                )]),
-                ..EvaluatedEntity::default()
-            },
-        ),
-    ]));
-
-    let view = request(
-        &state,
-        json!({
-            "type": "VIEW_REQUEST",
-            "media_type": "album",
-            "library": "all",
-            "sort": "alpha",
-            "filter": { "key": "genre", "val": "Jazz" }
-        }),
-    )
-    .await;
-    assert_eq!(view["ids"], json!(["B"]));
-
-    let reversed = request(
-        &state,
-        json!({
-            "type": "VIEW_REQUEST",
-            "media_type": "album",
-            "library": "all",
-            "sort": "alpha",
-            "reverse": true
-        }),
-    )
-    .await;
-    assert_eq!(reversed["ids"], json!(["B", "A"]));
-}
-
-/// A view frame parses into its own payload, including the filter pair. This
-/// catches a `type` tag mapped to the wrong payload, or a field that silently
-/// stays `None` because its wire name drifted.
-#[test]
-fn a_view_request_parses_into_a_typed_payload() {
-    let WsRequest::View(view) = ws_request(json!({
-        "type": "VIEW_REQUEST",
-        "media_type": "album",
-        "library": "all",
-        "library_filter": "owned",
-        "sort": "alpha",
-        "reverse": true,
-        "filter": { "key": "genre", "val": "Rock" }
-    })) else {
-        panic!("a VIEW_REQUEST must parse into a view request");
-    };
-    assert_eq!(view.media_type.as_deref(), Some(ALBUM));
-    assert_eq!(view.library.as_deref(), Some("all"));
-    assert_eq!(view.library_filter.as_deref(), Some("owned"));
-    assert_eq!(view.sort.as_deref(), Some("alpha"));
-    assert_eq!(view.reverse.order(), SortOrder::Reverse);
-    assert_eq!(view.grouper_filter(), Some(("genre", "Rock")));
-}
-
-/// A shelf frame keeps `order: null` as no order, so the shelf's own order
-/// applies. This catches a missing order read as the empty string.
-#[test]
-fn a_shelf_request_parses_into_a_typed_payload() {
-    let WsRequest::Shelf(shelf) = ws_request(json!({
-        "type": "SHELF_REQUEST",
-        "media_type": "album",
-        "shelf": "recent",
-        "order": null,
-        "reverse": false
-    })) else {
-        panic!("a SHELF_REQUEST must parse into a shelf request");
-    };
-    assert_eq!(shelf.media_type.as_deref(), Some(ALBUM));
-    assert_eq!(shelf.shelf.as_deref(), Some("recent"));
-    assert!(shelf.order.is_none());
-    assert_eq!(shelf.reverse.order(), SortOrder::Forward);
-}
-
-/// A group frame parses into its own payload, with a null library filter. This
-/// catches a null filter read as a filter on the string "null".
-#[test]
-fn a_group_request_parses_into_a_typed_payload() {
-    let WsRequest::Group(group) = ws_request(json!({
-        "type": "GROUP_REQUEST",
-        "media_type": "album",
-        "library": "all",
-        "library_filter": null,
-        "key": "genre"
-    })) else {
-        panic!("a GROUP_REQUEST must parse into a group request");
-    };
-    assert_eq!(group.media_type.as_deref(), Some(ALBUM));
-    assert_eq!(group.library.as_deref(), Some("all"));
-    assert!(group.library_filter.is_none());
-    assert_eq!(group.key.as_deref(), Some("genre"));
-}
-
-/// A frame this server does not serve is dropped, not answered: an unknown
-/// `type`, a missing `type`, and a payload field of the wrong type all fail to
-/// parse. This catches a parser that falls back to a guess.
-#[test]
-fn ws_requests_reject_unknown_or_malformed_frames() {
-    for message in [
-        json!({ "type": "UNKNOWN_REQUEST" }),
-        json!({ "library": "all" }),
-        json!({ "type": "VIEW_REQUEST", "reverse": "yes" }),
-        json!({ "type": "SHELF_REQUEST", "shelf": 7 }),
-    ] {
-        assert!(
-            serde_json::from_value::<WsRequest>(message.clone()).is_err(),
-            "{message} must not parse"
-        );
-    }
+    assert!(second_payload.get("manifest").is_none());
 }
 
 /// A directory that leaves the needed set is unwatched, and a directory that

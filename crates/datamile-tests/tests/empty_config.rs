@@ -1,6 +1,5 @@
 //! An empty `init.lua` with no media roots boots and serves an empty INIT
-//! skeleton. Queries that name no media type return empty results instead of
-//! guessing one.
+//! skeleton. Queries return empty results instead of guessing a Media type.
 
 use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, TestSocket};
@@ -48,8 +47,8 @@ async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
     assert_eq!(init["media"], json!({}));
-    assert_eq!(init["shelves"], json!({}));
-    assert_eq!(init["manifest"]["libraries"], json!({}));
+    assert_eq!(init["presets"], json!({}));
+    assert!(init.get("manifest").is_none());
     assert_eq!(
         init["logic"],
         json!({ "filters": {}, "groupers": {}, "orders": {} })
@@ -107,34 +106,25 @@ async fn a_non_object_state_body_is_refused() -> Result<()> {
     boot.server.shutdown().await
 }
 
-/// A query that omits `media_type` against a config with no matching library
-/// or shelf returns an empty result and names no media type.
+/// A View against a config with no media returns no rows, and a set that
+/// names an undeclared Media type is a `400`.
 #[tokio::test]
-async fn queries_without_a_media_type_return_empty_results() -> Result<()> {
+async fn view_on_an_empty_config_returns_no_rows() -> Result<()> {
     let mut boot = empty_server().await?;
 
     // The server sends INIT before it answers any request.
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
 
-    let requests = [
-        json!({ "type": "VIEW_REQUEST", "library": "library" }),
-        json!({ "type": "SHELF_REQUEST", "shelf": "recent" }),
-        json!({ "type": "GROUP_REQUEST", "library": "library", "key": "genre" }),
-    ];
+    let response = boot.server.post_json("/api/view", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await?, json!({ "targets": [] }));
 
-    for request in requests {
-        boot.socket.send_text(&request.to_string()).await?;
-        let response: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
-
-        assert_eq!(response["media_type"], Value::Null, "{request}");
-        let empty = match response["type"].as_str() {
-            Some("VIEW_DATA" | "SHELF_DATA") => response["ids"] == json!([]),
-            Some("GROUP_RESULT") => response["result"] == json!([]),
-            other => panic!("unexpected response type: {other:?}"),
-        };
-        assert!(empty, "{request}: {response}");
-    }
+    let unknown = boot
+        .server
+        .post_json("/api/view", &json!({ "set": { "media": "album" } }))
+        .await?;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
 
     drop(boot.socket);
     boot.server.shutdown().await

@@ -72,23 +72,6 @@ local function validate_groups(name, def)
     end
 end
 
--- The old unit kinds still use a media list until their contract ticket.
-local function unit_media(kind, name, def)
-    def.media = __DATAMILE_SCOPE_MEDIA(kind .. " '" .. name .. "'", def.media)
-    return def.media
-end
-
--- `evaluate_config` always reads the manifest before any entity is evaluated,
--- so `unit_reads` and `unit_media` have already written every list.
-local function applies(def, media_type)
-    for _, declared in ipairs(def.media) do
-        if declared == media_type then
-            return true
-        end
-    end
-    return false
-end
-
 -- Keeps every return value, including trailing nils, by recording the count.
 local function pack(...)
     return { n = select("#", ...), ... }
@@ -184,15 +167,9 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         filters = {},
         groupers = {},
         orders = {},
-        libraries = {},
-        shelves = {},
-        cabinets = {},
         filters_order = REGISTRY.filters_order or {},
         groupers_order = REGISTRY.groupers_order or {},
-        orders_order = REGISTRY.orders_order or {},
-        libraries_order = REGISTRY.libraries_order or {},
-        shelves_order = REGISTRY.shelves_order or {},
-        cabinets_order = REGISTRY.cabinets_order or {}
+        orders_order = REGISTRY.orders_order or {}
     }
     for k, v in pairs(REGISTRY.filters or {}) do
         local reads = unit_reads("filter", k, v)
@@ -209,10 +186,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
             media = v.media,
             reads = reads,
             label = v.label,
-            groups = type(v.groups) == "table" and v.groups or {},
-            index = v.index,
-            count = v.count,
-            reverse = v.reverse or false
+            groups = type(v.groups) == "table" and v.groups or {}
         }
     end
     for k, v in pairs(REGISTRY.orders or {}) do
@@ -220,32 +194,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         manifest.orders[k] = {
             media = v.media,
             reads = reads,
-            label = v.label,
-            reverse = v.reverse or false
-        }
-    end
-    for k, v in pairs(REGISTRY.libraries or {}) do
-        manifest.libraries[k] = {
-            media = unit_media("library", k, v),
-            label = v.label or k,
-            filters = v.filters or {},
-            groupers = v.groupers or {},
-            orders = v.orders or {}
-        }
-    end
-    for k, v in pairs(REGISTRY.shelves or {}) do
-        manifest.shelves[k] = {
-            media = unit_media("shelf", k, v),
-            label = v.label or k,
-            reverse = v.reverse or false
-        }
-    end
-    for k, v in pairs(REGISTRY.cabinets or {}) do
-        manifest.cabinets[k] = {
-            media = unit_media("cabinet", k, v),
-            label = v.label or k,
-            shelves = v.shelves or {},
-            orders = v.orders or {}
+            label = v.label
         }
     end
     return manifest
@@ -256,10 +205,7 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     local res = {
         filters = {},
         groupers = {},
-        orders = {},
-        libraries = {},
-        shelves = {},
-        shelf_sorts = {}
+        orders = {}
     }
 
     for k, v in pairs(REGISTRY.filters or {}) do
@@ -308,38 +254,6 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
                 local results = pack(pcall(v.sort, value))
                 res.orders[k] = order_slots(k, read, results)
             end)
-        end
-    end
-
-    for k, v in pairs(REGISTRY.libraries or {}) do
-        if applies(v, media_type) and type(v.match) == "function" then
-            local ok, match_res = pcall(v.match, entity)
-            if ok and match_res then
-                res.libraries[k] = true
-            elseif not ok then
-                error(string.format("Error evaluating library '%s': %s", k, tostring(match_res)))
-            end
-        end
-    end
-
-    for k, v in pairs(REGISTRY.shelves or {}) do
-        if applies(v, media_type) then
-            if type(v.match) == "function" then
-                local ok, match_res = pcall(v.match, entity)
-                if ok and match_res then
-                    res.shelves[k] = true
-                elseif not ok then
-                    error(string.format("Error evaluating shelf match '%s': %s", k, tostring(match_res)))
-                end
-            end
-            if type(v.sort) == "function" then
-                local ok, sort_res = pcall(v.sort, entity)
-                if ok and sort_res ~= nil then
-                    res.shelf_sorts[k] = sort_res
-                elseif not ok then
-                    error(string.format("Error evaluating shelf sort '%s': %s", k, tostring(sort_res)))
-                end
-            end
         end
     end
 

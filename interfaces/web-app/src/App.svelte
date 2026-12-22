@@ -49,7 +49,9 @@ let isQueueInstant = $derived(instantTab === "queue");
 
 // The drawer only exists on the home tab; on queue the visible album is the playing one.
 let isModalVisible = $derived(!!view.focusedAlbum && isHomeActive);
-let shortcutAlbumId = $derived(isHomeActive ? view.focusedAlbum?.album?.id : nowPlaying.mediaId);
+let shortcutAlbumId = $derived(
+  isHomeActive && view.focusedTarget?.media === "album" ? view.focusedTarget.id : nowPlaying.mediaId
+);
 
 function handleKeydown(e: KeyboardEvent) {
   if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? "")) return;
@@ -139,15 +141,6 @@ function handleKeydown(e: KeyboardEvent) {
   }
   if (lowerKey === "2" || lowerKey === "q") {
     setTab("queue");
-  }
-  if (lowerKey === "s") {
-    view.homeSubView = "cabinets";
-    if (nav.activeTab !== "home") {
-      setTab("home");
-    } else {
-      view.refreshView(false);
-      view.persistState();
-    }
   }
 }
 

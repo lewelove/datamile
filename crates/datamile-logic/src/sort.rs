@@ -1,5 +1,4 @@
-//! Shared sort keys for every sort hook (`d.order`, `d.shelf`, and
-//! `d.node`).
+//! Shared sort keys for every sort hook (`d.order` and `d.node`).
 //!
 //! The module owns representation and ordering only. Tie-breaking policy
 //! belongs to each caller, because a logic sort breaks ties by entity id while
@@ -8,40 +7,6 @@
 use std::cmp::Ordering;
 
 use serde::Serialize;
-
-/// The two logic sections that carry sort keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortSection {
-    Orders,
-    ShelfSorts,
-}
-
-impl SortSection {
-    /// The field name in the Lua logic result.
-    #[must_use]
-    pub const fn field(self) -> &'static str {
-        match self {
-            Self::Orders => "orders",
-            Self::ShelfSorts => "shelf_sorts",
-        }
-    }
-
-    /// Name used in error messages.
-    #[must_use]
-    pub const fn unit(self) -> &'static str {
-        match self {
-            Self::Orders => "order",
-            Self::ShelfSorts => "shelf",
-        }
-    }
-}
-
-/// `Forward` keeps the ascending order; `Reverse` flips the finished list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortOrder {
-    Forward,
-    Reverse,
-}
 
 /// One validated sort value.
 ///

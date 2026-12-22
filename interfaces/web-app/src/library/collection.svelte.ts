@@ -1,5 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
-import { fetchMedia, imageUrl } from "../api.ts";
+import { imageUrl, postView } from "../api.ts";
 import {
   actionDescription as resolveActionDescription,
   actionLabel as resolveActionLabel,
@@ -8,24 +7,15 @@ import {
 import { sync } from "./sync.svelte.ts";
 import { updatePlayerState } from "../modules/player.svelte.ts";
 import { config as globalConfig } from "../config.svelte.ts";
+import { emptyLogic, entityViewRequest, logicFromMessage, presetsFromMessage } from "./presets.ts";
 import type {
   ActionMap,
   AlbumCardItem,
   AlbumDictEntry,
-  CabinetDef,
-  CabinetListItem,
-  DropdownItem,
-  FilterDef,
   FullAlbum,
-  GrouperDef,
-  GrouperTreeNode,
   Images,
-  LibraryDef,
-  LibraryListItem,
-  LogicManifest,
-  OrderDef,
-  ShelfDef,
-  ShelfListItem,
+  LogicWire,
+  PresetMap,
   WsMessage
 } from "../types.ts";
 
@@ -50,21 +40,17 @@ function mainImageAddress(album: { images?: Images } | null | undefined): string
   return album?.images?.main?.[0]?.address || "";
 }
 
+/** The cache key of one entity. */
+export function entityKey(media: string, id: string): string {
+  return `${media}:${id}`;
+}
+
 class CollectionStore {
   dict: Record<string, AlbumDictEntry> = $state({});
-  sidebarShelves: Record<string, string[]> = $state({});
-  libraryViewIds: string[] = $state([]);
-  sidebarGroups: SvelteMap<string, GrouperTreeNode[]> = $state(new SvelteMap());
   fullAlbumCache: Record<string, FullAlbum> = $state({});
   actions: ActionMap = $state({});
-  manifest: LogicManifest = $state({
-    filters: {},
-    libraries: {},
-    groupers: {},
-    orders: {},
-    shelves: {},
-    cabinets: {}
-  });
+  logic: LogicWire = $state(emptyLogic());
+  presets: PresetMap = $state({});
 
   constructor() {
     sync.addEventListener("message", (e: Event) =>
@@ -74,31 +60,24 @@ class CollectionStore {
 
   handleMessage(json: WsMessage) {
     if (json.type === "INIT") {
-      if (json.shelves) {
-        this.sidebarShelves = json.shelves;
-      }
       this.dict = json.media?.album || {};
       if (json.actions) {
         this.actions = json.actions;
       }
-      if (json.manifest) {
-        this.manifest = json.manifest;
+      const logic = logicFromMessage(json);
+      if (logic) {
+        this.logic = logic;
       }
-    } else if (json.type === "VIEW_DATA") {
-      this.libraryViewIds = json.ids || [];
-    } else if (json.type === "GROUP_RESULT") {
-      const newMap = new SvelteMap(this.sidebarGroups);
-      newMap.set(json.key, json.result);
-      this.sidebarGroups = newMap;
+      const presets = presetsFromMessage(json);
+      if (presets) {
+        this.presets = presets;
+      }
     } else if (json.type === "MEDIA_UPDATED") {
-      if (json.shelves) {
-        this.sidebarShelves = json.shelves;
-      }
       if (json.removed) {
         for (const id of json.removed) {
           if (!json.updated || !json.updated[id]) {
             delete this.dict[id];
-            delete this.fullAlbumCache[id];
+            delete this.fullAlbumCache[entityKey(json.media_type, id)];
           }
         }
       }
@@ -109,43 +88,24 @@ class CollectionStore {
           } else {
             delete this.dict[id];
           }
-          delete this.fullAlbumCache[id];
+          delete this.fullAlbumCache[entityKey(json.media_type, id)];
         }
       }
     } else if (json.type === "LOGIC_UPDATE") {
       if (json.actions) {
         this.actions = json.actions;
       }
-      if (json.manifest) {
-        this.manifest = json.manifest;
+      const logic = logicFromMessage(json);
+      if (logic) {
+        this.logic = logic;
+      }
+      const presets = presetsFromMessage(json);
+      if (presets) {
+        this.presets = presets;
       }
     } else if (json.type === "MPD_STATUS") {
       updatePlayerState(json);
     }
-  }
-
-  mapIdsToAlbums(ids: string[]): AlbumCardItem[] {
-    const albums: AlbumCardItem[] = [];
-    for (const id of ids) {
-      const a = this.dict[id];
-      if (!a) {
-        continue;
-      }
-      const info = a.objects?.info;
-      albums.push({
-        id: a.id,
-        title: a.tags?.album,
-        artist: a.tags?.albumartist,
-        images: a.images,
-        total_discs: Number(info?.total_discs) || 1,
-        total_tracks: Number(info?.total_tracks) || 0,
-        duration_formatted: info?.duration_formatted,
-        virtual: info?.virtual,
-        tags: a.tags,
-        colors: a.objects?.colors ?? null
-      });
-    }
-    return albums;
   }
 
   /**
@@ -159,19 +119,36 @@ class CollectionStore {
     return imageUrl(address, { size, filter, cache: "disk" });
   }
 
-  async ensureFullAlbum(id: string): Promise<FullAlbum | null> {
-    if (!id) {
+  cachedEntity(media: string, id: string): FullAlbum | null {
+    return this.fullAlbumCache[entityKey(media, id)] ?? null;
+  }
+
+  /** Drops one cached entity after an update or a removal. */
+  forgetEntity(media: string, id: string) {
+    delete this.fullAlbumCache[entityKey(media, id)];
+  }
+
+  /**
+   * Reads one whole entity through `POST /api/view` with one empty branch, so
+   * the detail view gets the same Lock shape the server indexes.
+   */
+  async fetchEntity(media: string, id: string): Promise<FullAlbum | null> {
+    if (!media || !id) {
       return null;
     }
-    if (this.fullAlbumCache[id]) {
-      return this.fullAlbumCache[id];
+    const key = entityKey(media, id);
+    if (this.fullAlbumCache[key]) {
+      return this.fullAlbumCache[key];
     }
     try {
-      const data = await fetchMedia("album", id);
-      if (data) {
-        this.fullAlbumCache[id] = data;
-        return data;
+      const response = await postView(entityViewRequest(media, id));
+      const row = response.targets[0];
+      if (!row?.tree) {
+        return null;
       }
+      const lock = { [media]: row.tree } as FullAlbum;
+      this.fullAlbumCache[key] = lock;
+      return lock;
     } catch (err) {
       console.error(err);
     }
@@ -191,102 +168,6 @@ class CollectionStore {
   /** The configured description, or `null`. */
   actionDescription(name: string): string | null {
     return resolveActionDescription(this.actions, name);
-  }
-
-  get availableFilters(): Record<string, FilterDef> {
-    return this.manifest.filters || {};
-  }
-  get availableLibraries(): Record<string, LibraryDef> {
-    return this.manifest.libraries || {};
-  }
-  get availableGroupers(): Record<string, GrouperDef> {
-    return this.manifest.groupers || {};
-  }
-  get availableOrders(): Record<string, OrderDef> {
-    return this.manifest.orders || {};
-  }
-  get availableShelves(): Record<string, ShelfDef> {
-    return this.manifest.shelves || {};
-  }
-  get availableCabinets(): Record<string, CabinetDef> {
-    return this.manifest.cabinets || {};
-  }
-
-  get librariesList(): LibraryListItem[] {
-    const order = this.manifest.libraries_order || Object.keys(this.availableLibraries);
-    return order.map((k: string) => ({ key: k, ...(this.availableLibraries[k] || { label: k }) }));
-  }
-
-  get shelvesList(): ShelfListItem[] {
-    const order = this.manifest.shelves_order || Object.keys(this.availableShelves);
-    return order.map((k: string) => ({ key: k, ...(this.availableShelves[k] || { label: k }) }));
-  }
-
-  get cabinetsList(): CabinetListItem[] {
-    const order = this.manifest.cabinets_order || Object.keys(this.availableCabinets);
-    return order.map((k: string) => ({ key: k, ...(this.availableCabinets[k] || { label: k }) }));
-  }
-
-  getVisibleFilters(activeLibrary: string): DropdownItem[] {
-    const library = this.availableLibraries[activeLibrary];
-    const order = this.manifest.filters_order || Object.keys(this.availableFilters);
-    if (library && library.allowed_filters) {
-      return library.allowed_filters
-        .filter((k: string) => this.availableFilters[k])
-        .map((k: string) => ({ key: k, label: this.availableFilters[k].label || k }));
-    }
-    return order
-      .filter((k: string) => this.availableFilters[k])
-      .map((k: string) => ({ key: k, label: this.availableFilters[k].label || k }));
-  }
-
-  getVisibleGroupers(activeLibrary: string): DropdownItem[] {
-    const library = this.availableLibraries[activeLibrary];
-    const order = this.manifest.groupers_order || Object.keys(this.availableGroupers);
-    if (library && library.allowed_groupers) {
-      return library.allowed_groupers
-        .filter((k: string) => this.availableGroupers[k])
-        .map((k: string) => ({ key: k, label: this.availableGroupers[k].label || k }));
-    }
-    return order
-      .filter((k: string) => this.availableGroupers[k])
-      .map((k: string) => ({ key: k, label: this.availableGroupers[k].label || k }));
-  }
-
-  getVisibleOrders(activeLibrary: string): DropdownItem[] {
-    const library = this.availableLibraries[activeLibrary];
-    const order = this.manifest.orders_order || Object.keys(this.availableOrders);
-    if (library && library.allowed_orders) {
-      return library.allowed_orders
-        .filter((k: string) => this.availableOrders[k])
-        .map((k: string) => ({ key: k, label: this.availableOrders[k].label || k }));
-    }
-    return order
-      .filter((k: string) => this.availableOrders[k])
-      .map((k: string) => ({ key: k, label: this.availableOrders[k].label || k }));
-  }
-
-  getVisibleShelvesForCabinet(activeCabinet: string): DropdownItem[] {
-    const cabinet = this.availableCabinets[activeCabinet];
-    const order = this.manifest.shelves_order || Object.keys(this.availableShelves);
-    if (cabinet && cabinet.allowed_shelves && cabinet.allowed_shelves.length > 0) {
-      return cabinet.allowed_shelves
-        .filter((k: string) => this.availableShelves[k])
-        .map((k: string) => ({ key: k, label: this.availableShelves[k].label || k }));
-    }
-    return order
-      .filter((k: string) => this.availableShelves[k])
-      .map((k: string) => ({ key: k, label: this.availableShelves[k].label || k }));
-  }
-
-  getVisibleOrdersForCabinet(activeCabinet: string): DropdownItem[] {
-    const cabinet = this.availableCabinets[activeCabinet];
-    if (!cabinet || !cabinet.allowed_orders || cabinet.allowed_orders.length === 0) {
-      return [];
-    }
-    return cabinet.allowed_orders
-      .filter((k: string) => this.availableOrders[k])
-      .map((k: string) => ({ key: k, label: this.availableOrders[k].label || k }));
   }
 }
 

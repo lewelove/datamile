@@ -3,9 +3,14 @@ import type { ActionMap, TargetKey } from "../types.ts";
 /** The only Media type this app renders, so every target names it. */
 export const MEDIA_ALBUM = "album";
 
+/** The target list for one entity, or no target when the id is missing. */
+export function entityTargets(media: string, id: string | null | undefined): TargetKey[] {
+  return id ? [[id, [media]]] : [];
+}
+
 /** The target list for one album, or no target when the id is missing. */
 export function albumTargets(id: string | null | undefined): TargetKey[] {
-  return id ? [[id, [MEDIA_ALBUM]]] : [];
+  return entityTargets(MEDIA_ALBUM, id);
 }
 
 /** Whether the config declares this action. */

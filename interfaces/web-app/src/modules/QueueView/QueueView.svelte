@@ -56,7 +56,7 @@ $effect(() => {
     uniqueIds.push(activeId);
   }
   uniqueIds.forEach((id) => {
-    collection.ensureFullAlbum(id);
+    collection.fetchEntity("album", id);
   });
 });
 </script>

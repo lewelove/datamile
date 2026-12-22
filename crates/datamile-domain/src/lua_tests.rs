@@ -600,12 +600,6 @@ fn evaluate_logic_accepts_any_entity_table() {
             select = function(e) return e.n % 2 == 0 and "even" or "odd" end
         })
         datamile.order("n", { reads = "album", sort = function(e) return e.n end })
-        datamile.library("small", { media = "album", match = function(e) return e.n < 10 end })
-        datamile.shelf("three", {
-            media = "album",
-            match = function(e) return e.n == 3 end,
-            sort = function(e) return e.n end
-        })
         "#,
     );
 
@@ -618,9 +612,6 @@ fn evaluate_logic_accepts_any_entity_table() {
     assert!(res.filters.contains("odd"));
     assert_eq!(res.groupers["parity"], vec!["odd".to_string()]);
     assert_eq!(res.orders["n"], SortKey::Tuple(vec![SortKey::Number(3)]));
-    assert!(res.libraries.contains("small"));
-    assert!(res.shelves.contains("three"));
-    assert_eq!(res.shelf_sorts["three"], SortKey::Number(3));
 }
 
 /// The stored JSON decodes into the Lua kinds a hook expects: text, whole
@@ -748,15 +739,9 @@ fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
         let one = one.as_ref().expect("single worker");
         let many = many.as_ref().expect("multi worker");
 
-        assert_eq!(one.libraries, many.libraries, "request {index} libraries");
         assert_eq!(one.filters, many.filters, "request {index} filters");
-        assert_eq!(one.shelves, many.shelves, "request {index} shelves");
         assert_eq!(one.groupers, many.groupers, "request {index} groupers");
         assert_eq!(one.orders, many.orders, "request {index} orders");
-        assert_eq!(
-            one.shelf_sorts, many.shelf_sorts,
-            "request {index} shelf sorts"
-        );
     }
 }
 
@@ -928,28 +913,25 @@ fn logic_is_scoped_by_media_type() {
         r#"
         d.media("album", {})
         d.media("book", {})
-        datamile.library("albums", { media = "album", match = function() return true end })
-        datamile.library("books", { media = "book", match = function() return true end })
         datamile.filter("legacy", { reads = "album", match = function() return true end })
+        datamile.filter("printed", { reads = "book", match = function() return true end })
         "#,
     );
 
     let eval = engine.evaluate_config(&path).expect("evaluate config");
-    assert_eq!(eval.manifest.libraries["books"].media, vec!["book"]);
+    assert_eq!(eval.manifest.filters["printed"].media, vec!["book"]);
     assert_eq!(eval.manifest.filters["legacy"].media, vec!["album"]);
 
     let album = engine
         .evaluate_logic_json("album", r#"{"album": {}}"#)
         .expect("album logic");
-    assert!(album.libraries.contains("albums"));
-    assert!(!album.libraries.contains("books"));
     assert!(album.filters.contains("legacy"));
+    assert!(!album.filters.contains("printed"));
 
     let book = engine
         .evaluate_logic_json("book", r#"{"book": {}}"#)
         .expect("book logic");
-    assert!(book.libraries.contains("books"));
-    assert!(!book.libraries.contains("albums"));
+    assert!(book.filters.contains("printed"));
     assert!(!book.filters.contains("legacy"));
 }
 
@@ -981,7 +963,6 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
         d.media("album", {})
         datamile.order("sparse", { reads = "album", sort = function(e) return nil, e.id end })
         datamile.order("middle", { reads = "album", sort = function() return 1, nil, 3 end })
-        datamile.shelf("sparse", { media = "album", sort = function(e) return { nil, e.id } end })
         "#,
     );
 
@@ -998,10 +979,6 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
     assert_eq!(
         res.orders["middle"],
         SortKey::Tuple(vec![SortKey::Number(1), SortKey::Null, SortKey::Number(3)])
-    );
-    assert_eq!(
-        res.shelf_sorts["sparse"],
-        SortKey::Tuple(vec![SortKey::Null, SortKey::String("a".to_string())])
     );
 }
 
@@ -1085,12 +1062,6 @@ fn evaluate_logic_rejects_invalid_order_keys() {
     assert_invalid_keys_rejected("datamile.order", "order", "reads = \"album\"");
 }
 
-/// A shelf sort key that JSON cannot represent fails and names the shelf.
-#[test]
-fn evaluate_logic_rejects_invalid_shelf_keys() {
-    assert_invalid_keys_rejected("datamile.shelf", "shelf", "media = \"album\"");
-}
-
 /// Zero returns, one nil, and all-nil returns are keyless and map to Null.
 /// This catches a keyless entity that sorts before keyed entities.
 #[test]
@@ -1134,23 +1105,16 @@ fn logic_units_require_reads() {
     }
 }
 
-/// The old unit kinds still require a media scope until they are removed.
+/// A call to a declaration function the DSL does not define fails the load.
 #[test]
-fn old_units_require_a_media_scope() {
-    for decl in [
-        r#"datamile.library("x", { label = "X" })"#,
-        r#"datamile.shelf("x", { label = "X" })"#,
-        r#"datamile.cabinet("x", { label = "X" })"#,
+fn undeclared_unit_kinds_fail_the_load() {
+    for (kind, declaration) in [
+        ("library", r#"datamile.library("x", { media = "album" })"#),
+        ("shelf", r#"datamile.shelf("x", { media = "album" })"#),
+        ("cabinet", r#"datamile.cabinet("x", { media = "album" })"#),
     ] {
-        let (_dir, engine, path) = setup(decl);
-        let err = engine
-            .evaluate_config(&path)
-            .expect_err("a unit without media must fail");
-
-        assert!(
-            format!("{err:#}").contains("'media'"),
-            "{decl}: unexpected error: {err:#}"
-        );
+        let message = preset_error(&format!("d.media(\"album\", {{}})\n{declaration}\n"));
+        assert!(message.contains(kind), "{kind}: {message}");
     }
 }
 
@@ -1821,7 +1785,7 @@ fn compile_guard_hides_locks_until_it_drops() {
 
 /// The declaration forms every `d.<unit>` registrar shares: one template per
 /// unit, with `{name}` standing in for the declared name.
-const NAME_UNITS: [(&str, &str); 10] = [
+const NAME_UNITS: [(&str, &str); 7] = [
     ("d.media", r"d.media({name}, {})"),
     ("d.node", r"d.node({name}, {})"),
     (
@@ -1835,9 +1799,6 @@ const NAME_UNITS: [(&str, &str); 10] = [
     ("d.filter", r#"d.filter({name}, { reads = "album" })"#),
     ("d.grouper", r#"d.grouper({name}, { reads = "album" })"#),
     ("d.order", r#"d.order({name}, { reads = "album" })"#),
-    ("d.library", r#"d.library({name}, { media = "album" })"#),
-    ("d.shelf", r#"d.shelf({name}, { media = "album" })"#),
-    ("d.cabinet", r#"d.cabinet({name}, { media = "album" })"#),
 ];
 
 /// A declaration name is a lowercase identifier, because a dot path splits on

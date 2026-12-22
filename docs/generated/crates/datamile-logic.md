@@ -1,8 +1,8 @@
 # `datamile-logic`
 
-The query index: one uid space across every media type, the logic manifest, and
-the view, shelf, and group requests the daemon answers. The crate depends on
-`datamile-lock` for the lock types.
+The query index: one uid space across every media type, the logic manifest, the
+View query, and the Preset registry. The crate depends on `datamile-lock` for
+the lock types.
 
 It must not depend on `mlua` or `datamile-domain`. The index holds typed data and
 never runs Lua. The media engine evaluates the logic hooks and hands the typed
@@ -15,9 +15,6 @@ pub struct LogicManifest {
     pub filters: IndexMap<String, FilterDef>,
     pub groupers: IndexMap<String, GrouperDef>,
     pub orders: IndexMap<String, OrderDef>,
-    pub libraries: IndexMap<String, LibraryDef>,
-    pub shelves: IndexMap<String, ShelfDef>,
-    pub cabinets: IndexMap<String, CabinetDef>,
     pub presets: PresetRegistry,
     /* declaration-order lists are crate-private */
 }
@@ -33,11 +30,8 @@ shape, so a caller reads them through the maps:
 | Type | Public fields |
 | --- | --- |
 | `FilterDef` | `media: Vec<String>`, `reads: Vec<String>`, `label: Option<String>` |
-| `GrouperDef` | `media`, `reads`, `label: Option<String>`, `groups: Vec<String>`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
-| `OrderDef` | `media`, `reads`, `label: Option<String>`, `reverse: bool` |
-| `LibraryDef` | `media`, `label`, `filters: Vec<String>`, `groupers`, `orders` |
-| `ShelfDef` | `media`, `label`, `reverse: bool` |
-| `CabinetDef` | `media`, `label`, `shelves: Vec<String>`, `orders: Vec<String>` |
+| `GrouperDef` | `media`, `reads`, `label: Option<String>`, `groups: Vec<String>` |
+| `OrderDef` | `media`, `reads`, `label: Option<String>` |
 
 A `media` or `reads` field accepts one value or a list of values in the JSON
 form. Both arrive as a `Vec<String>`, so a single value is a one-element list.
@@ -49,50 +43,24 @@ The Lua loader derives `media` from the first step of each read, and an absent
 ```rust
 pub fn normalize(&mut self);
 pub fn validate_reads(&self, declared_media: &[String]) -> anyhow::Result<()>;
-pub fn library_media(&self, name: &str) -> Option<&str>;
-pub fn shelf_media(&self, name: &str) -> Option<&str>;
-pub fn validate_targets(&self) -> anyhow::Result<()>;
 pub fn validate_presets(&self, declared_media: &[String]) -> anyhow::Result<()>;
 ```
 
-- `normalize` sorts every map into declaration order, fills the grouper
-  defaults, and records which targets the web app can offer. Unknown target
-  names are left out of that list, so the client never offers a name that does
-  not exist.
-- `library_media` and `shelf_media` return the one media type a unit declares.
-  They return `None` for an unknown name and for a unit that spans several
-  media types, so a caller never guesses the first entry.
+- `normalize` sorts every map into declaration order.
 - `validate_reads` fails when a Filter, Grouper, or Order has no read, when a
   locator does not parse or names an undeclared media type, when a locator
   repeats in one unit, or when an Order takes more than one read for one media
   type.
-- `validate_targets` fails when a library or cabinet names a target that does
-  not exist, or names a target that does not declare every media type of the
-  unit that references it.
 - `validate_presets` checks every Preset's references, duplicates, cycles, and
   set and sequence grammar at configuration load.
-
-### Grouper defaults
-
-`normalize` fills two grouper fields:
-
-| Field | Default |
-| --- | --- |
-| `index` | `false` |
-| `count` | `true` when `index` is `false`, else `false` |
-
-So a grouper shows counts unless the user asked for an index, and a grouper
-shows neither only when both are set to `false`.
 
 ### Free helpers
 
 ```rust
 pub fn applies_to(media: &[String], media_type: &str) -> bool;
-pub fn single_media(media: &[String]) -> Option<&str>;
 ```
 
-`applies_to` is true when the declared list names `media_type`. `single_media`
-returns the only entry of a one-element list.
+`applies_to` is true when the declared list names `media_type`.
 
 ## `LogicEngine`
 
@@ -107,8 +75,8 @@ pub struct LogicEngine {
 
 The engine holds one entity index and one uid space `U` across every media
 type. Media type bitmaps, Filter bitmaps, Grouper group bitmaps, Order
-sequences, Order set bitmaps, and Shelf sequences all use uids from `U`. A media
-type scopes reads and query results only.
+sequences, and Order set bitmaps all use uids from `U`. A media type scopes
+reads and query results only.
 
 ### Build and reload
 
@@ -196,92 +164,6 @@ pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>>;
 
 ## Requests
 
-### `ViewParams`
-
-```rust
-pub struct ViewParams<'a> {
-    pub media_type: &'a str,
-    pub library: &'a str,
-    pub library_filter: Option<&'a str>,
-    pub sort: &'a str,
-    pub filter: Option<(&'a str, &'a str)>,
-    pub order: SortOrder,
-}
-```
-
-One library view request: which media, which library, how filtered, and how
-sorted.
-
-### `request_view`
-
-```rust
-pub fn request_view(&self, params: ViewParams<'_>) -> Vec<String>;
-```
-
-Returns the entity ids of one view, in order.
-
-- An unknown media type returns an empty list.
-- An unknown library returns an empty list, except the default name `library`
-  when the media type has no library membership at all. That case means "every
-  entity of the media type".
-- An unknown `library_filter` is ignored.
-- A filter pair is `(key, value)`. A key of `search` matches the lowercased
-  value against the entity id and its search texts. Any other key is a grouper
-  name. An unknown grouper value returns an empty list.
-- An unknown sort name returns every entity in the entity index's own key
-  order, which is not sorted.
-- `SortOrder::Reverse` reverses the finished list.
-
-### `request_shelf_view`
-
-```rust
-pub fn request_shelf_view(
-    &self,
-    media_type: &str,
-    shelf_key: &str,
-    order_key: Option<&str>,
-    order: SortOrder,
-) -> Vec<String>;
-```
-
-Returns the entity ids of one shelf.
-
-- An unknown media type or shelf returns an empty list.
-- No order key, or the key `original`, keeps the shelf's own order.
-- An unknown order key also keeps the shelf's own order.
-- The order narrows to the shelf: only entities the shelf holds appear.
-
-### `request_group`
-
-```rust
-pub fn request_group(
-    &self,
-    media_type: &str,
-    library: &str,
-    library_filter: Option<&str>,
-    grouper: &str,
-) -> Vec<GrouperBucket>;
-```
-
-Returns the buckets of one grouper inside a library view.
-
-```rust
-pub struct GrouperBucket {
-    pub value: String,
-    pub label: String,
-    pub count: u64,
-    pub children: Vec<GrouperBucket>,
-}
-```
-
-- An empty view returns no buckets.
-- A bucket appears only when at least one entity in the view holds its value.
-- Buckets follow the Grouper's stored `groups` list. A value missing from the
-  list falls back to natural order. A grouper with `reverse` set reverses the
-  list.
-- `children` is always empty today. The field keeps the shape the web app
-  reads.
-
 ### `find_ids`
 
 ```rust
@@ -291,7 +173,7 @@ pub fn find_ids(&self, media_type: &str, query_str: &str) -> Vec<String>;
 Resolves a query string to entity ids.
 
 - An empty query, after trim, returns every id of the media type.
-- A query that names a library, a filter, or a shelf returns that unit's ids.
+- A query that names a Filter returns that Filter's ids.
 - Any other query is a case-insensitive substring search over the entity id and
   its search texts.
 
@@ -527,19 +409,16 @@ render it and every source that produced it.
 
 ```rust
 pub struct EvaluatedEntity {
-    pub libraries: BTreeSet<String>,
     pub filters: BTreeSet<String>,
-    pub shelves: BTreeSet<String>,
     pub groupers: HashMap<String, Vec<String>>,
     pub orders: HashMap<String, SortKey>,
-    pub shelf_sorts: HashMap<String, SortKey>,
 }
 ```
 
 One entity's logic hook results, already typed. The caches are built from these
 fields, so a hook result never travels as a JSON map.
 
-- A library, filter, or shelf appears only when its hook returned `true`.
+- A filter appears only when its hook returned `true`.
 - `groupers` holds the bucket names each grouper returned, in hook order.
 
 ## Sort keys
@@ -552,16 +431,6 @@ pub enum SortKey {
     Float(f64),
     String(String),
     Tuple(Vec<SortKey>),
-}
-
-pub enum SortOrder {
-    Forward,
-    Reverse,
-}
-
-pub enum SortSection {
-    Orders,
-    ShelfSorts,
 }
 ```
 
@@ -587,13 +456,5 @@ The shared `SortKey` order is total, so every value has a place:
 5. Values of different kinds compare by rank: bool, number, string, tuple,
    null. A null therefore sorts last.
 
-`SortOrder::Forward` keeps the ascending order. `Reverse` flips the finished
-list.
-
-`SortSection` names the two result fields that carry sort keys. `field()`
-returns `"orders"` or `"shelf_sorts"`. `unit()` returns `"order"` or `"shelf"`
-for error messages.
-
-Tie-breaking belongs to each caller: an Order breaks ties by identity rank, a
-Shelf breaks ties by entity media type and id, and a node sort breaks them by
-location.
+Tie-breaking belongs to each caller: an Order breaks ties by identity rank and a
+node sort breaks them by location.

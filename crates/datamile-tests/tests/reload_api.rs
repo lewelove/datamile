@@ -43,10 +43,7 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
         event["actions"]["reload_probe"]["label"],
         json!("Reload probe")
     );
-    assert_eq!(
-        event["manifest"]["filters"]["reload_filter"]["label"],
-        json!("Reload filter")
-    );
+    assert!(event.get("manifest").is_none());
     assert_eq!(
         event["logic"]["filters"]["reload_filter"]["label"],
         json!("Reload filter")

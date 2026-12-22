@@ -79,24 +79,6 @@ _G.datamile.order = function(name, t)
     REGISTRY.orders[name] = t
 end
 
-_G.datamile.library = function(name, t)
-    __DATAMILE_DECLARE("d.library", name, REGISTRY.libraries)
-    table.insert(REGISTRY.libraries_order, name)
-    REGISTRY.libraries[name] = t
-end
-
-_G.datamile.shelf = function(name, t)
-    __DATAMILE_DECLARE("d.shelf", name, REGISTRY.shelves)
-    table.insert(REGISTRY.shelves_order, name)
-    REGISTRY.shelves[name] = t
-end
-
-_G.datamile.cabinet = function(name, t)
-    __DATAMILE_DECLARE("d.cabinet", name, REGISTRY.cabinets)
-    table.insert(REGISTRY.cabinets_order, name)
-    REGISTRY.cabinets[name] = t
-end
-
 -- Reads one `[role, name]` identity and checks both names.
 local function preset_identity(owner, value)
     if type(value) ~= "table" or not datamile.tbl.islist(value) or #value ~= 2 then

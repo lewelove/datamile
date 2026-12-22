@@ -27,12 +27,6 @@ album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
 end)
 
-d.library("all", {
-    media = "album",
-    label = "All",
-    match = function() return true end,
-})
-
 d.grouper("genre", {
     reads = "album.tags.genre",
     label = "Genre",
@@ -68,12 +62,6 @@ end)
 album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
 end)
-
-d.library("all", {
-    media = "album",
-    label = "All",
-    match = function() return true end,
-})
 
 d.grouper("genre", {
     reads = "album.tags.genre",
@@ -121,59 +109,46 @@ async fn a_group_list_change_broadcasts_a_logic_update() -> Result<()> {
     let mut socket = TestSocket::connect(&server).await?;
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(
-        init["manifest"]["groupers"]["genre"]["groups"],
-        json!(["Rock"])
-    );
+    assert!(init.get("manifest").is_none());
     assert_eq!(
         init["logic"]["groupers"]["genre"]["groups"],
         json!(["Rock"])
     );
 
-    // One request/response proves the socket has subscribed to broadcasts.
-    socket
-        .send_text(
-            &json!({
-                "type": "VIEW_REQUEST",
-                "media_type": "album",
-                "library": "all"
-            })
-            .to_string(),
-        )
+    let before: Value = server
+        .post_json("/api/view", &json!({ "groupers": ["genre"] }))
+        .await?
+        .json()
         .await?;
-    let _view = next_message(&mut socket, "VIEW_DATA").await?;
+    let before_values: Vec<&str> = before["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|group| group["group"].as_str().expect("group"))
+        .collect();
+    assert_eq!(before_values, vec!["Rock"]);
 
     add_genre_album(&env, "B", "B", "Jazz")?;
     let _events = server.post_ndjson("/api/update", &json!({})).await?;
 
     let event = next_message(&mut socket, "LOGIC_UPDATE").await?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert_eq!(
-        event["manifest"]["groupers"]["genre"]["groups"],
-        json!(["Rock", "Jazz"])
-    );
+    assert!(event.get("manifest").is_none());
     assert_eq!(
         event["logic"]["groupers"]["genre"]["groups"],
         json!(["Rock", "Jazz"])
     );
 
-    socket
-        .send_text(
-            &json!({
-                "type": "GROUP_REQUEST",
-                "media_type": "album",
-                "library": "all",
-                "key": "genre"
-            })
-            .to_string(),
-        )
+    let after: Value = server
+        .post_json("/api/view", &json!({ "groupers": ["genre"] }))
+        .await?
+        .json()
         .await?;
-    let response = next_message(&mut socket, "GROUP_RESULT").await?;
-    let values: Vec<&str> = response["result"]
+    let values: Vec<&str> = after["groups"]
         .as_array()
-        .expect("buckets")
+        .expect("groups")
         .iter()
-        .map(|bucket| bucket["value"].as_str().expect("value"))
+        .map(|group| group["group"].as_str().expect("group"))
         .collect();
     assert_eq!(values, vec!["Rock", "Jazz"]);
 
@@ -207,10 +182,6 @@ async fn a_bad_groups_result_fails_the_pass_and_keeps_the_old_state() -> Result<
 
     let mut fresh = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&fresh.next_text().await?)?;
-    assert_eq!(
-        init["manifest"]["groupers"]["genre"]["groups"],
-        json!(["Rock"])
-    );
     assert_eq!(
         init["logic"]["groupers"]["genre"]["groups"],
         json!(["Rock"])

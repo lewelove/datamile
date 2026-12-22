@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use datamile_lock::Step;
 use datamile_logic::{
-    EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey, SortSection,
+    EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey,
 };
 use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
@@ -276,12 +276,9 @@ impl MediaVm {
         let res: mlua::Table = eval_fn.call((media_type, entity))?;
 
         Ok(EvaluatedEntity {
-            libraries: true_names(&res, "libraries")?,
             filters: true_names(&res, "filters")?,
-            shelves: true_names(&res, "shelves")?,
             groupers: grouper_names(&res)?,
-            orders: sort_section(&res, SortSection::Orders)?,
-            shelf_sorts: sort_section(&res, SortSection::ShelfSorts)?,
+            orders: orders(&res)?,
         })
     }
 
@@ -504,22 +501,17 @@ fn grouper_names(res: &Table) -> Result<HashMap<String, Vec<String>>> {
     Ok(groupers)
 }
 
-/// The sort keys one section declared, keyed by unit name.
-fn sort_section(res: &Table, section: SortSection) -> Result<HashMap<String, SortKey>> {
-    let Some(table) = optional_table(res, section.field())? else {
+/// The Order keys the Lua result declared, keyed by unit name.
+fn orders(res: &Table) -> Result<HashMap<String, SortKey>> {
+    let Some(table) = optional_table(res, "orders")? else {
         return Ok(HashMap::new());
     };
     let mut extracted = HashMap::new();
 
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, value) = pair?;
-        let owner = format!("{} '{key}'", section.unit());
-        let sort_key = match section {
-            SortSection::Orders => {
-                crate::lua_sort::lua_order_to_sort_key(&value, &owner)?
-            }
-            SortSection::ShelfSorts => crate::lua_sort::lua_to_sort_key(&value, &owner)?,
-        };
+        let owner = format!("order '{key}'");
+        let sort_key = crate::lua_sort::lua_order_to_sort_key(&value, &owner)?;
         extracted.insert(key, sort_key);
     }
 

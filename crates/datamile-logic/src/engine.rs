@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_lock::EntityKey;
+use datamile_lock::{EntityKey, Step, Steps};
 use roaring::RoaringBitmap;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -43,6 +43,50 @@ pub struct ImageUpsert {
     pub source: PathBuf,
 }
 
+/// One non-virtual Location inside an entity: its canonical path and the
+/// steps from the entity root to the owning Node. The entity root has no
+/// steps. `is_file` tells the old playback routes which locations are files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationOwner {
+    pub path: PathBuf,
+    pub steps: Steps,
+    pub is_file: bool,
+}
+
+/// One owner of a canonical path: the target identity and the steps to the
+/// owning Entity or Node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OwnerTarget {
+    pub media: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Steps,
+}
+
+/// Two Targets in one media type claim the same canonical path.
+#[derive(Debug)]
+pub struct PathConflict {
+    pub media: String,
+    pub path: PathBuf,
+    pub existing: String,
+    pub candidate: String,
+}
+
+impl std::fmt::Display for PathConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "media type '{}' path '{}' is owned by {} and {}",
+            self.media,
+            self.path.display(),
+            self.existing,
+            self.candidate
+        )
+    }
+}
+
+impl std::error::Error for PathConflict {}
+
 /// One indexed media item, whatever its media type is.
 #[derive(Clone, Debug)]
 pub struct EntityRecord {
@@ -53,36 +97,8 @@ pub struct EntityRecord {
     pub dict_raw: Box<RawValue>,
     /// Lowercased strings the search filter matches against.
     pub search_texts: Vec<String>,
-    pub playable_uris: Vec<String>,
+    pub locations: Vec<LocationOwner>,
     pub image_namespaces: Vec<(String, String)>,
-}
-
-/// The six track fields the MPD bridge reads from a playable node.
-///
-/// The rest of the node's tags stay out on purpose. One entry is kept for every
-/// track in the library, and lyrics alone can be several kilobytes each, so
-/// copying them here would cost RAM for text no client reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PlayableMeta {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub track_no: u64,
-    pub disc_no: u64,
-    pub duration: String,
-    pub duration_ms: u64,
-}
-
-/// One playable node inside an entity, keyed in the lookup by its MPD URI.
-#[derive(Clone, Debug, Serialize)]
-pub struct PlayableLookupItem {
-    pub media_type: String,
-    pub media_id: String,
-    pub node_index: usize,
-    /// Schema path from the root, e.g. `[("track", 0)]`.
-    pub node_path: Vec<(String, usize)>,
-    pub path: String,
-    /// The compact fields a consumer reads without parsing the lock.
-    pub meta: PlayableMeta,
 }
 
 /// One entity's logic hook results, already typed.
@@ -115,7 +131,7 @@ pub struct EvaluationInput {
 
 /// Everything the engine knows about one media type. Ids, paths, bitmaps and
 /// Lua results never leak across types.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TypeIndex {
     pub media_type: String,
     pub entities: HashMap<u32, EntityRecord>,
@@ -129,14 +145,14 @@ pub(crate) struct TypeIndex {
     pub(crate) evaluated_logic: HashMap<u32, EvaluatedEntity>,
 }
 
+#[derive(Clone)]
 pub struct LogicEngine {
     pub(crate) config_path: PathBuf,
     pub manifest: LogicManifest,
     pub(crate) types: HashMap<String, TypeIndex>,
     pub image_lookup: HashMap<String, CachedImageLookup>,
-    /// Every owner of one playable URI: the same file may compile under several
-    /// media types.
-    pub playable_lookup: HashMap<String, Vec<PlayableLookupItem>>,
+    /// Every owner of one canonical path, sorted by media type, id and steps.
+    pub path_owners: HashMap<PathBuf, Vec<OwnerTarget>>,
     pub(crate) next_uid: u32,
 }
 
@@ -148,7 +164,7 @@ impl LogicEngine {
             manifest,
             types: HashMap::new(),
             image_lookup: HashMap::new(),
-            playable_lookup: HashMap::new(),
+            path_owners: HashMap::new(),
             next_uid: 1,
         }
     }
@@ -211,7 +227,7 @@ impl LogicEngine {
     pub fn clear(&mut self) {
         self.types.clear();
         self.image_lookup.clear();
-        self.playable_lookup.clear();
+        self.path_owners.clear();
         self.next_uid = 1;
     }
 
@@ -284,8 +300,8 @@ impl LogicEngine {
                 dir: record.path.clone(),
             };
 
-            for uri in &record.playable_uris {
-                self.forget_playable_owner(uri, media_type, &record.id);
+            for location in &record.locations {
+                self.forget_path_owner(&location.path, media_type, &record.id);
             }
 
             for (_, addr) in &record.image_namespaces {
@@ -294,16 +310,15 @@ impl LogicEngine {
         }
     }
 
-    /// Drops one media type's ownership of a playable URI, keeping the other
-    /// owners of the same file.
-    fn forget_playable_owner(&mut self, uri: &str, media_type: &str, id: &str) {
-        let Some(items) = self.playable_lookup.get_mut(uri) else {
+    /// Drops one entity's ownership of a canonical path, keeping other owners.
+    fn forget_path_owner(&mut self, path: &Path, media_type: &str, id: &str) {
+        let Some(owners) = self.path_owners.get_mut(path) else {
             return;
         };
 
-        items.retain(|item| item.media_type != media_type || item.media_id != id);
-        if items.is_empty() {
-            self.playable_lookup.remove(uri);
+        owners.retain(|owner| !(owner.media == media_type && owner.id == id));
+        if owners.is_empty() {
+            self.path_owners.remove(path);
         }
     }
 
@@ -366,32 +381,85 @@ impl LogicEngine {
         Ok(())
     }
 
-    /// Inserts or replaces one entity plus its playable and image lookups.
+    /// Rejects a path already owned in the same media type by another Target.
+    ///
+    /// The entity being replaced is ignored, so a re-ingest of the same entity
+    /// is not a duplicate. This must run before `validate_and_cleanup_paths`,
+    /// which removes the old record: once it is gone, its owners are gone too
+    /// and the check cannot tell a replacement from a conflict. A failure here
+    /// leaves the engine unchanged.
+    fn check_locations(&self, entity: &EntityRecord) -> anyhow::Result<()> {
+        let media = entity.media_type.as_str();
+        let same_dir_id = self
+            .entity_id_by_path(media, &entity.path)
+            .map(str::to_string);
+        let replaced = |owner: &OwnerTarget| {
+            owner.media == media
+                && (owner.id == entity.id
+                    || same_dir_id.as_deref() == Some(owner.id.as_str()))
+        };
+
+        for (index, location) in entity.locations.iter().enumerate() {
+            let candidate = OwnerTarget {
+                media: media.to_string(),
+                id: entity.id.clone(),
+                steps: location.steps.clone(),
+            };
+            if let Some(previous) = entity.locations[..index]
+                .iter()
+                .find(|other| other.path == location.path)
+            {
+                let previous = OwnerTarget {
+                    media: media.to_string(),
+                    id: entity.id.clone(),
+                    steps: previous.steps.clone(),
+                };
+                return Err(location_conflict(media, location, &previous, &candidate));
+            }
+            if let Some(owners) = self.path_owners.get(&location.path)
+                && let Some(existing) = owners
+                    .iter()
+                    .find(|owner| owner.media == media && !replaced(owner))
+            {
+                return Err(location_conflict(media, location, existing, &candidate));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Inserts or replaces one entity plus its owner and image lookups.
     ///
     /// `images` is keyed by rendered address; `entity.image_namespaces` keeps the
     /// namespace-to-address mapping so a namespace wipe can remove its addresses.
+    /// `check_locations` runs before the old record is removed, so a path
+    /// conflict leaves the previous entity in place.
     pub fn upsert_entity(
         &mut self,
         entity: EntityRecord,
-        playable_items: Vec<PlayableLookupItem>,
         images: Vec<ImageUpsert>,
         eval_res: EvaluatedEntity,
     ) -> anyhow::Result<()> {
         let media_type = entity.media_type.clone();
+        self.check_locations(&entity)?;
         self.validate_and_cleanup_paths(&media_type, &entity.path, &entity.id)?;
 
         let uid = self.next_uid;
         self.next_uid += 1;
 
-        for item in playable_items {
-            let owners = self.playable_lookup.entry(item.path.clone()).or_default();
-            let same_owner = owners.iter_mut().find(|owner| {
-                owner.media_type == item.media_type && owner.media_id == item.media_id
+        for location in &entity.locations {
+            let owners = self.path_owners.entry(location.path.clone()).or_default();
+            owners.push(OwnerTarget {
+                media: media_type.clone(),
+                id: entity.id.clone(),
+                steps: location.steps.clone(),
             });
-            match same_owner {
-                Some(owner) => *owner = item,
-                None => owners.push(item),
-            }
+            owners.sort_by(|a, b| {
+                a.media
+                    .cmp(&b.media)
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| a.steps.cmp(&b.steps))
+            });
         }
 
         let key = EntityKey {
@@ -453,5 +521,44 @@ impl LogicEngine {
     pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>> {
         let record = self.entity_record(media_type, id)?;
         Some(Arc::clone(&record.raw_json))
+    }
+}
+
+/// One path conflict as an error that names the media type, the path and both
+/// Targets.
+fn location_conflict(
+    media: &str,
+    location: &LocationOwner,
+    existing: &OwnerTarget,
+    candidate: &OwnerTarget,
+) -> anyhow::Error {
+    anyhow::Error::new(PathConflict {
+        media: media.to_string(),
+        path: location.path.clone(),
+        existing: describe_owner(existing),
+        candidate: describe_owner(candidate),
+    })
+}
+
+/// One owner as error text: the media type, the id and the steps.
+fn describe_owner(owner: &OwnerTarget) -> String {
+    let steps: Vec<String> = owner
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Key(key) => key.clone(),
+            Step::Index(index) => index.to_string(),
+        })
+        .collect();
+
+    if steps.is_empty() {
+        format!("{} '{}'", owner.media, owner.id)
+    } else {
+        format!(
+            "{} '{}' steps [{}]",
+            owner.media,
+            owner.id,
+            steps.join(", ")
+        )
     }
 }

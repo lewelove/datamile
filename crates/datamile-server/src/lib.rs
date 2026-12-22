@@ -150,7 +150,11 @@ impl Server {
                 snapshot.manifest.clone(),
             );
             for (parsed, evaluation) in parsed.into_iter().zip(evaluations) {
-                crate::update::index_entity_with(&mut logic, parsed, evaluation);
+                let indexed =
+                    crate::update::index_entity_with(&mut logic, parsed, evaluation);
+                if let Some(error) = indexed.error {
+                    return Err(error);
+                }
             }
             logic.build_cache();
             let ui_state = load_state(&snapshot.state_root);

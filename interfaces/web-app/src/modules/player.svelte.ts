@@ -1,10 +1,8 @@
-import type { MpdStatusPayload, QueueItem } from "../types.ts";
+import type { MpdStatusPayload, OwnerTarget, QueueItem } from "../types.ts";
 
 export const player = $state<{
   state: string;
-  currentMediaType: string | null;
-  currentMediaId: string | null;
-  currentNodeIndex: number | null;
+  currentOwners: OwnerTarget[];
   currentFile: string | null;
   title: string;
   artist: string;
@@ -14,9 +12,7 @@ export const player = $state<{
   queue: QueueItem[];
 }>({
   state: "stop",
-  currentMediaType: null,
-  currentMediaId: null,
-  currentNodeIndex: null,
+  currentOwners: [],
   currentFile: null,
   title: "",
   artist: "",
@@ -28,9 +24,7 @@ export const player = $state<{
 
 export function updatePlayerState(data: MpdStatusPayload) {
   player.state = data.state;
-  player.currentMediaType = data.media_type ?? null;
-  player.currentMediaId = data.media_id ?? null;
-  player.currentNodeIndex = data.node_index ?? null;
+  player.currentOwners = data.owners ?? [];
   player.currentFile = data.file ?? null;
   player.title = data.title || "";
   player.artist = data.artist || "";

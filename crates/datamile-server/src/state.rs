@@ -8,7 +8,7 @@
 //! order this type does not expect.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
@@ -20,7 +20,7 @@ use datamile_domain::{
 use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
     CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
-    PlayableLookupItem, SortOrder, ViewParams, single_media,
+    OwnerTarget, SortOrder, ViewParams, single_media,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
@@ -475,14 +475,32 @@ impl ServerState {
         })
     }
 
-    /// Every playable URI one entity owns, in node order.
-    pub(crate) async fn playable_uris(&self, media_type: &str, id: &str) -> Vec<String> {
+    /// Every playable URI one entity owns, in node order. Derived from the
+    /// entity's file locations so the index stores no playable URI list.
+    pub(crate) async fn playable_uris(
+        &self,
+        media_type: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let base = self.media.state()?.mpd_base();
         let logic = self.logic.read().await;
 
-        match logic.entity_record(media_type, id) {
-            Some(record) => record.playable_uris.clone(),
-            None => Vec::new(),
-        }
+        let Some(record) = logic.entity_record(media_type, id) else {
+            return Ok(Vec::new());
+        };
+
+        Ok(record
+            .locations
+            .iter()
+            .filter(|location| location.is_file)
+            .map(|location| {
+                base.as_deref()
+                    .and_then(|base| location.path.strip_prefix(base).ok())
+                    .unwrap_or(&location.path)
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect())
     }
 
     /// The image lookup item one address points at.
@@ -500,31 +518,25 @@ impl ServerState {
             .expect("the image render semaphore is never closed")
     }
 
-    /// Every index entry that owns each file, in the order the files came in.
+    /// The owner Targets for each MPD URI, in the order the files came in.
     ///
-    /// A file can be playable under several media types, so the caller gets
-    /// every owner and picks the one its protocol understands.
-    pub(crate) async fn playable_owners(
+    /// The URI is joined with the MPD `music_directory` to get the canonical
+    /// path the index keys on. The caller gets every owner and picks the one
+    /// its protocol understands.
+    pub(crate) async fn owners_for_uris(
         &self,
         files: &[&str],
-    ) -> Vec<Vec<PlayableLookupItem>> {
+    ) -> Result<Vec<Vec<OwnerTarget>>> {
+        let base = self.media.state()?.mpd_base();
         let logic = self.logic.read().await;
 
-        files
+        Ok(files
             .iter()
             .map(|file| {
-                let clean = file.trim_start_matches('/');
-                let owners = logic
-                    .playable_lookup
-                    .get(clean)
-                    .or_else(|| logic.playable_lookup.get(*file));
-
-                match owners {
-                    Some(owners) => owners.clone(),
-                    None => Vec::new(),
-                }
+                let path = uri_path(file, base.as_deref());
+                logic.path_owners.get(&path).cloned().unwrap_or_default()
             })
-            .collect()
+            .collect())
     }
 
     /// One library view, resolved and sorted.
@@ -756,17 +768,20 @@ impl ServerState {
             requests,
             &self.logic_cost,
         )?;
-        logic.clear();
-
+        let mut next =
+            LogicEngine::new(state.config_path.clone(), logic.manifest.clone());
         for (entity, evaluation) in parsed.into_iter().zip(evaluations) {
-            crate::update::index_entity_with(&mut logic, entity, evaluation);
+            let indexed = crate::update::index_entity_with(&mut next, entity, evaluation);
+            if let Some(error) = indexed.error {
+                return Err(error);
+            }
         }
-        logic.build_cache();
+        next.build_cache();
+        let count = next.entity_count();
+        let manifest = next.manifest.clone();
+        *logic = next;
 
-        Ok(Rescan {
-            count: logic.entity_count(),
-            manifest: logic.manifest.clone(),
-        })
+        Ok(Rescan { count, manifest })
     }
 
     /// Writes one pass's compiled records into the index under the one write
@@ -781,9 +796,7 @@ impl ServerState {
         let actor = self.actor.clone();
         let mut logic = self.logic.blocking_write();
 
-        Ok(crate::update::ingest_outcome(
-            &mut logic, &actor, outcome, parsed,
-        ))
+        crate::update::ingest_outcome(&mut logic, &actor, outcome, parsed)
     }
 
     /// Runs discovery and one compile pass on the actor's VM.
@@ -920,4 +933,16 @@ fn start_failure_lines(error: &str) -> [String; 2] {
     });
 
     [failed.to_string(), finished.to_string()]
+}
+
+/// The path an MPD URI names, joined with `music_directory` when it is relative.
+fn uri_path(file: &str, base: Option<&Path>) -> PathBuf {
+    let path = Path::new(file);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(base) = base {
+        base.join(path)
+    } else {
+        path.to_path_buf()
+    }
 }

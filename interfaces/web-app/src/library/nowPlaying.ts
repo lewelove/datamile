@@ -1,9 +1,8 @@
-import type { QueueItem } from "../types.ts";
+import type { OwnerTarget, QueueItem } from "../types.ts";
 
 export interface PlayerSnapshot {
   state: string;
-  currentMediaId: string | null;
-  currentNodeIndex: number | null;
+  currentOwners: OwnerTarget[];
   currentFile: string | null;
   title: string;
   artist: string;
@@ -20,6 +19,34 @@ export interface DisplayedItem {
   durationSeconds: number;
 }
 
+/** The album owner of a list of owners, when one exists. */
+export function albumOwner(owners?: OwnerTarget[]): OwnerTarget | null {
+  return owners?.find((owner) => owner.media === "album") ?? null;
+}
+
+// A Node owner's steps are ["nodes", <node name>, <1-based index>].
+const NODE_STEPS_KEY = "nodes";
+const NODE_STEPS_INDEX = 2;
+
+/** The 0-based track index named by a Node owner's steps, when it names one. */
+export function nodeIndex(owner: OwnerTarget | null): number | null {
+  const steps = owner?.steps;
+  if (!steps || steps.length <= NODE_STEPS_INDEX || steps[0] !== NODE_STEPS_KEY) {
+    return null;
+  }
+  const index = steps[NODE_STEPS_INDEX];
+  return typeof index === "number" ? index - 1 : null;
+}
+
+/** The album id and track index one owner list names. */
+export function albumTarget(owners?: OwnerTarget[]): {
+  mediaId: string | null;
+  nodeIndex: number | null;
+} {
+  const owner = albumOwner(owners);
+  return { mediaId: owner?.id ?? null, nodeIndex: nodeIndex(owner) };
+}
+
 /**
  * The track the queue view shows.
  *
@@ -34,9 +61,10 @@ export function displayedItem(player: PlayerSnapshot): DisplayedItem | null {
       return null;
     }
 
+    const { mediaId, nodeIndex: index } = albumTarget(player.currentOwners);
     return {
-      mediaId: player.currentMediaId,
-      nodeIndex: player.currentNodeIndex,
+      mediaId,
+      nodeIndex: index,
       file: player.currentFile,
       title: player.title,
       artist: player.artist,
@@ -49,12 +77,13 @@ export function displayedItem(player: PlayerSnapshot): DisplayedItem | null {
     return null;
   }
 
+  const { mediaId, nodeIndex: index } = albumTarget(first.owners);
   return {
-    mediaId: first.media_id ?? null,
-    nodeIndex: first.node_index ?? null,
+    mediaId,
+    nodeIndex: index,
     file: first.file,
     title: first.title ?? "",
     artist: first.artist ?? "",
-    durationSeconds: (first.duration_ms ?? 0) / 1000
+    durationSeconds: 0
   };
 }

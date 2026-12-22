@@ -12,8 +12,8 @@ use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{ConfigSnapshot, EvaluationRequest, MediaEngine};
 use datamile_lock::{Step, TargetKey};
 use datamile_logic::{
-    EntityRecord, EvaluatedEntity, LogicEngine, LogicManifest, PlayableLookupItem,
-    PlayableMeta, SortKey, SortOrder,
+    EntityRecord, EvaluatedEntity, LocationOwner, LogicEngine, LogicManifest,
+    OwnerTarget, SortKey, SortOrder,
 };
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
@@ -66,26 +66,12 @@ fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
         )
         .expect("raw dict"),
         search_texts: vec![id.to_lowercase()],
-        playable_uris: Vec::new(),
+        locations: vec![LocationOwner {
+            path: PathBuf::from("/library").join(media_type).join(id),
+            steps: Vec::new(),
+            is_file: false,
+        }],
         image_namespaces: Vec::new(),
-    }
-}
-
-fn playable(media_type: &str, media_id: &str, uri: &str) -> PlayableLookupItem {
-    PlayableLookupItem {
-        media_type: media_type.to_string(),
-        media_id: media_id.to_string(),
-        node_index: 0,
-        node_path: vec![("track".to_string(), 0)],
-        path: uri.to_string(),
-        meta: PlayableMeta {
-            title: Some("Track".to_string()),
-            artist: None,
-            track_no: 0,
-            disc_no: 1,
-            duration: String::new(),
-            duration_ms: 0,
-        },
     }
 }
 
@@ -148,9 +134,8 @@ fn engine_with(entries: &[(&str, &str, EvaluatedEntity)]) -> LogicEngine {
                 record(
                     media_type,
                     id,
-                    &lock_json(media_type, id, &[("01.flac", json!({}))]),
+                    &lock_json(media_type, id, &[("/lib/a/01.flac", json!({}))]),
                 ),
-                Vec::new(),
                 Vec::new(),
                 eval.clone(),
             )
@@ -408,82 +393,79 @@ fn client_authority_dials_a_reachable_address() {
     }
 }
 
-/// A queue frame takes its six track fields from the typed lookup meta, so the
-/// bridge no longer probes raw JSON.
-///
-/// The failure this catches is a field left at a wire default because the
-/// bridge looked for the wrong key.
+/// A queue entry keeps the MPD tags and carries every owner Target inline, so
+/// the client can pick its own media type without a server preference.
 #[test]
-fn mpd_queue_item_reads_the_typed_meta() {
-    let item = PlayableLookupItem {
-        media_type: ALBUM.to_string(),
-        media_id: "a".to_string(),
-        node_index: 2,
-        node_path: vec![("track".to_string(), 2)],
-        path: "a/03.flac".to_string(),
-        meta: PlayableMeta {
-            title: Some("Song".to_string()),
-            artist: Some("Band".to_string()),
-            track_no: 3,
-            disc_no: 2,
-            duration: "3:45".to_string(),
-            duration_ms: 225_000,
-        },
-    };
+fn mpd_queue_item_carries_the_owners() {
+    let owners = vec![OwnerTarget {
+        media: ALBUM.to_string(),
+        id: "a".to_string(),
+        steps: vec![
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(3),
+        ],
+    }];
     let song = RawQueueSong {
         id: 7,
         file: "a/03.flac".to_string(),
-        title: None,
-        artist: None,
+        title: Some("Song".to_string()),
+        artist: Some("Band".to_string()),
     };
 
-    let value = crate::mpd_bridge::queue_item(&song, Some(&item));
+    let value = crate::mpd_bridge::queue_item(&song, &owners);
 
     assert_eq!(value["title"], json!("Song"));
     assert_eq!(value["artist"], json!("Band"));
-    assert_eq!(value["track_no"], json!(3));
-    assert_eq!(value["disc_no"], json!(2));
-    assert_eq!(value["duration"], json!("3:45"));
-    assert_eq!(value["duration_ms"], json!(225_000));
+    assert_eq!(value["owners"][0]["media"], json!(ALBUM));
+    assert_eq!(value["owners"][0]["id"], json!("a"));
+    assert_eq!(value["owners"][0]["steps"], json!(["nodes", "track", 3]));
+
+    let unknown = crate::mpd_bridge::queue_item(&song, &[]);
+    assert_eq!(unknown["owners"], json!([]));
 }
 
-/// One file playable under several media types reports the `album` owner to
-/// MPD until `datamile-mpv` replaces the bridge.
+/// The path lookup keeps one owner per media type in sorted order, so the
+/// server never ranks them.
 #[test]
-fn mpd_bridge_prefers_the_album_owner() {
+fn path_owners_keeps_both_media_types_without_a_preference() {
     let mut engine = engine_with(&[]);
+    let path = PathBuf::from("/library/shared.flac");
+
+    let mut album = record(
+        ALBUM,
+        "a",
+        &lock_json(ALBUM, "a", &[("/lib/a/01.flac", json!({}))]),
+    );
+    album.locations = vec![LocationOwner {
+        path: path.clone(),
+        steps: Vec::new(),
+        is_file: true,
+    }];
     engine
-        .upsert_entity(
-            record(
-                ALBUM,
-                "a",
-                &lock_json(ALBUM, "a", &[("01.flac", json!({}))]),
-            ),
-            vec![playable(ALBUM, "a", "a/01.flac")],
-            Vec::new(),
-            album_eval(),
-        )
+        .upsert_entity(album, Vec::new(), album_eval())
         .expect("album ingests");
+
+    let mut vinyl = record(
+        "vinyl",
+        "a",
+        &lock_json("vinyl", "a", &[("/lib/a/01.flac", json!({}))]),
+    );
+    vinyl.locations = vec![LocationOwner {
+        path: path.clone(),
+        steps: Vec::new(),
+        is_file: true,
+    }];
     engine
-        .upsert_entity(
-            record(
-                "vinyl",
-                "a",
-                &lock_json("vinyl", "a", &[("01.flac", json!({}))]),
-            ),
-            vec![playable("vinyl", "a", "a/01.flac")],
-            Vec::new(),
-            EvaluatedEntity::default(),
-        )
+        .upsert_entity(vinyl, Vec::new(), EvaluatedEntity::default())
         .expect("vinyl ingests");
 
-    let owners = engine
-        .playable_lookup
-        .get("a/01.flac")
-        .expect("both media types own the file");
-    let item = crate::mpd_bridge::album_owner(owners).expect("track");
+    let owners: Vec<&str> = engine.path_owners[&path]
+        .iter()
+        .map(|owner| owner.media.as_str())
+        .collect();
 
-    assert_eq!(item.media_type, ALBUM);
+    assert_eq!(owners, vec![ALBUM, "vinyl"]);
 }
 
 /// The serve loop must stop when the shutdown signal fires and return `Ok(())`.

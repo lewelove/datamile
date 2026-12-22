@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Args};
 use datamile_domain::{ActionInput, load_config_only};
 use datamile_fs::expand_path;
-use datamile_lock::{LOCK_SUFFIX, TargetKey, is_lock_file, parse_locator};
+use datamile_lock::{LOCK_SUFFIX, Step, TargetKey, expand_locator, is_lock_file};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;
@@ -212,9 +212,12 @@ fn target_from_lock(file: &Path, path: Option<&str>) -> Result<TargetKey> {
     target_from_parts(id.to_string(), path.unwrap_or(media))
 }
 
-/// The target one id and one path string name.
+/// The target one id and one lock-rooted locator name.
 fn target_from_parts(id: String, path: &str) -> Result<TargetKey> {
-    let steps = parse_locator(path.into())?;
+    let expanded = expand_locator(path.into())?;
+    let mut steps = Vec::with_capacity(expanded.steps.len() + 1);
+    steps.push(Step::Key(expanded.media));
+    steps.extend(expanded.steps);
 
     Ok(TargetKey::try_from((id, steps))?)
 }

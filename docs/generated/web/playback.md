@@ -28,8 +28,9 @@ current song when MPD is stopped.
 ## Playable URIs
 
 A playable URI is the path of one file-backed Node, relative to
-`mpd.music_directory`. The routes send those URIs to MPD, so the order is the
-Node order the Compile decided.
+`mpd.music_directory`. The server derives the list from the entity's file
+Locations at request time, so the index stores no playable URI list. The routes
+send those URIs to MPD, so the order is the Node order the Compile decided.
 
 An Entity with no playable Node has no URIs. Both routes still answer `200`. A
 play request clears the queue and plays nothing. A queue request sends no

@@ -147,7 +147,7 @@ pub type ActionMap = IndexMap<String, ActionDef>;
 pub struct ActionTarget {
     pub media: String,
     pub id: String,
-    pub path: Vec<PathStep>,
+    pub path: Vec<Step>,
     pub lock_index: usize,
 }
 
@@ -630,8 +630,6 @@ show what a compile produces.
 ```rust
 pub struct ParsedEntity {
     pub entity: EntityRecord,
-    pub lock: LockFile,
-    pub playables: Vec<PlayableLookupItem>,
     pub images: Vec<ImageUpsert>,
 }
 ```

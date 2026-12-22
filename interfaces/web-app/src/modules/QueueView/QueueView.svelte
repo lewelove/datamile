@@ -2,6 +2,7 @@
 import { player } from "../player.svelte.ts";
 import { collection } from "../../library/collection.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
+import { albumOwner } from "../../library/nowPlaying.ts";
 import { view } from "../../library/view.svelte.ts";
 import { nav } from "../../navigation.svelte.ts";
 
@@ -45,7 +46,11 @@ let moduleWidth = $state(0);
 
 $effect(() => {
   const uniqueIds = [
-    ...new Set(player.queue.map((item) => item.media_id).filter((id): id is string => Boolean(id)))
+    ...new Set(
+      player.queue
+        .map((item) => albumOwner(item.owners)?.id)
+        .filter((id): id is string => Boolean(id))
+    )
   ];
   if (activeId && !uniqueIds.includes(activeId)) {
     uniqueIds.push(activeId);

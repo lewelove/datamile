@@ -18,7 +18,7 @@ const MAX_INDEX: u64 = (1 << 53) - 1;
 ///
 /// JSON writes a key as a string and an index as a number, so
 /// `["album", "nodes", "track", 1]` round-trips as written.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Step {
     Key(String),
@@ -70,7 +70,7 @@ pub struct ExpandedLocator {
 #[serde(try_from = "(String, Vec<Step>)", into = "(String, Vec<Step>)")]
 pub struct TargetKey {
     pub id: String,
-    pub path: Vec<Step>,
+    pub path: Steps,
 }
 
 impl TargetKey {
@@ -96,19 +96,14 @@ impl TryFrom<(String, Vec<Step>)> for TargetKey {
             return Err(invalid("target id must not be empty"));
         }
 
-        let Some(Step::Key(media)) = path.first() else {
-            return Err(invalid(format!(
-                "target path for '{id}' must start with a media type key"
-            )));
-        };
-
-        if media.is_empty() {
+        if first_key(&path).is_none() {
             return Err(invalid(format!(
                 "target path for '{id}' must start with a media type key"
             )));
         }
 
-        validate_steps(&path)?;
+        validate_steps(&path)
+            .map_err(|reason| invalid(format!("target path for '{id}' has {reason}")))?;
 
         Ok(Self { id, path })
     }
@@ -143,7 +138,8 @@ pub fn parse_locator(locator: Locator) -> Result<Steps, LockError> {
     match locator {
         Locator::Text(raw) => parse_text(&raw),
         Locator::Steps(steps) => {
-            validate_steps(&steps)?;
+            validate_steps(&steps)
+                .map_err(|reason| invalid(format!("path has {reason}")))?;
             Ok(steps)
         }
     }
@@ -156,9 +152,7 @@ pub fn parse_locator(locator: Locator) -> Result<Steps, LockError> {
 /// with a key. It knows no declared media types.
 pub fn expand_locator(locator: Locator) -> Result<ExpandedLocator, LockError> {
     let steps = parse_locator(locator)?;
-    let mut rest = steps.into_iter();
-
-    let Some(Step::Key(media)) = rest.next() else {
+    let Some(media) = first_key(&steps).map(str::to_string) else {
         return Err(invalid(
             "a lock-rooted locator must start with a media type key",
         ));
@@ -166,8 +160,16 @@ pub fn expand_locator(locator: Locator) -> Result<ExpandedLocator, LockError> {
 
     Ok(ExpandedLocator {
         media,
-        steps: rest.collect(),
+        steps: steps.into_iter().skip(1).collect(),
     })
+}
+
+/// The first step as a non-empty key, when it is one.
+fn first_key(steps: &[Step]) -> Option<&str> {
+    match steps.first() {
+        Some(Step::Key(key)) if !key.is_empty() => Some(key),
+        _ => None,
+    }
 }
 
 fn parse_text(raw: &str) -> Result<Steps, LockError> {
@@ -182,7 +184,7 @@ fn parse_text(raw: &str) -> Result<Steps, LockError> {
         .split('.')
         .map(parse_segment)
         .collect::<Result<_, _>>()?;
-    validate_steps(&steps)?;
+    validate_steps(&steps).map_err(|reason| invalid(format!("path has {reason}")))?;
 
     Ok(steps)
 }
@@ -212,20 +214,18 @@ fn parse_segment(segment: &str) -> Result<Step, LockError> {
 }
 
 /// One step syntax check shared by the parser, the lock path check and the
-/// target shape.
-fn validate_steps(steps: &[Step]) -> Result<(), LockError> {
+/// target shape. The reason is a phrase each caller puts in its own message.
+fn validate_steps(steps: &[Step]) -> Result<(), String> {
     for step in steps {
         match step {
             Step::Key(key) if key.is_empty() => {
-                return Err(invalid("path has an empty key step"));
+                return Err("an empty key step".to_string());
             }
             Step::Index(0) => {
-                return Err(invalid("path has index 0; indexes start at 1"));
+                return Err("index 0; indexes start at 1".to_string());
             }
             Step::Index(index) if *index as u64 > MAX_INDEX => {
-                return Err(invalid(format!(
-                    "path has index {index} above the limit {MAX_INDEX}"
-                )));
+                return Err(format!("index {index} above the limit {MAX_INDEX}"));
             }
             _ => {}
         }
@@ -248,7 +248,7 @@ pub(crate) fn validate_path(
     entity: &crate::EntityLock,
     path: &[Step],
 ) -> Result<(), LockError> {
-    let Some(Step::Key(media)) = path.first() else {
+    let Some(media) = first_key(path) else {
         return Err(invalid("target path must start with a media type key"));
     };
 
@@ -258,7 +258,8 @@ pub(crate) fn validate_path(
         )));
     }
 
-    validate_steps(path)?;
+    validate_steps(path)
+        .map_err(|reason| invalid(format!("target path has {reason}")))?;
 
     let root = serde_json::to_value(entity)?;
     let mut current = &root;

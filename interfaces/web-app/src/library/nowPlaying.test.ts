@@ -8,9 +8,7 @@ const firstTrack: QueueItem = {
   file: "first.flac",
   title: "First",
   artist: "Artist A",
-  media_id: "album-a",
-  node_index: 0,
-  duration_ms: 120_000
+  owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
 };
 
 const secondTrack: QueueItem = {
@@ -18,16 +16,13 @@ const secondTrack: QueueItem = {
   file: "second.flac",
   title: "Second",
   artist: "Artist B",
-  media_id: "album-b",
-  node_index: 3,
-  duration_ms: 60_000
+  owners: [{ media: "album", id: "album-b", steps: ["nodes", "track", 4] }]
 };
 
 function player(overrides: Partial<PlayerSnapshot> = {}): PlayerSnapshot {
   return {
     state: "play",
-    currentMediaId: "album-b",
-    currentNodeIndex: 3,
+    currentOwners: [{ media: "album", id: "album-b", steps: ["nodes", "track", 4] }],
     currentFile: "second.flac",
     title: "Second",
     artist: "Artist B",
@@ -58,8 +53,7 @@ describe("displayedItem", () => {
       displayedItem(
         player({
           state: "stop",
-          currentMediaId: null,
-          currentNodeIndex: null,
+          currentOwners: [],
           currentFile: "",
           title: "",
           artist: "",
@@ -72,7 +66,7 @@ describe("displayedItem", () => {
       file: "first.flac",
       title: "First",
       artist: "Artist A",
-      durationSeconds: 120
+      durationSeconds: 0
     });
   });
 
@@ -81,8 +75,7 @@ describe("displayedItem", () => {
       displayedItem(
         player({
           state: "stop",
-          currentMediaId: null,
-          currentNodeIndex: null,
+          currentOwners: [],
           currentFile: "",
           queue: []
         })
@@ -94,8 +87,7 @@ describe("displayedItem", () => {
     expect(
       displayedItem(
         player({
-          currentMediaId: null,
-          currentNodeIndex: null,
+          currentOwners: [],
           currentFile: "unknown.flac",
           title: "Unknown",
           artist: ""
@@ -115,8 +107,7 @@ describe("displayedItem", () => {
     const unregistered: QueueItem = {
       id: 0,
       file: "unknown.flac",
-      media_id: null,
-      node_index: null
+      owners: []
     };
 
     expect(

@@ -50,13 +50,22 @@ impl LockFile {
         Self::from_json_str(media_type, &raw)
     }
 
-    /// Parses the envelope and checks it names `media_type`.
+    /// Parses the envelope, checks it names `media_type`, and refuses a
+    /// relative Node Location path so an old lock must be recompiled.
     pub fn from_json_str(media_type: &str, raw: &str) -> Result<Self, LockError> {
         let lock: Self = serde_json::from_str(raw)?;
         if lock.media_type != media_type {
             return Err(LockError::MediaTypeMismatch {
                 expected: media_type.to_string(),
                 found: lock.media_type,
+            });
+        }
+
+        if let Some(path) = lock.entity.relative_node_path() {
+            return Err(LockError::RelativeNodeLocation {
+                media_type: lock.media_type.clone(),
+                id: lock.entity.id.clone(),
+                path: path.to_path_buf(),
             });
         }
 

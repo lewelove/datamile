@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use datamile_mpd::MpdCommand;
 use serde::Deserialize;
@@ -37,12 +38,23 @@ async fn send_play(state: &Arc<ServerState>, command: MpdCommand) -> Response {
     Json(json!({"status": "ok"})).into_response()
 }
 
+fn internal_error(error: &anyhow::Error) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": format!("{error:#}")})),
+    )
+        .into_response()
+}
+
 pub(crate) async fn play_media(
     Path((media_type, id)): Path<(String, String)>,
     Query(query): Query<PlaybackQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let uris = state.playable_uris(&media_type, &id).await;
+    let uris = match state.playable_uris(&media_type, &id).await {
+        Ok(uris) => uris,
+        Err(error) => return internal_error(&error),
+    };
     let tracks = query.slice(&uris).to_vec();
     let offset = query.offset.unwrap_or(0);
 
@@ -54,7 +66,10 @@ pub(crate) async fn queue_media(
     Query(query): Query<PlaybackQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let uris = state.playable_uris(&media_type, &id).await;
+    let uris = match state.playable_uris(&media_type, &id).await {
+        Ok(uris) => uris,
+        Err(error) => return internal_error(&error),
+    };
     let tracks = query.slice(&uris).to_vec();
 
     send_play(&state, MpdCommand::Queue { tracks }).await

@@ -89,7 +89,7 @@ returns the only entry of a one-element list.
 pub struct LogicEngine {
     pub manifest: LogicManifest,
     pub image_lookup: HashMap<String, CachedImageLookup>,
-    pub playable_lookup: HashMap<String, Vec<PlayableLookupItem>>,
+    pub path_owners: HashMap<PathBuf, Vec<OwnerTarget>>,
     /* the per-type indexes and the config path are crate-private */
 }
 ```
@@ -132,7 +132,6 @@ pub fn build_cache(&mut self);
 pub fn upsert_entity(
     &mut self,
     entity: EntityRecord,
-    playable_items: Vec<PlayableLookupItem>,
     images: Vec<ImageUpsert>,
     eval_res: EvaluatedEntity,
 ) -> anyhow::Result<()>;
@@ -289,7 +288,7 @@ pub struct EntityRecord {
     pub raw_json: Arc<str>,
     pub dict_raw: Box<RawValue>,
     pub search_texts: Vec<String>,
-    pub playable_uris: Vec<String>,
+    pub locations: Vec<LocationOwner>,
     pub image_namespaces: Vec<(String, String)>,
 }
 ```
@@ -311,38 +310,34 @@ index. The rules are:
 - `raw_json` and `dict_raw` stay strings. Neither is stored as a parsed tree.
 - A config reload parses `raw_json` one entity at a time. The CPU and heap cost
   is short, so idle memory stays low.
-- Every auxiliary lookup stays typed and compact. `PlayableLookupItem` and
+- Every auxiliary lookup stays typed and compact. `OwnerTarget` and
   `EvaluatedEntity` must not clone `NodeLock` tags or `serde_json::Value`
   trees next to those strings.
 
-### Playable lookups
+### Path owners
 
 ```rust
-pub struct PlayableMeta {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub track_no: u64,
-    pub disc_no: u64,
-    pub duration: String,
-    pub duration_ms: u64,
+pub struct LocationOwner {
+    pub path: PathBuf,
+    pub steps: Steps,
+    pub file: bool,
 }
 
-pub struct PlayableLookupItem {
-    pub media_type: String,
-    pub media_id: String,
-    pub node_index: usize,
-    pub node_path: Vec<(String, usize)>,
-    pub path: String,
-    pub meta: PlayableMeta,
+pub struct OwnerTarget {
+    pub media: String,
+    pub id: String,
+    pub steps: Steps,
 }
 ```
 
-`PlayableMeta` holds the six fields the MPD bridge reads. The rest of a node's
-tags stay out on purpose: one entry is kept per track, and copying every tag
-costs RAM for text no client reads.
+`LocationOwner` is one non-virtual Location of an entity: the canonical path,
+the steps from the entity root to the owning Node (empty for the root), and
+whether the Location is a file. `EntityRecord.locations` holds the root and
+every node Location.
 
-`node_path` is the schema path from the root, for example `[("track", 0)]`.
-`path` is the playable URI and the key of `playable_lookup`.
+`OwnerTarget` is the target identity that owns a path. `path_owners` maps each
+canonical path to its owners, sorted by media type, id and steps. One media
+type owns a path at most once.
 
 ### Image lookups
 

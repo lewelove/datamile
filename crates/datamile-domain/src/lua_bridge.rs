@@ -133,14 +133,12 @@ fn node_location(lua: &Lua, root: &str, raw: &str) -> mlua::Result<Value> {
     };
 
     let kind = if meta.is_dir() { "dir" } else { "file" };
-    let location_path = if let Ok(rel) = canonical.strip_prefix(&root_canon) {
-        rel.to_string_lossy().to_string()
-    } else {
+    if !canonical.starts_with(&root_canon) {
         // A target outside the media root is a hot-reload dependency: the
         // watcher has to see it change even though no root contains it.
         record_dependency(lua, &canonical)?;
-        canonical.to_string_lossy().to_string()
-    };
+    }
+    let location_path = canonical.to_string_lossy().to_string();
 
     let location = lua.create_table()?;
     location.set("kind", kind)?;

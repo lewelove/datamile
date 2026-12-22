@@ -23,38 +23,55 @@ path is built.
 always an output. A discovery walk skips these files, and a compile cannot read
 one, so a lock never feeds the next lock.
 
-## Target paths
+## Locators and target paths
 
 ```rust
-pub enum PathStep {
+pub enum Step {
     Key(String),
     Index(usize),
 }
 
-pub struct TargetKey {
-    pub id: String,
-    pub path: Vec<PathStep>,
+pub type Steps = Vec<Step>;
+
+pub enum Locator {
+    Text(String),
+    Steps(Steps),
 }
 
-pub fn parse_path(raw: &str) -> Result<Vec<PathStep>, LockError>;
+pub struct ExpandedLocator {
+    pub media: String,
+    pub steps: Steps,
+}
+
+pub struct TargetKey {
+    pub id: String,
+    pub path: Steps,
+}
+
+pub fn parse_locator(locator: Locator) -> Result<Steps, LockError>;
+pub fn expand_locator(locator: Locator) -> Result<ExpandedLocator, LockError>;
 ```
 
-`PathStep` is one object key or one 1-based array index. JSON writes a key as a
+`Step` is one object key or one 1-based array index. JSON writes a key as a
 string and an index as a number, so `["album", "nodes", "track", 1]` round-trips
 as written.
+
+`parse_locator` validates a dotted string or a step list. A segment of digits
+becomes a 1-based index and any other segment stays a key. A hyphen stays part
+of the key. These fail: `""`, `.a`, `a.`, `a..b`, `0`, `01`, an index above
+`2^53 - 1`, and an empty key.
+
+`expand_locator` splits a lock-rooted locator into its media type and the steps
+inside the entity. It knows no declared media types.
 
 `TargetKey` is the pair `[id, path]`. A parse rejects an empty id, an empty path,
 a first step that is not a non-empty Media type key, an empty key, index `0`,
 and an index above `2^53 - 1`.
 
-`parse_path` reads a dot string. A segment of digits becomes a 1-based index and
-any other segment stays a key. A hyphen stays part of the key. These fail: `""`,
-`.a`, `a.`, `a..b`, `0`, `01`, and an index above `2^53 - 1`.
-
 ### `LockFile::validate_path`
 
 ```rust
-pub fn validate_path(&self, path: &[PathStep]) -> Result<(), LockError>;
+pub fn validate_path(&self, path: &[Step]) -> Result<(), LockError>;
 ```
 
 Walks `path` from the lock root. The first step must name this lock's Media type.
@@ -87,13 +104,14 @@ pub fn write_if_changed(
 ) -> Result<WriteOutcome, LockError>;
 pub fn truncate(&mut self, depth: usize);
 pub fn truncated(&self, depth: usize) -> Self;
-pub fn validate_path(&self, path: &[PathStep]) -> Result<(), LockError>;
+pub fn validate_path(&self, path: &[Step]) -> Result<(), LockError>;
 ```
 
 - `read` reads `<dir>/<media_type>.lock.json` and checks that the envelope names
   the requested media type.
 - `from_json_str` parses text and checks the same rule. A mismatch returns
-  `LockError::MediaTypeMismatch`.
+  `LockError::MediaTypeMismatch`. A relative Node Location path returns
+  `LockError::RelativeNodeLocation`.
 - `to_json_pretty` writes pretty JSON in the entity's field order, so the bytes
   are stable between runs.
 - `write_if_changed` writes only when the bytes differ from the file on disk. It
@@ -200,7 +218,9 @@ pub enum Location {
 
 `Location` is where one node lives. It carries a `kind` tag: `dir` or `file`.
 A `dir` carries no stats, because writing the lock bumps its mtime and any
-recorded value changes on every compile.
+recorded value changes on every compile. A node location path must be absolute
+too: a relative path fails with `LockError::RelativeNodeLocation` and tells the
+user to recompile.
 
 ## `Tags`
 
@@ -330,6 +350,7 @@ Every way a lock read, parse, or write can fail.
 | --- | --- |
 | `Read { path, source }` | the read failed |
 | `RelativeLocation(PathBuf)` | an entity location path is not absolute |
+| `RelativeNodeLocation { media_type, id, path }` | a node location path is not absolute |
 | `Json(serde_json::Error)` | the text is not a valid lock |
 | `MediaTypeMismatch { expected, found }` | the envelope names another media type |
 | `InvalidTargetPath(String)` | a target path has bad syntax or does not land in the lock |

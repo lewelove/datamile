@@ -2,6 +2,7 @@
 import { player } from "../player.svelte.ts";
 import { collection } from "../../library/collection.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
+import { albumTarget } from "../../library/nowPlaying.ts";
 import { tracksOf } from "../../library/tracks.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
@@ -10,25 +11,21 @@ import type { MappedQueueTrack, QueueGroup } from "../../types.ts";
 
 let mappedTracks = $derived(
   player.queue.map((item): MappedQueueTrack => {
-    const fullAlbum = item.media_id ? collection.fullAlbumCache[item.media_id] : null;
-    const meta =
-      item.node_index !== null && item.node_index !== undefined
-        ? (tracksOf(fullAlbum?.album)[item.node_index] ?? null)
-        : null;
+    const { mediaId, nodeIndex: index } = albumTarget(item.owners);
+    const fullAlbum = mediaId ? collection.fullAlbumCache[mediaId] : null;
+    const meta = index !== null ? (tracksOf(fullAlbum?.album)[index] ?? null) : null;
 
     return {
       id: item.id,
       file: item.file,
       isActive: nowPlaying.item?.file === item.file,
-      trackNo: meta ? (meta.tags?.tracknumber ?? "#") : (item.track_no ?? "#"),
-      discNo: meta ? Number(meta.tags?.discnumber ?? 1) : (item.disc_no ?? 1),
-      duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : (item.duration ?? ""),
-      durationMs: meta
-        ? Number(meta.objects?.info?.duration_milliseconds ?? 0)
-        : (item.duration_ms ?? 0),
+      trackNo: meta ? (meta.tags?.tracknumber ?? "#") : "#",
+      discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
+      duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : "",
+      durationMs: meta ? Number(meta.objects?.info?.duration_milliseconds ?? 0) : 0,
       title: meta ? (meta.tags?.title ?? "") : item.title || item.file,
       artist: meta ? (meta.tags?.artist ?? "") : item.artist || "",
-      albumId: item.media_id || null
+      albumId: mediaId
     };
   })
 );

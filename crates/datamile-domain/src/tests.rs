@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datamile_lock::{EntityKey, NodeLock};
+use datamile_lock::{EntityKey, Step};
 use datamile_logic::LogicManifest;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -211,6 +211,46 @@ fn compiled_album() -> (Fixture, Value, crate::schema::MediaManifest) {
     let media = read_media_manifest(&engine).expect("manifest");
 
     (f, lock, media)
+}
+
+/// A node target outside the entity dir keeps an absolute path and is
+/// recorded as a dependency so the watcher sees it change.
+#[test]
+fn compile_records_an_outside_node_as_a_dependency() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    write(&f.lib.join("shared.flac"), "audio");
+    write(
+        &f.config,
+        &format!(
+            r#"
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+local item = d.node("item", {{
+    select = function(_ctx) return {{ "../shared.flac" }} end,
+}})
+local album = d.media("album", {{
+    init = "{lib}",
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return d.fs.read_toml(ctx.path .. "/album.toml").album end,
+    nodes = {{ "item" }},
+}})
+"#,
+            cache = f.cache.display(),
+            state = f.state_dir.display(),
+            lib = f.lib.display(),
+        ),
+    );
+
+    let engine = engine_for(&f.config);
+    let compiled = compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None)
+        .expect("compile");
+    let outside = f.lib.join("shared.flac").canonicalize().expect("canon");
+
+    assert!(
+        compiled.dependencies.contains(&outside),
+        "expected {outside:?} in {:?}",
+        compiled.dependencies
+    );
 }
 
 /// A root without `init` and its functions is refused before discovery.
@@ -522,13 +562,12 @@ fn discovery_allows_cross_type_nesting() {
     assert_eq!(discovery.roots[1].media_type, "album");
 }
 
-/// The lock decides the file, the config only the base: the URI is the entity
-/// location joined with the node location, minus `music_directory`.
+/// The index records the entity root and every node location as absolute
+/// paths, with the steps from the root to the owning node.
 #[test]
-fn playable_uri_is_the_entity_location_relative_to_the_music_directory() {
-    let (f, lock, media) = compiled_album();
+fn locations_include_the_root_and_absolute_node_paths() {
+    let (_f, lock, media) = compiled_album();
     let schema = media.roots.get("album").expect("album schema");
-    let base = f.lib.canonicalize().expect("canon");
     let dir = lock["album"]["location"]["path"]
         .as_str()
         .expect("entity dir");
@@ -536,24 +575,24 @@ fn playable_uri_is_the_entity_location_relative_to_the_music_directory() {
         .as_str()
         .expect("track path");
 
-    let parsed = crate::ingest::parse_lock(
-        "album",
-        Arc::from(lock.to_string()),
-        schema,
-        Some(&base),
-    )
-    .expect("parse")
-    .expect("entity");
+    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
+        .expect("parse")
+        .expect("entity");
 
     assert_eq!(parsed.entity.path, PathBuf::from(dir));
+    assert_eq!(parsed.entity.locations.len(), 2);
+    assert_eq!(parsed.entity.locations[0].path, PathBuf::from(dir));
+    assert_eq!(parsed.entity.locations[0].steps, Vec::<Step>::new());
+    assert_eq!(parsed.entity.locations[1].path, PathBuf::from(node));
     assert_eq!(
-        parsed.playables[0].path,
-        Path::new(dir)
-            .strip_prefix(&base)
-            .expect("entity under the base")
-            .join(node)
-            .to_string_lossy()
+        parsed.entity.locations[1].steps,
+        vec![
+            Step::Key("nodes".to_string()),
+            Step::Key("track".to_string()),
+            Step::Index(1),
+        ]
     );
+    assert!(parsed.entity.locations[1].is_file);
 }
 
 /// The entity dict is the surface projection: the id, the entity dir, tags,
@@ -561,17 +600,12 @@ fn playable_uri_is_the_entity_location_relative_to_the_music_directory() {
 /// entity without parsing its lock, matching `GET /api/media/{type}`.
 #[test]
 fn entity_dict_is_the_surface_projection() {
-    let (f, lock, media) = compiled_album();
+    let (_f, lock, media) = compiled_album();
     let schema = media.roots.get("album").expect("album schema");
 
-    let parsed = crate::ingest::parse_lock(
-        "album",
-        Arc::from(lock.to_string()),
-        schema,
-        Some(&f.lib.canonicalize().expect("canon")),
-    )
-    .expect("parse")
-    .expect("entity");
+    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
+        .expect("parse")
+        .expect("entity");
 
     let dict: Value =
         serde_json::from_str(parsed.entity.dict_raw.get()).expect("dict json");
@@ -587,86 +621,20 @@ fn entity_dict_is_the_surface_projection() {
     );
 }
 
-/// The playable lookup copies only the six fields the MPD bridge reads.
-///
-/// Lyrics and every other tag stay out. This catches a builder that clones the
-/// whole tag map again, which costs kilobytes per track for text no client
-/// reads.
+/// A node outside the entity dir keeps its absolute path in the location list,
+/// so no caller joins it with the entity root.
 #[test]
-fn playable_meta_copies_only_the_mpd_fields() {
-    let node: NodeLock = serde_json::from_value(json!({
-        "location": { "kind": "file", "path": "01.flac", "mtime": 1, "byte_size": 2 },
-        "tags": {
-            "title": "Song",
-            "artist": "Band",
-            "albumartist": "Other Band",
-            "track_no": 4,
-            "disc_no": 2,
-            "duration": "1:00",
-            "duration_ms": 1000,
-            "lyrics": "a very long lyric line",
-            "unsynced_lyrics": "another long line"
-        },
-        "objects": {
-            "info": { "duration_formatted": "3:45", "duration_milliseconds": 225_000 }
-        }
-    }))
-    .expect("node parses");
-
-    let meta = crate::ingest::playable_meta(&node);
-
-    assert_eq!(meta.title.as_deref(), Some("Song"));
-    assert_eq!(meta.artist.as_deref(), Some("Band"));
-    assert_eq!(meta.track_no, 4);
-    assert_eq!(meta.disc_no, 2);
-    assert_eq!(meta.duration, "3:45", "the probed info duration wins");
-    assert_eq!(meta.duration_ms, 225_000, "the probed info duration wins");
-}
-
-/// A missing tag falls back to its second key, then to the documented default:
-/// no track number, disc 1, no duration.
-///
-/// This catches a builder that reads only the first spelling of a field.
-#[test]
-fn playable_meta_applies_key_fallbacks_and_defaults() {
-    let node: NodeLock = serde_json::from_value(json!({
-        "tags": {
-            "albumartist": "Band",
-            "tracknumber": "7",
-            "duration": "4:00"
-        }
-    }))
-    .expect("node parses");
-
-    let meta = crate::ingest::playable_meta(&node);
-
-    assert_eq!(meta.title, None);
-    assert_eq!(meta.artist.as_deref(), Some("Band"));
-    assert_eq!(meta.track_no, 7);
-    assert_eq!(meta.disc_no, 1);
-    assert_eq!(meta.duration, "4:00");
-    assert_eq!(meta.duration_ms, 0);
-}
-
-/// A file outside `music_directory` keeps its absolute path. Nothing here tries
-/// to guess a base: MPD refuses the URI and the refusal lands in the log.
-#[test]
-fn playable_outside_the_music_directory_stays_absolute() {
-    let (f, mut lock, media) = compiled_album();
+fn locations_keep_an_outside_node_absolute() {
+    let (_f, mut lock, media) = compiled_album();
     let schema = media.roots.get("album").expect("album schema");
     let outside = "/elsewhere/02.flac";
     lock["album"]["nodes"]["track"][0]["location"]["path"] = json!(outside);
 
-    let parsed = crate::ingest::parse_lock(
-        "album",
-        Arc::from(lock.to_string()),
-        schema,
-        Some(&f.lib.canonicalize().expect("canon")),
-    )
-    .expect("parse")
-    .expect("entity");
+    let parsed = crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema)
+        .expect("parse")
+        .expect("entity");
 
-    assert_eq!(parsed.playables[0].path, outside);
+    assert_eq!(parsed.entity.locations[1].path, PathBuf::from(outside));
 }
 
 /// A root location that is not an absolute dir cannot be indexed: its paths
@@ -681,7 +649,7 @@ fn lock_without_an_absolute_dir_location_is_refused() {
         r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/a"}}}"#,
         r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#,
     ] {
-        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema, None);
+        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema);
 
         assert!(result.is_err(), "a lock with {raw} must not index");
     }

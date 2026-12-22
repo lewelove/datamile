@@ -140,9 +140,9 @@ Sent when MPD reports a new state, after every command, and once on connect.
 {
   "type": "MPD_STATUS",
   "state": "play",
-  "media_type": "album",
-  "media_id": "SAW 85-92",
-  "node_index": 0,
+  "owners": [
+    { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
+  ],
   "file": "SAW 85-92/01 Xtal.flac",
   "elapsed": 12.5,
   "duration": 294.0,
@@ -154,13 +154,9 @@ Sent when MPD reports a new state, after every command, and once on connect.
       "file": "SAW 85-92/01 Xtal.flac",
       "title": "Xtal",
       "artist": "Aphex Twin",
-      "media_type": "album",
-      "media_id": "SAW 85-92",
-      "node_index": 0,
-      "track_no": 1,
-      "disc_no": 1,
-      "duration": "4:54",
-      "duration_ms": 294000
+      "owners": [
+        { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
+      ]
     }
   ]
 }
@@ -169,18 +165,16 @@ Sent when MPD reports a new state, after every command, and once on connect.
 | Field | Meaning |
 | --- | --- |
 | `state` | `play`, `pause`, or `stop`. |
-| `media_type`, `media_id`, `node_index` | The indexed owner of the playing file, or `null`. |
+| `owners` | Every Target that owns the playing file, sorted by media type, id and steps. |
 | `file` | The playing URI, or `""` when nothing plays. |
 | `elapsed`, `duration` | Seconds. A missing value is `0.0`. |
 | `title`, `artist` | The MPD tags, or `null`. |
-| `queue` | One entry per song in the queue. |
+| `queue` | One entry per song in the queue, each with its own `owners`. |
 
 A queue entry whose file matches no indexed Node keeps its MPD fields and sets
-the Datamile fields to `null`. Its defaults are `disc_no = 1`, `duration = ""`,
-and `duration_ms = 0`.
+`owners` to an empty list. The server does not pick one owner; the client picks
+the one for its media type.
 
-The MPD bridge resolves the album owner only. A file playable under several
-Media types resolves to its `album` owner.
 
 ## Client frames
 

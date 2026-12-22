@@ -336,7 +336,7 @@ pub(crate) fn index_entity_with(
     let media_type = parsed.entity.media_type.clone();
 
     let error = logic
-        .upsert_entity(parsed.entity, parsed.playables, parsed.images, eval)
+        .upsert_entity(parsed.entity, parsed.images, eval)
         .err();
     if let Some(error) = &error {
         log::error!("Failed to index {}: {error}", key.dir.display());
@@ -477,18 +477,21 @@ async fn run_update_pass(
 /// Ingests the compiled locks and returns every entity the index refused with
 /// the reason. A refused entity never reaches the index, so the caller must
 /// report it and make the next pass compile it again.
+///
+/// A path conflict fails the whole pass and keeps the previous index: the work
+/// runs on a clone and is swapped in only when every entity is accepted.
 pub(crate) fn ingest_outcome(
     logic: &mut LogicEngine,
     actor: &LuaActor,
     outcome: &PassOutcome,
     parsed: impl Iterator<Item = ParsedEntity>,
-) -> (PerTypeUpdates, Vec<Refused>) {
+) -> Result<(PerTypeUpdates, Vec<Refused>)> {
+    let mut next = logic.clone();
     let mut per_type = PerTypeUpdates::new();
     let mut refused = Vec::new();
 
     for key in &outcome.removed {
-        if let Some(id) = logic.remove_entity_by_type_and_path(&key.media_type, &key.dir)
-        {
+        if let Some(id) = next.remove_entity_by_type_and_path(&key.media_type, &key.dir) {
             per_type
                 .entry(key.media_type.clone())
                 .or_default()
@@ -504,9 +507,15 @@ pub(crate) fn ingest_outcome(
             id,
             media_type,
             error,
-        } = index_entity(logic, actor, parsed);
+        } = index_entity(&mut next, actor, parsed);
 
         if let Some(error) = error {
+            if error
+                .downcast_ref::<datamile_logic::PathConflict>()
+                .is_some()
+            {
+                return Err(error);
+            }
             refused.push(Refused {
                 key,
                 was,
@@ -522,14 +531,15 @@ pub(crate) fn ingest_outcome(
         }
 
         let entry = per_type.entry(media_type.clone()).or_default();
-        if let Some(dict) = logic.entity_dict(&media_type, &id) {
+        if let Some(dict) = next.entity_dict(&media_type, &id) {
             entry.updated.insert(id, dict.to_owned());
         }
     }
 
-    logic.build_cache();
+    next.build_cache();
+    *logic = next;
 
-    (per_type, refused)
+    Ok((per_type, refused))
 }
 
 /// Ends every stream that queued behind the failed pass. Without this, a

@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
 use datamile_lock::{
-    EntityLock, Images, Location, LockFile, NodeLock, Nodes, Objects, Tags,
+    EntityLock, Images, Location, LockFile, Nodes, Objects, Steps, Tags,
 };
 use datamile_logic::{
-    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, PlayableLookupItem,
-    PlayableMeta,
+    EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, LocationOwner,
 };
 use serde::Serialize;
-use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::schema::{MediaNodeSchema, MediaRootSchema};
@@ -21,7 +19,6 @@ type ImageNamespaces = Vec<(String, String)>;
 
 pub struct ParsedEntity {
     pub entity: EntityRecord,
-    pub playables: Vec<PlayableLookupItem>,
     pub images: ImageEntries,
 }
 
@@ -35,98 +32,34 @@ struct SurfaceEntity<'a> {
     images: &'a Images,
 }
 
-/// An MPD URI is the playable file's absolute location with `music_directory`
-/// subtracted. When the file is not under it, the absolute path goes out as-is
-/// and MPD refuses it: one error, one log line, no guessing here.
-fn mpd_uri(root: &Path, rel: &Path, music_directory: Option<&Path>) -> String {
-    let path_fs = if rel.is_absolute() {
-        rel.to_path_buf()
-    } else {
-        root.join(rel)
-    };
-
-    music_directory
-        .and_then(|base| path_fs.strip_prefix(base).ok())
-        .unwrap_or(&path_fs)
-        .to_string_lossy()
-        .to_string()
-}
-
-/// One `info` object field as text.
-///
-/// Object normalization drops empty values before this runs, so a present field
-/// carries text. `None` means the key is absent or holds a value that is not
-/// text.
-fn info_text(info: Option<&Value>, key: &str) -> Option<String> {
-    match info?.get(key)? {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
-    }
-}
-
-/// One `info` object field as a whole number, matching how a tag reads.
-fn info_number(info: Option<&Value>, key: &str) -> Option<u64> {
-    match info?.get(key)? {
-        Value::Number(number) => number.as_u64(),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-}
-
-/// Copies the six fields the MPD bridge reads out of one playable node.
-///
-/// The key fallbacks match what the bridge used to probe from raw JSON:
-/// `artist` before `albumartist`, `track_no` before `tracknumber`, and
-/// `disc_no` before `discnumber`. A probed `info` duration wins over the tag,
-/// and a missing disc is disc 1, as MPD reports it.
-pub(crate) fn playable_meta(node: &NodeLock) -> PlayableMeta {
-    let info = node.objects.get("info");
-
-    PlayableMeta {
-        title: node.tags.text("title"),
-        artist: node
-            .tags
-            .text("artist")
-            .or_else(|| node.tags.text("albumartist")),
-        track_no: node
-            .tags
-            .number("track_no")
-            .or_else(|| node.tags.number("tracknumber"))
-            .unwrap_or(0),
-        disc_no: node
-            .tags
-            .number("disc_no")
-            .or_else(|| node.tags.number("discnumber"))
-            .unwrap_or(1),
-        duration: info_text(info, "duration_formatted")
-            .or_else(|| node.tags.text("duration"))
-            .unwrap_or_default(),
-        duration_ms: info_number(info, "duration_milliseconds")
-            .or_else(|| node.tags.number("duration_ms"))
-            .or_else(|| node.tags.number("duration_milliseconds"))
-            .unwrap_or(0),
-    }
-}
-
 /// The walk state that stays the same at every depth of one entity.
-///
-/// The node list and its schema change on each level, so they stay arguments.
-/// Everything else is invariant for the whole entity and travels here.
-struct WalkCtx<'a> {
-    root: &'a Path,
-    media_type: &'a str,
-    id: &'a str,
-    music_directory: Option<&'a Path>,
+struct WalkCtx {
     /// Schema path from the root to the node being visited.
     path: Vec<(String, usize)>,
-    playables: Vec<PlayableLookupItem>,
+    locations: Vec<LocationOwner>,
+}
+
+/// The steps from the entity root to one node, using the lock shape
+/// `nodes.<name>.<1-based index>`.
+fn node_steps(path: &[(String, usize)]) -> Steps {
+    let mut steps = Vec::with_capacity(path.len() * 3);
+    for (name, index) in path {
+        steps.push(datamile_lock::Step::Key("nodes".to_string()));
+        steps.push(datamile_lock::Step::Key(name.clone()));
+        steps.push(datamile_lock::Step::Index(index + 1));
+    }
+    steps
+}
+
+/// The canonical path of a location, or the stored path when it does not exist.
+fn canonical_location(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn walk_nodes(
     nodes: &Nodes,
     schema_nodes: &BTreeMap<String, MediaNodeSchema>,
-    ctx: &mut WalkCtx<'_>,
+    ctx: &mut WalkCtx,
 ) {
     for (node_name, items) in nodes.iter() {
         let Some(schema) = schema_nodes.get(node_name) else {
@@ -136,16 +69,15 @@ fn walk_nodes(
         for (index, node) in items.iter().enumerate() {
             ctx.path.push((node_name.clone(), index));
 
-            if let Some(Location::File { path, .. }) = &node.location
-                && !path.as_os_str().is_empty()
-            {
-                ctx.playables.push(PlayableLookupItem {
-                    media_type: ctx.media_type.to_string(),
-                    media_id: ctx.id.to_string(),
-                    node_index: index,
-                    node_path: ctx.path.clone(),
-                    path: mpd_uri(ctx.root, path, ctx.music_directory),
-                    meta: playable_meta(node),
+            if let Some(location) = &node.location {
+                let (path, is_file) = match location {
+                    Location::Dir { path } => (path, false),
+                    Location::File { path, .. } => (path, true),
+                };
+                ctx.locations.push(LocationOwner {
+                    path: canonical_location(path),
+                    steps: node_steps(&ctx.path),
+                    is_file,
                 });
             }
 
@@ -202,7 +134,6 @@ pub fn parse_lock(
     media_type: &str,
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
-    music_directory: Option<&Path>,
 ) -> Result<Option<ParsedEntity>> {
     let lock = match LockFile::from_json_str(media_type, &lock_json) {
         Ok(lock) => lock,
@@ -210,7 +141,7 @@ pub fn parse_lock(
         Err(error) => return Err(error.into()),
     };
 
-    Ok(Some(from_lock(&lock, lock_json, schema, music_directory)))
+    Ok(Some(from_lock(&lock, lock_json, schema)))
 }
 
 /// Turns a typed lock into the media-agnostic index records.
@@ -221,7 +152,6 @@ pub fn from_lock(
     lock: &LockFile,
     lock_json: Arc<str>,
     schema: &MediaRootSchema,
-    music_directory: Option<&Path>,
 ) -> ParsedEntity {
     let media_type = lock.media_type.clone();
     let entity = &lock.entity;
@@ -230,15 +160,15 @@ pub fn from_lock(
     let root = entity.location.path().to_path_buf();
 
     let mut walk = WalkCtx {
-        root: &root,
-        media_type: &media_type,
-        id: &id,
-        music_directory,
         path: Vec::new(),
-        playables: Vec::new(),
+        locations: vec![LocationOwner {
+            path: canonical_location(&root),
+            steps: Vec::new(),
+            is_file: false,
+        }],
     };
     walk_nodes(&entity.nodes, &schema.nodes, &mut walk);
-    let playables = walk.playables;
+    let locations = walk.locations;
 
     let (images, image_namespaces) = parse_images(entity, &root);
 
@@ -268,13 +198,12 @@ pub fn from_lock(
             .into_iter()
             .map(|text| text.to_lowercase())
             .collect(),
-        playable_uris: playables.iter().map(|p| p.path.clone()).collect(),
+        locations,
         image_namespaces,
     };
 
     ParsedEntity {
         entity: record,
-        playables,
         images,
     }
 }

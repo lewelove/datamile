@@ -247,6 +247,62 @@ async fn a_refused_entity_is_reported_and_retried() -> Result<()> {
     server.shutdown().await
 }
 
+/// A duplicate node path in one media type fails the update pass and keeps the
+/// previous index serving.
+#[tokio::test]
+async fn a_duplicate_path_fails_the_pass_and_keeps_the_previous_index() -> Result<()> {
+    let env = TestEnv::blank()?;
+    let shared = env.library().join("shared.flac");
+    env.write_config(&format!(
+        r#"
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+
+local item = d.node("item", {{
+    select = function(_ctx) return {{ "{shared}" }} end,
+}})
+
+local album = d.media("album", {{
+    init = "{library}",
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx)
+        return d.fs.read_toml(ctx.path .. "/album.toml").album
+    end,
+    nodes = {{ "item" }},
+}})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(ctx.path .. "/album.toml").album
+end)
+"#,
+        cache = env.cache().display(),
+        state = env.path("state").display(),
+        library = env.library().display(),
+        shared = shared.display(),
+    ))?;
+    env.write("library/shared.flac", "audio")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    assert_eq!(album_count(&server).await?, 1);
+
+    env.add_album("B", &["01.flac"])?;
+    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    let failed = events
+        .iter()
+        .find(|event| event["event"] == json!("failed"))
+        .expect("a Failed event");
+    let error = failed["error"].as_str().expect("error");
+    assert!(error.contains("media type 'album'"), "{error}");
+    assert!(error.contains("shared.flac"), "{error}");
+    assert!(error.contains("is owned by"), "{error}");
+
+    assert_eq!(
+        album_count(&server).await?,
+        1,
+        "the previous index stays active"
+    );
+
+    server.shutdown().await
+}
+
 /// A root the watcher already compiled is clean on the next pass.
 #[tokio::test]
 async fn watcher_discovered_root_is_clean_on_the_next_pass() -> Result<()> {

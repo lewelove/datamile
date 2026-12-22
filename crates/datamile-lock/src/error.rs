@@ -14,6 +14,16 @@ pub enum LockError {
     #[error("Entity location path must be absolute: {}", .0.display())]
     RelativeLocation(PathBuf),
 
+    #[error(
+        "Lock '{media_type}' entity '{id}' has relative node path '{}'; recompile the lock",
+        path.display()
+    )]
+    RelativeNodeLocation {
+        media_type: String,
+        id: String,
+        path: PathBuf,
+    },
+
     #[error("Lock JSON error: {0}")]
     Json(#[from] serde_json::Error),
 

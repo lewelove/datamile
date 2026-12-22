@@ -289,6 +289,63 @@ fn nul_records(bytes: &[u8]) -> Vec<&[u8]> {
     records
 }
 
+/// `datamile compile` writes absolute paths for a node inside the entity dir
+/// and for a node outside it.
+#[test]
+fn compile_writes_absolute_node_paths() {
+    let fixture = Fixture::new(&["A"]);
+    write(&fixture.library.join("shared.flac"), "audio");
+    let config = format!(
+        r#"
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+
+local item = d.node("item", {{
+    select = function(_ctx) return {{ "01.flac", "../shared.flac" }} end,
+}})
+
+local album = d.media("album", {{
+    init = "{library}",
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx)
+        return d.fs.read_toml(ctx.path .. "/album.toml").name
+    end,
+    nodes = {{ "item" }},
+}})
+"#,
+        cache = fixture.root.path().join("cache").display(),
+        state = fixture.root.path().join("state").display(),
+        library = fixture.library.display(),
+    );
+    write(&fixture.config_dir.join("init.lua"), &config);
+
+    let output = fixture.compile(&fixture.album_dir("A"), &["--pretty"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let lock: Value = serde_json::from_str(&stdout(&output)).expect("lock json");
+    let paths: Vec<&str> = lock["album"]["nodes"]["item"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["location"]["path"].as_str().expect("path"))
+        .collect();
+    let inside = fixture
+        .album_dir("A")
+        .canonicalize()
+        .expect("album dir")
+        .join("01.flac")
+        .to_string_lossy()
+        .to_string();
+    let outside = fixture
+        .library
+        .join("shared.flac")
+        .canonicalize()
+        .expect("shared file")
+        .to_string_lossy()
+        .to_string();
+
+    assert_eq!(paths, [inside.as_str(), outside.as_str()]);
+}
+
 /// Serial, parallel and default worker counts print the same locks in
 /// discovery order, and none of them writes a lock into a read-only entity.
 #[test]

@@ -136,13 +136,8 @@ impl MediaEngine {
     /// never an input.
     pub fn scan_locks(&self) -> Result<impl Iterator<Item = ParsedEntity>> {
         let state = self.state()?;
-        let music_directory = state.mpd_base();
 
-        Ok(ScanLocks {
-            state,
-            music_directory,
-            index: 0,
-        })
+        Ok(ScanLocks { state, index: 0 })
     }
 
     /// Parses every lock the pass compiled into index records, one at a time.
@@ -155,7 +150,6 @@ impl MediaEngine {
         outcome: &'a PassOutcome,
     ) -> Result<impl Iterator<Item = ParsedEntity> + 'a> {
         let state = self.state()?;
-        let music_directory = state.mpd_base();
 
         // A missing schema fails before the first record, so the index never
         // takes half a pass and then stops.
@@ -167,7 +161,7 @@ impl MediaEngine {
         }
 
         Ok(outcome.compiled.iter().map(move |compiled| {
-            parse_compiled(&state, music_directory.as_deref(), compiled)
+            parse_compiled(&state, compiled)
                 .expect("the schema was checked before the iterator was built")
         }))
     }
@@ -265,7 +259,6 @@ impl MediaEngine {
 /// only one parsed lock exists after each step.
 struct ScanLocks {
     state: MediaState,
-    music_directory: Option<PathBuf>,
     index: usize,
 }
 
@@ -295,7 +288,6 @@ impl Iterator for ScanLocks {
                 &root.media_type,
                 Arc::from(lock_json),
                 schema,
-                self.music_directory.as_deref(),
             ) {
                 Ok(Some(entity)) => return Some(entity),
                 Ok(None) => {}
@@ -311,11 +303,7 @@ impl Iterator for ScanLocks {
 ///
 /// The caller checked every schema before it built the iterator, so the lookup
 /// here only fetches the schema it already knows is present.
-fn parse_compiled(
-    state: &MediaState,
-    music_directory: Option<&Path>,
-    compiled: &CompiledRoot,
-) -> Result<ParsedEntity> {
+fn parse_compiled(state: &MediaState, compiled: &CompiledRoot) -> Result<ParsedEntity> {
     let schema = state
         .root_schema(compiled.media_type())
         .with_context(|| format!("no schema for '{}'", compiled.media_type()))?;
@@ -324,6 +312,5 @@ fn parse_compiled(
         &compiled.lock,
         Arc::clone(&compiled.lock_json),
         schema,
-        music_directory,
     ))
 }

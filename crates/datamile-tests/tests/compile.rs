@@ -85,7 +85,10 @@ fn compile_emits_physical_and_virtual_nodes_and_images() -> Result<()> {
     let tracks = album["nodes"]["track"].as_array().expect("tracks");
     assert_eq!(tracks.len(), 2);
     assert_eq!(tracks[0]["location"]["kind"], json!("file"));
-    assert_eq!(tracks[0]["location"]["path"], json!("01.flac"));
+    assert_eq!(
+        tracks[0]["location"]["path"],
+        json!(root.canonicalize()?.join("01.flac").to_string_lossy())
+    );
     assert!(tracks[0]["location"]["byte_size"].as_u64().unwrap_or(0) > 0);
     assert!(tracks[0]["location"]["mtime"].as_u64().unwrap_or(0) > 0);
 
@@ -333,8 +336,68 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
     );
     assert_eq!(
         season["nodes"]["episode"][0]["location"]["path"],
-        json!("Season 1/E01.mkv")
+        json!(
+            env.library()
+                .join("Show")
+                .canonicalize()?
+                .join("Season 1/E01.mkv")
+                .to_string_lossy()
+        )
     );
+
+    Ok(())
+}
+
+/// A node target outside the entity dir stores its absolute path. A symlink
+/// inside the dir stores its canonical target path.
+#[test]
+fn compile_stores_absolute_paths_for_outside_and_symlinked_nodes() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }} }})
+        local item = d.node("item", {{
+            select = function(_ctx) return {{ "../shared.flac", "link.flac" }} end,
+        }})
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function() return "a" end,
+            nodes = {{ "item" }},
+        }})
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    env.add_album("A", &[])?;
+    env.write("library/shared.flac", "audio")?;
+    env.write("library/other.flac", "audio")?;
+    std::os::unix::fs::symlink(
+        env.library().join("other.flac"),
+        env.library().join("A/link.flac"),
+    )?;
+
+    let lock = media::preview_lock(&env, "album", &env.library().join("A"))?;
+    let outside = env
+        .library()
+        .join("shared.flac")
+        .canonicalize()?
+        .to_string_lossy()
+        .to_string();
+    let linked = env
+        .library()
+        .join("other.flac")
+        .canonicalize()?
+        .to_string_lossy()
+        .to_string();
+    let paths: Vec<&str> = lock["album"]["nodes"]["item"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["location"]["path"].as_str().expect("path"))
+        .collect();
+
+    assert_eq!(paths, [outside.as_str(), linked.as_str()]);
 
     Ok(())
 }
@@ -515,14 +578,19 @@ fn node_sort_receives_location_and_parent() -> Result<()> {
     env.write("library/A/2.flac", "audio")?;
 
     let lock = compile_lock(&env)?;
-    let paths: Vec<&str> = lock["album"]["nodes"]["item"]
+    let paths: Vec<String> = lock["album"]["nodes"]["item"]
         .as_array()
         .expect("items")
         .iter()
-        .map(|item| item["location"]["path"].as_str().expect("path"))
+        .map(|item| item["location"]["path"].as_str().expect("path").to_string())
         .collect();
+    let root = env.library().join("A").canonicalize()?;
+    let expected = [
+        root.join("2.flac").to_string_lossy().to_string(),
+        root.join("10.flac").to_string_lossy().to_string(),
+    ];
 
-    assert_eq!(paths, ["2.flac", "10.flac"]);
+    assert_eq!(paths, expected);
 
     Ok(())
 }
@@ -554,7 +622,7 @@ fn node_sort_ties_physical_nodes_by_natural_path() -> Result<()> {
             select = function(_ctx) return { "10.flac", "2.flac" } end,
             sort = function(_ctx) return nil end,
         })
-        item.tag("title", function(ctx) return ctx.location.path end)
+        item.tag("title", function(ctx) return d.fs.basename(ctx.location.path) end)
         "#,
     )?;
     env.write("library/A/10.flac", "audio")?;
@@ -604,7 +672,7 @@ fn node_sort_breaks_mixed_node_ties_deterministically() -> Result<()> {
                 sort = function(_ctx) return 0 end,
             }})
             item.tag("title", function(ctx)
-                if ctx.location then return ctx.location.path end
+                if ctx.location then return d.fs.basename(ctx.location.path) end
                 return ctx.item.t
             end)
             "#

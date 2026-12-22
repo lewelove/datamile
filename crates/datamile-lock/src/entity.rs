@@ -55,6 +55,11 @@ impl EntityLock {
     pub(crate) fn truncate(&mut self, depth: usize) {
         self.nodes.trim(depth);
     }
+
+    /// The first non-virtual node location path that is not absolute.
+    pub(crate) fn relative_node_path(&self) -> Option<&Path> {
+        self.nodes.relative_location_path()
+    }
 }
 
 /// One child node of an entity or of another node.
@@ -575,6 +580,28 @@ pub struct ImageSourceFile {
 pub struct Nodes(BTreeMap<String, Vec<NodeLock>>);
 
 impl Nodes {
+    /// The first node location path that is not absolute.
+    pub(crate) fn relative_location_path(&self) -> Option<&Path> {
+        for (_, items) in self.iter() {
+            for node in items {
+                if let Some(location) = &node.location {
+                    let path = match location {
+                        Location::Dir { path } | Location::File { path, .. } => path,
+                    };
+                    if !path.is_absolute() {
+                        return Some(path);
+                    }
+                }
+
+                if let Some(path) = node.nodes.relative_location_path() {
+                    return Some(path);
+                }
+            }
+        }
+
+        None
+    }
+
     /// Builds the map from already converted nodes.
     ///
     /// A node with no location and no data carries nothing a reader can use,

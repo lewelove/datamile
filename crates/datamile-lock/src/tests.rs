@@ -38,7 +38,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
     let raw = r#"{
         "album": {
             "nodes": {"track": [
-                {"tags": {"title": "T"}, "location": {"mtime": 9, "byte_size": 5, "path": "a.flac", "kind": "file"}},
+                {"tags": {"title": "T"}, "location": {"mtime": 9, "byte_size": 5, "path": "/lib/A/a.flac", "kind": "file"}},
                 {"tags": {"title": "First"}}
             ]},
             "images": {"main": [{
@@ -95,7 +95,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
         {
           "location": {
             "kind": "file",
-            "path": "a.flac",
+            "path": "/lib/A/a.flac",
             "byte_size": 5,
             "mtime": 9
           },
@@ -631,6 +631,22 @@ fn target_key_rejects_an_empty_id_path_or_step() {
             "{invalid} must be rejected on the wire"
         );
     }
+}
+
+/// A node location path must be absolute. The error names the media type, the
+/// entity id and the path, and tells the user to recompile.
+#[test]
+fn lock_with_a_relative_node_path_is_refused() {
+    let raw = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"nodes":{"track":[{"location":{"kind":"file","path":"a.flac","mtime":1,"byte_size":2}}]}}}"#;
+
+    let error = parse(raw)
+        .expect_err("a relative node path must be refused")
+        .to_string();
+
+    assert!(error.contains("album"), "{error}");
+    assert!(error.contains('x'), "{error}");
+    assert!(error.contains("a.flac"), "{error}");
+    assert!(error.contains("recompile"), "{error}");
 }
 
 /// A valid path walks the compiled entity: root, tags, objects, images and

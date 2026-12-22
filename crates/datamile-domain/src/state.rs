@@ -100,9 +100,9 @@ impl MediaState {
         inits
     }
 
-    /// Base for playable URIs, resolved the same way the locks' paths were.
+    /// The canonical MPD music directory, resolved against the config dir.
     #[must_use]
-    pub(crate) fn mpd_base(&self) -> Option<PathBuf> {
+    pub fn mpd_base(&self) -> Option<PathBuf> {
         let raw = self.mpd.music_directory.as_deref()?;
         let path = datamile_fs::resolve_path(raw, &self.config_dir);
         Some(path.canonicalize().unwrap_or(path))

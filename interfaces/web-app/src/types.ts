@@ -186,13 +186,7 @@ export interface QueueItem {
   file: string;
   title?: string | null;
   artist?: string | null;
-  media_type?: string | null;
-  media_id?: string | null;
-  node_index?: number | null;
-  track_no?: number | string | null;
-  disc_no?: number | null;
-  duration?: string | null;
-  duration_ms?: number | null;
+  owners?: OwnerTarget[];
 }
 
 export interface MappedQueueTrack {
@@ -329,11 +323,16 @@ export type PathStep = string | number;
 /** One exact place inside a lock: the entity id and the path to it. */
 export type TargetKey = [string, PathStep[]];
 
+/** One owner of a path: the media type, id and optional steps. */
+export interface OwnerTarget {
+  media: string;
+  id: string;
+  steps?: PathStep[];
+}
+
 export interface MpdStatusPayload {
   state: string;
-  media_type?: string | null;
-  media_id?: string | null;
-  node_index?: number | null;
+  owners?: OwnerTarget[];
   file?: string | null;
   title?: string | null;
   artist?: string | null;

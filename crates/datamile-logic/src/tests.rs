@@ -3,13 +3,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datamile_lock::EntityKey;
+use datamile_lock::{EntityKey, Step};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
-    ImageUpsert, LogicEngine, PlayableLookupItem, PlayableMeta,
+    ImageUpsert, LocationOwner, LogicEngine,
 };
 use crate::{LogicManifest, SortKey, SortOrder, ViewParams};
 
@@ -46,7 +46,11 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
         raw_json: Arc::from(lock.to_string()),
         dict_raw: RawValue::from_string(dict.to_string()).expect("raw value"),
         search_texts: vec![id.to_lowercase()],
-        playable_uris: vec![format!("{id}/01.flac")],
+        locations: vec![LocationOwner {
+            path: PathBuf::from(path),
+            steps: Vec::new(),
+            is_file: false,
+        }],
         image_namespaces: vec![("main".to_string(), format!("{id}-img"))],
     }
 }
@@ -71,33 +75,6 @@ fn eval(
             shelf.to_string(),
             SortKey::String(title.to_string()),
         )]),
-    }
-}
-
-fn playable(media_id: &str, index: usize, uri: &str) -> PlayableLookupItem {
-    playable_for(ALBUM, media_id, index, uri)
-}
-
-fn playable_for(
-    media_type: &str,
-    media_id: &str,
-    index: usize,
-    uri: &str,
-) -> PlayableLookupItem {
-    PlayableLookupItem {
-        media_type: media_type.to_string(),
-        media_id: media_id.to_string(),
-        node_index: index,
-        node_path: vec![("track".to_string(), index)],
-        path: uri.to_string(),
-        meta: PlayableMeta {
-            title: Some("Track".to_string()),
-            artist: None,
-            track_no: 0,
-            disc_no: 1,
-            duration: String::new(),
-            duration_ms: 0,
-        },
     }
 }
 
@@ -156,7 +133,6 @@ fn engine_with_two_entities() -> LogicEngine {
     engine
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
-            vec![playable("a", 0, "a/01.flac")],
             vec![image("a-img", "/library/a/cover.jpg")],
             eval("all", "owned", "recent", "Rock", "Beta"),
         )
@@ -164,7 +140,6 @@ fn engine_with_two_entities() -> LogicEngine {
     engine
         .upsert_entity(
             record(ALBUM, "b", "/library/b"),
-            vec![playable("b", 0, "b/01.flac")],
             vec![image("b-img", "/library/b/cover.jpg")],
             eval("all", "owned", "recent", "Jazz", "Alpha"),
         )
@@ -284,7 +259,6 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
             .upsert_entity(
                 record(ALBUM, id, &format!("/library/{id}")),
                 vec![],
-                vec![],
                 payload.clone(),
             )
             .expect("entity ingests");
@@ -295,7 +269,7 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
 
     engine.remove_entity_by_id(ALBUM, "a");
     engine
-        .upsert_entity(record(ALBUM, "a", "/library/a"), vec![], vec![], payload)
+        .upsert_entity(record(ALBUM, "a", "/library/a"), vec![], payload)
         .expect("entity re-ingests");
     engine.build_cache();
 
@@ -321,7 +295,6 @@ fn order_places_null_keys_last() {
         engine
             .upsert_entity(
                 record(ALBUM, id, &format!("/library/{id}")),
-                vec![],
                 vec![],
                 payload,
             )
@@ -352,7 +325,6 @@ fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
                 .upsert_entity(
                     record(ALBUM, id, &format!("/library/{id}")),
                     vec![],
-                    vec![],
                     payload.clone(),
                 )
                 .expect("entity ingests");
@@ -372,7 +344,8 @@ fn shelf_ties_break_by_entity_id_and_reverse_flips_the_list() {
     }
 }
 
-/// Ingestion registers playable URIs and image addresses so lookups resolve.
+/// Ingestion registers the entity path owner and image addresses so lookups
+/// resolve.
 #[test]
 fn upsert_entity_registers_lookups() {
     let engine = engine_with_two_entities();
@@ -382,7 +355,11 @@ fn upsert_entity_registers_lookups() {
         engine.entity_id_by_path(ALBUM, &PathBuf::from("/library/a")),
         Some("a")
     );
-    assert!(engine.playable_lookup.contains_key("a/01.flac"));
+    assert!(
+        engine
+            .path_owners
+            .contains_key(&PathBuf::from("/library/a"))
+    );
     assert!(engine.image_lookup.contains_key("a-img"));
 
     let dict = engine.entity_dict(ALBUM, "a").expect("dict exists");
@@ -489,7 +466,7 @@ fn request_group_is_flat_and_sorted() {
     assert_eq!(reversed_result[0].value, "Rock");
 }
 
-/// Removing by type and path also drops the playable and image lookups.
+/// Removing by type and path also drops the owner and image lookups.
 #[test]
 fn removal_clears_lookups() {
     let mut engine = engine_with_two_entities();
@@ -498,12 +475,20 @@ fn removal_clears_lookups() {
         engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/a")),
         Some("a".to_string())
     );
-    assert!(!engine.playable_lookup.contains_key("a/01.flac"));
+    assert!(
+        !engine
+            .path_owners
+            .contains_key(&PathBuf::from("/library/a"))
+    );
     assert!(!engine.image_lookup.contains_key("a-img"));
 
     engine.remove_entity_by_id(ALBUM, "b");
     assert!(engine.entity_record(ALBUM, "b").is_none());
-    assert!(!engine.playable_lookup.contains_key("b/01.flac"));
+    assert!(
+        !engine
+            .path_owners
+            .contains_key(&PathBuf::from("/library/b"))
+    );
 }
 
 /// Two media types may compile the same directory; removing one leaves the
@@ -516,14 +501,12 @@ fn removal_by_type_and_path_keeps_the_sibling_media_type() {
         .upsert_entity(
             record(ALBUM, "shared", "/library/shared"),
             Vec::new(),
-            Vec::new(),
             eval("all", "owned", "recent", "Rock", "Shared"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "shared", "/library/shared"),
-            Vec::new(),
             Vec::new(),
             EvaluatedEntity {
                 libraries: BTreeSet::from(["all".to_string()]),
@@ -540,17 +523,16 @@ fn removal_by_type_and_path_keeps_the_sibling_media_type() {
     assert!(engine.entity_record(BOOK, "shared").is_some());
 }
 
-/// One file can be playable under several media types; every owner is kept and
-/// only removal of the last owner drops the URI.
+/// One path can be owned by several media types; every owner is kept in
+/// (media, id, steps) order and only removal of the last owner drops the path.
 #[test]
-fn playable_lookup_keeps_every_owning_media_type() {
+fn path_owners_keeps_every_owning_media_type() {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
-    let uri = "shared/01.flac";
+    let path = PathBuf::from("/library/shared");
 
     engine
         .upsert_entity(
             record(ALBUM, "shared", "/library/shared"),
-            vec![playable_for("album", "shared", 0, uri)],
             Vec::new(),
             eval("all", "owned", "recent", "Rock", "Shared"),
         )
@@ -558,46 +540,146 @@ fn playable_lookup_keeps_every_owning_media_type() {
     engine
         .upsert_entity(
             record("vinyl", "shared", "/library/shared"),
-            vec![playable_for("vinyl", "shared", 0, uri)],
             Vec::new(),
             EvaluatedEntity::default(),
         )
         .expect("vinyl ingests");
 
-    let owners: Vec<String> = engine.playable_lookup[uri]
+    let owners: Vec<String> = engine.path_owners[&path]
         .iter()
-        .map(|item| item.media_type.clone())
+        .map(|item| item.media.clone())
         .collect();
     assert_eq!(owners, vec!["album".to_string(), "vinyl".to_string()]);
 
-    engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/shared"));
-    let owners: Vec<String> = engine.playable_lookup[uri]
+    engine.remove_entity_by_type_and_path(ALBUM, &path);
+    let owners: Vec<String> = engine.path_owners[&path]
         .iter()
-        .map(|item| item.media_type.clone())
+        .map(|item| item.media.clone())
         .collect();
     assert_eq!(owners, vec!["vinyl".to_string()]);
 
-    engine.remove_entity_by_type_and_path("vinyl", &PathBuf::from("/library/shared"));
-    assert!(!engine.playable_lookup.contains_key(uri));
+    engine.remove_entity_by_type_and_path("vinyl", &path);
+    assert!(!engine.path_owners.contains_key(&path));
 }
 
-/// Re-ingesting one entity replaces its own playable entry in place instead of
-/// adding a duplicate beside another media type's owner.
+/// Re-ingesting one entity replaces its own owner in place instead of adding
+/// a duplicate beside another media type's owner.
 #[test]
-fn playable_lookup_replaces_one_owner_without_duplicates() {
+fn path_owners_replaces_one_owner_without_duplicates() {
     let mut engine = engine_with_two_entities();
-    let uri = "a/01.flac";
+    let path = PathBuf::from("/library/a");
 
     engine
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
-            vec![playable_for("album", "a", 0, uri)],
             Vec::new(),
             eval("all", "owned", "recent", "Rock", "Beta"),
         )
         .expect("re-ingest");
 
-    assert_eq!(engine.playable_lookup[uri].len(), 1);
+    assert_eq!(engine.path_owners[&path].len(), 1);
+}
+
+/// A duplicate node path in one media type fails with both Targets named, and
+/// the rejected entity never enters the index.
+#[test]
+fn upsert_rejects_a_duplicate_node_path_in_one_media_type() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    let shared = PathBuf::from("/library/shared.flac");
+    let steps = vec![
+        Step::Key("nodes".to_string()),
+        Step::Key("track".to_string()),
+        Step::Index(1),
+    ];
+
+    let mut first = record(ALBUM, "a", "/library/a");
+    first.locations = vec![LocationOwner {
+        path: shared.clone(),
+        steps: steps.clone(),
+        is_file: true,
+    }];
+    engine
+        .upsert_entity(first, Vec::new(), EvaluatedEntity::default())
+        .expect("first entity");
+
+    let mut second = record(ALBUM, "b", "/library/b");
+    second.locations = vec![LocationOwner {
+        path: shared.clone(),
+        steps,
+        is_file: true,
+    }];
+    let error = engine
+        .upsert_entity(second, Vec::new(), EvaluatedEntity::default())
+        .expect_err("duplicate path must fail");
+    assert!(error.downcast_ref::<crate::PathConflict>().is_some());
+    let error = error.to_string();
+
+    assert!(error.contains("album"), "{error}");
+    assert!(error.contains("/library/shared.flac"), "{error}");
+    assert!(error.contains("'a'"), "{error}");
+    assert!(error.contains("'b'"), "{error}");
+    assert!(engine.entity_record(ALBUM, "a").is_some());
+    assert!(engine.entity_record(ALBUM, "b").is_none());
+}
+
+/// A node path that equals an entity root in the same media type is refused,
+/// so the one-owner rule covers roots and nodes together.
+#[test]
+fn upsert_rejects_a_node_path_equal_to_an_entity_root() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", "/library/a"),
+            Vec::new(),
+            EvaluatedEntity::default(),
+        )
+        .expect("root entity");
+
+    let mut second = record(ALBUM, "b", "/library/b");
+    second.locations = vec![LocationOwner {
+        path: PathBuf::from("/library/a"),
+        steps: Vec::new(),
+        is_file: false,
+    }];
+    assert!(
+        engine
+            .upsert_entity(second, Vec::new(), EvaluatedEntity::default())
+            .is_err()
+    );
+}
+
+/// An owner Target with no steps omits the `steps` key on the wire, while a
+/// Node owner keeps its steps list.
+#[test]
+fn owner_target_omits_empty_steps() {
+    let root = crate::OwnerTarget {
+        media: ALBUM.to_string(),
+        id: "a".to_string(),
+        steps: Vec::new(),
+    };
+    let root_json = serde_json::to_value(&root).expect("serialize");
+    assert!(root_json.get("steps").is_none(), "{root_json}");
+
+    let node = crate::OwnerTarget {
+        media: ALBUM.to_string(),
+        id: "a".to_string(),
+        steps: vec![Step::Key("nodes".to_string()), Step::Index(1)],
+    };
+    let node_json = serde_json::to_value(&node).expect("serialize");
+    assert_eq!(node_json["steps"], json!(["nodes", 1]));
+}
+
+/// The path lookup has no entry for an unknown path, so a caller gets an empty
+/// owner list instead of a fake owner.
+#[test]
+fn path_owners_has_no_entry_for_an_unknown_path() {
+    let engine = engine_with_two_entities();
+
+    assert!(
+        !engine
+            .path_owners
+            .contains_key(&PathBuf::from("/library/missing.flac"))
+    );
 }
 
 /// Every owner of one image address shares a single spec and source list, and
@@ -610,7 +692,6 @@ fn image_lookup_shares_one_address_between_owners() {
     engine
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
-            Vec::new(),
             vec![image(address, "/library/a/cover.jpg")],
             eval("all", "owned", "recent", "Rock", "Beta"),
         )
@@ -618,7 +699,6 @@ fn image_lookup_shares_one_address_between_owners() {
     engine
         .upsert_entity(
             record_with_image(BOOK, "a", "/library/a", address),
-            Vec::new(),
             vec![image(address, "/library/a/other.jpg")],
             EvaluatedEntity::default(),
         )
@@ -662,7 +742,6 @@ fn image_lookup_replaces_one_owner_path_in_place() {
     engine
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
-            Vec::new(),
             vec![image(address, "/library/a/cover.jpg")],
             eval("all", "owned", "recent", "Rock", "Beta"),
         )
@@ -670,7 +749,6 @@ fn image_lookup_replaces_one_owner_path_in_place() {
     engine
         .upsert_entity(
             record_with_image(ALBUM, "a", "/library/a", address),
-            Vec::new(),
             vec![image(address, "/library/a/scan.jpg")],
             eval("all", "owned", "recent", "Rock", "Beta"),
         )
@@ -691,14 +769,12 @@ fn media_types_are_partitioned() {
         .upsert_entity(
             record(ALBUM, "Dune", "/library/Dune"),
             Vec::new(),
-            Vec::new(),
             eval("all", "owned", "recent", "Rock", "Dune"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "Dune", "/books/Dune"),
-            Vec::new(),
             Vec::new(),
             EvaluatedEntity {
                 libraries: BTreeSet::from(["all".to_string()]),
@@ -740,7 +816,6 @@ fn libraries_do_not_leak_across_types() {
         .upsert_entity(
             record(BOOK, "b1", "/books/b1"),
             Vec::new(),
-            Vec::new(),
             EvaluatedEntity {
                 libraries: BTreeSet::from(["all".to_string()]),
                 filters: BTreeSet::from(["owned".to_string()]),
@@ -770,7 +845,6 @@ fn find_ids_is_scoped() {
     engine
         .upsert_entity(
             record(BOOK, "a", "/books/a"),
-            Vec::new(),
             Vec::new(),
             EvaluatedEntity::default(),
         )
@@ -811,14 +885,12 @@ fn multi_media_units_index_under_every_declared_type() {
         .upsert_entity(
             record(ALBUM, "a", "/library/a"),
             Vec::new(),
-            Vec::new(),
             eval("shared", "owned", "recent", "Rock", "Beta"),
         )
         .expect("album ingests");
     engine
         .upsert_entity(
             record(BOOK, "b", "/books/b"),
-            Vec::new(),
             Vec::new(),
             eval("shared", "owned", "recent", "Jazz", "Alpha"),
         )
@@ -861,7 +933,6 @@ fn single_media_units_stay_out_of_other_type_caches() {
     engine
         .upsert_entity(
             record(BOOK, "b", "/books/b"),
-            Vec::new(),
             Vec::new(),
             eval("shared", "owned", "recent", "Jazz", "Alpha"),
         )

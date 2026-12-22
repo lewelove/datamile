@@ -9,7 +9,7 @@ mod tests;
 
 pub use engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, EvaluationInput, ImageEditMeta,
-    ImageSpecMeta, ImageUpsert, LogicEngine, PlayableLookupItem, PlayableMeta,
+    ImageSpecMeta, ImageUpsert, LocationOwner, LogicEngine, OwnerTarget, PathConflict,
 };
 pub use manifest::{LogicManifest, applies_to, single_media};
 pub use query::{GrouperBucket, ViewParams};

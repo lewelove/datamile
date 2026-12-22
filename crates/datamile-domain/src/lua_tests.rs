@@ -447,6 +447,35 @@ fn action_bytecode_lock_is_fresh_for_each_run() {
     }
 }
 
+/// A global written by one Action run is not visible to the next run.
+/// This catches an Action hook that starts with the previous run's globals.
+#[test]
+fn action_globals_do_not_leak_between_runs() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        datamile.action("clean", {
+            run = function(_ctx)
+                if SEEN then error("the previous action global leaked") end
+                SEEN = true
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let input = ActionInput {
+        locks: Vec::new(),
+        targets: Vec::new(),
+        options: Vec::new(),
+        isatty: false,
+    };
+
+    for _ in 0..2 {
+        engine
+            .execute_action("clean", &input)
+            .expect("each action run starts from the config baseline");
+    }
+}
+
 /// An action with no target still runs once, with an empty target list.
 #[test]
 fn action_runs_targetless_with_an_empty_list() {
@@ -1731,6 +1760,78 @@ fn a_hook_cannot_change_the_value_seen_by_the_next_run() {
             .expect("evaluate logic");
         assert!(res.filters.contains("fresh"));
     }
+}
+
+/// A global written by one Logic hook is not visible to the next Entity.
+/// This catches a Logic hook that starts with the previous Entity's globals.
+#[test]
+fn logic_hook_globals_do_not_leak_between_entities() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("first", {
+            reads = "album.tags.genre",
+            match = function(_)
+                SEEN = (SEEN or 0) + 1
+                return SEEN == 1
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let chunks = engine
+        .build_entity_chunks("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("chunks");
+
+    for _ in 0..2 {
+        let res = engine
+            .evaluate_logic_chunks("album", &chunks.reads)
+            .expect("evaluate logic");
+        assert!(
+            res.filters.contains("first"),
+            "each Entity starts from the config baseline"
+        );
+    }
+}
+
+/// A Grouper `groups` hook does not see a global written by Entity evaluation.
+/// This catches a Grouper pass that starts with the last Entity's globals.
+#[test]
+fn grouper_groups_hook_does_not_see_entity_globals() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("mark", {
+            reads = "album.tags.genre",
+            match = function(_)
+                SEEN = true
+                return true
+            end,
+        })
+        datamile.grouper("g", {
+            reads = "album.tags.genre",
+            groups = function(groups)
+                if SEEN then error("an Entity global leaked into the groups hook") end
+                return groups
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let chunks = engine
+        .build_entity_chunks("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("chunks");
+    engine
+        .evaluate_logic_chunks("album", &chunks.reads)
+        .expect("evaluate logic");
+
+    let ordered = engine
+        .evaluate_grouper_groups(&HashMap::from([(
+            "g".to_string(),
+            vec!["Noise".to_string()],
+        )]))
+        .expect("the groups hook starts from the config baseline");
+    assert_eq!(ordered["g"], vec!["Noise"]);
 }
 
 /// One hook raises an error for one Entity.

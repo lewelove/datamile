@@ -13,8 +13,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The schema every test in this file boots.
 ///
 /// `INIT_RUNS` counts how often the top-level config ran on the VM that serves
-/// actions. `RUNS` counts action calls on that same VM. Both reach the caller
-/// through the error the action raises, together with the target count.
+/// actions. The local `runs` counter lives in the action closure on that same
+/// VM. Both reach the caller through the error the action raises, together
+/// with the target count.
 const INIT: &str = r#"
 d.config({
     storage = { cache = "../cache", state = "../state" },
@@ -23,7 +24,7 @@ d.config({
 })
 
 INIT_RUNS = (INIT_RUNS or 0) + 1
-RUNS = 0
+local runs = 0
 
 local album = d.media("album", {
     init = "../library",
@@ -39,8 +40,8 @@ end)
 
 d.action("probe", {
     run = function(ctx)
-        RUNS = RUNS + 1
-        error("runs " .. RUNS .. " init " .. INIT_RUNS .. " targets " .. #ctx.targets)
+        runs = runs + 1
+        error("runs " .. runs .. " init " .. INIT_RUNS .. " targets " .. #ctx.targets)
     end
 })
 "#;

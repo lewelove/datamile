@@ -183,6 +183,7 @@ impl MediaVm {
     /// that table, so two targets in one entity share one table. A bytecode
     /// lock is loaded and called here, once per distinct Entity in the call.
     pub fn execute_action(&self, name: &str, input: &ActionInput) -> Result<()> {
+        self.clear_entity_env()?;
         let run_fn = self.run_function("actions", "Action", name)?;
         let ctx = self.action_context(input)?;
 
@@ -294,6 +295,7 @@ impl MediaVm {
         media_type: &str,
         read_chunks: &BTreeMap<String, BytecodeChunk>,
     ) -> Result<EvaluatedEntity> {
+        self.clear_entity_env()?;
         let read_fns = self.lua.create_table()?;
         for (read, chunk) in read_chunks {
             let function = self
@@ -337,6 +339,7 @@ impl MediaVm {
         &self,
         observed: &HashMap<String, Vec<String>>,
     ) -> Result<HashMap<String, Vec<String>>> {
+        self.clear_entity_env()?;
         let order_fn: mlua::Function =
             self.lua.globals().get("__DATAMILE_ORDER_GROUPS")?;
         let argument = self.encode(observed)?;

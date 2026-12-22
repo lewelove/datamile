@@ -1,7 +1,6 @@
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -13,8 +12,8 @@ use datamile_images::{
     write_master_at_size, write_master_qoi,
 };
 use serde::Deserialize;
-use serde_json::json;
 
+use super::error_response;
 use crate::state::{ImageClaim, ImageTaskGuard, ServerState};
 
 #[derive(Deserialize)]
@@ -45,10 +44,6 @@ impl CacheMode {
             Self::ReadOnly
         }
     }
-}
-
-fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
 }
 
 /// Whether `path` is on disk, asked off the async worker.

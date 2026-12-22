@@ -17,7 +17,8 @@ _G.REGISTRY = {
     shelves = {},
     shelves_order = {},
     cabinets = {},
-    cabinets_order = {}
+    cabinets_order = {},
+    presets = {}
 }
 
 function __DATAMILE_GET_CONFIG() return REGISTRY.config end
@@ -58,6 +59,12 @@ function __DATAMILE_DECLARE(kind, name, registry)
     if registry[name] ~= nil then
         error(string.format("%s '%s' is declared twice", kind, name))
     end
+end
+
+-- The one identifier check for a name outside a registrar, such as a Preset
+-- role or name.
+function __DATAMILE_ASSERT_NAME(kind, name)
+    assert_name(kind, name)
 end
 
 local MEDIA_SCOPE_ERROR =

@@ -18,6 +18,7 @@ pub struct LogicManifest {
     pub libraries: IndexMap<String, LibraryDef>,
     pub shelves: IndexMap<String, ShelfDef>,
     pub cabinets: IndexMap<String, CabinetDef>,
+    pub presets: PresetRegistry,
     /* declaration-order lists are crate-private */
 }
 ```
@@ -51,6 +52,7 @@ pub fn validate_reads(&self, declared_media: &[String]) -> anyhow::Result<()>;
 pub fn library_media(&self, name: &str) -> Option<&str>;
 pub fn shelf_media(&self, name: &str) -> Option<&str>;
 pub fn validate_targets(&self) -> anyhow::Result<()>;
+pub fn validate_presets(&self, declared_media: &[String]) -> anyhow::Result<()>;
 ```
 
 - `normalize` sorts every map into declaration order, fills the grouper
@@ -67,6 +69,8 @@ pub fn validate_targets(&self) -> anyhow::Result<()>;
 - `validate_targets` fails when a library or cabinet names a target that does
   not exist, or names a target that does not declare every media type of the
   unit that references it.
+- `validate_presets` checks every Preset's references, duplicates, cycles, and
+  set and sequence grammar at configuration load.
 
 ### Grouper defaults
 
@@ -330,6 +334,99 @@ pub fn sequence(&self, sequence: &Sequence) -> anyhow::Result<Vec<u32>>;
 - A sequence walks the full Order sequence, including the keyless tail. An
   omitted order uses the builtin identity sequence over `(media_type, id)`.
 - `reverse` reverses the full sequence.
+
+## Presets
+
+```rust
+pub struct PresetRef {
+    pub role: String,
+    pub name: String,
+}
+
+pub struct PresetDef {
+    pub label: Option<String>,
+    pub set: SetExpr,
+    pub sequence: Sequence,
+    pub filters: Vec<String>,
+    pub orders: Vec<String>,
+    pub groupers: Vec<String>,
+    pub presets: Vec<PresetRef>,
+}
+
+pub struct PresetRegistry { /* nested by role and then name */ }
+```
+
+A Preset reference serializes as a two-element array `[role, name]`. A
+`PresetDef` deserializes from a closed definition: an unknown field fails.
+`set` defaults to `true` and `sequence` defaults to `{ "reverse": false }`. The
+wire entry always carries `set` and `sequence`; an absent `label` and empty
+lists are omitted.
+
+`LogicManifest::validate_presets` checks every Preset at configuration load:
+
+- every name in `filters`, `orders`, and `groupers` exists in its kind;
+- no list repeats a name;
+- every child Preset exists and no child reference repeats;
+- the Preset graph is acyclic;
+- `set` matches the set grammar and names declared Media types and units;
+- `sequence` names a declared Order.
+
+Every error names the Preset and the field. A Grouper with no declared `groups`
+list passes any group name at configuration load, because its groups are unknown
+until an evaluation pass runs.
+
+## The View query
+
+```rust
+pub struct ViewRequest {
+    pub set: SetExpr,
+    pub sequence: Sequence,
+    pub groupers: Option<Vec<String>>,
+    pub branches: Option<Branches>,
+}
+
+pub enum Branches {
+    All(Vec<Steps>),
+    PerMedia(BTreeMap<String, Vec<Steps>>),
+}
+
+pub struct ViewResponse {
+    pub targets: Vec<ViewRow>,
+    pub groups: Option<Vec<ViewGroup>>,
+}
+
+pub struct ViewRow {
+    pub media: String,
+    pub id: String,
+    pub tree: Option<Value>,
+}
+
+pub struct ViewGroup {
+    pub group: String,
+    pub indices: Vec<usize>,
+    pub groups: Option<Vec<ViewGroup>>,
+}
+
+pub fn view(&self, request: &ViewRequest) -> Result<ViewResponse, ViewError>;
+```
+
+`LogicEngine::view` validates the set, the sequence, the Grouper names, and the
+branches map keys before it reads any Entity. It evaluates the set to one
+bitmap, walks the sequence, and keeps the uids in the set. Rows follow the
+sequence order.
+
+- `branches` is omitted, a list for every row, or a map per Media type. A
+  branch is an entity-rooted `Steps` path. `branches: []` returns the full Lock
+  envelope; `branches: [[]]` returns the whole entity object.
+- A tree combines branches by shared prefix, and a prefix path wins. A missing
+  key stays absent. An array keeps its source length with `null` gaps at
+  unselected positions.
+- A group carries 0-based positions into the `targets` array. Group order is
+  the Grouper's `groups` list, or natural order when the list is empty. Empty
+  groups are omitted. A chain nests in request order, and every level's indices
+  point at the top-level rows.
+- `ViewError::Invalid` is a request error. `ViewError::CorruptLock` means a
+  stored Lock could not be read for a tree projection.
 
 ## Records
 

@@ -1898,3 +1898,239 @@ fn duplicate_declaration_names_are_refused() {
         assert!(message.contains("probe"), "{kind}: {message}");
     }
 }
+
+/// A config error from one `init.lua` text, for Preset validation tests.
+fn preset_error(init: &str) -> String {
+    let (_dir, engine, path) = setup(init);
+    let err = engine
+        .evaluate_config(&path)
+        .expect_err("the config must fail");
+    format!("{err:#}")
+}
+
+/// A valid query Preset loads with its label, option lists, and ready-made
+/// query; a container Preset keeps its child references in declared order.
+/// This catches a declaration that drops fields or reorders lists.
+#[test]
+fn presets_load_with_queries_lists_and_children() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("owned", { reads = "album", match = function() return true end })
+        datamile.order("alpha", { reads = "album", sort = function() return 1 end })
+        datamile.grouper("genre", { reads = "album", groups = { "Rock" }, select = function() return "Rock" end })
+        datamile.preset({ "shelf", "ambient" }, {
+            label = "Ambient",
+            set = { grouper = "genre", group = "Rock" },
+            sequence = { order = "alpha" },
+            filters = { "owned" },
+            orders = { "alpha" },
+            groupers = { "genre" }
+        })
+        datamile.preset({ "shelf", "aaa" }, {})
+        datamile.preset({ "cabinet", "music" }, {
+            label = "Music",
+            presets = { { "shelf", "ambient" }, { "shelf", "aaa" } }
+        })
+        "#,
+    );
+    let eval = engine.evaluate_config(&path).expect("evaluate config");
+    let wire = serde_json::to_value(&eval.manifest.presets).expect("serialize");
+    assert_eq!(
+        wire,
+        json!({
+            "shelf": {
+                "ambient": {
+                    "label": "Ambient",
+                    "set": { "grouper": "genre", "group": "Rock" },
+                    "sequence": { "order": "alpha", "reverse": false },
+                    "filters": ["owned"],
+                    "orders": ["alpha"],
+                    "groupers": ["genre"]
+                },
+                "aaa": { "set": true, "sequence": { "reverse": false } }
+            },
+            "cabinet": {
+                "music": {
+                    "label": "Music",
+                    "set": true,
+                    "sequence": { "reverse": false },
+                    "presets": [["shelf", "ambient"], ["shelf", "aaa"]]
+                }
+            }
+        })
+    );
+}
+
+/// Omitted `set` and `sequence` take their defaults, and each field alone
+/// leaves the other defaulted.
+/// This catches a loader that leaves a missing query field absent on the wire.
+#[test]
+fn preset_defaults_set_and_sequence() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.order("alpha", { reads = "album", sort = function() return 1 end })
+        datamile.preset({ "shelf", "all" }, {})
+        datamile.preset({ "shelf", "ordered" }, { sequence = { order = "alpha" } })
+        datamile.preset({ "shelf", "filtered" }, { set = false })
+        "#,
+    );
+    let eval = engine.evaluate_config(&path).expect("evaluate config");
+    let wire = serde_json::to_value(&eval.manifest.presets).expect("serialize");
+    assert_eq!(
+        wire,
+        json!({
+            "shelf": {
+                "all": { "set": true, "sequence": { "reverse": false } },
+                "ordered": {
+                    "set": true,
+                    "sequence": { "order": "alpha", "reverse": false }
+                },
+                "filtered": { "set": false, "sequence": { "reverse": false } }
+            }
+        })
+    );
+}
+
+const PRESET_BASE: &str = "d.media(\"album\", {})\n\
+    datamile.filter(\"owned\", { reads = \"album\", match = function() return true end })\n\
+    datamile.order(\"alpha\", { reads = \"album\", sort = function() return 1 end })\n\
+    datamile.grouper(\"genre\", { reads = \"album\", groups = { \"Rock\" }, select = function() return \"Rock\" end })\n";
+
+/// Bad Preset identities, fields, and option lists fail the load.
+/// This catches a malformed declaration that reaches the client.
+#[test]
+fn preset_declaration_errors_fail_the_load() {
+    for (declaration, expected) in [
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, {})\n\
+             datamile.preset({ \"shelf\", \"a\" }, {})",
+            "declared twice",
+        ),
+        (
+            "datamile.preset({ \"Shelf\", \"a\" }, {})",
+            "name must match [a-z0-9_]+",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a-b\" }, {})",
+            "name must match [a-z0-9_]+",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"123\" }, {})",
+            "name must not be all digits",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"\" }, {})",
+            "name must be a non-empty string",
+        ),
+        (
+            "datamile.preset({ \"shelf\" }, {})",
+            "two-element list [role, name]",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { media = \"album\" })",
+            "unknown field",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { label = 7 })",
+            "invalid type",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { label = \"\" })",
+            "'label' must be a non-empty string",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { set = { grouper = \"genre\", group = \"Typo\" } })",
+            "unknown grouper group 'Typo'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { filters = \"owned\" })",
+            "'filters' must be a list of strings",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\", \"\" } })",
+            "'filters' must be a list of non-empty strings",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { presets = \"shelf\" })",
+            "'presets' must be a list of [role, name] pairs",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { presets = { \"shelf\" } })",
+            "two-element list [role, name]",
+        ),
+    ] {
+        let message = preset_error(&format!("{PRESET_BASE}{declaration}\n"));
+        assert!(
+            message.contains(expected),
+            "expected '{expected}' in {message}"
+        );
+    }
+}
+
+/// Unknown references, query leaves, and sequences fail the load.
+/// This catches a typo in a Preset reference or query that reaches the client.
+#[test]
+fn preset_reference_and_query_errors_fail_the_load() {
+    for (declaration, expected) in [
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\", \"owned\" } })",
+            "duplicate name 'owned' in 'filters'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"missing\" } })",
+            "unknown name 'missing' in 'filters'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { orders = { \"missing\" } })",
+            "unknown name 'missing' in 'orders'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { groupers = { \"missing\" } })",
+            "unknown name 'missing' in 'groupers'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { presets = { { \"shelf\", \"missing\" } } })",
+            "unknown preset ['shelf', 'missing'] in 'presets'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { set = { filter = \"missing\" } })",
+            "unknown filter 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { sequence = {} })",
+            "must carry 'order' or 'reverse'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { sequence = { order = \"missing\" } })",
+            "unknown order 'missing'",
+        ),
+    ] {
+        let message = preset_error(&format!("{PRESET_BASE}{declaration}\n"));
+        assert!(
+            message.contains(expected),
+            "expected '{expected}' in {message}"
+        );
+    }
+}
+
+/// A direct or indirect Preset cycle fails the load.
+/// This catches a cycle that would make the client walk forever.
+#[test]
+fn preset_cycles_fail_the_load() {
+    let direct = preset_error(
+        "d.media(\"album\", {})\n\
+         datamile.preset({ \"shelf\", \"a\" }, { presets = { { \"shelf\", \"b\" } } })\n\
+         datamile.preset({ \"shelf\", \"b\" }, { presets = { { \"shelf\", \"a\" } } })\n",
+    );
+    assert!(direct.contains("preset cycle"), "{direct}");
+
+    let indirect = preset_error(
+        "d.media(\"album\", {})\n\
+         datamile.preset({ \"shelf\", \"a\" }, { presets = { { \"shelf\", \"b\" } } })\n\
+         datamile.preset({ \"shelf\", \"b\" }, { presets = { { \"shelf\", \"c\" } } })\n\
+         datamile.preset({ \"shelf\", \"c\" }, { presets = { { \"shelf\", \"a\" } } })\n",
+    );
+    assert!(indirect.contains("preset cycle"), "{indirect}");
+}

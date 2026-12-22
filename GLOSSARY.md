@@ -118,8 +118,26 @@ A named, ordered subset of **Entities**, scoped to one or more **Media types**.
 **Cabinet**:
 A named collection of **Shelves** and **Orders** grouped together for an **Interface**.
 
+**Preset**:
+A named container record with identity `(role, name)` that carries a ready-made View query, ordered option lists, and child **Preset** references. The logic layer validates it at configuration evaluation time and the server emits it. It never evaluates it.
+
+**Preset role**:
+The first part of a **Preset** identity. The client uses it to choose a renderer. The domain carries it as data.
+
+**Preset reference**:
+A two-element array `[role, name]` that names one **Preset**.
+
 **View**:
 The ordered list of **Entity** ids produced by intersecting a **Library**, optional **Filter**, and search query, then applying an **Order**.
+
+**View row**:
+One entry in a View response `targets` array. It carries `media`, the resolved `id`, and an optional `tree`.
+
+**View tree**:
+The **Lock** value returned by a View after applying **Branches**. The response key is `tree`. The root is the full **Lock** envelope when Branches is `[]`, and the **Entity** object otherwise.
+
+**Group**:
+A group name and the 0-based positions of the **View rows** in that group.
 
 **Shelf view**:
 A **Shelf**'s ordered **Entity** ids, optionally re-sorted by an **Order**.

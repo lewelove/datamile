@@ -20,7 +20,8 @@ use datamile_domain::{
 use datamile_lock::{EntityKey, LockFile, TargetKey};
 use datamile_logic::{
     CachedImageLookup, EntityRecord, GrouperBucket, LogicEngine, LogicManifest,
-    OwnerTarget, SortOrder, ViewParams, single_media,
+    OwnerTarget, PresetDef, SortOrder, ViewError, ViewParams,
+    ViewRequest as ViewQueryRequest, ViewResponse, single_media,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::value::RawValue;
@@ -539,6 +540,16 @@ impl ServerState {
             .collect())
     }
 
+    /// Evaluates one `POST /api/view` query against the current index.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
+    pub(crate) fn view_query(
+        &self,
+        request: &ViewQueryRequest,
+    ) -> std::result::Result<ViewResponse, ViewError> {
+        self.logic.blocking_read().view(request)
+    }
+
     /// One library view, resolved and sorted.
     ///
     /// Returns the media type the request resolved to, and the matching ids.
@@ -926,6 +937,34 @@ fn unit_entry(label: Option<&str>, groups: Option<&[String]>) -> Value {
     Value::Object(entry)
 }
 
+/// The `presets` object shared by `INIT` and `LOGIC_UPDATE`.
+///
+/// Presets are nested by role and then name, and each entry is already
+/// defaulted and validated by the logic layer. Both key levels use natural
+/// name order so the same manifest always serializes to the same bytes.
+pub(crate) fn presets_payload(manifest: &LogicManifest) -> Value {
+    let mut roles: Vec<_> = manifest.presets.roles().collect();
+    roles.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+
+    let roles: Map<String, Value> = roles
+        .into_iter()
+        .map(|(role, presets)| {
+            let mut names: Vec<(&str, &PresetDef)> = presets
+                .iter()
+                .map(|(name, def)| (name.as_str(), def))
+                .collect();
+            names.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+            let names: Map<String, Value> = names
+                .into_iter()
+                .map(|(name, def)| (name.to_string(), json!(def)))
+                .collect();
+            (role.to_string(), Value::Object(names))
+        })
+        .collect();
+
+    Value::Object(roles)
+}
+
 /// The `LOGIC_UPDATE` frame shared by reload, reset, and a changed group list.
 pub(crate) fn logic_update_payload(
     manifest: &LogicManifest,
@@ -935,6 +974,7 @@ pub(crate) fn logic_update_payload(
         "type": "LOGIC_UPDATE",
         "manifest": manifest.legacy_wire(),
         "logic": logic_payload(manifest),
+        "presets": presets_payload(manifest),
         "actions": actions
     })
 }

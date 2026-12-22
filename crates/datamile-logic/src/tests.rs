@@ -11,7 +11,10 @@ use crate::engine::{
     CachedImageLookup, EntityRecord, EvaluatedEntity, ImageEditMeta, ImageSpecMeta,
     ImageUpsert, LocationOwner, LogicEngine,
 };
-use crate::{LogicManifest, Sequence, SetExpr, SortKey, SortOrder, ViewParams};
+use crate::{
+    LogicManifest, PresetDef, Sequence, SetExpr, SortKey, SortOrder, ViewParams,
+    ViewRequest,
+};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -1985,4 +1988,517 @@ fn multi_media_manifest() -> LogicManifest {
     .expect("multi-media manifest parses");
     manifest.normalize();
     manifest
+}
+
+fn parse_view(value: Value) -> ViewRequest {
+    serde_json::from_value(value).expect("view request parses")
+}
+
+fn row_identities(response: &crate::ViewResponse) -> Vec<(String, String)> {
+    response
+        .targets
+        .iter()
+        .map(|row| (row.media.clone(), row.id.clone()))
+        .collect()
+}
+
+/// One entity whose stored Lock carries the given entity object.
+fn record_from_lock(
+    media_type: &str,
+    id: &str,
+    path: &str,
+    entity: &Value,
+) -> EntityRecord {
+    let lock = json!({ media_type: entity });
+    let dict = json!({ "id": id, "tags": {}, "objects": {}, "images": {} });
+
+    EntityRecord {
+        media_type: media_type.to_string(),
+        id: id.to_string(),
+        path: PathBuf::from(path),
+        raw_json: Arc::from(lock.to_string()),
+        dict_raw: RawValue::from_string(dict.to_string()).expect("raw value"),
+        search_texts: vec![id.to_lowercase()],
+        locations: vec![LocationOwner {
+            path: PathBuf::from(path),
+            steps: Vec::new(),
+            is_file: false,
+        }],
+        image_namespaces: Vec::new(),
+    }
+}
+
+/// An engine with one album and one book, each carrying a Lock with tags,
+/// images, objects, and nodes for branch projection.
+fn engine_with_trees() -> LogicEngine {
+    let mut manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "media": ["album", "book"] } },
+        "groupers": {
+            "genre": { "media": ["album", "book"], "groups": ["Jazz", "Rock"] },
+            "mood": { "media": ["album", "book"], "groups": ["Calm", "Loud"] }
+        },
+        "orders": { "alpha": { "media": ["album", "book"] } }
+    }))
+    .expect("manifest parses");
+    manifest.normalize();
+
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
+    engine.set_declared_media(&[ALBUM.to_string(), BOOK.to_string()]);
+
+    let album = json!({
+        "id": "a",
+        "location": { "kind": "dir", "path": "/library/a" },
+        "tags": { "album": "Alpha", "albumartist": "Artist", "genre": "Rock" },
+        "objects": { "list": [] },
+        "images": { "main": [ { "address": "one" }, { "address": "two" } ] },
+        "nodes": { "track": [ { "tags": { "title": "One" } }, { "tags": { "title": "Two" } } ] }
+    });
+    let book = json!({
+        "id": "b",
+        "location": { "kind": "dir", "path": "/library/b" },
+        "tags": { "title": "Book" }
+    });
+
+    engine
+        .upsert_entity(
+            record_from_lock(ALBUM, "a", "/library/a", &album),
+            Vec::new(),
+            EvaluatedEntity {
+                filters: BTreeSet::from(["owned".to_string()]),
+                groupers: HashMap::from([
+                    (
+                        "genre".to_string(),
+                        vec!["Rock".to_string(), "Jazz".to_string()],
+                    ),
+                    ("mood".to_string(), vec!["Loud".to_string()]),
+                ]),
+                ..EvaluatedEntity::default()
+            },
+        )
+        .expect("album ingests");
+    engine
+        .upsert_entity(
+            record_from_lock(BOOK, "b", "/library/b", &book),
+            Vec::new(),
+            EvaluatedEntity {
+                filters: BTreeSet::from(["owned".to_string()]),
+                groupers: HashMap::from([
+                    ("genre".to_string(), vec!["Jazz".to_string()]),
+                    ("mood".to_string(), vec!["Calm".to_string()]),
+                ]),
+                ..EvaluatedEntity::default()
+            },
+        )
+        .expect("book ingests");
+    engine.build_cache();
+    engine
+}
+
+/// A View returns the rows in sequence order, keeps the set, and applies
+/// reverse to the full sequence.
+/// This catches a View that ignores the set, uses uid order, or drops the
+/// keyless tail.
+#[test]
+fn view_returns_ordered_rows_from_set_and_sequence() {
+    let entries = vec![
+        OrderCase::new(ALBUM, "b", Some(SortKey::String("A".to_string()))),
+        OrderCase::new(ALBUM, "a", Some(SortKey::String("B".to_string()))),
+        OrderCase::new(BOOK, "c", None),
+    ];
+    let engine = engine_with_order_keys(multi_media_manifest(), &entries);
+
+    assert_eq!(
+        row_identities(&engine.view(&parse_view(json!({}))).expect("view")),
+        identities(&[(ALBUM, "a"), (ALBUM, "b"), (BOOK, "c")])
+    );
+    assert_eq!(
+        row_identities(
+            &engine
+                .view(&parse_view(json!({
+                    "set": { "media": "album" },
+                    "sequence": { "order": "alpha" }
+                })))
+                .expect("view")
+        ),
+        identities(&[(ALBUM, "b"), (ALBUM, "a")])
+    );
+    assert_eq!(
+        row_identities(
+            &engine
+                .view(&parse_view(json!({ "sequence": { "reverse": false } })))
+                .expect("view")
+        ),
+        identities(&[(ALBUM, "a"), (ALBUM, "b"), (BOOK, "c")])
+    );
+    assert_eq!(
+        row_identities(
+            &engine
+                .view(&parse_view(json!({ "sequence": { "reverse": true } })))
+                .expect("view")
+        ),
+        identities(&[(BOOK, "c"), (ALBUM, "b"), (ALBUM, "a")])
+    );
+    assert_eq!(
+        row_identities(
+            &engine
+                .view(&parse_view(
+                    json!({ "set": { "media": "album", "id": "missing" } })
+                ))
+                .expect("view")
+        ),
+        Vec::<(String, String)>::new()
+    );
+}
+
+/// Bad View names and shapes fail with the field named, and branches reject a
+/// malformed path or an undeclared Media type key.
+/// This catches a View that guesses a default or reports a vague error.
+#[test]
+fn view_errors_name_the_field() {
+    let engine = engine_with_two_entities();
+
+    for (value, expected) in [
+        (json!({ "sequence": {} }), "must carry 'order' or 'reverse'"),
+        (json!({ "unknown": true }), "unknown field `unknown`"),
+        (
+            json!({ "set": { "filter": "missing" } }),
+            "unknown filter 'missing'",
+        ),
+        (
+            json!({ "set": { "grouper": "genre", "group": "Missing" } }),
+            "unknown grouper group 'Missing'",
+        ),
+        (
+            json!({ "set": { "media": "film" } }),
+            "unknown media type 'film'",
+        ),
+        (
+            json!({ "set": { "order": "missing" } }),
+            "unknown order 'missing'",
+        ),
+        (
+            json!({ "sequence": { "order": "missing" } }),
+            "unknown order 'missing'",
+        ),
+        (
+            json!({ "groupers": ["missing"] }),
+            "groupers[0]: unknown grouper 'missing'",
+        ),
+        (
+            json!({ "branches": { "film": [] } }),
+            "branches: unknown media type 'film'",
+        ),
+        (json!({ "branches": [[""]] }), "an empty key step"),
+        (json!({ "branches": [[0]] }), "index 0; indexes start at 1"),
+        (
+            json!({ "branches": [[1]] }),
+            "a branch must start with a key",
+        ),
+        (
+            json!({ "set": { "and": [{ "order": 3 }] } }),
+            "and[0].order",
+        ),
+    ] {
+        let outcome = serde_json::from_value::<ViewRequest>(value)
+            .map_err(|error| error.to_string())
+            .and_then(|request| {
+                engine
+                    .view(&request)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+
+        let error = outcome.expect_err("a bad View request must fail");
+        assert!(error.contains(expected), "expected '{expected}' in {error}");
+    }
+}
+
+/// `branches` projects one tree per row: prefixes combine, a prefix wins, a
+/// missing key stays absent, arrays keep their source length with null gaps,
+/// and the empty forms return the full envelope or whole entity.
+/// This catches a projection that invents keys or drops array positions.
+#[test]
+fn view_branches_project_the_entity_tree() {
+    let engine = engine_with_trees();
+
+    let full = engine
+        .view(&parse_view(json!({ "branches": [] })))
+        .expect("view");
+    let envelope = full.targets[0].tree.clone().expect("tree");
+    assert_eq!(envelope["album"]["id"], json!("a"));
+
+    let whole = engine
+        .view(&parse_view(json!({ "branches": [[]] })))
+        .expect("view");
+    let entity = whole.targets[0].tree.clone().expect("tree");
+    assert_eq!(entity["id"], json!("a"));
+    assert_eq!(entity["tags"]["album"], json!("Alpha"));
+
+    let list = engine
+        .view(&parse_view(json!({
+            "branches": [
+                ["tags", "album"],
+                ["tags", "albumartist"],
+                ["images", "main", 2, "address"],
+                ["tags", "missing"]
+            ]
+        })))
+        .expect("view");
+    let tree = list.targets[0].tree.clone().expect("tree");
+    assert_eq!(
+        tree,
+        json!({
+            "tags": { "album": "Alpha", "albumartist": "Artist" },
+            "images": { "main": [ null, { "address": "two" } ] }
+        })
+    );
+    assert!(tree["tags"].get("missing").is_none());
+    assert!(tree.get("objects").is_none());
+
+    let prefix = engine
+        .view(&parse_view(json!({
+            "branches": [["tags"], ["tags", "album"]]
+        })))
+        .expect("view");
+    let tree = prefix.targets[0].tree.clone().expect("tree");
+    assert_eq!(tree["tags"]["album"], json!("Alpha"));
+    assert_eq!(tree["tags"]["genre"], json!("Rock"));
+
+    let array_end = engine
+        .view(&parse_view(json!({ "branches": [["images", "main"]] })))
+        .expect("view");
+    let tree = array_end.targets[0].tree.clone().expect("tree");
+    assert_eq!(tree["images"]["main"].as_array().expect("array").len(), 2);
+    assert_eq!(tree["images"]["main"][0]["address"], json!("one"));
+
+    let empty = engine
+        .view(&parse_view(json!({ "branches": [["objects", "list", 1]] })))
+        .expect("view");
+    let tree = empty.targets[0].tree.clone().expect("tree");
+    assert_eq!(tree["objects"]["list"], json!([]));
+
+    let map = engine
+        .view(&parse_view(json!({
+            "branches": { "album": [["tags", "album"]] }
+        })))
+        .expect("view");
+    assert_eq!(
+        map.targets[0].tree,
+        Some(json!({ "tags": { "album": "Alpha" } }))
+    );
+    assert!(map.targets[1].tree.is_none(), "book has no map entry");
+}
+
+/// `groupers` returns positions in the returned rows, in the Grouper order,
+/// and a chain nests every level with top-level positions.
+/// This catches groups computed from the wrong order or a chain that shifts
+/// positions at deeper levels.
+#[test]
+fn view_groupers_list_positions_and_chain() {
+    let engine = engine_with_trees();
+
+    let none = engine.view(&parse_view(json!({}))).expect("view");
+    assert!(none.groups.is_none());
+
+    let flat = engine
+        .view(&parse_view(json!({ "groupers": ["genre"] })))
+        .expect("view");
+    let groups = flat.groups.clone().expect("groups");
+    assert_eq!(
+        groups,
+        vec![
+            crate::ViewGroup {
+                group: "Jazz".to_string(),
+                indices: vec![0, 1],
+                groups: None,
+            },
+            crate::ViewGroup {
+                group: "Rock".to_string(),
+                indices: vec![0],
+                groups: None,
+            },
+        ]
+    );
+
+    let chain = engine
+        .view(&parse_view(json!({ "groupers": ["genre", "mood"] })))
+        .expect("view");
+    let groups = chain.groups.clone().expect("groups");
+    assert_eq!(groups[0].group, "Jazz");
+    assert_eq!(groups[0].indices, vec![0, 1]);
+    let jazz_children = groups[0].groups.clone().expect("children");
+    assert_eq!(jazz_children[0].group, "Calm");
+    assert_eq!(jazz_children[0].indices, vec![1]);
+    assert_eq!(jazz_children[1].group, "Loud");
+    assert_eq!(jazz_children[1].indices, vec![0]);
+
+    assert_eq!(groups[1].group, "Rock");
+    assert_eq!(groups[1].indices, vec![0]);
+    let rock_children = groups[1].groups.clone().expect("children");
+    assert_eq!(rock_children.len(), 1);
+    assert_eq!(rock_children[0].group, "Loud");
+    assert_eq!(rock_children[0].indices, vec![0]);
+}
+
+/// Preset validation checks references, duplicates, cycles, and the set and
+/// sequence grammar, and names the Preset and field.
+/// This catches a bad reference or cycle that reaches the client.
+#[test]
+fn preset_validation_names_the_preset_and_field() {
+    let manifest = |presets: Value| -> LogicManifest {
+        let mut manifest: LogicManifest = serde_json::from_value(json!({
+            "filters": { "owned": { "media": "album" } },
+            "groupers": {
+                "genre": { "media": "album", "groups": ["Jazz"] },
+                "loose": { "media": "album" }
+            },
+            "orders": { "alpha": { "media": "album" } },
+            "presets": presets
+        }))
+        .expect("manifest parses");
+        manifest.normalize();
+        manifest
+    };
+    let declared = vec![ALBUM.to_string()];
+
+    let valid = manifest(json!({
+        "shelf": {
+            "ambient": {
+                "label": "Ambient",
+                "set": { "filter": "owned" },
+                "sequence": { "order": "alpha" },
+                "filters": ["owned"],
+                "orders": ["alpha"],
+                "groupers": ["genre"]
+            }
+        }
+    }));
+    valid.validate_presets(&declared).expect("valid preset");
+
+    let loose = manifest(json!({
+        "shelf": { "ambient": { "set": { "grouper": "loose", "group": "Anything" } } }
+    }));
+    loose
+        .validate_presets(&declared)
+        .expect("an unobserved grouper accepts any group at config load");
+
+    for (presets, expected) in [
+        (
+            json!({ "shelf": { "a": { "filters": ["owned", "owned"] } } }),
+            "duplicate name 'owned' in 'filters'",
+        ),
+        (
+            json!({ "shelf": { "a": { "filters": ["missing"] } } }),
+            "unknown name 'missing' in 'filters'",
+        ),
+        (
+            json!({ "shelf": { "a": { "orders": ["missing"] } } }),
+            "unknown name 'missing' in 'orders'",
+        ),
+        (
+            json!({ "shelf": { "a": { "groupers": ["missing"] } } }),
+            "unknown name 'missing' in 'groupers'",
+        ),
+        (
+            json!({ "shelf": { "a": { "presets": [["shelf", "missing"]] } } }),
+            "unknown preset ['shelf', 'missing'] in 'presets'",
+        ),
+        (
+            json!({
+                "shelf": {
+                    "a": { "presets": [["shelf", "b"], ["shelf", "b"]] },
+                    "b": {}
+                }
+            }),
+            "duplicate preset ['shelf', 'b'] in 'presets'",
+        ),
+        (
+            json!({
+                "shelf": { "a": { "presets": [["room", "b"]] } },
+                "room": { "b": { "presets": [["shelf", "a"]] } }
+            }),
+            "preset cycle",
+        ),
+        (
+            json!({ "shelf": { "a": { "set": { "filter": "missing" } } } }),
+            "unknown filter 'missing'",
+        ),
+        (
+            json!({ "shelf": { "a": { "set": { "grouper": "genre", "group": "Rock" } } } }),
+            "unknown grouper group 'Rock'",
+        ),
+        (
+            json!({ "shelf": { "a": { "sequence": { "order": "missing" } } } }),
+            "sequence field 'order': unknown order 'missing'",
+        ),
+        (
+            json!({ "shelf": { "a": { "label": "" } } }),
+            "'label' must be a non-empty string",
+        ),
+    ] {
+        let manifest = manifest(presets);
+        let error = manifest
+            .validate_presets(&declared)
+            .expect_err("an invalid preset must fail")
+            .to_string();
+        assert!(
+            error.contains("preset ['"),
+            "error must name a preset: {error}"
+        );
+        assert!(error.contains(expected), "expected '{expected}' in {error}");
+    }
+}
+
+/// A Preset wire entry carries defaults and keeps declared list order, while
+/// absent labels and empty lists stay out of the payload.
+/// This catches a serializer that drops defaults or leaks empty keys.
+#[test]
+fn preset_serialization_applies_defaults_and_omits_empty_lists() {
+    let bare: PresetDef = serde_json::from_value(json!({})).expect("bare preset");
+    assert_eq!(
+        serde_json::to_value(&bare).expect("serialize"),
+        json!({ "set": true, "sequence": { "reverse": false } })
+    );
+
+    let full: PresetDef = serde_json::from_value(json!({
+        "label": "Ambient 50",
+        "set": { "and": [{ "filter": "owned" }, { "order": "alpha" }] },
+        "sequence": { "order": "alpha", "reverse": true },
+        "filters": ["owned", "other"],
+        "orders": ["alpha"],
+        "groupers": ["genre"],
+        "presets": [["shelf", "other"]]
+    }))
+    .expect("full preset");
+    let wire = serde_json::to_value(&full).expect("serialize");
+    assert_eq!(
+        wire,
+        json!({
+            "label": "Ambient 50",
+            "set": { "and": [{ "filter": "owned" }, { "order": "alpha" }] },
+            "sequence": { "order": "alpha", "reverse": true },
+            "filters": ["owned", "other"],
+            "orders": ["alpha"],
+            "groupers": ["genre"],
+            "presets": [["shelf", "other"]]
+        })
+    );
+
+    let expressions = [
+        json!(true),
+        json!(false),
+        json!({ "media": "album" }),
+        json!({ "media": "album", "id": "a" }),
+        json!({ "filter": "owned" }),
+        json!({ "grouper": "genre" }),
+        json!({ "grouper": "genre", "group": "Jazz" }),
+        json!({ "order": "alpha" }),
+        json!({ "and": [] }),
+        json!({ "or": [{ "not": { "filter": "owned" } }] }),
+    ];
+    for value in expressions {
+        let expression: SetExpr =
+            serde_json::from_value(value.clone()).expect("set parses");
+        assert_eq!(serde_json::to_value(&expression).expect("serialize"), value);
+    }
 }

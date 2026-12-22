@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use datamile_lock::Step;
-use datamile_logic::{EvaluatedEntity, LogicManifest, SortKey, SortSection};
+use datamile_logic::{
+    EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey, SortSection,
+};
 use datamile_stdlib::serialize_options;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
@@ -114,8 +116,10 @@ impl MediaVm {
         let mut manifest: LogicManifest =
             self.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
         manifest.normalize();
+        manifest.presets = self.read_presets()?;
         let media = crate::schema::read_media_manifest(self)?;
         manifest.validate_reads(&media.roots_order)?;
+        manifest.validate_presets(&media.roots_order)?;
 
         let mut dependencies: Vec<PathBuf> =
             self.take_dependencies().into_iter().collect();
@@ -132,6 +136,29 @@ impl MediaVm {
             dependencies,
             manifest,
         })
+    }
+
+    /// Reads every `d.preset` declaration from the Lua registry.
+    ///
+    /// Each definition is decoded on its own, so a bad field error names the
+    /// Preset it came from.
+    fn read_presets(&self) -> Result<PresetRegistry> {
+        let registry = self.registry()?;
+        let presets: Table = registry.get("presets")?;
+        let mut result = PresetRegistry::default();
+
+        for role_pair in presets.pairs::<String, Table>() {
+            let (role, names) = role_pair?;
+            for name_pair in names.pairs::<String, mlua::Value>() {
+                let (name, value) = name_pair?;
+                let def: PresetDef = self
+                    .decode(value)
+                    .with_context(|| format!("d.preset ['{role}', '{name}']"))?;
+                result.insert(role.clone(), name, def);
+            }
+        }
+
+        Ok(result)
     }
 
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> Result<()> {

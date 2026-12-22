@@ -4,17 +4,22 @@
 //! evaluates to one bitmap over `U`; `and`, `or`, and `not` combine bitmaps.
 //! A sequence walks an Order sequence or the builtin identity sequence.
 
+use std::collections::{BTreeSet, HashMap};
+
 use anyhow::{Result, bail};
 use roaring::RoaringBitmap;
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::engine::LogicEngine;
+use crate::manifest::LogicManifest;
 
 /// One validated set expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SetExpr {
+    #[default]
     True,
     False,
     Media {
@@ -40,6 +45,69 @@ pub struct Sequence {
     pub reverse: bool,
 }
 
+impl Serialize for SetExpr {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::True => serializer.serialize_bool(true),
+            Self::False => serializer.serialize_bool(false),
+            Self::Media { media, id } => {
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("media", media)?;
+                if let Some(id) = id {
+                    map.serialize_entry("id", id)?;
+                }
+                map.end()
+            }
+            Self::Filter(name) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("filter", name)?;
+                map.end()
+            }
+            Self::Grouper { grouper, group } => {
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("grouper", grouper)?;
+                if let Some(group) = group {
+                    map.serialize_entry("group", group)?;
+                }
+                map.end()
+            }
+            Self::Order(name) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("order", name)?;
+                map.end()
+            }
+            Self::And(children) => serialize_children(serializer, "and", children),
+            Self::Or(children) => serialize_children(serializer, "or", children),
+            Self::Not(child) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("not", child)?;
+                map.end()
+            }
+        }
+    }
+}
+
+fn serialize_children<S: Serializer>(
+    serializer: S,
+    field: &str,
+    children: &[SetExpr],
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(1))?;
+    map.serialize_entry(field, children)?;
+    map.end()
+}
+
+impl Serialize for Sequence {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(order) = &self.order {
+            map.serialize_entry("order", order)?;
+        }
+        map.serialize_entry("reverse", &self.reverse)?;
+        map.end()
+    }
+}
+
 impl<'de> Deserialize<'de> for SetExpr {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -62,7 +130,12 @@ impl<'de> Deserialize<'de> for Sequence {
 
 impl LogicEngine {
     fn validate_set(&self, expr: &SetExpr) -> Result<()> {
-        self.validate_set_at(expr, "")
+        let context = SetContext {
+            manifest: &self.manifest,
+            declared_media: &self.declared_media,
+            groups: GroupScope::Observed(&self.groupers_cache),
+        };
+        context.validate(expr)
     }
 
     /// Validates and evaluates one set expression over `U`.
@@ -94,62 +167,6 @@ impl LogicEngine {
         }
 
         Ok(uids)
-    }
-
-    fn validate_set_at(&self, expr: &SetExpr, path: &str) -> Result<()> {
-        match expr {
-            SetExpr::True | SetExpr::False => Ok(()),
-            SetExpr::Media { media, .. } => {
-                if self.media_type_is_declared(media) {
-                    Ok(())
-                } else {
-                    bail!(
-                        "set expression at {}: unknown media type '{media}'",
-                        object_label(path)
-                    );
-                }
-            }
-            SetExpr::Filter(name) => {
-                if self.manifest.filters.contains_key(name) {
-                    Ok(())
-                } else {
-                    bail!(
-                        "set expression at {}: unknown filter '{name}'",
-                        object_label(path)
-                    );
-                }
-            }
-            SetExpr::Grouper { grouper, group } => {
-                if !self.manifest.groupers.contains_key(grouper) {
-                    bail!(
-                        "set expression at {}: unknown grouper '{grouper}'",
-                        object_label(path)
-                    );
-                }
-                if let Some(group) = group
-                    && !self.grouper_group_is_known(grouper, group)
-                {
-                    bail!(
-                        "set expression at {}: unknown grouper group '{group}' for '{grouper}'",
-                        object_label(path)
-                    );
-                }
-                Ok(())
-            }
-            SetExpr::Order(name) => {
-                if self.manifest.orders.contains_key(name) {
-                    Ok(())
-                } else {
-                    bail!(
-                        "set expression at {}: unknown order '{name}'",
-                        object_label(path)
-                    );
-                }
-            }
-            SetExpr::And(children) => self.validate_children(children, "and", path),
-            SetExpr::Or(children) => self.validate_children(children, "or", path),
-            SetExpr::Not(child) => self.validate_set_at(child, &field_path(path, "not")),
-        }
     }
 
     fn eval_set(&self, expr: &SetExpr) -> RoaringBitmap {
@@ -207,6 +224,90 @@ impl LogicEngine {
         }
     }
 
+    fn universe_bitmap(&self) -> RoaringBitmap {
+        self.entities.keys().copied().collect()
+    }
+}
+
+/// Which Grouper group names a set validator may accept.
+pub(crate) enum GroupScope<'a> {
+    /// A View checks observed groups in the cache as well as the declared list.
+    Observed(&'a HashMap<String, HashMap<String, RoaringBitmap>>),
+    /// Configuration checks only a declared list. A Grouper with no declared
+    /// list has unknown groups until an evaluation pass runs, so any group
+    /// name passes.
+    Config,
+}
+
+/// One set expression validator against a manifest and its declared media
+/// types.
+struct SetContext<'a> {
+    manifest: &'a LogicManifest,
+    declared_media: &'a BTreeSet<String>,
+    groups: GroupScope<'a>,
+}
+
+impl SetContext<'_> {
+    fn validate(&self, expr: &SetExpr) -> Result<()> {
+        self.validate_at(expr, "")
+    }
+
+    fn validate_at(&self, expr: &SetExpr, path: &str) -> Result<()> {
+        match expr {
+            SetExpr::True | SetExpr::False => Ok(()),
+            SetExpr::Media { media, .. } => {
+                if self.declared_media.contains(media) {
+                    Ok(())
+                } else {
+                    bail!(
+                        "set expression at {}: unknown media type '{media}'",
+                        object_label(path)
+                    );
+                }
+            }
+            SetExpr::Filter(name) => {
+                if self.manifest.filters.contains_key(name) {
+                    Ok(())
+                } else {
+                    bail!(
+                        "set expression at {}: unknown filter '{name}'",
+                        object_label(path)
+                    );
+                }
+            }
+            SetExpr::Grouper { grouper, group } => {
+                if !self.manifest.groupers.contains_key(grouper) {
+                    bail!(
+                        "set expression at {}: unknown grouper '{grouper}'",
+                        object_label(path)
+                    );
+                }
+                if let Some(group) = group
+                    && !self.grouper_group_is_known(grouper, group)
+                {
+                    bail!(
+                        "set expression at {}: unknown grouper group '{group}' for '{grouper}'",
+                        object_label(path)
+                    );
+                }
+                Ok(())
+            }
+            SetExpr::Order(name) => {
+                if self.manifest.orders.contains_key(name) {
+                    Ok(())
+                } else {
+                    bail!(
+                        "set expression at {}: unknown order '{name}'",
+                        object_label(path)
+                    );
+                }
+            }
+            SetExpr::And(children) => self.validate_children(children, "and", path),
+            SetExpr::Or(children) => self.validate_children(children, "or", path),
+            SetExpr::Not(child) => self.validate_at(child, &field_path(path, "not")),
+        }
+    }
+
     fn validate_children(
         &self,
         children: &[SetExpr],
@@ -214,28 +315,44 @@ impl LogicEngine {
         path: &str,
     ) -> Result<()> {
         for (index, child) in children.iter().enumerate() {
-            self.validate_set_at(child, &index_path(path, field, index))?;
+            self.validate_at(child, &index_path(path, field, index))?;
         }
         Ok(())
     }
 
-    fn universe_bitmap(&self) -> RoaringBitmap {
-        self.entities.keys().copied().collect()
-    }
-
     fn grouper_group_is_known(&self, grouper: &str, group: &str) -> bool {
-        let listed = self
-            .manifest
-            .groupers
-            .get(grouper)
-            .is_some_and(|def| def.groups.iter().any(|name| name == group));
-        let cached = self
-            .groupers_cache
-            .get(grouper)
-            .is_some_and(|groups| groups.contains_key(group));
+        let Some(def) = self.manifest.groupers.get(grouper) else {
+            return false;
+        };
+        if def.groups.iter().any(|name| name == group) {
+            return true;
+        }
 
-        listed || cached
+        match self.groups {
+            GroupScope::Observed(cache) => cache
+                .get(grouper)
+                .is_some_and(|groups| groups.contains_key(group)),
+            GroupScope::Config => def.groups.is_empty(),
+        }
     }
+}
+
+/// Checks one set expression against a manifest and its declared media types.
+///
+/// Configuration validation uses this for Presets: a Grouper with no declared
+/// group list passes any group name, because its groups are unknown until an
+/// evaluation pass runs.
+pub(crate) fn validate_set_expression(
+    manifest: &LogicManifest,
+    declared_media: &BTreeSet<String>,
+    expr: &SetExpr,
+) -> Result<()> {
+    let context = SetContext {
+        manifest,
+        declared_media,
+        groups: GroupScope::Config,
+    };
+    context.validate(expr)
 }
 
 fn bitmap_or_empty(bitmap: Option<&RoaringBitmap>) -> RoaringBitmap {
@@ -432,7 +549,7 @@ fn object_label(path: &str) -> String {
     }
 }
 
-fn field_path(path: &str, field: &str) -> String {
+pub(crate) fn field_path(path: &str, field: &str) -> String {
     if path.is_empty() {
         field.to_string()
     } else {
@@ -440,7 +557,7 @@ fn field_path(path: &str, field: &str) -> String {
     }
 }
 
-fn index_path(path: &str, field: &str, index: usize) -> String {
+pub(crate) fn index_path(path: &str, field: &str, index: usize) -> String {
     if path.is_empty() {
         format!("{field}[{index}]")
     } else {
@@ -448,7 +565,7 @@ fn index_path(path: &str, field: &str, index: usize) -> String {
     }
 }
 
-fn json_type(value: &Value) -> &'static str {
+pub(crate) fn json_type(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",

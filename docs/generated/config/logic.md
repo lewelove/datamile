@@ -7,6 +7,7 @@ d.order(name, def)
 d.library(name, def)
 d.shelf(name, def)
 d.cabinet(name, def)
+d.preset({ role, name }, def)
 ```
 
 The logic manifest: the filters, groupers, orders, libraries, shelves, and
@@ -211,6 +212,50 @@ A cabinet groups the shelves and orders a client offers together.
 
 Each name must exist, and its media scope must cover every media type of the
 cabinet. A broken name fails the load.
+
+## `d.preset`
+
+```lua
+d.preset({ "shelf", "ambient50" }, {
+    label = "Ambient 50",
+    set = { order = "ambient50_position" },
+    sequence = { order = "ambient50_position" },
+    filters = { "owned" },
+    orders = { "ambient50_position" },
+    groupers = { "decade" },
+    presets = { { "shelf", "other" } },
+})
+```
+
+A Preset is a named container over Logic units. Its identity is a two-element
+list `[role, name]`. The role is free-form text the client uses to pick a
+renderer, and the domain carries it as data.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `label` | none | Optional non-empty text a client shows. |
+| `set` | `true` | The ready-made View set expression. |
+| `sequence` | `{ "reverse": false }` | The ready-made View sequence. |
+| `filters` | empty | Ordered Filter names for a client menu. |
+| `orders` | empty | Ordered Order names for a client menu. |
+| `groupers` | empty | Ordered Grouper names for a client menu. |
+| `presets` | empty | Child Preset references as `[role, name]` pairs. |
+
+The definition carries no `media` field, and an unknown field fails the load.
+Both identity strings match `[a-z0-9_]+` and contain at least one non-digit. A
+duplicate `(role, name)` fails the load.
+
+Every name in `filters`, `orders`, and `groupers` must exist in its kind, and
+every child reference must name an existing Preset. A duplicate name in a list
+fails the load. The Preset graph must be acyclic. `set` and `sequence` are
+validated as data with the same rules as a View request. Every error names the
+Preset and the field.
+
+The logic layer validates a Preset at configuration load and never evaluates
+it. `INIT` and `LOGIC_UPDATE` carry the full Preset map in a top-level
+`presets` object beside `logic`, nested by role and then name. Each entry
+always carries `set` and `sequence`; an omitted `label` has no key; references
+stay two-element arrays; child Presets are not inlined; and list order is kept.
 
 ## The read value
 

@@ -96,3 +96,61 @@ _G.datamile.cabinet = function(name, t)
     table.insert(REGISTRY.cabinets_order, name)
     REGISTRY.cabinets[name] = t
 end
+
+-- Reads one `[role, name]` identity and checks both names.
+local function preset_identity(owner, value)
+    if type(value) ~= "table" or not datamile.tbl.islist(value) or #value ~= 2 then
+        error(string.format(
+            "%s: identity must be a two-element list [role, name]", owner))
+    end
+    local role, name = value[1], value[2]
+    __DATAMILE_ASSERT_NAME(owner .. " role", role)
+    __DATAMILE_ASSERT_NAME(owner .. " name", name)
+    return role, name
+end
+
+-- Fails when an option list is not a list of non-empty strings.
+local function preset_name_list(owner, field, value)
+    if value == nil then
+        return
+    end
+    if type(value) ~= "table" or not datamile.tbl.islist(value) then
+        error(string.format("%s: '%s' must be a list of strings", owner, field))
+    end
+    for _, entry in ipairs(value) do
+        if type(entry) ~= "string" or entry == "" then
+            error(string.format(
+                "%s: '%s' must be a list of non-empty strings", owner, field))
+        end
+    end
+end
+
+_G.datamile.preset = function(identity, t)
+    local role, name = preset_identity("d.preset", identity)
+    local owner = string.format("d.preset ['%s', '%s']", role, name)
+    if type(t) ~= "table" then
+        error(string.format("%s: expected table, got %s", owner, type(t)))
+    end
+    preset_name_list(owner, "filters", t.filters)
+    preset_name_list(owner, "orders", t.orders)
+    preset_name_list(owner, "groupers", t.groupers)
+    if t.presets ~= nil then
+        if type(t.presets) ~= "table" or not datamile.tbl.islist(t.presets) then
+            error(string.format(
+                "%s: 'presets' must be a list of [role, name] pairs", owner))
+        end
+        for _, reference in ipairs(t.presets) do
+            preset_identity(owner .. " 'presets' reference", reference)
+        end
+    end
+
+    local role_registry = REGISTRY.presets[role]
+    if role_registry == nil then
+        role_registry = {}
+        REGISTRY.presets[role] = role_registry
+    end
+    if role_registry[name] ~= nil then
+        error(string.format("%s is declared twice", owner))
+    end
+    role_registry[name] = t
+end

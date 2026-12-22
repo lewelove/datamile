@@ -2,15 +2,24 @@ pub(crate) mod images;
 pub(crate) mod media;
 pub(crate) mod playback;
 pub(crate) mod system;
+pub(crate) mod view;
 pub(crate) mod websocket;
 pub(crate) mod x;
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
 
 use crate::state::ServerState;
+
+/// The JSON error body every API route shares.
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
 
 pub(crate) fn router(state: Arc<ServerState>) -> Router {
     Router::new()
@@ -38,6 +47,7 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
         .route("/api/playback/clear", post(playback::clear_queue))
         .route("/api/playback/toggle-pause", post(playback::toggle_pause))
         .route("/api/x", post(x::run))
+        .route("/api/view", post(view::view))
         // `get` answers `HEAD` too, and the handler keeps the bytes off the
         // wire for it.
         .route("/api/images/{file}", get(images::image))

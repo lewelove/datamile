@@ -13,6 +13,7 @@ use datamile_lock::TargetKey;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::error_response;
 use crate::state::{ActionTargetError, ServerState};
 
 const UPDATE_HINT: &str = "run 'datamile update'";
@@ -163,8 +164,4 @@ const fn json_error_status(rejection: &JsonRejection) -> StatusCode {
 /// neither.
 fn is_browser(headers: &HeaderMap) -> bool {
     headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site")
-}
-
-fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
 }

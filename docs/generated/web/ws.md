@@ -31,6 +31,7 @@ client needs to render.
   "media": { "album": { "SAW 85-92": { "id": "SAW 85-92", "path": "/music/SAW 85-92", "tags": {}, "objects": {}, "images": {} } } },
   "manifest": { "filters": {}, "libraries": {}, "groupers": {}, "orders": {}, "shelves": {}, "cabinets": {} },
   "logic": { "filters": {}, "groupers": {}, "orders": {} },
+  "presets": {},
   "actions": {},
   "shelves": { "recent": ["SAW 85-92"] },
   "ui_state": {}
@@ -42,6 +43,7 @@ client needs to render.
 | `media` | Every indexed Entity, keyed by Media type and then by id. |
 | `manifest` | The legacy manifest, including the `*_order` lists and the `allowed_*` target lists. |
 | `logic` | The logic units in natural name order, with optional labels and Grouper `groups` lists. |
+| `presets` | Every Preset, nested by role and then name, with defaults applied. |
 | `actions` | The flat action map, `{ name: { label?, description? } }`. |
 | `shelves` | The ids of each shelf, in manifest order. |
 | `ui_state` | The saved UI state. A fresh state directory gives `{}`. |
@@ -85,12 +87,14 @@ Sent after a configuration reload and after `POST /api/reset`.
   "type": "LOGIC_UPDATE",
   "manifest": { "filters": {}, "libraries": {} },
   "logic": { "filters": {}, "groupers": {}, "orders": {} },
+  "presets": {},
   "actions": {}
 }
 ```
 
-The `logic` object replaces the previous `logic` maps. The `manifest` key stays
-until the client reads `logic`.
+The `logic` object replaces the previous `logic` maps, and `presets` replaces
+the previous Preset map. The `manifest` key stays until the client reads
+`logic`.
 
 A reload re-runs every logic hook against the stored Lock text. No Lock is
 recompiled, so no `MEDIA_UPDATED` follows unless a pass runs.

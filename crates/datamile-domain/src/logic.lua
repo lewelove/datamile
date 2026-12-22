@@ -209,7 +209,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
             media = v.media,
             reads = reads,
             label = v.label,
-            groups = {},
+            groups = type(v.groups) == "table" and v.groups or {},
             index = v.index,
             count = v.count,
             reverse = v.reverse or false

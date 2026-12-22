@@ -6,6 +6,7 @@ script, or the CLI talks to it.
 | Area | Path | Page |
 | --- | --- | --- |
 | Media | `/api/media`, `/api/media/{type}`, `/api/media/{type}/{id}` | [media.md](media.md) |
+| View | `/api/view` | [view.md](view.md) |
 | Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
 | System | `/api/state`, `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |

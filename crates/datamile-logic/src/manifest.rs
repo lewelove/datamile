@@ -1,5 +1,5 @@
-//! The logic manifest: every declared filter, grouper, order, library, shelf
-//! and cabinet, in the order the user wrote them.
+//! The logic manifest: every declared filter, grouper, order, library, shelf,
+//! cabinet, and Preset, in the order the user wrote them.
 //!
 //! The manifest is pure data. It is built once from Lua, normalized for the
 //! web app wire format, and validated by Phase 0 before any directory is
@@ -11,6 +11,8 @@ use anyhow::{Result, bail};
 use datamile_lock::{Locator, expand_locator};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+
+use crate::presets::PresetRegistry;
 
 /// One string, or a list of them.
 ///
@@ -190,6 +192,8 @@ pub struct LogicManifest {
     pub shelves: IndexMap<String, ShelfDef>,
     #[serde(default)]
     pub cabinets: IndexMap<String, CabinetDef>,
+    #[serde(default, skip_serializing_if = "PresetRegistry::is_empty")]
+    pub presets: PresetRegistry,
     #[serde(default)]
     pub(crate) filters_order: Vec<String>,
     #[serde(default)]
@@ -300,9 +304,13 @@ impl LogicManifest {
 
     /// Returns a copy with absent Filter, Grouper, and Order labels set to
     /// their unit names for the legacy manifest wire.
+    ///
+    /// Presets travel in their own top-level wire object, so the legacy
+    /// manifest carries none.
     #[must_use]
     pub fn legacy_wire(&self) -> Self {
         let mut copy = self.clone();
+        copy.presets = PresetRegistry::default();
         for (name, def) in &mut copy.filters {
             if def.label.is_none() {
                 def.label = Some(name.clone());

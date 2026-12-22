@@ -4,14 +4,65 @@
 //! owns the Lua boundary: shape checks and the error text that names the
 //! declaration which produced a bad value.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use datamile_logic::SortKey;
 use mlua::{Table, Value as LuaValue};
 
-/// Converts one Lua value returned by a sort hook.
+const ORDER_EXPECTED: &str = "strings, finite numbers, or nil";
+
+/// Converts one packed Order sort tuple into a [`SortKey`].
+///
+/// The Lua logic layer packs every return value as `{ n = count, ... }`, so the
+/// count keeps trailing `nil` slots that a plain Lua list would drop.
+pub(crate) fn lua_order_to_sort_key(value: &LuaValue, owner: &str) -> Result<SortKey> {
+    let LuaValue::Table(table) = value else {
+        bail!(
+            "{owner}: sort returned a {}, expected {ORDER_EXPECTED}",
+            value.type_name()
+        );
+    };
+
+    let length: i64 = table
+        .get("n")
+        .with_context(|| format!("{owner}: sort tuple has no length"))?;
+    let length = usize::try_from(length)
+        .map_err(|_| anyhow::anyhow!("{owner}: sort tuple length {length} is invalid"))?;
+
+    let mut items = Vec::with_capacity(length);
+    for index in 1..=length {
+        let slot: LuaValue = table.get(index)?;
+        items.push(order_slot_to_sort_key(&slot, owner)?);
+    }
+
+    let key = SortKey::Tuple(items);
+    if key.is_keyless() {
+        return Ok(SortKey::Null);
+    }
+
+    Ok(key)
+}
+
+/// Converts one slot of an Order tuple.
+fn order_slot_to_sort_key(value: &LuaValue, owner: &str) -> Result<SortKey> {
+    match value {
+        LuaValue::Nil | LuaValue::Integer(_) | LuaValue::String(_) => {
+            lua_to_sort_key(value, owner)
+        }
+        LuaValue::Number(number) if number.is_finite() => lua_to_sort_key(value, owner),
+        LuaValue::Number(_) => {
+            bail!("{owner}: sort returned a non-finite number, expected {ORDER_EXPECTED}")
+        }
+        other => bail!(
+            "{owner}: sort returned a {}, expected {ORDER_EXPECTED}",
+            other.type_name()
+        ),
+    }
+}
+
+/// Converts one Lua value returned by a shelf or node sort hook.
 ///
 /// `owner` names the declaration that produced the value, for example
-/// `order 'alpha'`, so a bad key points at the config line to fix.
+/// `shelf 'recent'`, so a bad key points at the config line to fix.
 pub(crate) fn lua_to_sort_key(value: &LuaValue, owner: &str) -> Result<SortKey> {
     match value {
         LuaValue::Nil => Ok(SortKey::Null),

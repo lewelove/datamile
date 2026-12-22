@@ -1,7 +1,7 @@
 # `datamile-logic`
 
-The query index: one bitmap index per media type, the logic manifest, and the
-view, shelf, and group requests the daemon answers. The crate depends on
+The query index: one uid space across every media type, the logic manifest, and
+the view, shelf, and group requests the daemon answers. The crate depends on
 `datamile-lock` for the lock types.
 
 It must not depend on `mlua` or `datamile-domain`. The index holds typed data and
@@ -31,20 +31,23 @@ shape, so a caller reads them through the maps:
 
 | Type | Public fields |
 | --- | --- |
-| `FilterDef` | `media: Vec<String>`, `label: String` |
-| `GrouperDef` | `media`, `label`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
-| `OrderDef` | `media`, `label`, `reverse: bool` |
+| `FilterDef` | `media: Vec<String>`, `reads: Vec<String>`, `label: Option<String>` |
+| `GrouperDef` | `media`, `reads`, `label: Option<String>`, `index: Option<bool>`, `count: Option<bool>`, `reverse: bool` |
+| `OrderDef` | `media`, `reads`, `label: Option<String>`, `reverse: bool` |
 | `LibraryDef` | `media`, `label`, `filters: Vec<String>`, `groupers`, `orders` |
 | `ShelfDef` | `media`, `label`, `reverse: bool` |
 | `CabinetDef` | `media`, `label`, `shelves: Vec<String>`, `orders: Vec<String>` |
 
-A `media` field accepts one name or a list of names in the JSON form. Both
-arrive as a `Vec<String>`, so a single-media unit is a one-element list.
+A `media` or `reads` field accepts one value or a list of values in the JSON
+form. Both arrive as a `Vec<String>`, so a single value is a one-element list.
+The Lua loader derives `media` from the first step of each read, and an absent
+`label` serializes without a `label` key.
 
 ### Methods
 
 ```rust
 pub fn normalize(&mut self);
+pub fn validate_reads(&self, declared_media: &[String]) -> anyhow::Result<()>;
 pub fn library_media(&self, name: &str) -> Option<&str>;
 pub fn shelf_media(&self, name: &str) -> Option<&str>;
 pub fn validate_targets(&self) -> anyhow::Result<()>;
@@ -57,6 +60,10 @@ pub fn validate_targets(&self) -> anyhow::Result<()>;
 - `library_media` and `shelf_media` return the one media type a unit declares.
   They return `None` for an unknown name and for a unit that spans several
   media types, so a caller never guesses the first entry.
+- `validate_reads` fails when a Filter, Grouper, or Order has no read, when a
+  locator does not parse or names an undeclared media type, when a locator
+  repeats in one unit, or when an Order takes more than one read for one media
+  type.
 - `validate_targets` fails when a library or cabinet names a target that does
   not exist, or names a target that does not declare every media type of the
   unit that references it.
@@ -90,41 +97,41 @@ pub struct LogicEngine {
     pub manifest: LogicManifest,
     pub image_lookup: HashMap<String, CachedImageLookup>,
     pub path_owners: HashMap<PathBuf, Vec<OwnerTarget>>,
-    /* the per-type indexes and the config path are crate-private */
+    /* the entity index, caches, and config path are crate-private */
 }
 ```
 
-The engine holds one index per media type. Ids, paths, bitmaps, and Lua results
-never leak across types.
+The engine holds one entity index and one uid space `U` across every media
+type. Media type bitmaps, Filter bitmaps, Grouper group bitmaps, Order
+sequences, Order set bitmaps, and Shelf sequences all use uids from `U`. A media
+type scopes reads and query results only.
 
 ### Build and reload
 
 ```rust
 pub fn new(config_path: PathBuf, manifest: LogicManifest) -> Self;
-
-pub fn reload_manifest<F>(
+pub fn evaluation_inputs(&self) -> Vec<EvaluationInput>;
+pub fn apply_evaluations(
     &mut self,
     config_path: &Path,
     manifest: LogicManifest,
-    evaluate: &F,
-) where
-    F: Fn(&str, &EntityLock) -> anyhow::Result<EvaluatedEntity>;
-
+    results: HashMap<u32, EvaluatedEntity>,
+);
 pub fn clear(&mut self);
 pub fn build_cache(&mut self);
 ```
 
 - `new` builds an empty engine with no entities.
-- `reload_manifest` swaps the logic manifest and re-runs the logic hooks. It
-  reads
-  each record from its stored `raw_json` once and hands it to `evaluate` as a
-  typed entity. A failing entity is skipped, so one broken lock cannot take the
-  whole index down.
-- `clear` drops every entity, lookup, and counter. The next entity starts at id
-  `1` again.
-- `build_cache` rebuilds the per-type bitmaps and orders from the stored
-  evaluations. Call it after a batch of `upsert_entity` calls. `reload_manifest`
-  calls it for you.
+- `evaluation_inputs` returns each entity's uid, media type, and stored lock
+  text for one evaluation pass.
+- `apply_evaluations` stores the typed results, swaps the config path and
+  manifest, and rebuilds every cache. An entity with no result loses its old
+  evaluation, and every entity keeps its uid.
+- `clear` drops every entity, lookup, cache, and counter. The next entity starts
+  at uid `1` again.
+- `build_cache` rebuilds the media type bitmaps, the identity order and rank,
+  and every cache from the stored evaluations. Call it after a batch of
+  `upsert_entity` calls.
 
 ### Indexing
 
@@ -204,8 +211,8 @@ Returns the entity ids of one view, in order.
 
 - An unknown media type returns an empty list.
 - An unknown library returns an empty list, except the default name `library`
-  when the logic manifest declares no libraries at all. That case means "every
-  entity".
+  when the media type has no library membership at all. That case means "every
+  entity of the media type".
 - An unknown `library_filter` is ignored.
 - A filter pair is `(key, value)`. A key of `search` matches the lowercased
   value against the entity id and its search texts. Any other key is a grouper
@@ -413,9 +420,19 @@ pub enum SortSection {
 }
 ```
 
-`SortKey` is one validated sort value. A tuple is a flat list of scalars.
+`SortKey` is one validated sort value. A tuple is a flat list of scalars. An
+Order packs its multiple return values with a count, so trailing `nil` slots
+survive. Zero values or an all-`nil` tuple become `Null`, which sorts last.
 
-The order is total, so every value has a place:
+An Order uses a compact adaptive key over its finished hook tuple. It keeps
+five `u32` slots inline and a spill list for longer tuples. A low-cardinality
+slot uses a dense rank; a slot with more than 1024 unique values keeps a side
+list and compares those values directly. The comparator compares the finished
+hook tuple slot by slot, then the precomputed `(media_type, id)` identity rank.
+Keyless entities form a tail in identity order. The Order sequence contains the
+full universe and its set form contains keyed entities only.
+
+The shared `SortKey` order is total, so every value has a place:
 
 1. Two numbers compare by value. Integers and floats mix.
 2. Two booleans compare `false` before `true`.
@@ -432,5 +449,6 @@ list.
 returns `"orders"` or `"shelf_sorts"`. `unit()` returns `"order"` or `"shelf"`
 for error messages.
 
-Tie-breaking belongs to each caller: a logic sort breaks ties by entity id,
-and a node sort breaks them by location.
+Tie-breaking belongs to each caller: an Order breaks ties by identity rank, a
+Shelf breaks ties by entity media type and id, and a node sort breaks them by
+location.

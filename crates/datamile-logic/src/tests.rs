@@ -174,6 +174,40 @@ fn evaluation_inputs_hand_out_the_stored_json() {
     assert_eq!(uids.len(), 2, "every entity has its own uid");
 }
 
+/// An entity keeps its uid when an evaluation pass swaps the manifest.
+/// This catches a reload that rebuilds the index and renumbers every entity.
+#[test]
+fn an_entity_keeps_one_uid_across_a_reload() {
+    let mut engine = engine_with_two_entities();
+    let before = entity_uids(&engine);
+
+    let results: HashMap<u32, EvaluatedEntity> = engine
+        .evaluation_inputs()
+        .iter()
+        .map(|input| (input.uid, eval("all", "owned", "recent", "Rock", "Beta")))
+        .collect();
+    engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
+
+    assert_eq!(before, entity_uids(&engine));
+}
+
+/// Maps each entity identity to its uid.
+fn entity_uids(engine: &LogicEngine) -> HashMap<(String, String), u32> {
+    engine
+        .evaluation_inputs()
+        .iter()
+        .map(|input| {
+            let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
+            let media = input.media_type.to_string();
+            let id = lock[media.as_str()]["id"]
+                .as_str()
+                .expect("entity id")
+                .to_string();
+            ((media, id), input.uid)
+        })
+        .collect()
+}
+
 /// Applying a pass swaps the manifest and rebuilds the views. An entity with
 /// no result loses its old evaluation.
 ///
@@ -276,6 +310,368 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
     let after = engine.request_view(view_params(ALBUM, "all", "alpha"));
 
     (before, after)
+}
+
+/// One entity and its optional Order key for a cache test.
+#[derive(Clone)]
+struct OrderCase {
+    media: String,
+    id: String,
+    key: Option<SortKey>,
+}
+
+impl OrderCase {
+    fn new(media: &str, id: impl Into<String>, key: Option<SortKey>) -> Self {
+        Self {
+            media: media.to_string(),
+            id: id.into(),
+            key,
+        }
+    }
+}
+
+/// Builds an engine with one key per entity and order `alpha`.
+fn engine_with_order_keys(manifest: LogicManifest, entries: &[OrderCase]) -> LogicEngine {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
+    for entry in entries {
+        let payload = EvaluatedEntity {
+            orders: entry
+                .key
+                .clone()
+                .map(|key| ("alpha".to_string(), key))
+                .into_iter()
+                .collect(),
+            ..EvaluatedEntity::default()
+        };
+        engine
+            .upsert_entity(
+                record(
+                    &entry.media,
+                    &entry.id,
+                    &format!("/library/{}/{}", entry.media, entry.id),
+                ),
+                Vec::new(),
+                payload,
+            )
+            .expect("entity ingests");
+    }
+    engine.build_cache();
+    engine
+}
+
+/// The Order sequence as `(media type, id)` pairs.
+fn ordered_identities(engine: &LogicEngine) -> Vec<(String, String)> {
+    engine.orders_cache["alpha"]
+        .iter()
+        .map(|uid| {
+            let record = &engine.entities[uid];
+            (record.media_type.clone(), record.id.clone())
+        })
+        .collect()
+}
+
+/// The keyed ids in Order sequence order.
+fn keyed_ids(engine: &LogicEngine) -> Vec<String> {
+    let set = &engine.order_sets_cache["alpha"];
+    engine.orders_cache["alpha"]
+        .iter()
+        .filter(|uid| set.contains(**uid))
+        .map(|uid| engine.entities[uid].id.clone())
+        .collect()
+}
+
+/// Equal hook keys break by `(media type, id)` in natural order.
+/// This checks that the order stays stable when a recompile changes uids.
+#[test]
+fn order_equal_keys_break_by_identity_across_uid_churn() {
+    let entries = vec![
+        OrderCase::new(BOOK, "a", Some(SortKey::String("same".to_string()))),
+        OrderCase::new(ALBUM, "b", Some(SortKey::String("same".to_string()))),
+        OrderCase::new(ALBUM, "a", Some(SortKey::String("same".to_string()))),
+    ];
+    let first = engine_with_order_keys(multi_media_manifest(), &entries);
+
+    let mut reversed = entries.clone();
+    reversed.reverse();
+    let second = engine_with_order_keys(multi_media_manifest(), &reversed);
+
+    let expected = vec![
+        (ALBUM.to_string(), "a".to_string()),
+        (ALBUM.to_string(), "b".to_string()),
+        (BOOK.to_string(), "a".to_string()),
+    ];
+    assert_eq!(ordered_identities(&first), expected);
+    assert_eq!(ordered_identities(&second), expected);
+    assert_ne!(first.id_to_uid, second.id_to_uid);
+}
+
+/// Keyless and uncovered entities form the tail in identity order.
+/// This checks that zero, all-nil, missing, and uncovered keys sort last.
+#[test]
+fn order_keyless_and_uncovered_entities_form_the_tail() {
+    let entries = vec![
+        OrderCase::new(ALBUM, "keyed", Some(SortKey::String("A".to_string()))),
+        OrderCase::new(ALBUM, "nil", Some(SortKey::Null)),
+        OrderCase::new(ALBUM, "zero", Some(SortKey::Tuple(Vec::new()))),
+        OrderCase::new(
+            ALBUM,
+            "all_nil",
+            Some(SortKey::Tuple(vec![SortKey::Null, SortKey::Null])),
+        ),
+        OrderCase::new(BOOK, "book", Some(SortKey::String("A".to_string()))),
+    ];
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    assert_eq!(
+        ordered_identities(&engine),
+        vec![
+            (ALBUM.to_string(), "keyed".to_string()),
+            (ALBUM.to_string(), "all_nil".to_string()),
+            (ALBUM.to_string(), "nil".to_string()),
+            (ALBUM.to_string(), "zero".to_string()),
+            (BOOK.to_string(), "book".to_string()),
+        ]
+    );
+    assert_eq!(keyed_ids(&engine), vec!["keyed".to_string()]);
+}
+
+/// Tuple keys compare slot by slot with missing, number, string, and nil order.
+/// This checks prefix, trailing nil, middle nil, and empty string slots.
+#[test]
+fn order_tuples_compare_slots_with_nil_and_empty_string() {
+    let key = |slots: Vec<SortKey>| Some(SortKey::Tuple(slots));
+    let entries = vec![
+        OrderCase::new(
+            ALBUM,
+            "a_nil",
+            key(vec![SortKey::String("a".to_string()), SortKey::Null]),
+        ),
+        OrderCase::new(
+            ALBUM,
+            "a_b",
+            key(vec![
+                SortKey::String("a".to_string()),
+                SortKey::String("b".to_string()),
+            ]),
+        ),
+        OrderCase::new(ALBUM, "a", key(vec![SortKey::String("a".to_string())])),
+        OrderCase::new(
+            ALBUM,
+            "multi",
+            key(vec![
+                SortKey::String("a".to_string()),
+                SortKey::Number(2),
+                SortKey::String("c".to_string()),
+            ]),
+        ),
+        OrderCase::new(ALBUM, "empty", key(vec![SortKey::String(String::new())])),
+        OrderCase::new(
+            ALBUM,
+            "nil_first",
+            key(vec![SortKey::Null, SortKey::String("a".to_string())]),
+        ),
+        OrderCase::new(
+            ALBUM,
+            "middle_nil",
+            key(vec![
+                SortKey::String("a".to_string()),
+                SortKey::Null,
+                SortKey::String("z".to_string()),
+            ]),
+        ),
+    ];
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    assert_eq!(
+        ordered_identities(&engine)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        vec![
+            "empty",
+            "a",
+            "multi",
+            "a_b",
+            "a_nil",
+            "middle_nil",
+            "nil_first"
+        ]
+    );
+}
+
+/// Mixed number and string slots follow the spec kind order.
+/// This checks numeric comparison, natural strings, and nil last.
+#[test]
+fn order_mixed_number_and_string_slots_sort_by_spec() {
+    let key = |slot: SortKey| Some(SortKey::Tuple(vec![slot]));
+    let entries = vec![
+        OrderCase::new(ALBUM, "ten", key(SortKey::Number(10))),
+        OrderCase::new(ALBUM, "two", key(SortKey::Number(2))),
+        OrderCase::new(
+            ALBUM,
+            "track10",
+            key(SortKey::String("track 10".to_string())),
+        ),
+        OrderCase::new(ALBUM, "track2", key(SortKey::String("track 2".to_string()))),
+        OrderCase::new(ALBUM, "nil", key(SortKey::Null)),
+    ];
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    assert_eq!(
+        ordered_identities(&engine)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        vec!["two", "ten", "track2", "track10", "nil"]
+    );
+}
+
+/// Integer Order keys keep their exact value above 2^53.
+/// This checks that two close large integers do not collapse to one float.
+#[test]
+fn order_integer_keys_keep_precision_above_2_53() {
+    let base = 9_007_199_254_740_992_i64;
+    let key = |number: i64| Some(SortKey::Tuple(vec![SortKey::Number(number)]));
+    let entries = vec![
+        OrderCase::new(ALBUM, "a", key(base + 1)),
+        OrderCase::new(ALBUM, "b", key(base)),
+    ];
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    assert_eq!(
+        ordered_identities(&engine)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+}
+
+/// Order tuples work at lengths zero, one, two, five, six, eight, and sixteen.
+/// This checks the inline slots and the spill list together.
+#[test]
+fn order_tuples_work_at_every_tested_length() {
+    let key = |len: usize| {
+        Some(SortKey::Tuple(
+            (1..=len)
+                .map(|value| {
+                    SortKey::Number(i64::try_from(value).expect("length fits in i64"))
+                })
+                .collect(),
+        ))
+    };
+    let lengths = [0usize, 1, 2, 5, 6, 8, 16];
+    let entries: Vec<OrderCase> = lengths
+        .iter()
+        .map(|&len| OrderCase::new(ALBUM, format!("len{len}"), key(len)))
+        .collect();
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    let expected = vec!["len1", "len2", "len5", "len6", "len8", "len16", "len0"];
+    assert_eq!(
+        ordered_identities(&engine)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        keyed_ids(&engine),
+        vec![
+            "len1".to_string(),
+            "len2".to_string(),
+            "len5".to_string(),
+            "len6".to_string(),
+            "len8".to_string(),
+            "len16".to_string(),
+        ]
+    );
+}
+
+/// A string slot with more than the rank limit unique values uses the direct
+/// path.
+/// This checks that direct strings compare in natural order.
+#[test]
+fn order_direct_string_slots_compare_beyond_the_rank_limit() {
+    let count = crate::order::RANK_LIMIT + 6;
+    let entries: Vec<OrderCase> = (0..count)
+        .map(|index| {
+            OrderCase::new(
+                ALBUM,
+                format!("id{index:04}"),
+                Some(SortKey::Tuple(vec![SortKey::String(format!(
+                    "Track {index}"
+                ))])),
+            )
+        })
+        .collect();
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    let ordered: Vec<String> = ordered_identities(&engine)
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    let expected: Vec<String> = (0..count).map(|index| format!("id{index:04}")).collect();
+    assert_eq!(ordered, expected);
+}
+
+/// A number slot in the spill list with more than the rank limit unique values
+/// uses the direct path.
+/// This checks that direct numbers compare numerically and the spill list is
+/// read for long tuples.
+#[test]
+fn order_direct_number_slots_compare_beyond_the_rank_limit() {
+    let count = crate::order::RANK_LIMIT + 6;
+    let entries: Vec<OrderCase> = (0..count)
+        .map(|index| {
+            let number = i64::try_from(index).expect("index fits in i64");
+            OrderCase::new(
+                ALBUM,
+                format!("id{index:04}"),
+                Some(SortKey::Tuple(vec![
+                    SortKey::String("same".to_string()),
+                    SortKey::Number(1),
+                    SortKey::Number(2),
+                    SortKey::Number(3),
+                    SortKey::Number(4),
+                    SortKey::Number(number),
+                ])),
+            )
+        })
+        .collect();
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    let ordered: Vec<String> = ordered_identities(&engine)
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    let expected: Vec<String> = (0..count).map(|index| format!("id{index:04}")).collect();
+    assert_eq!(ordered, expected);
+}
+
+/// The Order set form holds keyed entities and the sequence holds all entities.
+/// This checks that both forms are rebuilt from the same sort.
+#[test]
+fn order_set_form_and_sequence_form_match_the_spec() {
+    let entries = vec![
+        OrderCase::new(ALBUM, "keyed", Some(SortKey::String("A".to_string()))),
+        OrderCase::new(ALBUM, "keyless", None),
+        OrderCase::new(BOOK, "uncovered", Some(SortKey::String("A".to_string()))),
+    ];
+    let engine = engine_with_order_keys(manifest(), &entries);
+
+    let keyed_uid = engine.id_to_uid[&(ALBUM.to_string(), "keyed".to_string())];
+    let keyless_uid = engine.id_to_uid[&(ALBUM.to_string(), "keyless".to_string())];
+    let uncovered_uid = engine.id_to_uid[&(BOOK.to_string(), "uncovered".to_string())];
+    let set = &engine.order_sets_cache["alpha"];
+
+    assert!(set.contains(keyed_uid));
+    assert!(!set.contains(keyless_uid));
+    assert!(!set.contains(uncovered_uid));
+    assert_eq!(
+        engine.orders_cache["alpha"],
+        vec![keyed_uid, keyless_uid, uncovered_uid]
+    );
 }
 
 /// Missing and nil sort keys sink below present values (`NULLS LAST`).
@@ -403,9 +799,11 @@ fn request_view_filters_sorts_and_reverses() {
 #[test]
 fn search_uses_indexed_texts() {
     let mut engine = engine_with_two_entities();
-    if let Some(index) = engine.types.get_mut(ALBUM)
-        && let Some(uid) = index.id_to_uid.get("a").copied()
-        && let Some(record) = index.entities.get_mut(&uid)
+    if let Some(uid) = engine
+        .id_to_uid
+        .get(&(ALBUM.to_string(), "a".to_string()))
+        .copied()
+        && let Some(record) = engine.entities.get_mut(&uid)
     {
         record.search_texts = vec!["beta artist".to_string()];
     }
@@ -939,15 +1337,138 @@ fn single_media_units_stay_out_of_other_type_caches() {
         .expect("book ingests");
     engine.build_cache();
 
-    let book = engine.types.get(BOOK).expect("book index");
+    let book_uid = engine.id_to_uid[&(BOOK.to_string(), "b".to_string())];
     assert!(
-        !book.filters_cache.contains_key("owned"),
+        !engine
+            .filters_cache
+            .get("owned")
+            .is_some_and(|bitmap| bitmap.contains(book_uid)),
         "an album-only filter must not index a book"
     );
     assert!(
-        !book.shelves_cache.contains_key("recent"),
+        !engine
+            .shelves_cache
+            .get("recent")
+            .is_some_and(|uids| uids.contains(&book_uid)),
         "an album-only shelf must not index a book"
     );
+}
+
+/// Removing the last entity keeps its media type in the type list with a zero
+/// count.
+/// This catches `/api/media` losing a type key when the last entity is removed.
+#[test]
+fn media_types_keeps_a_type_after_its_last_entity_is_removed() {
+    let mut engine = engine_with_two_entities();
+
+    engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/a"));
+    engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/b"));
+    engine.build_cache();
+
+    assert_eq!(engine.media_types(), vec![(ALBUM.to_string(), 0)]);
+}
+
+/// An entity with no stored evaluation joins the keyless tail of an Order view.
+/// This checks that the Order sequence contains the full universe.
+#[test]
+fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
+    let mut manifest = manifest();
+    manifest.libraries.clear();
+    let mut engine =
+        LogicEngine::new(PathBuf::from("/config/init.lua"), manifest.clone());
+
+    for id in ["a", "b"] {
+        engine
+            .upsert_entity(
+                record(ALBUM, id, &format!("/library/{id}")),
+                Vec::new(),
+                eval("all", "owned", "recent", "Rock", "Beta"),
+            )
+            .expect("entity ingests");
+    }
+    engine.build_cache();
+
+    let mut results = HashMap::new();
+    for input in engine.evaluation_inputs() {
+        let lock: Value = serde_json::from_str(&input.raw_json).expect("stored json");
+        if lock[ALBUM]["id"] == json!("a") {
+            results.insert(input.uid, eval("all", "owned", "recent", "Rock", "Beta"));
+        }
+    }
+    engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest, results);
+
+    assert_eq!(
+        engine.request_view(view_params(ALBUM, "library", "alpha")),
+        vec!["a".to_string(), "b".to_string()]
+    );
+}
+
+/// A Filter bitmap over one media type has no bits for another media type.
+/// This catches a cache that indexes a unit across every media type.
+#[test]
+fn filter_bitmap_stays_in_its_media_type() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", "/library/a"),
+            Vec::new(),
+            EvaluatedEntity {
+                filters: BTreeSet::from(["owned".to_string()]),
+                ..EvaluatedEntity::default()
+            },
+        )
+        .expect("album ingests");
+    engine
+        .upsert_entity(
+            record(BOOK, "b", "/books/b"),
+            Vec::new(),
+            EvaluatedEntity {
+                filters: BTreeSet::from(["owned".to_string()]),
+                ..EvaluatedEntity::default()
+            },
+        )
+        .expect("book ingests");
+    engine.build_cache();
+
+    let album_uid = engine.id_to_uid[&(ALBUM.to_string(), "a".to_string())];
+    let book_uid = engine.id_to_uid[&(BOOK.to_string(), "b".to_string())];
+    let bitmap = &engine.filters_cache["owned"];
+
+    assert!(bitmap.contains(album_uid));
+    assert!(!bitmap.contains(book_uid));
+    assert!(engine.media_bitmaps[ALBUM].contains(album_uid));
+    assert!(!engine.media_bitmaps[ALBUM].contains(book_uid));
+    assert!(engine.media_bitmaps[BOOK].contains(book_uid));
+}
+
+/// An Order over two media types orders both types in one sequence.
+/// This catches an order cache that splits the sequence by media type.
+#[test]
+fn an_order_over_two_media_types_orders_them_together() {
+    let mut engine =
+        LogicEngine::new(PathBuf::from("/config/init.lua"), multi_media_manifest());
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", "/library/a"),
+            Vec::new(),
+            eval("shared", "owned", "recent", "Rock", "Beta"),
+        )
+        .expect("album ingests");
+    engine
+        .upsert_entity(
+            record(BOOK, "b", "/books/b"),
+            Vec::new(),
+            eval("shared", "owned", "recent", "Jazz", "Alpha"),
+        )
+        .expect("book ingests");
+    engine.build_cache();
+
+    let album_uid = engine.id_to_uid[&(ALBUM.to_string(), "a".to_string())];
+    let book_uid = engine.id_to_uid[&(BOOK.to_string(), "b".to_string())];
+
+    assert_eq!(engine.orders_cache["alpha"], vec![book_uid, album_uid]);
+    assert!(engine.order_sets_cache["alpha"].contains(book_uid));
+    assert!(engine.order_sets_cache["alpha"].contains(album_uid));
 }
 
 /// A target that covers every media type of its owner passes validation.

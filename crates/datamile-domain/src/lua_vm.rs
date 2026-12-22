@@ -114,6 +114,8 @@ impl MediaVm {
         let mut manifest: LogicManifest =
             self.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
         manifest.normalize();
+        let media = crate::schema::read_media_manifest(self)?;
+        manifest.validate_reads(&media.roots_order)?;
 
         let mut dependencies: Vec<PathBuf> =
             self.take_dependencies().into_iter().collect();
@@ -466,7 +468,13 @@ fn sort_section(res: &Table, section: SortSection) -> Result<HashMap<String, Sor
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, value) = pair?;
         let owner = format!("{} '{key}'", section.unit());
-        extracted.insert(key, crate::lua_sort::lua_to_sort_key(&value, &owner)?);
+        let sort_key = match section {
+            SortSection::Orders => {
+                crate::lua_sort::lua_order_to_sort_key(&value, &owner)?
+            }
+            SortSection::ShelfSorts => crate::lua_sort::lua_to_sort_key(&value, &owner)?,
+        };
+        extracted.insert(key, sort_key);
     }
 
     Ok(extracted)

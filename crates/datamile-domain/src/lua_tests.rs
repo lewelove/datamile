@@ -587,17 +587,18 @@ fn allowed_origin_matches_only_its_range() {
     assert!(!host.allows("10.0.0.5".parse().expect("ip")));
 }
 
-/// Logic hooks receive the inner entity table of the stored envelope.
+/// Logic hooks receive the value their read selects, not the whole Lock.
 #[test]
 fn evaluate_logic_accepts_any_entity_table() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })
+        d.media("album", {})
+        datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
         datamile.grouper("parity", {
-            media = "album",
+            reads = "album",
             select = function(e) return e.n % 2 == 0 and "even" or "odd" end
         })
-        datamile.order("n", { media = "album", sort = function(e) return e.n end })
+        datamile.order("n", { reads = "album", sort = function(e) return e.n end })
         datamile.library("small", { media = "album", match = function(e) return e.n < 10 end })
         datamile.shelf("three", {
             media = "album",
@@ -615,7 +616,7 @@ fn evaluate_logic_accepts_any_entity_table() {
 
     assert!(res.filters.contains("odd"));
     assert_eq!(res.groupers["parity"], vec!["odd".to_string()]);
-    assert_eq!(res.orders["n"], SortKey::Number(3));
+    assert_eq!(res.orders["n"], SortKey::Tuple(vec![SortKey::Number(3)]));
     assert!(res.libraries.contains("small"));
     assert!(res.shelves.contains("three"));
     assert_eq!(res.shelf_sorts["three"], SortKey::Number(3));
@@ -630,7 +631,8 @@ fn evaluate_logic_accepts_any_entity_table() {
 fn evaluate_logic_json_preserves_json_shapes() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.filter("shapes", { media = "album", match = function(e)
+        d.media("album", {})
+        datamile.filter("shapes", { reads = "album", match = function(e)
             return e.text == "Abbey Road"
                 and e.count == 3
                 and e.ratio == 1.5
@@ -677,7 +679,10 @@ fn evaluate_logic_json_preserves_json_shapes() {
 #[test]
 fn evaluate_logic_json_rejects_a_bad_envelope() {
     let (_dir, engine, path) = setup(
-        r#"datamile.filter("probe", { media = "album", match = function(e) return e.id == "a" end })"#,
+        r#"
+        d.media("album", {})
+        datamile.filter("probe", { reads = "album", match = function(e) return e.id == "a" end })
+        "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
 
@@ -706,8 +711,9 @@ fn evaluate_logic_json_rejects_a_bad_envelope() {
 fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
     let (_dir, _engine, path) = setup(
         r#"
-        datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })
-        datamile.order("n", { media = "album", sort = function(e) return e.n end })
+        d.media("album", {})
+        datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
+        datamile.order("n", { reads = "album", sort = function(e) return e.n end })
         "#,
     );
 
@@ -757,7 +763,10 @@ fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
 #[test]
 fn evaluate_in_parallel_isolates_a_failing_entity() {
     let (_dir, _engine, path) = setup(
-        r#"datamile.filter("odd", { media = "album", match = function(e) return e.n % 2 == 1 end })"#,
+        r#"
+        d.media("album", {})
+        datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
+        "#,
     );
 
     let requests = vec![
@@ -803,7 +812,10 @@ fn evaluate_in_parallel_isolates_a_failing_entity() {
 #[test]
 fn a_pass_opens_at_most_one_vm_per_worker_and_none_for_an_idle_thread() {
     let (_dir, _engine, path) = setup(
-        r#"datamile.filter("all", { media = "album", match = function(_e) return true end })"#,
+        r#"
+        d.media("album", {})
+        datamile.filter("all", { reads = "album", match = function(_e) return true end })
+        "#,
     );
 
     let requests: Vec<EvaluationRequest> = (0..8)
@@ -874,13 +886,17 @@ fn a_failing_vm_open_fails_the_whole_pass() {
 /// An extension loaded before `init.lua` can declare units the config sees.
 #[test]
 fn load_extension_runs_before_init_lua() {
-    let (_dir, engine, path) =
-        setup(r#"datamile.filter("from_init", { media = "album", label = "I" })"#);
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("from_init", { reads = "album", label = "I" })
+        "#,
+    );
 
     engine
         .load_extension(
             "extension.lua",
-            r#"d.filter("from_extension", { media = "album", label = "E" })"#,
+            r#"d.filter("from_extension", { reads = "album", label = "E" })"#,
         )
         .expect("load extension");
 
@@ -904,15 +920,16 @@ fn d_and_datamile_are_the_same_table() {
     assert!(same, "d and datamile must alias one table");
 }
 
-/// Logic units only evaluate for their declared `media` type; a missing one
-/// keeps the legacy album behaviour during the transition.
+/// Logic units only evaluate for the media type of their reads.
 #[test]
 fn logic_is_scoped_by_media_type() {
     let (_dir, engine, path) = setup(
         r#"
+        d.media("album", {})
+        d.media("book", {})
         datamile.library("albums", { media = "album", match = function() return true end })
         datamile.library("books", { media = "book", match = function() return true end })
-        datamile.filter("legacy", { media = "album", match = function() return true end })
+        datamile.filter("legacy", { reads = "album", match = function() return true end })
         "#,
     );
 
@@ -960,8 +977,9 @@ fn config_reads_the_mpd_block() {
 fn evaluate_logic_preserves_sparse_sort_tuples() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("sparse", { media = "album", sort = function(e) return { nil, e.id } end })
-        datamile.order("middle", { media = "album", sort = function() return { 1, nil, 3 } end })
+        d.media("album", {})
+        datamile.order("sparse", { reads = "album", sort = function(e) return nil, e.id end })
+        datamile.order("middle", { reads = "album", sort = function() return 1, nil, 3 end })
         datamile.shelf("sparse", { media = "album", sort = function(e) return { nil, e.id } end })
         "#,
     );
@@ -986,20 +1004,19 @@ fn evaluate_logic_preserves_sparse_sort_tuples() {
     );
 }
 
-/// Keys produced by Lua keep their kind, and the serialized form keeps the
-/// ordering rules: bool < number < float < natural string < tuple prefix <
-/// longer tuple < null.
+/// Keys produced by Lua keep their kind, and a shorter tuple sorts before a
+/// longer one with the same prefix.
 #[test]
 fn evaluate_logic_serializes_ordered_lua_keys() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("number", { media = "album", sort = function() return 1 end })
-        datamile.order("float", { media = "album", sort = function() return 1.5 end })
-        datamile.order("flag", { media = "album", sort = function() return true end })
-        datamile.order("natural", { media = "album", sort = function() return "track 10" end })
-        datamile.order("prefix", { media = "album", sort = function() return { 1 } end })
-        datamile.order("longer", { media = "album", sort = function() return { 1, 1 } end })
-        datamile.order("empty", { media = "album", sort = function() return {} end })
+        d.media("album", {})
+        datamile.order("number", { reads = "album", sort = function() return 1 end })
+        datamile.order("float", { reads = "album", sort = function() return 1.5 end })
+        datamile.order("natural", { reads = "album", sort = function() return "track 10" end })
+        datamile.order("prefix", { reads = "album", sort = function() return 1, 1 end })
+        datamile.order("longer", { reads = "album", sort = function() return 1, 1, 1 end })
+        datamile.order("empty", { reads = "album", sort = function() return end })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
@@ -1009,13 +1026,14 @@ fn evaluate_logic_serializes_ordered_lua_keys() {
         .expect("evaluate logic");
     let orders = &res.orders;
 
-    assert_eq!(orders["float"], SortKey::Float(1.5));
-    assert_eq!(orders["flag"], SortKey::Bool(true));
-    assert_eq!(orders["natural"], SortKey::String("track 10".to_string()));
+    assert_eq!(orders["float"], SortKey::Tuple(vec![SortKey::Float(1.5)]));
+    assert_eq!(
+        orders["natural"],
+        SortKey::Tuple(vec![SortKey::String("track 10".to_string())])
+    );
+    assert_eq!(orders["empty"], SortKey::Null);
 
-    let ordered = [
-        "flag", "number", "float", "natural", "prefix", "longer", "empty",
-    ];
+    let ordered = ["number", "prefix", "longer", "float", "natural", "empty"];
     for pair in ordered.windows(2) {
         let (left, right) = (pair[0], pair[1]);
         assert!(
@@ -1038,10 +1056,13 @@ const INVALID_SORT_KEYS: [(&str, &str); 7] = [
     ("coroutine.create(function() end)", "thread"),
 ];
 
-fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
+fn assert_invalid_keys_rejected(declaration: &str, unit: &str, scope: &str) {
     for (expression, reason) in INVALID_SORT_KEYS {
         let init = format!(
-            r#"{declaration}("bad", {{ media = "album", sort = function() return {expression} end }})"#
+            r#"
+            d.media("album", {{}})
+            {declaration}("bad", {{ {scope}, sort = function() return {expression} end }})
+            "#
         );
         let (_dir, engine, path) = setup(&init);
         engine.evaluate_config(&path).expect("evaluate config");
@@ -1060,22 +1081,25 @@ fn assert_invalid_keys_rejected(declaration: &str, unit: &str) {
 /// An order sort key that JSON cannot represent fails and names the order.
 #[test]
 fn evaluate_logic_rejects_invalid_order_keys() {
-    assert_invalid_keys_rejected("datamile.order", "order");
+    assert_invalid_keys_rejected("datamile.order", "order", "reads = \"album\"");
 }
 
 /// A shelf sort key that JSON cannot represent fails and names the shelf.
 #[test]
 fn evaluate_logic_rejects_invalid_shelf_keys() {
-    assert_invalid_keys_rejected("datamile.shelf", "shelf");
+    assert_invalid_keys_rejected("datamile.shelf", "shelf", "media = \"album\"");
 }
 
-/// An empty table and an omitted key both mean `Null`, not an empty string.
+/// Zero returns, one nil, and all-nil returns are keyless and map to Null.
+/// This catches a keyless entity that sorts before keyed entities.
 #[test]
 fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
     let (_dir, engine, path) = setup(
         r#"
-        datamile.order("empty", { media = "album", sort = function() return {} end })
-        datamile.order("missing", { media = "album", sort = function() return nil end })
+        d.media("album", {})
+        datamile.order("zero", { reads = "album", sort = function() return end })
+        datamile.order("one_nil", { reads = "album", sort = function() return nil end })
+        datamile.order("all_nil", { reads = "album", sort = function() return nil, nil end })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
@@ -1084,18 +1108,35 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
         .evaluate_logic_json("album", r#"{"album": {}}"#)
         .expect("evaluate logic");
 
-    assert_eq!(res.orders["empty"], SortKey::Null);
-    assert!(!res.orders.contains_key("missing"));
+    assert_eq!(res.orders["zero"], SortKey::Null);
+    assert_eq!(res.orders["one_nil"], SortKey::Null);
+    assert_eq!(res.orders["all_nil"], SortKey::Null);
 }
 
-/// Every logic unit must declare media. A missing scope is a config error, not
-/// a silent album default.
+/// Every Filter, Grouper, and Order must declare reads.
 #[test]
-fn logic_units_require_a_media_scope() {
+fn logic_units_require_reads() {
     for decl in [
         r#"datamile.filter("x", { label = "X" })"#,
         r#"datamile.grouper("x", { label = "X" })"#,
         r#"datamile.order("x", { label = "X" })"#,
+    ] {
+        let (_dir, engine, path) = setup(decl);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("a unit without reads must fail");
+
+        assert!(
+            format!("{err:#}").contains("'reads'"),
+            "{decl}: unexpected error: {err:#}"
+        );
+    }
+}
+
+/// The old unit kinds still require a media scope until they are removed.
+#[test]
+fn old_units_require_a_media_scope() {
+    for decl in [
         r#"datamile.library("x", { label = "X" })"#,
         r#"datamile.shelf("x", { label = "X" })"#,
         r#"datamile.cabinet("x", { label = "X" })"#,
@@ -1113,36 +1154,437 @@ fn logic_units_require_a_media_scope() {
 }
 
 /// A blank string, an empty list or a non-string entry is as wrong as a
-/// missing scope.
+/// missing reads field.
 #[test]
-fn logic_units_reject_blank_media_scopes() {
+fn logic_units_reject_blank_reads() {
     for decl in [
-        r#"datamile.filter("x", { media = "", label = "X" })"#,
-        r#"datamile.filter("x", { media = {}, label = "X" })"#,
-        r#"datamile.filter("x", { media = { "" }, label = "X" })"#,
-        r#"datamile.filter("x", { media = 1, label = "X" })"#,
+        r#"datamile.filter("x", { reads = "", label = "X" })"#,
+        r#"datamile.filter("x", { reads = {}, label = "X" })"#,
+        r#"datamile.filter("x", { reads = { "" }, label = "X" })"#,
+        r#"datamile.filter("x", { reads = 1, label = "X" })"#,
+        r#"datamile.grouper("x", { reads = {}, label = "X" })"#,
+        r#"datamile.order("x", { reads = "", label = "X" })"#,
     ] {
         let (_dir, engine, path) = setup(decl);
         let err = engine
             .evaluate_config(&path)
-            .expect_err("a blank scope must fail");
+            .expect_err("a blank read list must fail");
 
         assert!(
-            format!("{err:#}").contains("'media'"),
+            format!("{err:#}").contains("'reads'"),
             "{decl}: unexpected error: {err:#}"
         );
     }
 }
 
-/// A unit may name several media types; the list is deduplicated.
+/// Reads derive the media coverage and the reads list is kept as written.
 #[test]
-fn logic_units_accept_a_media_list() {
+fn logic_units_accept_a_read_list() {
     let (_dir, engine, path) = setup(
-        r#"datamile.filter("x", { media = { "album", "book", "album" }, label = "X" })"#,
+        r#"
+        d.media("album", {})
+        d.media("book", {})
+        datamile.filter("x", {
+            reads = { "album.tags", "album.objects", "book.tags" },
+            label = "X",
+        })
+        "#,
     );
     let evaluated = engine.evaluate_config(&path).expect("evaluate config");
 
     assert_eq!(evaluated.manifest.filters["x"].media, vec!["album", "book"]);
+    assert_eq!(
+        evaluated.manifest.filters["x"].reads,
+        vec!["album.tags", "album.objects", "book.tags"]
+    );
+}
+
+/// A bad read declaration fails the config load before any entity runs.
+#[test]
+fn logic_reads_fail_the_config_load() {
+    for (declaration, expected) in [
+        (
+            r#"
+            d.media("album", {})
+            datamile.filter("bad", { reads = "album..genre", match = function() end })
+            "#,
+            "album..genre",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            datamile.filter("bad", { reads = "mystery.tags", match = function() end })
+            "#,
+            "mystery",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            d.media("book", {})
+            datamile.filter("bad", {
+                reads = { "album.tags", nil, "book.tags" },
+                match = function() end,
+            })
+            "#,
+            "'reads'",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            datamile.grouper("bad", {
+                reads = { "album.tags", "album.tags" },
+                select = function() end,
+            })
+            "#,
+            "duplicate read",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            datamile.order("bad", {
+                reads = { "album.tags", "album.objects" },
+                sort = function() end,
+            })
+            "#,
+            "one key per entity",
+        ),
+    ] {
+        let (_dir, engine, path) = setup(declaration);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("a bad read must fail the load");
+        let message = format!("{err:#}");
+
+        assert!(
+            message.contains(expected),
+            "{declaration}: expected '{expected}' in {message}"
+        );
+    }
+}
+
+/// A Filter match receives the value at its read, not the whole entity.
+/// This catches a hook that sees the entity table and compares it with a
+/// scalar, which would silently reject every matching entity.
+#[test]
+fn filter_match_receives_the_read_value() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("noise", {
+            reads = "album.tags.genre",
+            match = function(genre) return genre == "Noise" end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let noise = engine
+        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("noise entity");
+    assert!(noise.filters.contains("noise"));
+
+    let ambient = engine
+        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Ambient"}}}"#)
+        .expect("ambient entity");
+    assert!(!ambient.filters.contains("noise"));
+
+    let missing = engine
+        .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+        .expect("missing genre");
+    assert!(!missing.filters.contains("noise"));
+}
+
+/// A wrong hook return names the unit, the read locator, and the received type.
+#[test]
+fn logic_return_shapes_name_unit_locator_and_type() {
+    for (declaration, expected) in [
+        (
+            r#"
+            d.media("album", {})
+            datamile.filter("noise", {
+                reads = "album.tags.genre",
+                match = function() return {} end,
+            })
+            "#,
+            "filter 'noise' locator 'album.tags.genre': match returned a table, expected true, false or nil",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            datamile.grouper("genre", {
+                reads = "album.tags.styles",
+                select = function() return 1 end,
+            })
+            "#,
+            "grouper 'genre' locator 'album.tags.styles': select returned a number, expected a string, a list of strings or nil",
+        ),
+        (
+            r#"
+            d.media("album", {})
+            datamile.order("albumartist", {
+                reads = "album.tags",
+                sort = function() return {} end,
+            })
+            "#,
+            "order 'albumartist' locator 'album.tags': sort returned a table, expected strings, finite numbers, or nil",
+        ),
+    ] {
+        let (_dir, engine, path) = setup(declaration);
+        engine.evaluate_config(&path).expect("evaluate config");
+
+        let err = engine
+            .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+            .expect_err("a wrong return shape must fail the entity");
+        let message = format!("{err:#}");
+
+        assert!(
+            message.contains(expected),
+            "expected '{expected}' in {message}"
+        );
+    }
+}
+
+/// A Grouper rejects an empty string and treats an empty list as no group.
+#[test]
+fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("bad", {
+            reads = "album.tags.genre",
+            select = function() return "" end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let err = engine
+        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect_err("an empty group name must fail");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(
+            "grouper 'bad' locator 'album.tags.genre': select returned an empty string, expected a string, a list of strings or nil"
+        ),
+        "{message}"
+    );
+
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("none", {
+            reads = "album.tags.genre",
+            select = function() return {} end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+        .expect("an empty list is no group");
+    assert!(!res.groupers.contains_key("none"));
+}
+
+/// An Order hook returns multiple values with a fixed tuple length.
+/// This checks that strings, finite numbers, and nil slots keep their
+/// positions, and that tables, booleans, and non-finite numbers fail with the
+/// unit and locator.
+#[test]
+fn order_sort_accepts_scalars_and_nil_and_rejects_bad_values() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.order("mixed", {
+            reads = "album",
+            sort = function() return "a", 2, nil, 1.5 end,
+        })
+        datamile.order("empty_string", {
+            reads = "album",
+            sort = function() return "" end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let res = engine
+        .evaluate_logic_json("album", r#"{"album":{}}"#)
+        .expect("valid order values");
+    assert_eq!(
+        res.orders["mixed"],
+        SortKey::Tuple(vec![
+            SortKey::String("a".to_string()),
+            SortKey::Number(2),
+            SortKey::Null,
+            SortKey::Float(1.5),
+        ])
+    );
+    assert_eq!(
+        res.orders["empty_string"],
+        SortKey::Tuple(vec![SortKey::String(String::new())])
+    );
+
+    for (expression, expected) in [
+        (
+            "{}",
+            "sort returned a table, expected strings, finite numbers, or nil",
+        ),
+        (
+            "true",
+            "sort returned a boolean, expected strings, finite numbers, or nil",
+        ),
+        (
+            "0/0",
+            "sort returned a non-finite number, expected strings, finite numbers, or nil",
+        ),
+        (
+            "1/0",
+            "sort returned a non-finite number, expected strings, finite numbers, or nil",
+        ),
+        (
+            "-1/0",
+            "sort returned a non-finite number, expected strings, finite numbers, or nil",
+        ),
+    ] {
+        let declaration = format!(
+            r#"
+            d.media("album", {{}})
+            datamile.order("bad", {{
+                reads = "album.tags",
+                sort = function() return {expression} end,
+            }})
+            "#
+        );
+        let (_dir, engine, path) = setup(&declaration);
+        engine.evaluate_config(&path).expect("evaluate config");
+
+        let err = engine
+            .evaluate_logic_json("album", r#"{"album":{"tags":{}}}"#)
+            .expect_err("a bad order value must fail the entity");
+        let message = format!("{err:#}");
+        let expected = format!("order 'bad' locator 'album.tags': {expected}");
+
+        assert!(
+            message.contains(&expected),
+            "expected '{expected}' in {message}"
+        );
+    }
+}
+
+/// A hook writes into the table it receives.
+/// This checks that the next covering read still sees the original Lock data,
+/// so one hook cannot corrupt another run for the same entity.
+#[test]
+fn a_hook_cannot_change_the_value_seen_by_the_next_run() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("fresh", {
+            reads = { "album.tags", "album.tags.genre" },
+            match = function(value)
+                if type(value) == "table" then
+                    value.genre = "Changed"
+                    return false
+                end
+                return value == "Noise"
+            end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    for _ in 0..2 {
+        let res = engine
+            .evaluate_logic_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
+            .expect("evaluate logic");
+        assert!(res.filters.contains("fresh"));
+    }
+}
+
+/// One hook raises an error for one Entity.
+/// This checks that the failed Entity returns an error while the other
+/// Entities in the batch still evaluate.
+#[test]
+fn a_throwing_hook_fails_one_entity_and_keeps_the_rest() {
+    let (_dir, _engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.filter("ok", {
+            reads = "album.tags.genre",
+            match = function(genre)
+                if genre == "boom" then error("hook exploded") end
+                return true
+            end,
+        })
+        "#,
+    );
+
+    let requests = vec![
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"good"}}}"#),
+        },
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"boom"}}}"#),
+        },
+        EvaluationRequest {
+            media_type: Arc::from("album"),
+            raw_json: Arc::from(r#"{"album":{"tags":{"genre":"good"}}}"#),
+        },
+    ];
+
+    let results = evaluate_in_parallel(
+        || crate::evaluate::open_logic_vm(&path),
+        &requests,
+        2,
+        &PoolCost::new(),
+    )
+    .expect("batch");
+
+    assert!(results[0].as_ref().expect("first").filters.contains("ok"));
+    let err = results[1].as_ref().expect_err("second entity fails");
+    assert!(format!("{err:#}").contains("hook exploded"));
+    assert!(results[2].as_ref().expect("third").filters.contains("ok"));
+}
+
+/// A Grouper declares two reads that can return the same group name.
+/// This checks that both reads contribute and that a repeated name lands once.
+#[test]
+fn a_multi_read_grouper_contributes_from_each_read() {
+    let (_dir, engine, path) = setup(
+        r#"
+        d.media("album", {})
+        datamile.grouper("genre_or_style", {
+            reads = { "album.tags.genre", "album.tags.styles" },
+            select = function(value) return value end,
+        })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let both = engine
+        .evaluate_logic_json(
+            "album",
+            r#"{"album":{"tags":{"genre":"Electronic","styles":["Post Rock","Downtempo"]}}}"#,
+        )
+        .expect("two reads");
+    assert_eq!(
+        both.groupers["genre_or_style"],
+        vec![
+            "Electronic".to_string(),
+            "Post Rock".to_string(),
+            "Downtempo".to_string(),
+        ]
+    );
+
+    let same = engine
+        .evaluate_logic_json(
+            "album",
+            r#"{"album":{"tags":{"genre":"Noise","styles":"Noise"}}}"#,
+        )
+        .expect("same group twice");
+    assert_eq!(same.groupers["genre_or_style"], vec!["Noise".to_string()]);
 }
 
 /// A compile guard hides lock files from every reader and drops its hold when
@@ -1187,9 +1629,9 @@ const NAME_UNITS: [(&str, &str); 10] = [
         "d.interface",
         r"d.interface({name}, { run = function(_ctx) end })",
     ),
-    ("d.filter", r#"d.filter({name}, { media = "album" })"#),
-    ("d.grouper", r#"d.grouper({name}, { media = "album" })"#),
-    ("d.order", r#"d.order({name}, { media = "album" })"#),
+    ("d.filter", r#"d.filter({name}, { reads = "album" })"#),
+    ("d.grouper", r#"d.grouper({name}, { reads = "album" })"#),
+    ("d.order", r#"d.order({name}, { reads = "album" })"#),
     ("d.library", r#"d.library({name}, { media = "album" })"#),
     ("d.shelf", r#"d.shelf({name}, { media = "album" })"#),
     ("d.cabinet", r#"d.cabinet({name}, { media = "album" })"#),
@@ -1203,7 +1645,8 @@ fn declaration_names_reject_non_identifiers_and_all_digits() {
     for (kind, template) in NAME_UNITS {
         for name in ["Upper", "with-hyphen", "with.dot", "123", "a b", ""] {
             let declaration = template.replace("{name}", &format!("{name:?}"));
-            let (_dir, engine, path) = setup(&declaration);
+            let (_dir, engine, path) =
+                setup(&format!("d.media(\"album\", {{}})\n{declaration}"));
 
             let err = engine.evaluate_config(&path).unwrap_err();
             let message = format!("{err:#}");
@@ -1223,7 +1666,8 @@ fn declaration_names_accept_lowercase_identifiers() {
     for (kind, template) in NAME_UNITS {
         for name in ["ambient50", "a_1", "track"] {
             let declaration = template.replace("{name}", &format!("{name:?}"));
-            let (_dir, engine, path) = setup(&declaration);
+            let (_dir, engine, path) =
+                setup(&format!("d.media(\"album\", {{}})\n{declaration}"));
 
             engine
                 .evaluate_config(&path)
@@ -1238,7 +1682,9 @@ fn declaration_names_accept_lowercase_identifiers() {
 fn duplicate_declaration_names_are_refused() {
     for (kind, template) in NAME_UNITS {
         let declaration = template.replace("{name}", "\"probe\"");
-        let (_dir, engine, path) = setup(&format!("{declaration}\n{declaration}"));
+        let (_dir, engine, path) = setup(&format!(
+            "d.media(\"album\", {{}})\n{declaration}\n{declaration}"
+        ));
 
         let err = engine
             .evaluate_config(&path)

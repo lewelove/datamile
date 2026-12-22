@@ -1,14 +1,66 @@
--- Every logic unit must declare the media types it applies to. There is no
--- default: the shared scope helper rejects nil, "" and {}. The validated list
--- is written back onto the registry entry, so evaluation reads one shape.
+-- A Logic unit declares lock-rooted locators under `reads`. The first step of
+-- each locator names a Media type, so the reads give both the unit's coverage
+-- and the value each hook run receives.
+local FILTER_EXPECTED = "true, false or nil"
+local GROUPER_EXPECTED = "a string, a list of strings or nil"
+local ORDER_EXPECTED = "strings, finite numbers, or nil"
+local READS_ERROR =
+    "%s: 'reads' must be a non-empty string or list of non-empty strings"
+
+local function read_parts(read)
+    local dot = string.find(read, ".", 1, true)
+    if dot == nil then
+        return read, nil
+    end
+    return string.sub(read, 1, dot - 1), string.sub(read, dot + 1)
+end
+
+local function unit_reads(kind, name, def)
+    local owner = kind .. " '" .. name .. "'"
+    local reads = def.reads
+    if type(reads) == "string" then
+        if reads == "" then
+            error(string.format(READS_ERROR, owner))
+        end
+        reads = { reads }
+    elseif type(reads) == "table" and datamile.tbl.islist(reads) then
+        local list = {}
+        for _, entry in ipairs(reads) do
+            if type(entry) ~= "string" or entry == "" then
+                error(string.format(READS_ERROR, owner))
+            end
+            table.insert(list, entry)
+        end
+        if #list == 0 then
+            error(string.format(READS_ERROR, owner))
+        end
+        reads = list
+    else
+        error(string.format(READS_ERROR, owner))
+    end
+
+    def.reads = reads
+    local media, seen = {}, {}
+    for _, read in ipairs(reads) do
+        local declared = read_parts(read)
+        if not seen[declared] then
+            seen[declared] = true
+            table.insert(media, declared)
+        end
+    end
+    def.media = media
+
+    return reads
+end
+
+-- The old unit kinds still use a media list until their contract ticket.
 local function unit_media(kind, name, def)
     def.media = __DATAMILE_SCOPE_MEDIA(kind .. " '" .. name .. "'", def.media)
     return def.media
 end
 
 -- `evaluate_config` always reads the manifest before any entity is evaluated,
--- so `unit_media` has already replaced every `media` with its list. This reads
--- that one shape directly.
+-- so `unit_reads` and `unit_media` have already written every list.
 local function applies(def, media_type)
     for _, declared in ipairs(def.media) do
         if declared == media_type then
@@ -16,6 +68,96 @@ local function applies(def, media_type)
         end
     end
     return false
+end
+
+-- Keeps every return value, including trailing nils, by recording the count.
+local function pack(...)
+    return { n = select("#", ...), ... }
+end
+
+-- Each run receives its own deep copy, so a hook cannot change the next run.
+local function fresh_value(entity, steps)
+    return datamile.tbl.deepcopy(datamile.get(entity, steps))
+end
+
+-- Runs `fn(read, steps)` once for each read whose media type matches.
+local function for_each_covering_read(def, media_type, fn)
+    for _, read in ipairs(def.reads or {}) do
+        local media, steps = read_parts(read)
+        if media == media_type then
+            fn(read, steps)
+        end
+    end
+end
+
+local function shape_error(kind, name, read, hook, got, expected)
+    error(string.format(
+        "%s '%s' locator '%s': %s returned %s, expected %s",
+        kind, name, read, hook, got, expected), 0)
+end
+
+local function check_match(name, read, result)
+    if result == nil or type(result) == "boolean" then
+        return result == true
+    end
+    shape_error("filter", name, read, "match", "a " .. type(result),
+        FILTER_EXPECTED)
+end
+
+local function grouper_names(name, read, result)
+    if result == nil then
+        return {}
+    end
+    if type(result) == "string" then
+        if result == "" then
+            shape_error("grouper", name, read, "select", "an empty string",
+                GROUPER_EXPECTED)
+        end
+        return { result }
+    end
+    if type(result) ~= "table" or not datamile.tbl.islist(result) then
+        shape_error("grouper", name, read, "select", "a " .. type(result),
+            GROUPER_EXPECTED)
+    end
+
+    local names = {}
+    for _, item in ipairs(result) do
+        if type(item) ~= "string" then
+            shape_error("grouper", name, read, "select", "a " .. type(item),
+                GROUPER_EXPECTED)
+        end
+        if item == "" then
+            shape_error("grouper", name, read, "select", "an empty string",
+                GROUPER_EXPECTED)
+        end
+        table.insert(names, item)
+    end
+    return names
+end
+
+local function order_slots(name, read, results)
+    if not results[1] then
+        error(string.format("Error evaluating order '%s': %s", name, tostring(results[2])))
+    end
+
+    local count = results.n - 1
+    local packed = { n = count }
+    for index = 1, count do
+        local item = results[index + 1]
+        local item_type = type(item)
+        if item_type == "number" then
+            if item ~= item or item == math.huge or item == -math.huge then
+                shape_error("order", name, read, "sort", "a non-finite number",
+                    ORDER_EXPECTED)
+            end
+        elseif item_type ~= "string" and item_type ~= "nil" then
+            shape_error("order", name, read, "sort", "a " .. item_type,
+                ORDER_EXPECTED)
+        end
+        packed[index] = item
+    end
+
+    return packed
 end
 
 function __DATAMILE_GET_LOGIC_MANIFEST()
@@ -34,11 +176,18 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         cabinets_order = REGISTRY.cabinets_order or {}
     }
     for k, v in pairs(REGISTRY.filters or {}) do
-        manifest.filters[k] = { media = unit_media("filter", k, v), label = v.label or k }
+        local reads = unit_reads("filter", k, v)
+        manifest.filters[k] = {
+            media = v.media,
+            reads = reads,
+            label = v.label or k
+        }
     end
     for k, v in pairs(REGISTRY.groupers or {}) do
+        local reads = unit_reads("grouper", k, v)
         manifest.groupers[k] = {
-            media = unit_media("grouper", k, v),
+            media = v.media,
+            reads = reads,
             label = v.label or k,
             index = v.index,
             count = v.count,
@@ -46,8 +195,10 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
         }
     end
     for k, v in pairs(REGISTRY.orders or {}) do
+        local reads = unit_reads("order", k, v)
         manifest.orders[k] = {
-            media = unit_media("order", k, v),
+            media = v.media,
+            reads = reads,
             label = v.label or k,
             reverse = v.reverse or false
         }
@@ -79,8 +230,7 @@ function __DATAMILE_GET_LOGIC_MANIFEST()
     return manifest
 end
 
--- Evaluates only the units declared for `media_type`, so two media types can
--- reuse ids without leaking matches into each other.
+-- Evaluates each Filter, Grouper, and Order once per Entity per covering read.
 function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     local res = {
         filters = {},
@@ -92,45 +242,51 @@ function __DATAMILE_EVALUATE_LOGIC(media_type, entity)
     }
 
     for k, v in pairs(REGISTRY.filters or {}) do
-        if applies(v, media_type) and type(v.match) == "function" then
-            local ok, match_res = pcall(v.match, entity)
-            if ok and match_res then
-                res.filters[k] = true
-            elseif not ok then
-                error(string.format("Error evaluating filter '%s': %s", k, tostring(match_res)))
-            end
+        if type(v.match) == "function" then
+            for_each_covering_read(v, media_type, function(read, steps)
+                local value = fresh_value(entity, steps)
+                local ok, match_res = pcall(v.match, value)
+                if not ok then
+                    error(string.format(
+                        "Error evaluating filter '%s': %s", k, tostring(match_res)))
+                end
+                if check_match(k, read, match_res) then
+                    res.filters[k] = true
+                end
+            end)
         end
     end
 
     for k, v in pairs(REGISTRY.groupers or {}) do
-        if applies(v, media_type) and type(v.select) == "function" then
-            local ok, sel_res = pcall(v.select, entity)
-            if ok and sel_res ~= nil then
-                if type(sel_res) == "table" then
-                    local items = {}
-                    for _, item in ipairs(sel_res) do
-                        if item ~= nil and item ~= "" then
-                            table.insert(items, tostring(item))
-                        end
-                    end
-                    res.groupers[k] = items
-                elseif sel_res ~= "" then
-                    res.groupers[k] = { tostring(sel_res) }
+        if type(v.select) == "function" then
+            local names, seen = {}, {}
+            for_each_covering_read(v, media_type, function(read, steps)
+                local value = fresh_value(entity, steps)
+                local ok, sel_res = pcall(v.select, value)
+                if not ok then
+                    error(string.format(
+                        "Error evaluating grouper '%s': %s", k, tostring(sel_res)))
                 end
-            elseif not ok then
-                error(string.format("Error evaluating grouper '%s': %s", k, tostring(sel_res)))
+                for _, group in ipairs(grouper_names(k, read, sel_res)) do
+                    if not seen[group] then
+                        seen[group] = true
+                        table.insert(names, group)
+                    end
+                end
+            end)
+            if #names > 0 then
+                res.groupers[k] = names
             end
         end
     end
 
     for k, v in pairs(REGISTRY.orders or {}) do
-        if applies(v, media_type) and type(v.sort) == "function" then
-            local ok, sort_res = pcall(v.sort, entity)
-            if ok and sort_res ~= nil then
-                res.orders[k] = sort_res
-            elseif not ok then
-                error(string.format("Error evaluating order '%s': %s", k, tostring(sort_res)))
-            end
+        if type(v.sort) == "function" then
+            for_each_covering_read(v, media_type, function(read, steps)
+                local value = fresh_value(entity, steps)
+                local results = pack(pcall(v.sort, value))
+                res.orders[k] = order_slots(k, read, results)
+            end)
         end
     end
 

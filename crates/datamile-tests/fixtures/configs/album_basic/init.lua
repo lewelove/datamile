@@ -81,24 +81,24 @@ d.library("library", {
     end,
 })
 d.filter("owned", {
-    media = "album",
+    reads = "album.objects.info",
     label = "Owned",
-    match = function(album)
-        return album.objects.info.owned
+    match = function(info)
+        return info.owned
     end,
 })
 d.grouper("genre", {
-    media = "album",
+    reads = "album.tags.genre",
     label = "Genre",
-    select = function(album)
-        return album.tags.genre
+    select = function(genre)
+        return genre
     end,
 })
 d.order("alpha", {
-    media = "album",
+    reads = "album.tags.album",
     label = "A-Z",
     sort = function(album)
-        return album.tags.album
+        return album
     end,
 })
 d.shelf("recent", {

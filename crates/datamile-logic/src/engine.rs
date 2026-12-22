@@ -129,27 +129,28 @@ pub struct EvaluationInput {
     pub raw_json: Arc<str>,
 }
 
-/// Everything the engine knows about one media type. Ids, paths, bitmaps and
-/// Lua results never leak across types.
-#[derive(Clone, Default)]
-pub(crate) struct TypeIndex {
-    pub media_type: String,
-    pub entities: HashMap<u32, EntityRecord>,
-    pub(crate) id_to_uid: HashMap<String, u32>,
-    pub(crate) path_to_uid: HashMap<PathBuf, u32>,
-    pub(crate) libraries_cache: HashMap<String, RoaringBitmap>,
-    pub(crate) filters_cache: HashMap<String, RoaringBitmap>,
-    pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
-    pub(crate) orders_cache: HashMap<String, Vec<u32>>,
-    pub(crate) shelves_cache: HashMap<String, Vec<u32>>,
-    pub(crate) evaluated_logic: HashMap<u32, EvaluatedEntity>,
-}
-
+/// The one entity index across every media type.
+///
+/// Every cache stores uids from the same uid space `U`. A media type only
+/// scopes reads and query results, so a unit can cover several media types at
+/// once.
 #[derive(Clone)]
 pub struct LogicEngine {
     pub(crate) config_path: PathBuf,
     pub manifest: LogicManifest,
-    pub(crate) types: HashMap<String, TypeIndex>,
+    pub(crate) entities: HashMap<u32, EntityRecord>,
+    pub(crate) id_to_uid: HashMap<(String, String), u32>,
+    pub(crate) path_to_uid: HashMap<EntityKey, u32>,
+    pub(crate) evaluated_logic: HashMap<u32, EvaluatedEntity>,
+    pub(crate) identity_order: Vec<u32>,
+    pub(crate) identity_rank: Vec<u32>,
+    pub(crate) media_bitmaps: HashMap<String, RoaringBitmap>,
+    pub(crate) libraries_cache: HashMap<String, RoaringBitmap>,
+    pub(crate) filters_cache: HashMap<String, RoaringBitmap>,
+    pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
+    pub(crate) orders_cache: HashMap<String, Vec<u32>>,
+    pub(crate) order_sets_cache: HashMap<String, RoaringBitmap>,
+    pub(crate) shelves_cache: HashMap<String, Vec<u32>>,
     pub image_lookup: HashMap<String, CachedImageLookup>,
     /// Every owner of one canonical path, sorted by media type, id and steps.
     pub path_owners: HashMap<PathBuf, Vec<OwnerTarget>>,
@@ -162,7 +163,19 @@ impl LogicEngine {
         Self {
             config_path,
             manifest,
-            types: HashMap::new(),
+            entities: HashMap::new(),
+            id_to_uid: HashMap::new(),
+            path_to_uid: HashMap::new(),
+            evaluated_logic: HashMap::new(),
+            identity_order: Vec::new(),
+            identity_rank: Vec::new(),
+            media_bitmaps: HashMap::new(),
+            libraries_cache: HashMap::new(),
+            filters_cache: HashMap::new(),
+            groupers_cache: HashMap::new(),
+            orders_cache: HashMap::new(),
+            order_sets_cache: HashMap::new(),
+            shelves_cache: HashMap::new(),
             image_lookup: HashMap::new(),
             path_owners: HashMap::new(),
             next_uid: 1,
@@ -178,17 +191,12 @@ impl LogicEngine {
     pub fn evaluation_inputs(&self) -> Vec<EvaluationInput> {
         let mut inputs = Vec::with_capacity(self.entity_count());
 
-        for (media_type, index) in &self.types {
-            // One handle per media type, then a refcount increment per entity.
-            let media_type: Arc<str> = Arc::from(media_type.as_str());
-
-            for (&uid, record) in &index.entities {
-                inputs.push(EvaluationInput {
-                    uid,
-                    media_type: Arc::clone(&media_type),
-                    raw_json: Arc::clone(&record.raw_json),
-                });
-            }
+        for (&uid, record) in &self.entities {
+            inputs.push(EvaluationInput {
+                uid,
+                media_type: Arc::from(record.media_type.as_str()),
+                raw_json: Arc::clone(&record.raw_json),
+            });
         }
 
         inputs
@@ -207,17 +215,13 @@ impl LogicEngine {
         manifest: LogicManifest,
         mut results: HashMap<u32, EvaluatedEntity>,
     ) {
-        for index in self.types.values_mut() {
-            let mut evaluated = HashMap::with_capacity(index.entities.len());
-
-            for &uid in index.entities.keys() {
-                if let Some(result) = results.remove(&uid) {
-                    evaluated.insert(uid, result);
-                }
+        let mut evaluated = HashMap::with_capacity(self.entities.len());
+        for &uid in self.entities.keys() {
+            if let Some(result) = results.remove(&uid) {
+                evaluated.insert(uid, result);
             }
-
-            index.evaluated_logic = evaluated;
         }
+        self.evaluated_logic = evaluated;
 
         self.config_path = config_path.to_path_buf();
         self.manifest = manifest;
@@ -225,7 +229,19 @@ impl LogicEngine {
     }
 
     pub fn clear(&mut self) {
-        self.types.clear();
+        self.entities.clear();
+        self.id_to_uid.clear();
+        self.path_to_uid.clear();
+        self.evaluated_logic.clear();
+        self.identity_order.clear();
+        self.identity_rank.clear();
+        self.media_bitmaps.clear();
+        self.libraries_cache.clear();
+        self.filters_cache.clear();
+        self.groupers_cache.clear();
+        self.orders_cache.clear();
+        self.order_sets_cache.clear();
+        self.shelves_cache.clear();
         self.image_lookup.clear();
         self.path_owners.clear();
         self.next_uid = 1;
@@ -234,9 +250,9 @@ impl LogicEngine {
     #[must_use]
     pub fn media_types(&self) -> Vec<(String, usize)> {
         let mut types: Vec<(String, usize)> = self
-            .types
+            .media_bitmaps
             .iter()
-            .map(|(media_type, index)| (media_type.clone(), index.entities.len()))
+            .map(|(media_type, bitmap)| (media_type.clone(), bitmap.len() as usize))
             .collect();
         types.sort();
         types
@@ -244,9 +260,7 @@ impl LogicEngine {
 
     /// Every entity across every media type, for whole-library payloads.
     pub fn all_entities(&self) -> impl Iterator<Item = &EntityRecord> {
-        self.types
-            .values()
-            .flat_map(|index| index.entities.values())
+        self.entities.values()
     }
 
     /// Every indexed entity as its key.
@@ -256,16 +270,13 @@ impl LogicEngine {
     #[must_use]
     pub fn entity_keys(&self) -> std::collections::BTreeSet<EntityKey> {
         self.all_entities()
-            .map(|record| EntityKey {
-                media_type: record.media_type.clone(),
-                dir: record.path.clone(),
-            })
+            .map(|record| entity_key(&record.media_type, &record.path))
             .collect()
     }
 
     #[must_use]
     pub fn entity_count(&self) -> usize {
-        self.types.values().map(|index| index.entities.len()).sum()
+        self.entities.len()
     }
 
     pub fn remove_entity_by_type_and_path(
@@ -274,31 +285,26 @@ impl LogicEngine {
         path: &Path,
     ) -> Option<String> {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let index = self.types.get(media_type)?;
-        let uid = *index.path_to_uid.get(&canon)?;
-        let id = index.entities.get(&uid)?.id.clone();
+        let key = entity_key(media_type, &canon);
+        let uid = *self.path_to_uid.get(&key)?;
+        let id = self.entities.get(&uid)?.id.clone();
 
         self.remove_entity_by_id(media_type, &id);
         Some(id)
     }
 
     pub(crate) fn remove_entity_by_id(&mut self, media_type: &str, id: &str) {
-        let Some(index) = self.types.get_mut(media_type) else {
+        let key = (media_type.to_string(), id.to_string());
+        let Some(uid) = self.id_to_uid.remove(&key) else {
             return;
         };
-        let Some(uid) = index.id_to_uid.remove(id) else {
-            return;
-        };
 
-        index.evaluated_logic.remove(&uid);
+        self.evaluated_logic.remove(&uid);
 
-        if let Some(record) = index.entities.remove(&uid) {
-            index.path_to_uid.remove(&record.path);
-
-            let key = EntityKey {
-                media_type: media_type.to_string(),
-                dir: record.path.clone(),
-            };
+        if let Some(record) = self.entities.remove(&uid) {
+            let key = entity_key(media_type, &record.path);
+            self.path_to_uid.remove(&key);
+            self.clear_uid_from_caches(uid, media_type);
 
             for location in &record.locations {
                 self.forget_path_owner(&location.path, media_type, &record.id);
@@ -307,6 +313,33 @@ impl LogicEngine {
             for (_, addr) in &record.image_namespaces {
                 self.forget_image_owner(addr, &key);
             }
+        }
+    }
+
+    /// Clears one removed uid from every bitmap and sequence cache.
+    fn clear_uid_from_caches(&mut self, uid: u32, media_type: &str) {
+        if let Some(bitmap) = self.media_bitmaps.get_mut(media_type) {
+            bitmap.remove(uid);
+        }
+        for bitmap in self.libraries_cache.values_mut() {
+            bitmap.remove(uid);
+        }
+        for bitmap in self.filters_cache.values_mut() {
+            bitmap.remove(uid);
+        }
+        for groups in self.groupers_cache.values_mut() {
+            for bitmap in groups.values_mut() {
+                bitmap.remove(uid);
+            }
+        }
+        for bitmap in self.order_sets_cache.values_mut() {
+            bitmap.remove(uid);
+        }
+        for uids in self.orders_cache.values_mut() {
+            uids.retain(|item| *item != uid);
+        }
+        for uids in self.shelves_cache.values_mut() {
+            uids.retain(|item| *item != uid);
         }
     }
 
@@ -342,13 +375,11 @@ impl LogicEngine {
         entity_dir_canon: &Path,
         id: &str,
     ) -> anyhow::Result<()> {
-        let existing_path = self.types.get(media_type).and_then(|index| {
-            index
-                .id_to_uid
-                .get(id)
-                .and_then(|uid| index.entities.get(uid))
-                .map(|record| record.path.clone())
-        });
+        let existing_path = self
+            .id_to_uid
+            .get(&(media_type.to_string(), id.to_string()))
+            .and_then(|uid| self.entities.get(uid))
+            .map(|record| record.path.clone());
 
         if let Some(existing_path) = existing_path
             && existing_path != entity_dir_canon
@@ -363,13 +394,11 @@ impl LogicEngine {
             self.remove_entity_by_type_and_path(media_type, &existing_path);
         }
 
-        let old_id = self.types.get(media_type).and_then(|index| {
-            index
-                .path_to_uid
-                .get(entity_dir_canon)
-                .and_then(|uid| index.entities.get(uid))
-                .map(|record| record.id.clone())
-        });
+        let old_id = self
+            .path_to_uid
+            .get(&entity_key(media_type, entity_dir_canon))
+            .and_then(|uid| self.entities.get(uid))
+            .map(|record| record.id.clone());
         if let Some(old_id) = old_id
             && old_id != id
         {
@@ -462,10 +491,7 @@ impl LogicEngine {
             });
         }
 
-        let key = EntityKey {
-            media_type: media_type.clone(),
-            dir: entity.path.clone(),
-        };
+        let key = entity_key(&media_type, &entity.path);
         // The address digests the rendering spec, so an address that already
         // exists was rendered with the same parameters; only its owners grow.
         for image in images {
@@ -482,34 +508,33 @@ impl LogicEngine {
             }
         }
 
-        let index = self
-            .types
-            .entry(media_type.clone())
-            .or_insert_with(|| TypeIndex {
-                media_type: media_type.clone(),
-                ..TypeIndex::default()
-            });
-        index.id_to_uid.insert(entity.id.clone(), uid);
-        index.path_to_uid.insert(entity.path.clone(), uid);
-        index.evaluated_logic.insert(uid, eval_res);
-        index.entities.insert(uid, entity);
+        self.id_to_uid
+            .insert((media_type.clone(), entity.id.clone()), uid);
+        self.path_to_uid.insert(key, uid);
+        self.evaluated_logic.insert(uid, eval_res);
+        self.entities.insert(uid, entity);
+        self.media_bitmaps
+            .entry(media_type)
+            .or_default()
+            .insert(uid);
 
         Ok(())
     }
 
     #[must_use]
     pub fn entity_record(&self, media_type: &str, id: &str) -> Option<&EntityRecord> {
-        let index = self.types.get(media_type)?;
-        let uid = index.id_to_uid.get(id)?;
-        index.entities.get(uid)
+        let uid = *self
+            .id_to_uid
+            .get(&(media_type.to_string(), id.to_string()))?;
+        self.entities.get(&uid)
     }
 
     #[must_use]
     pub fn entity_id_by_path(&self, media_type: &str, path: &Path) -> Option<&str> {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let index = self.types.get(media_type)?;
-        let uid = index.path_to_uid.get(&canon)?;
-        index.entities.get(uid).map(|r| r.id.as_str())
+        let key = entity_key(media_type, &canon);
+        let uid = *self.path_to_uid.get(&key)?;
+        self.entities.get(&uid).map(|r| r.id.as_str())
     }
 
     #[must_use]
@@ -521,6 +546,14 @@ impl LogicEngine {
     pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>> {
         let record = self.entity_record(media_type, id)?;
         Some(Arc::clone(&record.raw_json))
+    }
+}
+
+/// Builds the entity key for one media type and entity path.
+fn entity_key(media_type: &str, path: &Path) -> EntityKey {
+    EntityKey {
+        media_type: media_type.to_string(),
+        dir: path.to_path_buf(),
     }
 }
 

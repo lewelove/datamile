@@ -27,7 +27,7 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
     let mut config = std::fs::read_to_string(env.config_path())?;
     config.push_str(
         "\nd.action(\"reload_probe\", { label = \"Reload probe\", run = function(_ctx) return true end })\n\
-         d.filter(\"reload_filter\", { media = \"album\", label = \"Reload filter\", match = function(_album) return true end })\n",
+         d.filter(\"reload_filter\", { reads = \"album.tags\", label = \"Reload filter\", match = function(_tags) return true end })\n",
     );
     env.write_config(&config)?;
 

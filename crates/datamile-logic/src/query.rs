@@ -1,8 +1,8 @@
 use roaring::RoaringBitmap;
 use serde::Serialize;
 
-use crate::SortOrder;
-use crate::engine::{LogicEngine, TypeIndex};
+use crate::engine::{EntityRecord, LogicEngine};
+use crate::{SortOrder, applies_to};
 
 /// One library view request: which media, which library, how filtered and
 /// sorted.
@@ -33,14 +33,14 @@ pub struct GrouperBucket {
 impl LogicEngine {
     #[must_use]
     pub fn request_view(&self, params: ViewParams<'_>) -> Vec<String> {
-        let Some(index) = self.types.get(params.media_type) else {
+        let Some(media_mask) = self.media_bitmaps.get(params.media_type) else {
             return Vec::new();
         };
 
-        let mut final_mask = view_mask(index, params.library);
+        let mut final_mask = self.view_mask(media_mask, params.library);
 
         if let Some(lf) = params.library_filter
-            && let Some(f_mask) = index.filters_cache.get(lf)
+            && let Some(f_mask) = self.filters_cache.get(lf)
         {
             final_mask &= f_mask;
         }
@@ -50,14 +50,14 @@ impl LogicEngine {
                 let needle = fv.to_lowercase();
                 let mut searched = RoaringBitmap::new();
                 for uid in &final_mask {
-                    if let Some(record) = index.entities.get(&uid)
+                    if let Some(record) = self.entities.get(&uid)
                         && entity_matches(record, &needle)
                     {
                         searched.insert(uid);
                     }
                 }
                 final_mask = searched;
-            } else if let Some(grouper_vals) = index.groupers_cache.get(fk) {
+            } else if let Some(grouper_vals) = self.groupers_cache.get(fk) {
                 if let Some(grouper_mask) = grouper_vals.get(fv) {
                     final_mask &= grouper_mask;
                 } else {
@@ -66,14 +66,13 @@ impl LogicEngine {
             }
         }
 
-        let fallback: Vec<u32> = index.entities.keys().copied().collect();
-        let sorted_uids = index.orders_cache.get(params.sort).unwrap_or(&fallback);
-
-        let mut res: Vec<String> = sorted_uids
-            .iter()
-            .filter(|uid| final_mask.contains(**uid))
-            .filter_map(|uid| index.entities.get(uid).map(|record| record.id.clone()))
-            .collect();
+        let mut res: Vec<String> = if let Some(sorted_uids) =
+            self.order_uids_for_view(params.media_type, params.sort)
+        {
+            self.ids_in_mask(sorted_uids.iter().copied(), &final_mask)
+        } else {
+            self.ids_in_mask(media_mask.iter(), &final_mask)
+        };
 
         if params.order == SortOrder::Reverse {
             res.reverse();
@@ -89,39 +88,56 @@ impl LogicEngine {
         order_key: Option<&str>,
         order: SortOrder,
     ) -> Vec<String> {
-        let Some(index) = self.types.get(media_type) else {
+        let Some(media_mask) = self.media_bitmaps.get(media_type) else {
             return Vec::new();
         };
-        let Some(native_uids) = index.shelves_cache.get(shelf_key) else {
+        if !self
+            .manifest
+            .shelves
+            .get(shelf_key)
+            .is_some_and(|def| applies_to(&def.media, media_type))
+        {
+            return Vec::new();
+        }
+        let Some(native_uids) = self.shelves_cache.get(shelf_key) else {
             return Vec::new();
         };
 
-        let mut uids = order_key.map_or_else(
-            || native_uids.clone(),
-            |ok| {
-                if ok != "original"
-                    && let Some(sorted_uids) = index.orders_cache.get(ok)
-                {
+        let mut uids: Vec<u32> = match order_key {
+            Some(ok) if ok != "original" && self.order_covers(media_type, ok) => {
+                if let Some(sorted_uids) = self.orders_cache.get(ok) {
                     let mut set = RoaringBitmap::new();
                     for &uid in native_uids {
-                        set.insert(uid);
+                        if media_mask.contains(uid) {
+                            set.insert(uid);
+                        }
                     }
-                    return sorted_uids
+                    sorted_uids
                         .iter()
                         .filter(|uid| set.contains(**uid))
                         .copied()
-                        .collect();
+                        .collect()
+                } else {
+                    native_uids
+                        .iter()
+                        .copied()
+                        .filter(|uid| media_mask.contains(*uid))
+                        .collect()
                 }
-                native_uids.clone()
-            },
-        );
+            }
+            _ => native_uids
+                .iter()
+                .copied()
+                .filter(|uid| media_mask.contains(*uid))
+                .collect(),
+        };
 
         if order == SortOrder::Reverse {
             uids.reverse();
         }
 
         uids.iter()
-            .filter_map(|uid| index.entities.get(uid).map(|record| record.id.clone()))
+            .filter_map(|uid| self.entities.get(uid).map(|record| record.id.clone()))
             .collect()
     }
 
@@ -133,13 +149,13 @@ impl LogicEngine {
         library_filter: Option<&str>,
         grouper: &str,
     ) -> Vec<GrouperBucket> {
-        let Some(index) = self.types.get(media_type) else {
+        let Some(media_mask) = self.media_bitmaps.get(media_type) else {
             return Vec::new();
         };
 
-        let mut view_mask = view_mask(index, library);
+        let mut view_mask = self.view_mask(media_mask, library);
         if let Some(lf) = library_filter
-            && let Some(f_mask) = index.filters_cache.get(lf)
+            && let Some(f_mask) = self.filters_cache.get(lf)
         {
             view_mask &= f_mask;
         }
@@ -147,64 +163,90 @@ impl LogicEngine {
             return Vec::new();
         }
 
-        self.build_grouper_items(index, grouper, &view_mask)
+        self.build_grouper_items(grouper, &view_mask)
     }
 
     #[must_use]
     pub fn find_ids(&self, media_type: &str, query_str: &str) -> Vec<String> {
-        let Some(index) = self.types.get(media_type) else {
+        let Some(media_mask) = self.media_bitmaps.get(media_type) else {
             return Vec::new();
         };
 
         let q = query_str.trim();
         if q.is_empty() {
-            return index.entities.values().map(|a| a.id.clone()).collect();
+            return media_mask
+                .iter()
+                .filter_map(|uid| self.entities.get(&uid).map(|record| record.id.clone()))
+                .collect();
         }
 
-        if let Some(uids) = index.libraries_cache.get(q) {
-            return uids
-                .iter()
-                .filter_map(|uid| index.entities.get(&uid).map(|a| a.id.clone()))
-                .collect();
+        if let Some(uids) = self.libraries_cache.get(q) {
+            return self.ids_in_mask(uids.iter(), media_mask);
         }
-        if let Some(uids) = index.filters_cache.get(q) {
-            return uids
-                .iter()
-                .filter_map(|uid| index.entities.get(&uid).map(|a| a.id.clone()))
-                .collect();
+        if let Some(uids) = self.filters_cache.get(q) {
+            return self.ids_in_mask(uids.iter(), media_mask);
         }
-        if let Some(uids) = index.shelves_cache.get(q) {
-            return uids
-                .iter()
-                .filter_map(|uid| index.entities.get(uid).map(|a| a.id.clone()))
-                .collect();
+        if let Some(uids) = self.shelves_cache.get(q) {
+            return self.ids_in_mask(uids.iter().copied(), media_mask);
         }
 
         let needle = q.to_lowercase();
-        index
-            .entities
-            .values()
+        media_mask
+            .iter()
+            .filter_map(|uid| self.entities.get(&uid))
             .filter(|record| entity_matches(record, &needle))
             .map(|record| record.id.clone())
             .collect()
     }
-}
 
-/// Library mask, falling back to every entity of the type for the default
-/// `library` view when the manifest declares no libraries at all.
-fn view_mask(index: &TypeIndex, library: &str) -> RoaringBitmap {
-    if index.libraries_cache.is_empty() && library == "library" {
-        return index.entities.keys().copied().collect();
+    fn ids_in_mask(
+        &self,
+        uids: impl Iterator<Item = u32>,
+        mask: &RoaringBitmap,
+    ) -> Vec<String> {
+        uids.filter(|uid| mask.contains(*uid))
+            .filter_map(|uid| self.entities.get(&uid).map(|record| record.id.clone()))
+            .collect()
     }
 
-    index
-        .libraries_cache
-        .get(library)
-        .cloned()
-        .unwrap_or_default()
+    fn order_covers(&self, media_type: &str, order_key: &str) -> bool {
+        self.manifest
+            .orders
+            .get(order_key)
+            .is_some_and(|def| applies_to(&def.media, media_type))
+    }
+
+    fn order_uids_for_view(&self, media_type: &str, sort: &str) -> Option<&[u32]> {
+        if !self.order_covers(media_type, sort) {
+            return None;
+        }
+
+        self.orders_cache.get(sort).map(Vec::as_slice)
+    }
+
+    /// Library mask, falling back to every entity of the media type for the
+    /// default `library` view when the media type has no library membership.
+    fn view_mask(&self, media_mask: &RoaringBitmap, library: &str) -> RoaringBitmap {
+        let has_library_for_media = self
+            .libraries_cache
+            .values()
+            .any(|bitmap| !(bitmap & media_mask).is_empty());
+
+        if !has_library_for_media && library == "library" {
+            return media_mask.clone();
+        }
+
+        let mut mask = self
+            .libraries_cache
+            .get(library)
+            .cloned()
+            .unwrap_or_default();
+        mask &= media_mask;
+        mask
+    }
 }
 
-fn entity_matches(record: &crate::engine::EntityRecord, needle: &str) -> bool {
+fn entity_matches(record: &EntityRecord, needle: &str) -> bool {
     record.id.to_lowercase().contains(needle)
         || record.search_texts.iter().any(|text| text.contains(needle))
 }

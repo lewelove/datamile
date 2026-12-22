@@ -1,6 +1,7 @@
 mod cache;
 mod engine;
 mod manifest;
+mod order;
 mod query;
 mod sort;
 

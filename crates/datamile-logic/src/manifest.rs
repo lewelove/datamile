@@ -5,15 +5,18 @@
 //! web app wire format, and validated by Phase 0 before any directory is
 //! touched.
 
+use std::collections::HashSet;
+
 use anyhow::{Result, bail};
+use datamile_lock::{Locator, expand_locator};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-/// One media type, or a list of them.
+/// One string, or a list of them.
 ///
-/// The Lua DSL accepts `media = "album"` and `media = { "album", "book" }`.
-/// Both forms land in a [`Vec`], so every consumer treats a single-media unit
-/// as a one-element list.
+/// The Lua DSL accepts a single value and a list for the same field. Both forms
+/// land in a [`Vec`], so every consumer treats a single value as a one-element
+/// list.
 fn one_or_many<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -58,7 +61,10 @@ pub(crate) trait MediaScope {
 pub struct FilterDef {
     #[serde(default, deserialize_with = "one_or_many")]
     pub media: Vec<String>,
-    pub label: String,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl MediaScope for FilterDef {
@@ -71,7 +77,10 @@ impl MediaScope for FilterDef {
 pub struct GrouperDef {
     #[serde(default, deserialize_with = "one_or_many")]
     pub media: Vec<String>,
-    pub label: String,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub index: Option<bool>,
     #[serde(default)]
@@ -90,7 +99,10 @@ impl MediaScope for GrouperDef {
 pub struct OrderDef {
     #[serde(default, deserialize_with = "one_or_many")]
     pub media: Vec<String>,
-    pub label: String,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub reverse: bool,
 }
@@ -245,6 +257,45 @@ impl LogicManifest {
         }
     }
 
+    /// Checks every Filter, Grouper, and Order read against the declared media
+    /// types.
+    ///
+    /// A unit must declare at least one read. Each read must parse, name a
+    /// declared media type, and appear once in the unit. An Order must take
+    /// exactly one read per media type, because it produces one key per
+    /// entity.
+    pub fn validate_reads(&self, declared_media: &[String]) -> Result<()> {
+        for (name, def) in &self.filters {
+            validate_unit_reads(
+                "filter",
+                name,
+                &def.reads,
+                declared_media,
+                ReadLimit::ManyPerMedia,
+            )?;
+        }
+        for (name, def) in &self.groupers {
+            validate_unit_reads(
+                "grouper",
+                name,
+                &def.reads,
+                declared_media,
+                ReadLimit::ManyPerMedia,
+            )?;
+        }
+        for (name, def) in &self.orders {
+            validate_unit_reads(
+                "order",
+                name,
+                &def.reads,
+                declared_media,
+                ReadLimit::OnePerMedia,
+            )?;
+        }
+
+        Ok(())
+    }
+
     /// The one media type a library declares, or `None` when the name is
     /// unknown or the library spans several media types.
     #[must_use]
@@ -292,6 +343,52 @@ impl LogicManifest {
 
         Ok(())
     }
+}
+
+/// How many reads one unit may take for the same media type.
+#[derive(Clone, Copy)]
+enum ReadLimit {
+    ManyPerMedia,
+    OnePerMedia,
+}
+
+/// Checks one unit's reads against the declared media types.
+fn validate_unit_reads(
+    kind: &str,
+    name: &str,
+    reads: &[String],
+    declared_media: &[String],
+    limit: ReadLimit,
+) -> Result<()> {
+    if reads.is_empty() {
+        bail!("{kind} '{name}' must declare at least one read");
+    }
+
+    let mut seen = HashSet::new();
+    let mut seen_media = HashSet::new();
+    for read in reads {
+        if !seen.insert(read.as_str()) {
+            bail!("{kind} '{name}' declares duplicate read '{read}'");
+        }
+
+        let expanded = expand_locator(Locator::from(read.as_str()))
+            .map_err(|error| anyhow::anyhow!("{kind} '{name}' read '{read}': {error}"))?;
+
+        if !declared_media.iter().any(|media| media == &expanded.media) {
+            bail!(
+                "{kind} '{name}' read '{read}' names undeclared media type '{}'",
+                expanded.media
+            );
+        }
+
+        if matches!(limit, ReadLimit::OnePerMedia) && !seen_media.insert(expanded.media) {
+            bail!(
+                "{kind} '{name}': an order produces one key per entity, so it takes one read per media type"
+            );
+        }
+    }
+
+    Ok(())
 }
 
 /// The logic unit that references targets, named for error messages.

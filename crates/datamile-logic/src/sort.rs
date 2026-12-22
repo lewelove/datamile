@@ -45,8 +45,9 @@ pub enum SortOrder {
 
 /// One validated sort value.
 ///
-/// `Tuple` is a flat list of scalars. Leading and middle `nil` slots in a Lua
-/// list become `Null`; trailing `nil`s are dropped by Lua before inspection.
+/// `Tuple` is a flat list of scalars. An Order hook packs its multiple return
+/// values with an explicit count, so leading, middle, and trailing `nil` slots
+/// all become `Null` in the tuple.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum SortKey {
@@ -56,6 +57,21 @@ pub enum SortKey {
     Float(f64),
     String(String),
     Tuple(Vec<Self>),
+}
+
+impl SortKey {
+    /// True when the key has no usable value: `Null`, an empty tuple, or a
+    /// tuple whose slots are all `Null`.
+    #[must_use]
+    pub fn is_keyless(&self) -> bool {
+        match self {
+            Self::Null => true,
+            Self::Tuple(items) => {
+                items.is_empty() || items.iter().all(|item| matches!(item, Self::Null))
+            }
+            _ => false,
+        }
+    }
 }
 
 impl PartialEq for SortKey {

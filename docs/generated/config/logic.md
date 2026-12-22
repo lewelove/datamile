@@ -14,29 +14,36 @@ cabinets a configuration declares. A logic unit is pure data plus hooks. The
 engine evaluates it after a Lock is compiled, and the Entity index keeps the
 result.
 
-## The media scope
+## Reads
 
-Every logic unit must declare `media`.
+Every Filter, Grouper, and Order declares `reads`. A read is a lock-rooted
+locator whose first step names a Media type.
 
 ```lua
-d.filter("owned", { media = "album", label = "Owned", match = ... })
-d.filter("long", { media = { "album", "book" }, label = "Long", match = ... })
+d.filter("owned", { reads = "album.objects.info", label = "Owned", match = ... })
+d.grouper("genre", { reads = { "album.tags.genre", "film.tags.genre" }, select = ... })
 ```
 
-- A string names one media type.
-- A list names several. A repeated name counts once.
-- An empty string, an empty list, a non-string entry, and a missing field all
-  fail the load.
-- A name that no media root declares fails the load.
+- A string names one read. A list names several.
+- An empty string, an empty list, a non-list, a sparse list, a non-string entry,
+  and a missing field all fail the load.
+- A locator that does not parse fails the load.
+- A first step that no media root declares fails the load.
+- A duplicate locator in one unit fails the load.
+- An Order takes exactly one read per media type.
+- Steps after the first are not checked against the schema. A step that does
+  not land gives `nil` at runtime.
 
-A unit runs only for the media types it names, so two media types can reuse an
-id without leaking matches into each other.
+The unit runs once per Entity per covering read, and its coverage is the set of
+Media types named by the first step of its reads. A leaf locator is the form to
+prefer. A root read, such as `album`, lets the hook read any field under the
+entity, and a typo in the hook becomes `nil` at runtime.
 
 ## Common fields
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `media` | required | The media types the unit applies to. |
+| `reads` | required | The lock-rooted locators the unit reads. |
 | `label` | the unit name | The text a client shows. |
 
 The label falls back to the declared name when it is left out.
@@ -45,34 +52,39 @@ The label falls back to the declared name when it is left out.
 
 ```lua
 d.filter("owned", {
-    media = "album",
+    reads = "album.objects.info",
     label = "Owned",
-    match = function(entity) return entity.objects.info.owned end,
+    match = function(info) return info.owned end,
 })
 ```
 
-`match` receives one entity and returns any truthy value. A `false` or `nil`
-result leaves the entity out of the filter. A unit with no `match` function
-never matches.
+`match` receives the value at the read. It must return `true`, `false`, or
+`nil`. Any other value fails that Entity with an error that names the unit, the
+locator, and the received type. `true` adds the Entity to the filter. A unit
+with no `match` function never matches.
 
 ## `d.grouper`
 
 ```lua
 d.grouper("genre", {
-    media = "album",
+    reads = "album.tags.genre",
     label = "Genre",
-    select = function(entity) return entity.tags.genre end,
+    select = function(genre) return genre end,
 })
 ```
 
-`select` returns one bucket value or a list of them.
+`select` receives the value at the read. It returns a non-empty string, a list
+of non-empty strings, or `nil`.
 
 | Return | Buckets |
 | --- | --- |
-| a string | one bucket |
-| a number or a boolean | one bucket, converted to text |
-| a list | one bucket per non-empty entry |
-| `""` or `nil` | no bucket |
+| a non-empty string | one bucket |
+| a list of non-empty strings | one bucket per entry |
+| `{}` or `nil` | no bucket |
+
+An empty string, a non-string entry, a non-list table, or another type fails
+that Entity with an error that names the unit, the locator, and the received
+type.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -89,38 +101,37 @@ changes the payload a client receives today.
 
 ```lua
 d.order("alpha", {
-    media = "album",
+    reads = "album.tags.album",
     label = "A-Z",
-    sort = function(entity) return entity.tags.album end,
+    sort = function(album) return album end,
 })
 ```
 
-`sort` returns one sort value for the entity. A unit with no `sort` function
-produces no key.
+`sort` receives the value at the read. It returns zero or more values. Each
+value is a string, a finite number, or `nil`. The return count is the tuple
+length, so trailing `nil` slots stay. Zero values or all-`nil` values mean
+keyless. An empty string is a valid string value. A unit with no `sort`
+function produces no key.
+
+A table, boolean, function, thread, `NaN`, or infinity fails that Entity with an
+error that names the unit, the locator, and the received type.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `reverse` | `false` | Reverse the finished list. |
 
-### Sort values
+### Sort keys
 
-A sort value is a string, a number, a boolean, `nil`, or a list of those. A list
-is a tuple, compared item by item.
+A sort key is a tuple of hook return values, compared slot by slot:
 
-The order is total:
+1. Numbers compare by value. Integers and floats mix.
+2. Strings compare in natural order.
+3. A number sorts before a string, and a string or number sorts before `nil`.
+4. A shorter tuple that is a prefix of a longer tuple sorts first.
+5. Equal hook tuples break by the Entity identity, so the order does not depend
+   on insertion order.
 
-1. Two numbers compare by value. Integers and floats mix.
-2. Two booleans compare `false` before `true`.
-3. Two strings compare in natural order.
-4. Two tuples compare element by element. A shorter prefix sorts first.
-5. Values of different kinds compare by rank: bool, number, string, tuple,
-   null.
-
-A `nil` key sorts last. An empty list also means `nil`.
-
-A key that JSON cannot hold fails the evaluation and names the unit. That
-covers a nested table, a map, an index below 1, a non-finite number, a function,
-and a thread.
+A keyless Entity forms a tail after every keyed Entity.
 
 ## `d.library`
 
@@ -193,9 +204,13 @@ A cabinet groups the shelves and orders a client offers together.
 Each name must exist, and its media scope must cover every media type of the
 cabinet. A broken name fails the load.
 
-## The entity argument
+## The read value
 
-A logic hook receives the compiled entity, not the surface a client sees.
+A Filter, Grouper, or Order hook receives the value at its read, not the whole
+Lock. Each run gets a fresh deep copy, so a hook cannot change the value that
+the next run sees.
+
+A root read, such as `album`, gives the whole compiled entity:
 
 | Field | Value |
 | --- | --- |
@@ -208,7 +223,7 @@ A logic hook receives the compiled entity, not the surface a client sees.
 
 ```lua
 d.filter("has_tracks", {
-    media = "album",
+    reads = "album",
     match = function(entity)
         return #(entity.nodes.track or {}) > 0
     end,
@@ -217,7 +232,8 @@ d.filter("has_tracks", {
 
 ## Evaluation
 
-The engine evaluates every unit declared for the entity's media type.
+The engine runs each Filter, Grouper, and Order once per Entity per covering
+read.
 
 - `match` runs for filters, libraries, and shelves.
 - `select` runs for groupers.
@@ -225,6 +241,8 @@ The engine evaluates every unit declared for the entity's media type.
 - A hook that raises an error fails the evaluation of that entity. The daemon
   logs the error and indexes the entity with no logic result, so one broken
   hook does not stop the pass.
+- A wrong return shape fails that Entity the same way, with an error that names
+  the unit, the locator, and the received type.
 - A unit that returned `false` or `nil` is absent from the result. The caches
   only read names that matched.
 
@@ -237,8 +255,11 @@ Phase 0 checks every logic unit before discovery.
 
 | Check | Error |
 | --- | --- |
-| the unit declares `media` | the unit must declare at least one media type |
-| every declared media type exists | the unit declares an unknown media type |
+| the unit declares `reads` | the unit must declare at least one read |
+| every locator parses | the locator is not valid |
+| the first step names a declared media type | the unit reads an undeclared media type |
+| no locator appears twice | the unit declares a duplicate read |
+| an Order has one read per media type | the order takes one read per media type |
 | a library or cabinet target exists | the unit references an unknown target |
 | the target covers the unit's media types | the target does not declare a media type |
 
@@ -255,21 +276,21 @@ d.library("library", {
 })
 
 d.filter("owned", {
-    media = "album",
+    reads = "album.objects.info",
     label = "Owned",
-    match = function(album) return album.objects.info.owned end,
+    match = function(info) return info.owned end,
 })
 
 d.grouper("genre", {
-    media = "album",
+    reads = "album.tags.genre",
     label = "Genre",
-    select = function(album) return album.tags.genre end,
+    select = function(genre) return genre end,
 })
 
 d.order("alpha", {
-    media = "album",
+    reads = "album.tags.album",
     label = "A-Z",
-    sort = function(album) return album.tags.album end,
+    sort = function(album) return album end,
 })
 
 d.shelf("recent", {

@@ -200,5 +200,7 @@ Data absence is valid. A missing branch value stays absent. A missing array posi
 - The forms listed above are the complete predicate grammar. New predicates come from named primitives.
 - The response carries every matching target. The client slices the target list.
 - The response document is shared with `ws.md`; HTTP always returns the complete document. The live socket adds the `type`, `view`, and frame rules defined there.
-- Preset composition is defined in `presets.md`. Presets carry ready-made `predicate`, `sequence`, and `split` values that fit this request unchanged.
+- View composition from Preset values is defined in `presets.md`. Presets carry
+  ready-made `predicate`, `sequence`, and `split` values that fit this request
+  unchanged.
 - Action invocation over selected targets is defined in `actions.md`. View targets are already the target shape actions accept, except optional `steps`.

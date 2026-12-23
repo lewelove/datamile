@@ -1,6 +1,6 @@
 # Presets
 
-A Preset is a named record in the interface layer. It carries ready-made View request values, interface text, and references to other Presets. It owns labels, descriptions, menus, action offerings, and composition for interfaces that want configured options. The engine validates Presets at configuration load. Presets serve as interface data for clients.
+A Preset is a named record in the interface layer. It carries ready-made View request values, interface text, and references to other Presets. It owns labels, descriptions, menus, action offerings, and ready-made View values for interfaces that want configured options. The engine validates Presets at configuration load. Presets serve as interface data for clients.
 
 Presets are optional for interfaces. An interface may ignore Presets entirely, read the snapshot sections, build its own menus, and send View requests directly. An interface that uses Presets reads them from `GET /api/init` and the socket `INIT` frame.
 
@@ -135,9 +135,10 @@ datamile.preset({ "library", "all_albums" }, {
 })
 ```
 
-### Composition in the client
+### View composition in the client
 
-The client owns selection state and builds a View request:
+View composition builds one View request. The client owns selection state and
+builds that request from the screen Preset and the chosen option Presets:
 
 - Base values come from the screen Preset: declared `predicate`, `sequence`, and optional `split`. A declared value carries into the View request. An undeclared `predicate` or `sequence` stays absent from the request, and the server applies the View default at call time.
 - A chosen `filter` option contributes its `predicate`. When the screen Preset declares a base predicate, the request predicate is `{ "and": [ base.predicate, option.predicate ] }`. A screen without a base predicate uses the option predicate directly.

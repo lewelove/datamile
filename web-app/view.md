@@ -3,8 +3,9 @@
 The web app reads configuration and saved UI state from `GET /api/init` and
 the socket `INIT` frame. It reads Entity data from live View subscriptions on
 `/ws`. The View request and response shapes are in `../view.md`. The socket
-frames, ordering, and reconnect rules are in `../ws.md`. Preset composition is
-in `../presets.md`. Playback session state is in `../playback.md`.
+frames, ordering, and reconnect rules are in `../ws.md`. The rules for
+composing a View request from Preset values are in `../presets.md`. Playback
+session state is in `../playback.md`.
 
 ## The View set
 
@@ -14,7 +15,7 @@ does not send `VIEW_CLOSE` during normal use.
 
 | View id | Request | Purpose |
 | --- | --- | --- |
-| `"grid"` | The active screen Preset composition from `../presets.md`, with the app's row `branches` and `split` | Paints the grid rows and sidebar buckets |
+| `"grid"` | The active View request composed from the screen Preset per `../presets.md`, with the app's row `branches` and `split` | Paints the grid rows and sidebar buckets |
 | `"focus"` | `predicate: false` and `branches: [[]]` when the drawer is closed. While the drawer is open, `predicate: { "media": media, "id": id }` and `branches: [[]]`. `sequence` and `split` are omitted. | Gives the focused Entity object to the drawer |
 | `"queue"` | `branches: [[]]`, with `sequence` and `split` omitted. With owned albums, `predicate` is `{ "or": [ { "media": "album", "id": id }, ... ] }` over the unique album owner ids from the queue items and the current item. With no owned album, `predicate` is `false`. | Gives one whole album Entity object per owned album in the queue and current item |
 | `"covers"` | `predicate: { "media": "album" }`, with `sequence` and `split` omitted, and `branches: [["images", "main", 1, "address"]]`. When `album` is not declared, `predicate` is `false`. | Gives the cover address of every album for the prewarmer |
@@ -87,7 +88,8 @@ updates the set of valid cover addresses and drops stale covers.
   server View state.
 - `../view.md` owns the View request and response shapes, projection, and
   single-entity read.
-- `../presets.md` owns screen Preset composition.
+- `../presets.md` owns Preset values and the rules for composing a View
+  request from them.
 - `../playback.md` owns playback session state and owner derivation.
 - `../http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline

@@ -15,7 +15,7 @@ and `actions/`.
 | `logic-runtime.md` | Bytecode chunks, worker pool, measured gate, `d.get` path memo, and configuration swap. |
 | `update.md` | Update pass scope, changed-only Logic evaluation, facet value hook pass, and atomic publish. |
 | `view.md` | View request and response contract shared by HTTP and the live socket. |
-| `presets.md` | Preset identity, fields, action Presets, references, composition, and wire emission. |
+| `presets.md` | Preset identity, fields, action Presets, references, View composition from Preset values, and wire emission. |
 | `actions.md` | Action declaration, targets, context, resolution, `/api/x`, and the CLI caller. |
 | `playback.md` | `d.mpd`, `music_directory`, session state, elapsed time, state pipeline, and playback Actions. |
 | `http.md` | HTTP read routes and the `/api/init` snapshot shared with the socket `INIT` frame. |

@@ -3,28 +3,32 @@ import { collection } from "./collection.svelte.ts";
 import { player } from "../modules/player.svelte.ts";
 import { applyPersistedState, persistState } from "./persistence.svelte.ts";
 import {
+  bucketIndices,
+  bucketTree,
   cardsFromView,
   containerChildren,
-  groupIndices,
-  groupTree,
   normalizePresetState,
   presetAt,
   presetKey,
   presetLabel,
   presetsWithRole,
-  rowsForGroup,
+  rowsForBucket,
   viewRequest
 } from "./presets.ts";
 import { postView } from "../api.ts";
 import type {
   AlbumCardItem,
+  BucketFilter,
+  BucketTreeNode,
   FullAlbum,
-  GroupFilter,
-  GrouperTreeNode,
   PresetRef,
   PresetUiState,
   WsMessage
 } from "../types.ts";
+
+function presetSnapshot() {
+  return { presets: collection.presets, facets: collection.facets };
+}
 
 export type SidebarMode = "libraries" | "cabinets";
 
@@ -43,15 +47,15 @@ export class ViewState {
 
   rows: AlbumCardItem[] = $state([]);
   allRows: AlbumCardItem[] = $state([]);
-  groups: GrouperTreeNode[] = $state([]);
+  buckets: BucketTreeNode[] = $state([]);
   viewVersion: number = $state(0);
   viewResetVersion: number = $state(0);
 
   activeFilter: string | null = $state(null);
   activeOrder: string | null = $state(null);
-  activeReverse: boolean = $state(false);
+  activeReverse: boolean | null = $state(null);
   activeSidebarGrouper: string | null = $state(null);
-  activeGroupFilter: GroupFilter = $state({ key: null, val: null });
+  activeGroupFilter: BucketFilter = $state({ key: null, val: null });
 
   isShaderEnabled: boolean = $state(true);
   sidebarWidth: number = $state(280);
@@ -166,9 +170,13 @@ export class ViewState {
     const key = presetKey(ref);
     const preset = presetAt(collection.presets, ref);
     const ordersOverride =
-      this.homeSubView === "cabinets" ? (this.cabinetDef?.orders ?? []) : undefined;
+      this.homeSubView === "cabinets"
+        ? (this.cabinetDef?.presets ?? [])
+            .filter((child) => child[0] === "order")
+            .map((child) => child[1])
+        : undefined;
     const state = normalizePresetState(
-      collection.logic,
+      presetSnapshot(),
       preset,
       this.presetStates[key],
       ordersOverride
@@ -180,13 +188,13 @@ export class ViewState {
   applyPresetState(state: PresetUiState) {
     this.activeFilter = state.filter ?? null;
     this.activeOrder = state.order ?? null;
-    this.activeReverse = state.reverse ?? false;
+    this.activeReverse = state.reverse ?? null;
     this.activeSidebarGrouper = state.grouper ?? null;
     this.activeGroupFilter = state.group ?? { key: null, val: null };
   }
 
   resetSelections() {
-    this.applyPresetState(normalizePresetState(collection.logic, null, undefined));
+    this.applyPresetState(normalizePresetState(presetSnapshot(), null, undefined));
   }
 
   validateAndNormalizePreset() {
@@ -244,7 +252,7 @@ export class ViewState {
       return;
     }
     const seq = ++this.viewSeq;
-    const request = viewRequest(this.activeDef, {
+    const request = viewRequest(collection.presets, this.activeDef, {
       filter: this.activeFilter,
       order: this.activeOrder,
       reverse: this.activeReverse,
@@ -257,8 +265,10 @@ export class ViewState {
       if (seq !== this.viewSeq) {
         return;
       }
-      this.allRows = cardsFromView(response);
-      this.groups = groupTree(response);
+      const cards = cardsFromView(response);
+      this.allRows = cards;
+      collection.rememberCards(cards);
+      this.buckets = bucketTree(response);
       this.reconcileGroupFilter();
       this.updateRows();
       this.viewVersion++;
@@ -273,7 +283,7 @@ export class ViewState {
       console.error(error);
       this.allRows = [];
       this.rows = [];
-      this.groups = [];
+      this.buckets = [];
       this.isLoading = false;
     }
   }
@@ -284,14 +294,14 @@ export class ViewState {
       !key ||
       !val ||
       key !== this.activeSidebarGrouper ||
-      groupIndices(this.groups, val) === null
+      bucketIndices(this.buckets, val) === null
     ) {
       this.activeGroupFilter = { key: null, val: null };
     }
   }
 
   private updateRows() {
-    this.rows = rowsForGroup(this.allRows, this.groups, this.activeGroupFilter);
+    this.rows = rowsForBucket(this.allRows, this.buckets, this.activeGroupFilter);
   }
 
   toggleHomeSubView() {
@@ -377,7 +387,7 @@ export class ViewState {
   }
 
   toggleSortOrder() {
-    this.activeReverse = !this.activeReverse;
+    this.activeReverse = this.activeReverse === true ? false : true;
     this.refreshView(true);
     this.persistState();
   }

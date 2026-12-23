@@ -1,20 +1,15 @@
 import { imageUrl, postView } from "../api.ts";
-import {
-  actionDescription as resolveActionDescription,
-  actionLabel as resolveActionLabel,
-  hasAction as actionExists
-} from "./actions.ts";
 import { sync } from "./sync.svelte.ts";
 import { updatePlayerState } from "../modules/player.svelte.ts";
 import { config as globalConfig } from "../config.svelte.ts";
-import { emptyLogic, entityViewRequest, logicFromMessage, presetsFromMessage } from "./presets.ts";
+import { entityViewRequest } from "./presets.ts";
 import type {
-  ActionMap,
   AlbumCardItem,
   AlbumDictEntry,
+  AlbumObjects,
   FullAlbum,
   Images,
-  LogicWire,
+  PresetDef,
   PresetMap,
   WsMessage
 } from "../types.ts";
@@ -46,10 +41,16 @@ export function entityKey(media: string, id: string): string {
 }
 
 class CollectionStore {
+  /** Entity surfaces kept current by `MEDIA_UPDATED` frames. */
   dict: Record<string, AlbumDictEntry> = $state({});
   fullAlbumCache: Record<string, FullAlbum> = $state({});
-  actions: ActionMap = $state({});
-  logic: LogicWire = $state(emptyLogic());
+
+  revision: number = $state(0);
+  media: string[] = $state([]);
+  filters: string[] = $state([]);
+  orders: string[] = $state([]);
+  facets: Record<string, string[]> = $state({});
+  actions: string[] = $state([]);
   presets: PresetMap = $state({});
 
   constructor() {
@@ -58,21 +59,23 @@ class CollectionStore {
     );
   }
 
+  private applySnapshot(json: Extract<WsMessage, { type: "INIT" | "LOGIC_UPDATE" }>) {
+    this.revision = json.revision ?? 0;
+    this.media = json.media ?? [];
+    this.filters = json.filters ?? [];
+    this.orders = json.orders ?? [];
+    this.facets = json.facets ?? {};
+    this.actions = json.actions ?? [];
+    this.presets = json.presets ?? {};
+    this.fullAlbumCache = {};
+  }
+
   handleMessage(json: WsMessage) {
     if (json.type === "INIT") {
-      this.dict = json.media?.album || {};
-      this.fullAlbumCache = {};
-      if (json.actions) {
-        this.actions = json.actions;
-      }
-      const logic = logicFromMessage(json);
-      if (logic) {
-        this.logic = logic;
-      }
-      const presets = presetsFromMessage(json);
-      if (presets) {
-        this.presets = presets;
-      }
+      this.dict = {};
+      this.applySnapshot(json);
+    } else if (json.type === "LOGIC_UPDATE") {
+      this.applySnapshot(json);
     } else if (json.type === "MEDIA_UPDATED") {
       if (json.removed) {
         for (const id of json.removed) {
@@ -95,19 +98,6 @@ class CollectionStore {
           }
           delete this.fullAlbumCache[entityKey(json.media_type, id)];
         }
-      }
-    } else if (json.type === "LOGIC_UPDATE") {
-      this.fullAlbumCache = {};
-      if (json.actions) {
-        this.actions = json.actions;
-      }
-      const logic = logicFromMessage(json);
-      if (logic) {
-        this.logic = logic;
-      }
-      const presets = presetsFromMessage(json);
-      if (presets) {
-        this.presets = presets;
       }
     } else if (json.type === "MPD_STATUS") {
       updatePlayerState(json);
@@ -134,6 +124,20 @@ class CollectionStore {
     delete this.fullAlbumCache[entityKey(media, id)];
   }
 
+  /** Keeps album summaries from a View response for queue and prewarm views. */
+  rememberCards(cards: AlbumCardItem[]) {
+    for (const card of cards) {
+      if (card.media === "album") {
+        this.dict[card.id] = {
+          id: card.id,
+          tags: card.tags,
+          objects: card.objects as AlbumObjects | undefined,
+          images: card.images
+        };
+      }
+    }
+  }
+
   /**
    * Reads one whole entity through `POST /api/view` with one empty branch, so
    * the detail view gets the same Lock shape the server indexes.
@@ -148,12 +152,20 @@ class CollectionStore {
     }
     try {
       const response = await postView(entityViewRequest(media, id));
-      const row = response.targets[0];
-      if (!row?.tree) {
+      const tree = response.trees?.[media]?.[id];
+      if (!tree) {
         return null;
       }
-      const lock = { [media]: row.tree } as FullAlbum;
+      const lock = { [media]: tree } as FullAlbum;
       this.fullAlbumCache[key] = lock;
+      if (media === "album") {
+        this.dict[id] = {
+          id,
+          tags: tree.tags,
+          objects: tree.objects as AlbumObjects | undefined,
+          images: tree.images
+        };
+      }
       return lock;
     } catch (err) {
       console.error(err);
@@ -161,19 +173,28 @@ class CollectionStore {
     return null;
   }
 
-  /** Interfaces only render a control when the config declares its action. */
+  /** Interfaces render a control only when the config declares its Action. */
   hasAction(name: string): boolean {
-    return actionExists(this.actions, name);
+    return this.actions.includes(name);
   }
 
-  /** The configured label, or `null` so the control shows its own text. */
+  private actionPreset(name: string): PresetDef | null {
+    for (const def of Object.values(this.presets.action ?? {})) {
+      if (def.action === name) {
+        return def;
+      }
+    }
+    return null;
+  }
+
+  /** The Action Preset label, or `null` so the control shows its own text. */
   actionLabel(name: string): string | null {
-    return resolveActionLabel(this.actions, name);
+    return this.actionPreset(name)?.label ?? null;
   }
 
-  /** The configured description, or `null`. */
+  /** The Action Preset description, or `null`. */
   actionDescription(name: string): string | null {
-    return resolveActionDescription(this.actions, name);
+    return this.actionPreset(name)?.description ?? null;
   }
 }
 

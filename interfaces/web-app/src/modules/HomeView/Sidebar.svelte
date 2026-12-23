@@ -3,7 +3,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { view } from "../../library/view.svelte.ts";
 import { collection } from "../../library/collection.svelte.ts";
 import { menuItems, presetKey } from "../../library/presets.ts";
-import type { GrouperTreeNode, PresetRef } from "../../types.ts";
+import type { BucketTreeNode, PresetRef } from "../../types.ts";
 
 let isPresetMenuOpen = $state(false);
 let isCabinetMenuOpen = $state(false);
@@ -19,14 +19,14 @@ let shelves = $derived(view.cabinetChildren);
 let activeDef = $derived(view.activeDef);
 let cabinetDef = $derived(view.cabinetDef);
 
-let filterItems = $derived(isCabinetsMode ? [] : menuItems(collection.logic, activeDef, "filters"));
-let grouperItems = $derived(
-  isCabinetsMode ? [] : menuItems(collection.logic, activeDef, "groupers")
+let filterItems = $derived(
+  isCabinetsMode ? [] : menuItems(collection.presets, activeDef, "filter")
 );
+let groupItems = $derived(isCabinetsMode ? [] : menuItems(collection.presets, activeDef, "group"));
 let orderItems = $derived(
   isCabinetsMode
-    ? menuItems(collection.logic, cabinetDef, "orders")
-    : menuItems(collection.logic, activeDef, "orders")
+    ? menuItems(collection.presets, cabinetDef, "order")
+    : menuItems(collection.presets, activeDef, "order")
 );
 
 let presetLabel = $derived(view.activePresetLabel);
@@ -38,7 +38,7 @@ let filterLabel = $derived(
 );
 let groupLabel = $derived(
   view.activeSidebarGrouper
-    ? (grouperItems.find((item) => item.key === view.activeSidebarGrouper)?.label ??
+    ? (groupItems.find((item) => item.key === view.activeSidebarGrouper)?.label ??
         view.activeSidebarGrouper)
     : ""
 );
@@ -48,12 +48,12 @@ let sortLabel = $derived(
     : isCabinetsMode
       ? "Original"
       : activeDef?.sequence?.order
-        ? (collection.logic.orders[activeDef.sequence.order]?.label ?? activeDef.sequence.order)
+        ? activeDef.sequence.order
         : "Default"
 );
 
-let isReverse = $derived(view.activeReverse);
-let items = $derived(view.groups);
+let isReverse = $derived(view.activeReverse === true);
+let items = $derived(view.buckets);
 
 function toggleSubView() {
   view.toggleHomeSubView();
@@ -114,7 +114,7 @@ function toggleExpand(value: string) {
 }
 </script>
 
-{#snippet TreeNode(item: GrouperTreeNode, idPrefix: string, depth: number)}
+{#snippet TreeNode(item: BucketTreeNode, idPrefix: string, depth: number)}
   {@const hasChildren = Boolean(item.children && item.children.length > 0)}
   {@const isExpanded = expandedNodes.has(item.value)}
   {@const activeGrouper = view.activeSidebarGrouper}
@@ -291,7 +291,7 @@ function toggleExpand(value: string) {
       </div>
     {/if}
 
-    {#if grouperItems.length > 0}
+    {#if groupItems.length > 0}
       <div class="v-control-row">
         <div class="v-button-wrapper v-flex-grow">
           <button
@@ -316,7 +316,7 @@ function toggleExpand(value: string) {
               isGroupMenuOpen = e.newState === "open";
             }}
           >
-            {#each grouperItems as { key, label } (key)}
+            {#each groupItems as { key, label } (key)}
               <button
                 type="button"
                 class="v-menu-item"

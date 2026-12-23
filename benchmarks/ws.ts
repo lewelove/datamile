@@ -1,7 +1,7 @@
 // Measure /ws delivery and View query latency against a running daemon.
 //
-// The runner reads the first Preset from INIT and sends its set and sequence
-// to POST /api/view, so it works with any configuration.
+// The runner reads the first Preset from INIT and sends its predicate, sequence,
+// and split to POST /api/view, so it works with any configuration.
 
 import type { ViewRequest, WsMessage } from "../interfaces/web-app/src/types";
 import { prepareDaemonUrl } from "./lib";
@@ -294,11 +294,15 @@ export async function runWs(options: BenchOptions): Promise<void> {
   const preset = init.presets
     ? Object.values(init.presets).flatMap((presets) => Object.values(presets))[0]
     : undefined;
-  const request: ViewRequest = preset
-    ? { set: preset.set, sequence: preset.sequence }
-    : {};
-  if (preset?.groupers?.[0]) {
-    request.groupers = [preset.groupers[0]];
+  const request: ViewRequest = {};
+  if (preset?.predicate !== undefined) {
+    request.predicate = preset.predicate;
+  }
+  if (preset?.sequence !== undefined) {
+    request.sequence = preset.sequence;
+  }
+  if (preset?.split !== undefined) {
+    request.split = preset.split;
   }
 
   const rows: Row[] = [

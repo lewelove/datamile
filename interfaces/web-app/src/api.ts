@@ -66,7 +66,7 @@ async function responseJson(response: Response, fallback: string): Promise<unkno
 }
 
 /**
- * Sends one View request and returns the ordered rows and groups.
+ * Sends one View request and returns the ordered targets, trees, and buckets.
  *
  * A rejected request throws, so the caller never renders a stale screen as if
  * it were the new answer.

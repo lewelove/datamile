@@ -61,8 +61,7 @@ async function captureAction(run: () => Promise<unknown>): Promise<Posted[]> {
 }
 
 describe("postView", () => {
-  // The View endpoint receives the Preset set and sequence with branches and
-  // groupers in one request.
+  // The View endpoint receives the composed target request in one body.
   test("posts the View request and returns the response", async () => {
     const posted: Posted[] = [];
     const original = globalThis.fetch;
@@ -75,9 +74,9 @@ describe("postView", () => {
 
     try {
       const request = {
-        set: { filter: "owned" },
+        predicate: { filter: "owned" },
         sequence: { order: "alpha", reverse: false },
-        groupers: ["genre"],
+        split: [{ facet: "genre" }],
         branches: [["tags"]]
       };
       const response = await postView(request);
@@ -93,12 +92,12 @@ describe("postView", () => {
   test("throws the daemon error text on a rejected request", async () => {
     const original = globalThis.fetch;
     globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "groupers[0]: unknown grouper 'x'" }), {
+      new Response(JSON.stringify({ error: "split[0]: unknown facet 'x'" }), {
         status: 400
       })) as unknown as typeof fetch;
 
     try {
-      await expect(postView({})).rejects.toThrow("unknown grouper");
+      await expect(postView({})).rejects.toThrow("unknown facet");
     } finally {
       globalThis.fetch = original;
     }

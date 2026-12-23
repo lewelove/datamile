@@ -155,6 +155,7 @@ export interface AlbumCardItem {
   title?: string;
   artist?: string;
   images?: Images;
+  objects?: AlbumObjects;
   total_discs?: number;
   total_tracks?: number;
   duration_formatted?: string;
@@ -168,7 +169,7 @@ export interface AlbumDictEntry extends Omit<EntityDictEntry, "tags" | "objects"
   objects?: AlbumObjects;
 }
 
-export interface GrouperTreeNode {
+export interface BucketTreeNode {
   value: string;
   label: string;
   indices: number[];
@@ -180,7 +181,7 @@ export interface GrouperTreeNode {
   total_tracks?: number;
   total_discs?: number;
   parent?: string | null;
-  children?: GrouperTreeNode[];
+  children?: BucketTreeNode[];
 }
 
 export interface QueueItem {
@@ -210,28 +211,20 @@ export interface QueueGroup {
   tracks: MappedQueueTrack[];
 }
 
-export interface LogicFilterDef {
-  label?: string;
+/** The declared Filter names in natural name order. */
+export interface SnapshotWire {
+  revision: number;
+  media: string[];
+  filters: string[];
+  orders: string[];
+  facets: Record<string, string[]>;
+  presets: PresetMap;
+  actions: string[];
+  ui_state?: PersistedState;
 }
 
-export interface LogicGrouperDef {
-  label?: string;
-  groups?: string[];
-}
-
-export interface LogicOrderDef {
-  label?: string;
-}
-
-/** The `logic` object shared by `INIT` and `LOGIC_UPDATE`. */
-export interface LogicWire {
-  filters: Record<string, LogicFilterDef>;
-  groupers: Record<string, LogicGrouperDef>;
-  orders: Record<string, LogicOrderDef>;
-}
-
-/** A set expression over the one universe `U`. */
-export type SetExpr = boolean | Record<string, unknown>;
+/** A predicate over the one universe `U`. */
+export type PredicateExpr = boolean | Record<string, unknown>;
 
 /** The sequence primitive of a View request or a Preset. */
 export interface Sequence {
@@ -239,30 +232,38 @@ export interface Sequence {
   reverse?: boolean;
 }
 
+/** One facet leaf of a split. */
+export interface FacetLeaf {
+  facet: string;
+}
+
+/** An ordered list of unique facet leaves. */
+export type Split = FacetLeaf[];
+
 /** One list of entity-rooted `Steps` paths. */
 export type BranchList = PathStep[][];
 
-/** The tree projection: one path list for all rows, or one per Media type. */
+/** The tree projection: one path list for all targets, or one per Media type. */
 export type Branches = BranchList | Record<string, BranchList>;
 
 /** One Preset identity: `[role, name]`. */
 export type PresetRef = [string, string];
 
-/** One declared Preset, after defaults are applied. */
+/** One declared Preset, emitted exactly as declared. */
 export interface PresetDef {
   label?: string;
-  set: SetExpr;
-  sequence: Sequence;
-  filters?: string[];
-  orders?: string[];
-  groupers?: string[];
+  description?: string;
+  action?: string;
+  predicate?: PredicateExpr;
+  sequence?: Sequence;
+  split?: Split;
   presets?: PresetRef[];
 }
 
 /** Every Preset, nested by role and then name. */
 export type PresetMap = Record<string, Record<string, PresetDef>>;
 
-/** The projected tree of one View row. */
+/** The projected tree of one View target. */
 export interface ViewTree {
   id?: string;
   location?: Location;
@@ -273,31 +274,34 @@ export interface ViewTree {
   [key: string]: unknown;
 }
 
-export interface ViewRow {
+/** One target reference: the Media type and the Entity id. */
+export interface ViewTarget {
   media: string;
   id: string;
-  tree?: ViewTree;
 }
 
-export interface ViewGroup {
-  group: string;
-  indices: number[];
-  groups?: ViewGroup[];
+/** One bucket of a View split. */
+export interface ViewBucket {
+  facet: string;
+  value: string;
+  targets: ViewTarget[];
+  buckets?: ViewBucket[];
 }
 
 export interface ViewResponse {
-  targets: ViewRow[];
-  groups?: ViewGroup[];
+  targets: ViewTarget[];
+  trees?: Record<string, Record<string, ViewTree>>;
+  buckets?: ViewBucket[];
 }
 
 export interface ViewRequest {
-  set?: SetExpr;
+  predicate?: PredicateExpr;
   sequence?: Sequence;
-  groupers?: string[];
+  split?: Split;
   branches?: Branches;
 }
 
-export interface GroupFilter {
+export interface BucketFilter {
   key: string | null;
   val: string | null;
 }
@@ -305,9 +309,9 @@ export interface GroupFilter {
 export interface PresetUiState {
   filter?: string | null;
   order?: string | null;
-  reverse?: boolean;
+  reverse?: boolean | null;
   grouper?: string | null;
-  group?: GroupFilter | null;
+  group?: BucketFilter | null;
 }
 
 export interface PersistedState {
@@ -325,15 +329,6 @@ export interface DropdownItem {
   key: string;
   label: string;
 }
-
-/** What a client shows for one declared action. */
-export interface ActionDef {
-  label?: string | null;
-  description?: string | null;
-}
-
-/** Every declared action, keyed by name. */
-export type ActionMap = Record<string, ActionDef>;
 
 /** One step of a target path: an object key or a 1-based array index. */
 export type PathStep = string | number;
@@ -364,24 +359,13 @@ export interface MpdStatusPayload {
 }
 
 export type WsMessage =
-  | {
-      type: "INIT";
-      media?: Record<string, Record<string, AlbumDictEntry>>;
-      logic?: LogicWire;
-      presets?: PresetMap;
-      actions?: ActionMap;
-      ui_state?: PersistedState;
-    }
+  | ({ type: "INIT" } & SnapshotWire)
   | {
       type: "MEDIA_UPDATED";
+      revision?: number;
       media_type: string;
       removed?: string[];
       updated?: Record<string, AlbumDictEntry>;
     }
-  | {
-      type: "LOGIC_UPDATE";
-      logic?: LogicWire;
-      presets?: PresetMap;
-      actions?: ActionMap;
-    }
+  | ({ type: "LOGIC_UPDATE" } & SnapshotWire)
   | (MpdStatusPayload & { type: "MPD_STATUS" });

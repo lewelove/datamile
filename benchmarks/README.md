@@ -95,8 +95,8 @@ target/release/datamile --config ~/.config/datamile server
 
 Then run the server and `/ws` suites in a second terminal. The server suite
 checks `/api/identity` before the timed runs. The `/ws` suite holds one socket,
-reads the manifest from `INIT`, and derives the first library, grouper, order,
-and shelf from it. It has no library-specific names.
+reads the init snapshot from `INIT`, and sends the first Preset's predicate,
+sequence, and split to `POST /api/view`. It has no library-specific names.
 
 The `/ws` reload and reset timers stop when `LOGIC_UPDATE` arrives. The server
 timers stop when `curl` exits. The server broadcasts before it sends the HTTP

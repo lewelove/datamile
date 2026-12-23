@@ -3,38 +3,28 @@ import type {
   AlbumObjects,
   AlbumTags,
   BranchList,
+  BucketFilter,
+  BucketTreeNode,
   DropdownItem,
-  GroupFilter,
-  GrouperTreeNode,
-  LogicWire,
   PresetDef,
   PresetMap,
   PresetRef,
   PresetUiState,
-  SetExpr,
-  ViewGroup,
+  PredicateExpr,
+  Sequence,
+  Split,
+  ViewBucket,
   ViewRequest,
   ViewResponse,
-  ViewRow,
+  ViewTarget,
+  ViewTree,
   WsMessage
 } from "../types.ts";
 
-/** The branches the grid and the drawer read for every row. */
+/** The branches the grid and the drawer read for every target. */
 export const ROW_BRANCHES: BranchList = [["tags"], ["images"], ["objects"]];
 
-export function emptyLogic(): LogicWire {
-  return { filters: {}, groupers: {}, orders: {} };
-}
-
-/** The `logic` wire object from one frame, or `null` for other frames. */
-export function logicFromMessage(message: WsMessage): LogicWire | null {
-  if (message.type === "INIT" || message.type === "LOGIC_UPDATE") {
-    return message.logic ?? null;
-  }
-  return null;
-}
-
-/** The `presets` map from one frame, or `null` for other frames. */
+/** The `presets` map from one snapshot frame, or `null` for other frames. */
 export function presetsFromMessage(message: WsMessage): PresetMap | null {
   if (message.type === "INIT" || message.type === "LOGIC_UPDATE") {
     return message.presets ?? null;
@@ -101,34 +91,58 @@ export function containerChildren(
   });
 }
 
-export type MenuKind = "filters" | "orders" | "groupers";
+export type MenuKind = "filter" | "order" | "group" | "action";
 
-/** The menu items of one Preset option list, in declared order. */
+/** The menu items of one Preset role, in declared reference order. */
 export function menuItems(
-  logic: LogicWire,
+  presets: PresetMap,
   preset: PresetDef | null,
   kind: MenuKind
 ): DropdownItem[] {
-  const names = preset?.[kind] ?? [];
-  const defs = logic[kind] ?? {};
-  return names.map((name) => ({ key: name, label: defs[name]?.label || name }));
+  const references = (preset?.presets ?? []).filter((ref) => ref[0] === kind);
+  return references.map((ref) => ({
+    key: ref[1],
+    label: presetLabel(ref[1], presetAt(presets, ref))
+  }));
 }
 
-/** The default UI state for one Preset. */
+function optionDef(
+  presets: PresetMap,
+  preset: PresetDef | null,
+  role: string,
+  name: string | null | undefined
+): PresetDef | null {
+  if (!preset || !name) {
+    return null;
+  }
+  const reference = (preset.presets ?? []).find((ref) => ref[0] === role && ref[1] === name);
+  return reference ? presetAt(presets, reference) : null;
+}
+
+function optionNames(preset: PresetDef | null, role: string): string[] {
+  return (preset?.presets ?? []).filter((ref) => ref[0] === role).map((ref) => ref[1]);
+}
+
+/** The default UI state for one screen Preset. */
 export function defaultPresetState(preset: PresetDef | null): PresetUiState {
-  const groupers = preset?.groupers ?? [];
+  const groups = optionNames(preset, "group");
   return {
     filter: null,
     order: null,
-    reverse: preset?.sequence?.reverse ?? false,
-    grouper: groupers.length > 0 ? groupers[0] : null,
+    reverse: preset?.sequence?.reverse,
+    grouper: groups[0] ?? null,
     group: null
   };
 }
 
-/** Fits a saved UI state to the Preset's option lists and the logic wire. */
+export interface SnapshotFacets {
+  presets: PresetMap;
+  facets: Record<string, string[]>;
+}
+
+/** Fits a saved UI state to the Preset's child role lists and the snapshot. */
 export function normalizePresetState(
-  logic: LogicWire,
+  snapshot: SnapshotFacets,
   preset: PresetDef | null,
   state: PresetUiState | undefined,
   ordersOverride?: string[]
@@ -137,16 +151,18 @@ export function normalizePresetState(
   if (!state) {
     return base;
   }
-  const filters = preset?.filters ?? [];
-  const orders = ordersOverride ?? preset?.orders ?? [];
-  const groupers = preset?.groupers ?? [];
-  const grouper = state.grouper && groupers.includes(state.grouper) ? state.grouper : base.grouper;
-  const groups = grouper ? (logic.groupers[grouper]?.groups ?? []) : [];
-  const group: GroupFilter | null =
+  const filters = optionNames(preset, "filter");
+  const orders = ordersOverride ?? optionNames(preset, "order");
+  const groups = optionNames(preset, "group");
+  const grouper = state.grouper && groups.includes(state.grouper) ? state.grouper : base.grouper;
+  const groupDef = optionDef(snapshot.presets, preset, "group", grouper);
+  const facetName = groupDef?.split?.[0]?.facet;
+  const groupValues = facetName ? (snapshot.facets[facetName] ?? []) : [];
+  const group: BucketFilter | null =
     state.group?.key &&
     state.group.val &&
     state.group.key === grouper &&
-    groups.includes(state.group.val)
+    groupValues.includes(state.group.val)
       ? state.group
       : null;
   return {
@@ -158,31 +174,79 @@ export function normalizePresetState(
   };
 }
 
-/** One focused entity read: the whole entity object, no groupers. */
+/** One focused entity read: the whole entity object as the tree root. */
 export function entityViewRequest(media: string, id: string): ViewRequest {
   return {
-    set: { media, id },
+    predicate: { media, id },
     branches: [[]]
   };
 }
 
-/** Builds the one `POST /api/view` request for one screen. */
-export function viewRequest(preset: PresetDef | null, state: PresetUiState): ViewRequest {
-  let set: SetExpr = preset?.set ?? true;
-  if (state.filter) {
-    set = { and: [set, { filter: state.filter }] };
+function composePredicate(
+  presets: PresetMap,
+  preset: PresetDef | null,
+  filter: string | null | undefined
+): PredicateExpr | undefined {
+  const base = preset?.predicate;
+  const option = optionDef(presets, preset, "filter", filter);
+  if (!option?.predicate) {
+    return base;
   }
+  if (base === undefined) {
+    return option.predicate;
+  }
+  return { and: [base, option.predicate] };
+}
 
-  const presetSequence = preset?.sequence ?? { reverse: false };
-  const order = state.order ?? presetSequence.order;
-  const reverse = state.reverse ?? presetSequence.reverse ?? false;
-  const request: ViewRequest = {
-    set,
-    sequence: order ? { order, reverse } : { reverse },
-    branches: ROW_BRANCHES
-  };
-  if (state.grouper) {
-    request.groupers = [state.grouper];
+function composeSequence(
+  presets: PresetMap,
+  preset: PresetDef | null,
+  order: string | null | undefined,
+  reverse: boolean | null | undefined
+): Sequence | undefined {
+  let sequence: Sequence | undefined = preset?.sequence;
+  if (order) {
+    const orderDef = optionDef(presets, preset, "order", order);
+    sequence = orderDef?.sequence;
+  }
+  if (reverse === true) {
+    sequence = { ...(sequence ?? {}), reverse: true };
+  } else if (reverse === false && sequence?.reverse === true) {
+    sequence = { ...sequence, reverse: false };
+  }
+  return sequence;
+}
+
+function composeSplit(
+  presets: PresetMap,
+  preset: PresetDef | null,
+  grouper: string | null | undefined
+): Split | undefined {
+  if (!grouper) {
+    return preset?.split;
+  }
+  const groupDef = optionDef(presets, preset, "group", grouper);
+  return groupDef?.split;
+}
+
+/** Builds the one `POST /api/view` request for one screen. */
+export function viewRequest(
+  presets: PresetMap,
+  preset: PresetDef | null,
+  state: PresetUiState
+): ViewRequest {
+  const request: ViewRequest = { branches: ROW_BRANCHES };
+  const predicate = composePredicate(presets, preset, state.filter);
+  if (predicate !== undefined) {
+    request.predicate = predicate;
+  }
+  const sequence = composeSequence(presets, preset, state.order, state.reverse);
+  if (sequence !== undefined) {
+    request.sequence = sequence;
+  }
+  const split = composeSplit(presets, preset, state.grouper);
+  if (split !== undefined) {
+    request.split = split;
   }
   return request;
 }
@@ -204,18 +268,19 @@ export function entityArtist(tags: AlbumTags | undefined, fallback: string): str
   return textTag(source, "albumartist") ?? textTag(source, "artist") ?? fallback;
 }
 
-/** One View row as the grid card item. */
-export function cardFromRow(row: ViewRow): AlbumCardItem {
-  const tree = row.tree ?? {};
-  const tags = (tree.tags ?? {}) as AlbumTags;
-  const objects = (tree.objects ?? {}) as AlbumObjects;
+/** One View target and its projected tree as the grid card item. */
+export function cardFromTarget(target: ViewTarget, tree: ViewTree | undefined): AlbumCardItem {
+  const viewTree = tree ?? {};
+  const tags = (viewTree.tags ?? {}) as AlbumTags;
+  const objects = (viewTree.objects ?? {}) as AlbumObjects;
   const info = objects.info ?? {};
   return {
-    media: row.media,
-    id: row.id,
-    title: entityTitle(tags, row.id),
+    media: target.media,
+    id: target.id,
+    title: entityTitle(tags, target.id),
     artist: entityArtist(tags, ""),
-    images: tree.images,
+    images: viewTree.images,
+    objects: viewTree.objects as AlbumObjects | undefined,
     total_discs: Number(info.total_discs) || 1,
     total_tracks: Number(info.total_tracks) || 0,
     duration_formatted: info.duration_formatted,
@@ -226,32 +291,43 @@ export function cardFromRow(row: ViewRow): AlbumCardItem {
 }
 
 export function cardsFromView(response: ViewResponse): AlbumCardItem[] {
-  return response.targets.map(cardFromRow);
+  return response.targets.map((target) =>
+    cardFromTarget(target, response.trees?.[target.media]?.[target.id])
+  );
 }
 
-function groupNode(group: ViewGroup): GrouperTreeNode {
-  const children = group.groups?.map(groupNode);
+function targetKey(target: ViewTarget): string {
+  return `${target.media}:${target.id}`;
+}
+
+function bucketNode(bucket: ViewBucket, positions: Map<string, number>): BucketTreeNode {
+  const indices = bucket.targets
+    .map((target) => positions.get(targetKey(target)))
+    .filter((index): index is number => index !== undefined)
+    .sort((left, right) => left - right);
+  const children = bucket.buckets?.map((child) => bucketNode(child, positions));
   return {
-    value: group.group,
-    label: group.group,
-    indices: group.indices,
-    count: group.indices.length,
+    value: bucket.value,
+    label: bucket.value,
+    indices,
+    count: indices.length,
     children: children && children.length > 0 ? children : undefined
   };
 }
 
-/** The sidebar tree of one View response. */
-export function groupTree(response: ViewResponse): GrouperTreeNode[] {
-  return (response.groups ?? []).map(groupNode);
+/** The sidebar tree of one View response's buckets. */
+export function bucketTree(response: ViewResponse): BucketTreeNode[] {
+  const positions = new Map(response.targets.map((target, index) => [targetKey(target), index]));
+  return (response.buckets ?? []).map((bucket) => bucketNode(bucket, positions));
 }
 
-/** The row positions of one group in a sidebar tree, or `null` when absent. */
-export function groupIndices(groups: GrouperTreeNode[], value: string): number[] | null {
-  for (const group of groups) {
-    if (group.value === value) {
-      return group.indices;
+/** The target positions of one bucket in a sidebar tree, or `null` when absent. */
+export function bucketIndices(trees: BucketTreeNode[], value: string): number[] | null {
+  for (const bucket of trees) {
+    if (bucket.value === value) {
+      return bucket.indices;
     }
-    const nested = group.children ? groupIndices(group.children, value) : null;
+    const nested = bucket.children ? bucketIndices(bucket.children, value) : null;
     if (nested !== null) {
       return nested;
     }
@@ -259,16 +335,16 @@ export function groupIndices(groups: GrouperTreeNode[], value: string): number[]
   return null;
 }
 
-/** The grid rows for one selected group, in base row order. */
-export function rowsForGroup(
+/** The grid rows for one selected bucket, in target order. */
+export function rowsForBucket(
   rows: AlbumCardItem[],
-  groups: GrouperTreeNode[],
-  group: GroupFilter | null
+  trees: BucketTreeNode[],
+  bucket: BucketFilter | null
 ): AlbumCardItem[] {
-  if (!group?.val) {
+  if (!bucket?.val) {
     return rows;
   }
-  const indices = groupIndices(groups, group.val);
+  const indices = bucketIndices(trees, bucket.val);
   if (indices === null) {
     return rows;
   }

@@ -106,8 +106,8 @@ const view: ViewResponse = {
 };
 
 describe("presets from the wire", () => {
-  // INIT and LOGIC_UPDATE both carry the snapshot Preset map.
-  test("reads and replaces presets from snapshot frames", () => {
+  // INIT carries the Preset map; other frames do not carry Presets directly.
+  test("reads presets from INIT and ignores other frames", () => {
     const init: WsMessage = {
       type: "INIT",
       revision: 1,
@@ -121,19 +121,7 @@ describe("presets from the wire", () => {
     };
     expect(presetsFromMessage(init)).toEqual(presets);
 
-    const next: PresetMap = { shelf: { fresh: { label: "Fresh" } } };
-    const update: WsMessage = {
-      type: "LOGIC_UPDATE",
-      revision: 2,
-      media: ["album"],
-      filters: [],
-      orders: [],
-      facets: {},
-      presets: next,
-      actions: [],
-      ui_state: {}
-    };
-    expect(presetsFromMessage(update)).toEqual(next);
+    expect(presetsFromMessage({ type: "CONFIG_UPDATE", revision: 2 })).toBeNull();
   });
 });
 

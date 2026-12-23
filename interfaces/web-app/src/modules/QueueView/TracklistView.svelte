@@ -1,13 +1,13 @@
 <script lang="ts">
 import { jumpToQueueIndex } from "../../api.ts";
-import type { AlbumDictEntry, MappedQueueTrack } from "../../types.ts";
+import type { AlbumObjects, MappedQueueTrack, ViewTree } from "../../types.ts";
 
 let {
   tracks = [],
   albumMeta = null
 }: {
   tracks?: MappedQueueTrack[];
-  albumMeta?: AlbumDictEntry | null;
+  albumMeta?: ViewTree | null;
 } = $props();
 
 function formatDuration(str: string) {
@@ -52,7 +52,9 @@ async function handleJump(id: string | number) {
   } catch {}
 }
 
-let isMultiDiscAlbum = $derived(albumMeta && Number(albumMeta.objects?.info?.total_discs || 1) > 1);
+let isMultiDiscAlbum = $derived(
+  albumMeta && Number((albumMeta.objects as AlbumObjects | undefined)?.info?.total_discs || 1) > 1
+);
 </script>
 
 <div class="tracklist-container">

@@ -135,7 +135,7 @@ function handleKeydown(e: KeyboardEvent) {
     if (nav.activeTab !== "home") {
       setTab("home");
     } else {
-      view.refreshView(false);
+      view.refreshGrid();
       view.persistState();
     }
   }

@@ -1,21 +1,25 @@
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { sync } from "./sync.svelte.ts";
 import { collection } from "./collection.svelte.ts";
-import { player } from "../modules/player.svelte.ts";
+import { player, updatePlayerState } from "../modules/player.svelte.ts";
 import { applyPersistedState, persistState } from "./persistence.svelte.ts";
 import {
   bucketIndices,
   bucketTree,
   cardsFromView,
   containerChildren,
+  coversViewRequest,
+  focusViewRequest,
   normalizePresetState,
   presetAt,
   presetKey,
   presetLabel,
   presetsWithRole,
+  queueViewRequest,
   rowsForBucket,
+  targetKey,
   viewRequest
 } from "./presets.ts";
-import { postView } from "../api.ts";
 import type {
   AlbumCardItem,
   BucketFilter,
@@ -23,11 +27,71 @@ import type {
   FullAlbum,
   PresetRef,
   PresetUiState,
+  ViewResponse,
+  ViewRequest,
+  ViewTarget,
+  ViewTree,
   WsMessage
 } from "../types.ts";
 
+type ViewFrame = Extract<WsMessage, { type: "VIEW" }>;
+type ViewDeltaFrame = Extract<WsMessage, { type: "VIEW_DELTA" }>;
+
+enum TreeRank {
+  Partial = 1,
+  Projected = 2,
+  WholeEntity = 3
+}
+
+enum RequestMode {
+  Force,
+  IfChanged
+}
+
+enum ScrollReset {
+  Keep,
+  Reset
+}
+
 function presetSnapshot() {
   return { presets: collection.presets, facets: collection.facets };
+}
+
+function documentFromFrame(frame: ViewFrame): ViewResponse {
+  const document: ViewResponse = { targets: frame.targets };
+  if (frame.trees !== undefined) {
+    document.trees = frame.trees;
+  }
+  if (frame.buckets !== undefined) {
+    document.buckets = frame.buckets;
+  }
+  return document;
+}
+
+function treeRank(tree: ViewTree): TreeRank {
+  if (tree.id !== undefined && tree.location !== undefined) {
+    return TreeRank.WholeEntity;
+  }
+  if (tree.tags !== undefined || tree.objects !== undefined || tree.images !== undefined) {
+    return TreeRank.Projected;
+  }
+  return TreeRank.Partial;
+}
+
+function ownedAlbumIds(): string[] {
+  const ids = new SvelteSet<string>();
+  const collect = (owners: { media: string; id: string }[] | undefined) => {
+    for (const owner of owners ?? []) {
+      if (owner.media === "album") {
+        ids.add(owner.id);
+      }
+    }
+  };
+  for (const item of player.queue) {
+    collect(item.owners);
+  }
+  collect(player.currentOwners);
+  return [...ids].sort();
 }
 
 export type SidebarMode = "libraries" | "cabinets";
@@ -45,6 +109,11 @@ export class ViewState {
   activeCabinet: PresetRef | null = $state(null);
   presetStates: Record<string, PresetUiState> = $state({});
 
+  gridDocument: ViewResponse = $state({ targets: [] });
+  focusDocument: ViewResponse = $state({ targets: [] });
+  queueDocument: ViewResponse = $state({ targets: [] });
+  coversDocument: ViewResponse = $state({ targets: [] });
+  summary: SvelteMap<string, ViewTree> = new SvelteMap();
   rows: AlbumCardItem[] = $state([]);
   allRows: AlbumCardItem[] = $state([]);
   buckets: BucketTreeNode[] = $state([]);
@@ -60,10 +129,11 @@ export class ViewState {
   isShaderEnabled: boolean = $state(true);
   sidebarWidth: number = $state(280);
   isFocusInstant: boolean = $state(false);
-  // Bumped on every focus change so a slow fetch cannot override a newer one.
-  private focusSeq: number = 0;
-  // Bumped on every View request so a slow answer cannot replace a newer one.
-  private viewSeq: number = 0;
+  private lastGridRequest: string = "";
+  private lastFocusRequest: string = "";
+  private lastQueueRequest: string = "";
+  private lastCoversRequest: string = "";
+  private pendingGridResetScroll: boolean = false;
 
   constructor() {
     sync.addEventListener("open", () => {
@@ -73,7 +143,7 @@ export class ViewState {
       this.isConnected = false;
     });
     sync.addEventListener("message", (e: Event) => {
-      this.handleMessage((e as CustomEvent<WsMessage>).detail);
+      void this.handleMessage((e as CustomEvent<WsMessage>).detail);
     });
   }
 
@@ -119,38 +189,292 @@ export class ViewState {
     return this.isShaderEnabled && player.state !== "stop";
   }
 
-  handleMessage(json: WsMessage) {
+  /** The best accepted tree for one Entity across the open Views. */
+  entityTree(media: string, id: string): ViewTree | null {
+    return this.summary.get(targetKey(media, id)) ?? null;
+  }
+
+  async handleMessage(json: WsMessage) {
     if (json.type === "INIT") {
+      collection.applySnapshot(json);
       if (json.ui_state) {
         applyPersistedState(json.ui_state, this);
       }
       this.validateAndNormalizePreset();
-      this.refreshView(true);
-    } else if (json.type === "LOGIC_UPDATE") {
+      this.sendGridRequest(RequestMode.Force, ScrollReset.Reset);
+      this.sendFocusRequest(RequestMode.Force);
+      this.sendQueueRequest(RequestMode.Force);
+      this.sendCoversRequest(RequestMode.Force);
+    } else if (json.type === "CONFIG_UPDATE") {
+      try {
+        await collection.refreshSnapshot();
+      } catch (error) {
+        console.error(error);
+        return;
+      }
       this.validateAndNormalizePreset();
-      this.refreshView(false);
-    } else if (json.type === "MEDIA_UPDATED") {
-      if (this.focusedTarget) {
-        const { media, id } = this.focusedTarget;
-        const removed =
-          media === json.media_type &&
-          json.removed?.includes(id) &&
-          (!json.updated || !json.updated[id]);
+      this.filterRemovedMediaOwners();
+      this.sendGridRequest(RequestMode.IfChanged, ScrollReset.Keep);
+      this.sendFocusRequest(RequestMode.IfChanged);
+      this.sendQueueRequest(RequestMode.IfChanged);
+      this.sendCoversRequest(RequestMode.IfChanged);
+    } else if (json.type === "VIEW") {
+      this.handleViewFrame(json);
+    } else if (json.type === "VIEW_DELTA") {
+      this.handleViewDelta(json);
+    } else if (json.type === "VIEW_ERROR") {
+      console.error(json.error);
+    } else if (json.type === "MPD_STATUS") {
+      updatePlayerState(json);
+      this.sendQueueRequest(RequestMode.IfChanged);
+    }
+  }
 
-        if (removed) {
-          this.focusedAlbum = null;
-          this.focusedTarget = null;
-        } else if (media === json.media_type && json.updated?.[id]) {
-          collection.forgetEntity(media, id);
-          collection.fetchEntity(media, id).then((data) => {
-            if (data && this.focusedTarget?.media === media && this.focusedTarget?.id === id) {
-              this.focusedAlbum = data;
-            }
-          });
+  private handleViewFrame(frame: ViewFrame) {
+    const document = documentFromFrame(frame);
+    if (frame.view === "grid") {
+      this.gridDocument = document;
+      this.applyGridDocument();
+    } else if (frame.view === "focus") {
+      this.focusDocument = document;
+      this.syncFocusedAlbum();
+      this.rebuildSummary();
+    } else if (frame.view === "queue") {
+      this.queueDocument = document;
+      this.rebuildSummary();
+    } else if (frame.view === "covers") {
+      this.coversDocument = document;
+      this.rebuildSummary();
+    }
+  }
+
+  private handleViewDelta(delta: ViewDeltaFrame) {
+    if (delta.view === "grid") {
+      this.applyDocumentDelta(this.gridDocument, delta);
+      this.applyGridDocument();
+    } else if (delta.view === "focus") {
+      this.applyDocumentDelta(this.focusDocument, delta);
+      this.syncFocusedAlbum();
+      this.rebuildSummary();
+    } else if (delta.view === "queue") {
+      this.applyDocumentDelta(this.queueDocument, delta);
+      this.rebuildSummary();
+    } else if (delta.view === "covers") {
+      this.applyDocumentDelta(this.coversDocument, delta);
+      this.rebuildSummary();
+    }
+  }
+
+  private sendViewRequest(
+    viewId: string,
+    request: ViewRequest,
+    mode: RequestMode,
+    previous: string
+  ): string | null {
+    if (!sync.isReady) {
+      return null;
+    }
+    const encoded = JSON.stringify(request);
+    if (mode === RequestMode.IfChanged && encoded === previous) {
+      return null;
+    }
+    sync.send({ type: "VIEW_REQUEST", view: viewId, ...request });
+    return encoded;
+  }
+
+  private sendGridRequest(mode: RequestMode, resetScroll: ScrollReset) {
+    const request = viewRequest(collection.presets, this.activeDef, {
+      filter: this.activeFilter,
+      order: this.activeOrder,
+      reverse: this.activeReverse,
+      grouper: this.activeSidebarGrouper,
+      group: this.activeGroupFilter
+    });
+    const sent = this.sendViewRequest("grid", request, mode, this.lastGridRequest);
+    if (sent === null) {
+      return;
+    }
+    this.lastGridRequest = sent;
+    if (resetScroll === ScrollReset.Reset) {
+      this.pendingGridResetScroll = true;
+    }
+  }
+
+  private sendFocusRequest(mode: RequestMode) {
+    const request = focusViewRequest(
+      this.focusedTarget?.media ?? null,
+      this.focusedTarget?.id ?? null
+    );
+    const sent = this.sendViewRequest("focus", request, mode, this.lastFocusRequest);
+    if (sent !== null) {
+      this.lastFocusRequest = sent;
+    }
+  }
+
+  private sendQueueRequest(mode: RequestMode) {
+    const request = queueViewRequest(this.queueAlbumIds());
+    const sent = this.sendViewRequest("queue", request, mode, this.lastQueueRequest);
+    if (sent !== null) {
+      this.lastQueueRequest = sent;
+    }
+  }
+
+  private sendCoversRequest(mode: RequestMode) {
+    const predicate = collection.media.includes("album") ? { media: "album" } : false;
+    const request = coversViewRequest(predicate);
+    const sent = this.sendViewRequest("covers", request, mode, this.lastCoversRequest);
+    if (sent !== null) {
+      this.lastCoversRequest = sent;
+    }
+  }
+
+  private queueAlbumIds(): string[] {
+    if (!collection.media.includes("album")) {
+      return [];
+    }
+    return ownedAlbumIds();
+  }
+
+  private filterRemovedMediaOwners() {
+    const target = this.focusedTarget;
+    if (target && !collection.media.includes(target.media)) {
+      this.focusedAlbum = null;
+      this.focusedTarget = null;
+      this.isFocusInstant = false;
+    }
+  }
+
+  /** Replaces the grid request under the same id after a tab or shortcut change. */
+  refreshGrid(resetScroll: ScrollReset = ScrollReset.Keep) {
+    if (!sync.isReady) {
+      return;
+    }
+    this.sendGridRequest(RequestMode.Force, resetScroll);
+  }
+
+  private applyDocumentDelta(document: ViewResponse, delta: ViewDeltaFrame) {
+    if (delta.targets !== undefined) {
+      this.replaceTargets(document, delta.targets);
+    }
+    if (delta.trees !== undefined) {
+      this.applyTrees(document, delta.trees);
+    }
+    if (delta.buckets !== undefined) {
+      document.buckets = delta.buckets;
+    }
+  }
+
+  private replaceTargets(document: ViewResponse, targets: ViewTarget[]) {
+    document.targets = targets;
+    if (!document.trees) {
+      return;
+    }
+    const allowed = new SvelteMap<string, SvelteSet<string>>();
+    for (const target of targets) {
+      let ids = allowed.get(target.media);
+      if (!ids) {
+        ids = new SvelteSet();
+        allowed.set(target.media, ids);
+      }
+      ids.add(target.id);
+    }
+    for (const media of Object.keys(document.trees)) {
+      const ids = allowed.get(media);
+      const entries = document.trees[media];
+      for (const id of Object.keys(entries)) {
+        if (!ids || !ids.has(id)) {
+          delete entries[id];
         }
       }
-      this.refreshView(false);
+      if (Object.keys(entries).length === 0) {
+        delete document.trees[media];
+      }
     }
+  }
+
+  private applyTrees(document: ViewResponse, trees: NonNullable<ViewDeltaFrame["trees"]>) {
+    if (Object.keys(trees).length === 0) {
+      document.trees = {};
+      return;
+    }
+    if (!document.trees) {
+      document.trees = {};
+    }
+    for (const [media, entries] of Object.entries(trees)) {
+      for (const [id, tree] of Object.entries(entries)) {
+        this.applyTree(document, media, id, tree);
+      }
+    }
+  }
+
+  private applyTree(document: ViewResponse, media: string, id: string, tree: ViewTree | null) {
+    if (!document.trees) {
+      document.trees = {};
+    }
+    if (tree === null) {
+      const mediaTrees = document.trees[media];
+      if (mediaTrees) {
+        delete mediaTrees[id];
+        if (Object.keys(mediaTrees).length === 0) {
+          delete document.trees[media];
+        }
+      }
+      return;
+    }
+    const mediaTrees = document.trees[media] ?? {};
+    mediaTrees[id] = tree;
+    document.trees[media] = mediaTrees;
+  }
+
+  private applyGridDocument() {
+    const cards = cardsFromView(this.gridDocument);
+    this.allRows = cards;
+    this.buckets = bucketTree(this.gridDocument);
+    this.reconcileGroupFilter();
+    this.updateRows();
+    this.viewVersion++;
+    if (this.pendingGridResetScroll) {
+      this.pendingGridResetScroll = false;
+      this.viewResetVersion++;
+    }
+    this.isLoading = false;
+    this.rebuildSummary();
+  }
+
+  private syncFocusedAlbum() {
+    const target = this.focusedTarget;
+    if (!target) {
+      this.focusedAlbum = null;
+      return;
+    }
+    const tree = this.focusDocument.trees?.[target.media]?.[target.id];
+    this.focusedAlbum = tree ? ({ [target.media]: tree } as FullAlbum) : null;
+  }
+
+  private rebuildSummary() {
+    const entries = new SvelteMap<string, ViewTree>();
+    const ranks = new SvelteMap<string, number>();
+    for (const document of [
+      this.gridDocument,
+      this.focusDocument,
+      this.queueDocument,
+      this.coversDocument
+    ]) {
+      if (!document.trees) {
+        continue;
+      }
+      for (const [media, byId] of Object.entries(document.trees)) {
+        for (const [id, tree] of Object.entries(byId)) {
+          const key = targetKey(media, id);
+          const rank = treeRank(tree);
+          if (rank > (ranks.get(key) ?? TreeRank.Partial)) {
+            entries.set(key, tree);
+            ranks.set(key, rank);
+          }
+        }
+      }
+    }
+    this.summary = entries;
   }
 
   saveCurrentPresetState() {
@@ -247,47 +571,6 @@ export class ViewState {
     }
   }
 
-  async refreshView(resetScroll: boolean = true) {
-    if (!sync.isOpen) {
-      return;
-    }
-    const seq = ++this.viewSeq;
-    const request = viewRequest(collection.presets, this.activeDef, {
-      filter: this.activeFilter,
-      order: this.activeOrder,
-      reverse: this.activeReverse,
-      grouper: this.activeSidebarGrouper,
-      group: this.activeGroupFilter
-    });
-
-    try {
-      const response = await postView(request);
-      if (seq !== this.viewSeq) {
-        return;
-      }
-      const cards = cardsFromView(response);
-      this.allRows = cards;
-      collection.rememberCards(cards);
-      this.buckets = bucketTree(response);
-      this.reconcileGroupFilter();
-      this.updateRows();
-      this.viewVersion++;
-      if (resetScroll) {
-        this.viewResetVersion++;
-      }
-      this.isLoading = false;
-    } catch (error) {
-      if (seq !== this.viewSeq) {
-        return;
-      }
-      console.error(error);
-      this.allRows = [];
-      this.rows = [];
-      this.buckets = [];
-      this.isLoading = false;
-    }
-  }
-
   private reconcileGroupFilter() {
     const { key, val } = this.activeGroupFilter;
     if (
@@ -305,28 +588,35 @@ export class ViewState {
   }
 
   toggleHomeSubView() {
+    if (!sync.isReady) {
+      return;
+    }
     this.saveCurrentPresetState();
     this.homeSubView = this.homeSubView === "libraries" ? "cabinets" : "libraries";
     this.validateAndNormalizePreset();
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   selectLibrary(ref: PresetRef) {
+    if (!sync.isReady) {
+      return;
+    }
     this.saveCurrentPresetState();
     this.homeSubView = "libraries";
     this.activeLibrary = ref;
     this.activePreset = ref;
     this.loadPresetState(ref);
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   selectCabinet(ref: PresetRef) {
+    if (!sync.isReady) {
+      return;
+    }
     this.saveCurrentPresetState();
     const sameCabinet =
       this.activeCabinet !== null && presetKey(this.activeCabinet) === presetKey(ref);
@@ -348,60 +638,77 @@ export class ViewState {
     } else {
       this.resetSelections();
     }
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   selectShelf(ref: PresetRef) {
+    if (!sync.isReady) {
+      return;
+    }
     this.saveCurrentPresetState();
     this.homeSubView = "cabinets";
     this.activePreset = ref;
     this.loadPresetState(ref);
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   setPresetFilter(key: string) {
+    if (!sync.isReady) {
+      return;
+    }
     this.activeFilter = this.activeFilter === key ? null : key;
     this.activeGroupFilter = { key: null, val: null };
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   setPresetOrder(key: string) {
+    if (!sync.isReady) {
+      return;
+    }
     this.activeOrder = this.activeOrder === key ? null : key;
-    this.refreshView(true);
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   setCabinetOrder(key: string | null) {
+    if (!sync.isReady) {
+      return;
+    }
     this.activeOrder = key;
-    this.refreshView(true);
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   toggleSortOrder() {
+    if (!sync.isReady) {
+      return;
+    }
     this.activeReverse = this.activeReverse === true ? false : true;
-    this.refreshView(true);
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   setSidebarGrouper(key: string) {
+    if (!sync.isReady) {
+      return;
+    }
     this.activeSidebarGrouper = key;
     this.activeGroupFilter = { key: null, val: null };
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
-    this.refreshView(true);
+    this.closeFocus();
+    this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
   applyGroupFilter(value: string) {
+    if (!sync.isReady) {
+      return;
+    }
     const key = this.activeSidebarGrouper;
     if (!key) {
       return;
@@ -411,8 +718,7 @@ export class ViewState {
     } else {
       this.activeGroupFilter = { key, val: value };
     }
-    this.focusedAlbum = null;
-    this.focusedTarget = null;
+    this.closeFocus();
     this.updateRows();
     this.viewVersion++;
     this.viewResetVersion++;
@@ -420,38 +726,34 @@ export class ViewState {
   }
 
   async setFocus(row: { media: string; id: string }, instant: boolean = false) {
+    if (!sync.isReady) {
+      return;
+    }
     if (this.focusedTarget?.media === row.media && this.focusedTarget?.id === row.id) {
       this.isFocusInstant = instant;
       return;
     }
 
     this.isFocusInstant = instant;
-    const seq = ++this.focusSeq;
     this.focusedTarget = { media: row.media, id: row.id };
-
-    const cached = collection.cachedEntity(row.media, row.id);
-    if (cached) {
-      this.focusedAlbum = cached;
-      return;
-    }
-
-    const full = await collection.fetchEntity(row.media, row.id);
-    if (seq === this.focusSeq) {
-      this.focusedAlbum = full;
-      if (!full) {
-        this.focusedTarget = null;
-      }
-    }
+    this.focusedAlbum = null;
+    this.sendFocusRequest(RequestMode.Force);
   }
 
   closeFocus() {
-    this.focusSeq += 1;
+    if (!sync.isReady) {
+      return;
+    }
     this.focusedAlbum = null;
     this.focusedTarget = null;
     this.isFocusInstant = false;
+    this.sendFocusRequest(RequestMode.IfChanged);
   }
 
   toggleShader() {
+    if (!sync.isReady) {
+      return;
+    }
     this.isShaderEnabled = !this.isShaderEnabled;
     this.persistState();
   }

@@ -1,4 +1,4 @@
-import type { ActionTarget, ViewRequest, ViewResponse } from "./types.ts";
+import type { ActionTarget, SnapshotWire } from "./types.ts";
 
 export function getSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -65,21 +65,18 @@ async function responseJson(response: Response, fallback: string): Promise<unkno
   return await response.json();
 }
 
+/** Reads the bootstrap snapshot from `GET /api/init`. */
+export async function fetchInit(): Promise<SnapshotWire> {
+  const response = await fetch("/api/init");
+  return (await responseJson(response, "Init request failed")) as SnapshotWire;
+}
+
 /**
- * Sends one View request and returns the ordered targets, trees, and buckets.
+ * Sends one playback request and returns the daemon answer.
  *
  * A rejected request throws, so the caller never renders a stale screen as if
  * it were the new answer.
  */
-export async function postView(request: ViewRequest): Promise<ViewResponse> {
-  const response = await fetch("/api/view", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request)
-  });
-  return (await responseJson(response, "View request failed")) as ViewResponse;
-}
-
 export async function playMedia(
   type: string,
   id: string,

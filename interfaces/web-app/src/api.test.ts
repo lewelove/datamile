@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { executeAction, imageUrl, postView, updateMedia } from "./api.ts";
+import { executeAction, imageUrl, updateMedia } from "./api.ts";
 import { albumTargets, entityTargets } from "./library/actions.ts";
 
 describe("imageUrl", () => {
@@ -59,50 +59,6 @@ async function captureAction(run: () => Promise<unknown>): Promise<Posted[]> {
 
   return posted;
 }
-
-describe("postView", () => {
-  // The View endpoint receives the composed target request in one body.
-  test("posts the View request and returns the response", async () => {
-    const posted: Posted[] = [];
-    const original = globalThis.fetch;
-    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      posted.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-      return new Response(JSON.stringify({ targets: [{ media: "album", id: "A" }] }), {
-        status: 200
-      });
-    }) as typeof fetch;
-
-    try {
-      const request = {
-        predicate: { filter: "owned" },
-        sequence: { order: "alpha", reverse: false },
-        split: [{ facet: "genre" }],
-        branches: [["tags"]]
-      };
-      const response = await postView(request);
-      expect(posted).toEqual([{ url: "/api/view", body: request }]);
-      expect(response.targets).toEqual([{ media: "album", id: "A" }]);
-    } finally {
-      globalThis.fetch = original;
-    }
-  });
-
-  // A rejected View request throws the daemon error instead of rendering a
-  // stale screen as the answer.
-  test("throws the daemon error text on a rejected request", async () => {
-    const original = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "split[0]: unknown facet 'x'" }), {
-        status: 400
-      })) as unknown as typeof fetch;
-
-    try {
-      await expect(postView({})).rejects.toThrow("unknown facet");
-    } finally {
-      globalThis.fetch = original;
-    }
-  });
-});
 
 describe("rejected requests", () => {
   // A missing Action returns a 404 with an error body. The caller must enter

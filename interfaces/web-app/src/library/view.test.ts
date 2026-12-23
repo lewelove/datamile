@@ -1,0 +1,721 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { collection } from "./collection.svelte.ts";
+import { queueTrack } from "./nowPlaying.ts";
+import { ROW_BRANCHES, viewRequest } from "./presets.ts";
+import { sync } from "./sync.svelte.ts";
+import { ViewState } from "./view.svelte.ts";
+import type { PresetMap, SnapshotWire, ViewTree, WsMessage } from "../types.ts";
+
+type ViewFrame = Extract<WsMessage, { type: "VIEW" }>;
+
+const originalFetch = globalThis.fetch;
+const originalConsoleError = console.error;
+const originalSend = sync.send;
+
+let sent: Record<string, unknown>[] = [];
+
+function fakeSocket() {
+  return {
+    readyState: WebSocket.OPEN,
+    send: (text: string) => {
+      sent.push(JSON.parse(text) as Record<string, unknown>);
+    }
+  } as unknown as WebSocket;
+}
+
+function presets(): PresetMap {
+  return {
+    library: {
+      all: {
+        label: "All",
+        predicate: { media: "album" },
+        presets: [["filter", "f1"]]
+      }
+    },
+    filter: {
+      f1: { label: "F1", predicate: { filter: "owned" } }
+    }
+  };
+}
+
+function snapshot(overrides: Partial<SnapshotWire> = {}): SnapshotWire {
+  return {
+    revision: 1,
+    media: ["album"],
+    filters: ["owned"],
+    orders: ["alpha"],
+    facets: { genre: ["Rock"] },
+    presets: presets(),
+    actions: [],
+    ui_state: {},
+    ...overrides
+  };
+}
+
+function initMessage(overrides: Partial<SnapshotWire> = {}): WsMessage {
+  return { type: "INIT", ...snapshot(overrides) };
+}
+
+function viewMessage(message: Omit<ViewFrame, "type">): WsMessage {
+  return { type: "VIEW", ...message };
+}
+
+beforeEach(() => {
+  sent = [];
+  sync.isReady = false;
+  sync._ws = fakeSocket();
+  sync.send = originalSend;
+  collection.applySnapshot(
+    snapshot({
+      revision: 0,
+      media: [],
+      filters: [],
+      orders: [],
+      facets: {},
+      presets: {},
+      actions: []
+    })
+  );
+});
+
+afterEach(() => {
+  sync.isReady = false;
+  sync._ws = null;
+  sync.send = originalSend;
+  globalThis.fetch = originalFetch;
+  console.error = originalConsoleError;
+});
+
+describe("grid View lifecycle", () => {
+  // No frame leaves the socket before INIT, and every INIT sends the grid request.
+  test("sends the composed grid request after INIT and none before", async () => {
+    const view = new ViewState();
+
+    sync.send({ type: "EARLY" });
+    expect(sent).toEqual([]);
+
+    await view.handleMessage(initMessage());
+    expect(sent).toEqual([]);
+
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    expect(sent).toEqual([
+      {
+        type: "VIEW_REQUEST",
+        view: "grid",
+        predicate: { media: "album" },
+        branches: ROW_BRANCHES
+      },
+      {
+        type: "VIEW_REQUEST",
+        view: "focus",
+        predicate: false,
+        branches: [[]]
+      },
+      {
+        type: "VIEW_REQUEST",
+        view: "queue",
+        predicate: false,
+        branches: [[]]
+      },
+      {
+        type: "VIEW_REQUEST",
+        view: "covers",
+        predicate: { media: "album" },
+        branches: [["images", "main", 1, "address"]]
+      }
+    ]);
+  });
+
+  // VIEW replaces the accepted document and deltas update it in arrival order.
+  test("applies VIEW and VIEW_DELTA sections in order", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+
+    const first = { media: "album", id: "A" };
+    const second = { media: "album", id: "B" };
+    await view.handleMessage(
+      viewMessage({
+        view: "grid",
+        targets: [first, second],
+        trees: {
+          album: {
+            A: { tags: { album: "Alpha" } },
+            B: { tags: { album: "Beta" } }
+          }
+        },
+        buckets: [{ facet: "genre", value: "Rock", targets: [first] }]
+      })
+    );
+
+    expect(view.rows.map((row) => row.title)).toEqual(["Alpha", "Beta"]);
+    expect(view.buckets.map((bucket) => bucket.value)).toEqual(["Rock"]);
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "grid",
+      targets: [first],
+      trees: { album: { A: { tags: { album: "Alpha 2" } } } },
+      buckets: []
+    });
+
+    expect(view.rows.map((row) => row.title)).toEqual(["Alpha 2"]);
+    expect(view.gridDocument.trees?.album?.B).toBeUndefined();
+    expect(view.buckets).toEqual([]);
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "grid",
+      trees: { album: { A: null } }
+    });
+    expect(view.gridDocument.trees).toEqual({});
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "grid",
+      trees: { album: { A: { tags: { album: "Recovered" } } } }
+    });
+    expect(view.rows.map((row) => row.title)).toEqual(["Recovered"]);
+  });
+
+  // CONFIG_UPDATE fetches /api/init once and replaces the request only when it changed.
+  test("revalidates after CONFIG_UPDATE and resends only a changed request", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    const initial = snapshot({
+      ui_state: {
+        homeSubView: "libraries",
+        activeLibrary: ["library", "all"],
+        activePreset: ["library", "all"],
+        presetStates: {
+          "library/all": {
+            filter: "f1",
+            order: null,
+            reverse: null,
+            grouper: null,
+            group: null
+          }
+        }
+      }
+    });
+    await view.handleMessage({ type: "INIT", ...initial });
+
+    const expected = viewRequest(initial.presets, initial.presets.library.all, {
+      filter: "f1",
+      order: null,
+      reverse: null,
+      grouper: null,
+      group: { key: null, val: null }
+    });
+    expect(sent[0]).toEqual({ type: "VIEW_REQUEST", view: "grid", ...expected });
+    expect(sent.length).toBe(4);
+
+    const urls: string[] = [];
+    let nextSnapshot = snapshot({ revision: 2 });
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(nextSnapshot), { status: 200 });
+    }) as typeof fetch;
+
+    await view.handleMessage({ type: "CONFIG_UPDATE", revision: 2 });
+    expect(urls).toEqual(["/api/init"]);
+    expect(sent.length).toBe(4);
+
+    nextSnapshot = snapshot({
+      revision: 3,
+      presets: {
+        library: {
+          all: {
+            label: "All",
+            predicate: { media: "album" },
+            presets: []
+          }
+        }
+      }
+    });
+    await view.handleMessage({ type: "CONFIG_UPDATE", revision: 3 });
+    expect(urls).toEqual(["/api/init", "/api/init"]);
+    expect(sent.length).toBe(5);
+    expect(sent[4]).toEqual({
+      type: "VIEW_REQUEST",
+      view: "grid",
+      predicate: { media: "album" },
+      branches: ROW_BRANCHES
+    });
+  });
+
+  // An offline socket keeps the drawn grid and drops user actions until INIT.
+  test("freezes the grid and drops actions while the socket is closed", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const target = { media: "album", id: "A" };
+    await view.handleMessage(
+      viewMessage({
+        view: "grid",
+        targets: [target],
+        trees: { album: { A: { tags: { album: "Alpha" } } } }
+      })
+    );
+
+    sync.isReady = false;
+    view.setPresetFilter("f1");
+    view.toggleSortOrder();
+    expect(view.activeFilter).toBeNull();
+    expect(view.activeReverse).toBeNull();
+    expect(view.rows.map((row) => row.title)).toEqual(["Alpha"]);
+    expect(sent.length).toBe(4);
+
+    sync.isReady = true;
+    await view.handleMessage(initMessage({ revision: 4 }));
+    expect(sent.length).toBe(8);
+    expect(sent[4]["type"]).toBe("VIEW_REQUEST");
+    expect(sent[4]["view"]).toBe("grid");
+    expect(view.rows.map((row) => row.title)).toEqual(["Alpha"]);
+  });
+
+  // A VIEW_ERROR keeps the accepted document, logs, and later frames recover in place.
+  test("retains the grid on VIEW_ERROR and updates on a later frame", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(snapshot()), { status: 200 });
+    }) as typeof fetch;
+
+    await view.handleMessage(initMessage());
+    const target = { media: "album", id: "A" };
+    await view.handleMessage(
+      viewMessage({
+        view: "grid",
+        targets: [target],
+        trees: { album: { A: { tags: { album: "Alpha" } } } }
+      })
+    );
+
+    const logged: unknown[][] = [];
+    console.error = (...args: unknown[]) => {
+      logged.push(args);
+    };
+
+    await view.handleMessage({ type: "VIEW_ERROR", view: "grid", error: "bad view" });
+    expect(view.rows.map((row) => row.title)).toEqual(["Alpha"]);
+    expect(logged.length).toBe(1);
+    expect(String(logged[0][0])).toContain("bad view");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "grid",
+      trees: { album: { A: { tags: { album: "Recovered" } } } }
+    });
+    expect(view.rows.map((row) => row.title)).toEqual(["Recovered"]);
+
+    await view.handleMessage(
+      viewMessage({
+        view: "grid",
+        targets: [{ media: "album", id: "B" }],
+        trees: { album: { B: { tags: { album: "Beta" } } } }
+      })
+    );
+    expect(view.rows.map((row) => row.title)).toEqual(["Beta"]);
+    expect(urls.some((url) => url.includes("/api/view"))).toBe(false);
+  });
+});
+
+function albumTree(id: string, title: string, trackTitle: string): ViewTree {
+  return {
+    id,
+    location: { kind: "dir", path: `/music/${id}` },
+    tags: { album: title, albumartist: "Artist" },
+    objects: { info: { total_tracks: 1, total_discs: 1, duration_formatted: "1:00" } },
+    images: {
+      main: [
+        {
+          address: `cover-${id}`,
+          width: 1,
+          height: 1,
+          source: { file: { path: `/music/${id}/cover.png`, byte_size: 1, mtime: 1 } }
+        }
+      ]
+    },
+    nodes: {
+      track: [
+        {
+          location: { kind: "file", path: `/music/${id}/01.flac`, byte_size: 1, mtime: 1 },
+          tags: { title: trackTitle, tracknumber: 1, discnumber: 1 },
+          objects: { info: { duration_formatted: "1:00", duration_milliseconds: 60000 } }
+        }
+      ]
+    }
+  };
+}
+
+describe("focus and queue Views", () => {
+  // The focus View switches from false to the focused entity and back on close.
+  test("toggles the focus request and updates the drawer tree in place", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const focusRequests = () => sent.filter((frame) => frame["view"] === "focus");
+
+    expect(focusRequests()).toEqual([
+      { type: "VIEW_REQUEST", view: "focus", predicate: false, branches: [[]] }
+    ]);
+
+    await view.setFocus({ media: "album", id: "A" });
+    expect(focusRequests().at(-1)).toEqual({
+      type: "VIEW_REQUEST",
+      view: "focus",
+      predicate: { media: "album", id: "A" },
+      branches: [[]]
+    });
+
+    await view.handleMessage(
+      viewMessage({
+        view: "focus",
+        targets: [{ media: "album", id: "A" }],
+        trees: { album: { A: albumTree("A", "Alpha", "Track A") } }
+      })
+    );
+    expect(view.focusedAlbum?.album?.tags?.album).toBe("Alpha");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "focus",
+      trees: { album: { A: albumTree("A", "Alpha 2", "Track A2") } }
+    });
+    expect(view.focusedAlbum?.album?.tags?.album).toBe("Alpha 2");
+    expect(view.focusedAlbum?.album?.nodes?.track?.[0]?.tags?.title).toBe("Track A2");
+
+    await view.closeFocus();
+    expect(focusRequests().at(-1)).toEqual({
+      type: "VIEW_REQUEST",
+      view: "focus",
+      predicate: false,
+      branches: [[]]
+    });
+  });
+
+  // Queue requests change only when the unique owned album set changes.
+  test("builds the queue predicate from unique album owners and ignores reorders", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const queueRequests = () => sent.filter((frame) => frame["view"] === "queue");
+    expect(queueRequests()).toEqual([
+      { type: "VIEW_REQUEST", view: "queue", predicate: false, branches: [[]] }
+    ]);
+
+    const itemA = {
+      id: 1,
+      file: "a/01.flac",
+      title: "Playback A",
+      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
+    };
+    const itemB = {
+      id: 2,
+      file: "b/01.flac",
+      title: "Playback B",
+      owners: [{ media: "album", id: "album-b", steps: ["nodes", "track", 1] }]
+    };
+    const current = [{ media: "album", id: "album-b", steps: ["nodes", "track", 1] }];
+
+    await view.handleMessage({
+      type: "MPD_STATUS",
+      state: "play",
+      owners: current,
+      file: "b/01.flac",
+      title: "Playback B",
+      artist: "Artist",
+      elapsed: 0,
+      duration: 1,
+      queue: [itemA, itemB]
+    });
+    expect(queueRequests().at(-1)).toEqual({
+      type: "VIEW_REQUEST",
+      view: "queue",
+      predicate: {
+        or: [
+          { media: "album", id: "album-a" },
+          { media: "album", id: "album-b" }
+        ]
+      },
+      branches: [[]]
+    });
+    const count = queueRequests().length;
+
+    await view.handleMessage({
+      type: "MPD_STATUS",
+      state: "play",
+      owners: current,
+      file: "b/01.flac",
+      title: "Playback B",
+      artist: "Artist",
+      elapsed: 0,
+      duration: 1,
+      queue: [itemB, itemA]
+    });
+    expect(queueRequests().length).toBe(count);
+
+    await view.handleMessage({
+      type: "MPD_STATUS",
+      state: "play",
+      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 2] }],
+      file: "a/02.flac",
+      title: "Other track",
+      artist: "Artist",
+      elapsed: 0,
+      duration: 1,
+      queue: [itemA, itemB]
+    });
+    expect(queueRequests().length).toBe(count);
+
+    await view.handleMessage({
+      type: "MPD_STATUS",
+      state: "stop",
+      owners: [],
+      file: null,
+      title: null,
+      artist: null,
+      elapsed: 0,
+      duration: 0,
+      queue: []
+    });
+    expect(queueRequests().at(-1)).toEqual({
+      type: "VIEW_REQUEST",
+      view: "queue",
+      predicate: false,
+      branches: [[]]
+    });
+  });
+
+  // Queue rows join by the album owner pair and fall back to playback fields.
+  test("joins queue rows to View trees and falls back after tree removal", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    await view.handleMessage(initMessage());
+
+    await view.handleMessage(
+      viewMessage({
+        view: "queue",
+        targets: [
+          { media: "album", id: "album-a" },
+          { media: "album", id: "album-b" }
+        ],
+        trees: {
+          album: {
+            "album-a": albumTree("album-a", "Album A", "Real A1"),
+            "album-b": albumTree("album-b", "Album B", "Real B1")
+          }
+        }
+      })
+    );
+
+    const owned = {
+      id: 1,
+      file: "a/01.flac",
+      title: "Playback A",
+      artist: "Playback Artist",
+      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
+    };
+    const unowned = {
+      id: 2,
+      file: "remote.mp3",
+      title: "Remote title",
+      artist: "Remote artist"
+    };
+    const treeOf = (media: string, id: string) => view.entityTree(media, id);
+
+    const joined = queueTrack(owned, "a/01.flac", treeOf);
+    expect(joined.title).toBe("Real A1");
+    expect(joined.trackNo).toBe(1);
+    expect(joined.albumId).toBe("album-a");
+    expect(joined.duration).toBe("1:00");
+
+    const fallback = queueTrack(unowned, null, treeOf);
+    expect(fallback.title).toBe("Remote title");
+    expect(fallback.artist).toBe("Remote artist");
+    expect(fallback.albumId).toBeNull();
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "queue",
+      trees: { album: { "album-a": null } }
+    });
+    const removed = queueTrack(owned, "a/01.flac", treeOf);
+    expect(removed.title).toBe("Playback A");
+    expect(removed.artist).toBe("Playback Artist");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "queue",
+      trees: {
+        album: {
+          "album-b": albumTree("album-b", "Album B", "Changed B1")
+        }
+      }
+    });
+    expect(view.entityTree("album", "album-b")?.nodes?.track?.[0]?.tags?.title).toBe("Changed B1");
+    expect(urls.some((url) => url.includes("/api/view"))).toBe(false);
+  });
+});
+
+function coverTree(address: string): ViewTree {
+  return {
+    images: {
+      main: [
+        {
+          address,
+          width: 1,
+          height: 1,
+          source: { file: { path: `/covers/${address}.png`, byte_size: 1, mtime: 1 } }
+        }
+      ]
+    }
+  };
+}
+
+describe("covers View and summary map", () => {
+  // Covers selects every album when declared and uses predicate false otherwise.
+  test("builds the covers request from the declared album media type", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage({ media: [], presets: {} }));
+    const covers = sent.filter((frame) => frame["view"] === "covers");
+    expect(covers).toEqual([
+      {
+        type: "VIEW_REQUEST",
+        view: "covers",
+        predicate: false,
+        branches: [["images", "main", 1, "address"]]
+      }
+    ]);
+  });
+
+  // Summary entries merge all four Views and leave when no View holds the target.
+  test("builds one summary map and drops entries no View holds", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const targetA = { media: "album", id: "A" };
+    const targetB = { media: "album", id: "B" };
+    const targetC = { media: "album", id: "C" };
+
+    await view.handleMessage(
+      viewMessage({
+        view: "grid",
+        targets: [targetA],
+        trees: { album: { A: { tags: { album: "Grid A" } } } }
+      })
+    );
+    await view.handleMessage(
+      viewMessage({
+        view: "focus",
+        targets: [targetA],
+        trees: { album: { A: albumTree("A", "Full A", "Track A") } }
+      })
+    );
+    await view.handleMessage(
+      viewMessage({
+        view: "queue",
+        targets: [targetB],
+        trees: { album: { B: albumTree("B", "Queue B", "Track B") } }
+      })
+    );
+    await view.handleMessage(
+      viewMessage({
+        view: "covers",
+        targets: [targetA, targetB, targetC],
+        trees: {
+          album: {
+            A: coverTree("cover-a"),
+            B: coverTree("cover-b"),
+            C: coverTree("cover-c")
+          }
+        }
+      })
+    );
+
+    expect(view.entityTree("album", "A")?.tags?.album).toBe("Full A");
+    expect(view.entityTree("album", "B")?.tags?.album).toBe("Queue B");
+    expect(view.entityTree("album", "C")?.images?.main?.[0]?.address).toBe("cover-c");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "covers",
+      trees: { album: { C: null } }
+    });
+    expect(view.entityTree("album", "C")).toBeNull();
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "focus",
+      trees: { album: { A: null } }
+    });
+    expect(view.entityTree("album", "A")?.tags?.album).toBe("Grid A");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "grid",
+      targets: []
+    });
+    expect(view.entityTree("album", "A")?.images?.main?.[0]?.address).toBe("cover-a");
+    expect(view.entityTree("album", "B")?.tags?.album).toBe("Queue B");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "covers",
+      targets: [targetB]
+    });
+    expect(view.entityTree("album", "A")).toBeNull();
+    expect(view.entityTree("album", "B")?.tags?.album).toBe("Queue B");
+  });
+
+  // CONFIG_UPDATE closes a removed focus media and filters queue and covers.
+  test("filters removed media types on CONFIG_UPDATE", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage({ media: ["album", "book"] }));
+    await view.setFocus({ media: "album", id: "A" });
+    await view.handleMessage({
+      type: "MPD_STATUS",
+      state: "play",
+      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }],
+      file: "a/01.flac",
+      title: "A",
+      artist: "Artist",
+      elapsed: 0,
+      duration: 1,
+      queue: [
+        {
+          id: 1,
+          file: "a/01.flac",
+          owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
+        }
+      ]
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(snapshot({ revision: 2, media: ["book"] })), {
+        status: 200
+      })) as unknown as typeof fetch;
+    await view.handleMessage({ type: "CONFIG_UPDATE", revision: 2 });
+
+    expect(view.focusedTarget).toBeNull();
+    expect(view.focusedAlbum).toBeNull();
+    const last = (viewId: string) => sent.filter((frame) => frame["view"] === viewId).at(-1);
+    expect(last("focus")).toMatchObject({ predicate: false, branches: [[]] });
+    expect(last("queue")).toMatchObject({ predicate: false, branches: [[]] });
+    expect(last("covers")).toMatchObject({
+      predicate: false,
+      branches: [["images", "main", 1, "address"]]
+    });
+  });
+});

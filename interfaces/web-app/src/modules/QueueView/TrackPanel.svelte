@@ -1,7 +1,7 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
-import { collection } from "../../library/collection.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
+import { view } from "../../library/view.svelte.ts";
 import { tracksOf } from "../../library/tracks.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
@@ -13,9 +13,9 @@ let currentFile = $derived(displayed?.file ?? null);
 let activeId = $derived(displayed?.mediaId ?? null);
 let activeTrackIdx = $derived(displayed?.nodeIndex ?? null);
 
-let fullAlbum = $derived(activeId ? collection.cachedEntity("album", activeId) : null);
+let fullAlbum = $derived(activeId ? view.entityTree("album", activeId) : null);
 let currentTrackFull = $derived(
-  activeTrackIdx !== null ? (tracksOf(fullAlbum?.album)[activeTrackIdx] ?? null) : null
+  activeTrackIdx !== null ? (tracksOf(fullAlbum)[activeTrackIdx] ?? null) : null
 );
 
 let title = $derived(

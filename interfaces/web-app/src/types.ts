@@ -66,16 +66,6 @@ export interface EntityLock {
 /** The single-key envelope `{ "<media_type>": EntityLock }` written to disk. */
 export type LockFile<Entity = EntityLock> = Record<string, Entity>;
 
-/** One media-typed entry of the server's surface dict. */
-export interface EntityDictEntry {
-  id: string;
-  /** Canonical entity dir. */
-  path?: string;
-  tags?: Tags;
-  objects?: Objects;
-  images?: Images;
-}
-
 export interface AlbumColors {
   foreground?: string | null;
   background?: string[] | null;
@@ -164,11 +154,6 @@ export interface AlbumCardItem {
   colors?: AlbumColors | null;
 }
 
-export interface AlbumDictEntry extends Omit<EntityDictEntry, "tags" | "objects"> {
-  tags?: AlbumTags;
-  objects?: AlbumObjects;
-}
-
 export interface BucketTreeNode {
   value: string;
   label: string;
@@ -207,7 +192,7 @@ export interface MappedQueueTrack {
 
 export interface QueueGroup {
   albumId: string | null;
-  albumMeta: AlbumDictEntry | null;
+  albumMeta: ViewTree | null;
   tracks: MappedQueueTrack[];
 }
 
@@ -360,12 +345,23 @@ export interface MpdStatusPayload {
 
 export type WsMessage =
   | ({ type: "INIT" } & SnapshotWire)
+  | { type: "CONFIG_UPDATE"; revision: number }
   | {
-      type: "MEDIA_UPDATED";
-      revision?: number;
+      type: "MEDIA_UPDATE";
+      revision: number;
       media_type: string;
-      removed?: string[];
-      updated?: Record<string, AlbumDictEntry>;
+      changed: string[];
+      removed: string[];
     }
-  | ({ type: "LOGIC_UPDATE" } & SnapshotWire)
+  | { type: "SESSIONS_UPDATE"; revision: number }
+  | ({ type: "VIEW" } & ViewResponse & { view: string })
+  | {
+      type: "VIEW_DELTA";
+      view: string;
+      targets?: ViewTarget[];
+      trees?: Record<string, Record<string, ViewTree | null>>;
+      buckets?: ViewBucket[];
+    }
+  | { type: "VIEW_ERROR"; view?: string; error: string }
+  | { type: "ERROR"; error: string }
   | (MpdStatusPayload & { type: "MPD_STATUS" });

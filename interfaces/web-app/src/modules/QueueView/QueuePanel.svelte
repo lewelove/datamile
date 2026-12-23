@@ -1,40 +1,24 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
-import { collection } from "../../library/collection.svelte.ts";
+import { view } from "../../library/view.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
-import { albumTarget } from "../../library/nowPlaying.ts";
-import { tracksOf } from "../../library/tracks.ts";
+import { queueTrack } from "../../library/nowPlaying.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
 import TracklistView from "./TracklistView.svelte";
-import type { MappedQueueTrack, QueueGroup } from "../../types.ts";
+import type { AlbumObjects, QueueGroup } from "../../types.ts";
 
 let mappedTracks = $derived(
-  player.queue.map((item): MappedQueueTrack => {
-    const { mediaId, nodeIndex: index } = albumTarget(item.owners);
-    const fullAlbum = mediaId ? collection.cachedEntity("album", mediaId) : null;
-    const meta = index !== null ? (tracksOf(fullAlbum?.album)[index] ?? null) : null;
-
-    return {
-      id: item.id,
-      file: item.file,
-      isActive: nowPlaying.item?.file === item.file,
-      trackNo: meta ? (meta.tags?.tracknumber ?? "#") : "#",
-      discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
-      duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : "",
-      durationMs: meta ? Number(meta.objects?.info?.duration_milliseconds ?? 0) : 0,
-      title: meta ? (meta.tags?.title ?? "") : item.title || item.file,
-      artist: meta ? (meta.tags?.artist ?? "") : item.artist || "",
-      albumId: mediaId
-    };
-  })
+  player.queue.map((item) =>
+    queueTrack(item, nowPlaying.item?.file ?? null, (media, id) => view.entityTree(media, id))
+  )
 );
 
 let groupedQueue = $derived.by(() => {
   const groups: QueueGroup[] = [];
   mappedTracks.forEach((track) => {
     if (groups.length === 0 || groups[groups.length - 1].albumId !== track.albumId) {
-      const albumMeta = track.albumId ? (collection.dict[track.albumId] ?? null) : null;
+      const albumMeta = track.albumId ? view.entityTree("album", track.albumId) : null;
       groups.push({
         albumId: track.albumId,
         albumMeta,
@@ -54,10 +38,12 @@ let groupedQueue = $derived.by(() => {
       {#each groupedQueue as group, groupIdx (group.tracks[0]?.id ?? groupIdx)}
         {#if group.albumMeta}
           <QueueHeader
-            top={group.albumMeta.tags?.album}
-            middle={group.albumMeta.tags?.albumartist}
+            top={String(group.albumMeta.tags?.album ?? "")}
+            middle={String(group.albumMeta.tags?.albumartist ?? "")}
             bottomLeft={String(group.albumMeta.tags?.date || "").substring(0, 4)}
-            bottomRight={(group.albumMeta.objects?.info?.duration_formatted as string) || ""}
+            bottomRight={String(
+              (group.albumMeta.objects as AlbumObjects | undefined)?.info?.duration_formatted ?? ""
+            )}
           />
         {/if}
         <TracklistView tracks={group.tracks} albumMeta={group.albumMeta} />

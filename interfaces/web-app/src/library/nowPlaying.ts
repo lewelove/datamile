@@ -1,4 +1,5 @@
-import type { OwnerTarget, QueueItem } from "../types.ts";
+import type { MappedQueueTrack, OwnerTarget, QueueItem, ViewTree } from "../types.ts";
+import { tracksOf } from "./tracks.ts";
 
 export interface PlayerSnapshot {
   state: string;
@@ -85,5 +86,34 @@ export function displayedItem(player: PlayerSnapshot): DisplayedItem | null {
     title: first.title ?? "",
     artist: first.artist ?? "",
     durationSeconds: 0
+  };
+}
+
+/**
+ * Maps one queue item to its track row.
+ *
+ * The album owner's tree supplies track tags and duration. An item without an
+ * album owner or without a matching tree keeps its playback fields.
+ */
+export function queueTrack(
+  item: QueueItem,
+  currentFile: string | null,
+  treeOf: (media: string, id: string) => ViewTree | null
+): MappedQueueTrack {
+  const { mediaId, nodeIndex: index } = albumTarget(item.owners);
+  const tree = mediaId ? treeOf("album", mediaId) : null;
+  const meta = tree && index !== null ? (tracksOf(tree)[index] ?? null) : null;
+
+  return {
+    id: item.id,
+    file: item.file,
+    isActive: item.file === currentFile,
+    trackNo: meta ? (meta.tags?.tracknumber ?? "#") : "#",
+    discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
+    duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : "",
+    durationMs: meta ? Number(meta.objects?.info?.duration_milliseconds ?? 0) : 0,
+    title: meta ? (meta.tags?.title ?? "") : item.title || item.file,
+    artist: meta ? (meta.tags?.artist ?? "") : item.artist || "",
+    albumId: mediaId
   };
 }

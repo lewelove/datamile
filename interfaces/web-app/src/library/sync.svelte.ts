@@ -2,7 +2,7 @@ import { getSocketUrl } from "../api.ts";
 
 class SyncEngine extends EventTarget {
   _ws: WebSocket | null = null;
-  isOpen: boolean = $state(false);
+  isReady: boolean = $state(false);
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   connect() {
@@ -21,7 +21,7 @@ class SyncEngine extends EventTarget {
     const socket = new WebSocket(getSocketUrl());
 
     socket.onopen = () => {
-      this.isOpen = true;
+      this.isReady = false;
       this.dispatchEvent(new Event("open"));
     };
 
@@ -29,12 +29,15 @@ class SyncEngine extends EventTarget {
       try {
         const raw = event.data instanceof Blob ? await event.data.text() : event.data;
         const data = JSON.parse(raw);
+        if (data?.type === "INIT") {
+          this.isReady = true;
+        }
         this.dispatchEvent(new CustomEvent("message", { detail: data }));
       } catch {}
     };
 
     socket.onclose = () => {
-      this.isOpen = false;
+      this.isReady = false;
       this._ws = null;
       this.dispatchEvent(new Event("close"));
       this.scheduleReconnect();
@@ -58,6 +61,9 @@ class SyncEngine extends EventTarget {
   }
 
   send(payload: unknown) {
+    if (!this.isReady) {
+      return;
+    }
     if (this._ws && this._ws.readyState === WebSocket.OPEN) {
       this._ws.send(JSON.stringify(payload));
     }

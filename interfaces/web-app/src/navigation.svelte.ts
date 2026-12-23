@@ -8,6 +8,6 @@ export function setTab(tab: string) {
   if (nav.activeTab === tab) return;
   nav.activeTab = tab;
 
-  view.refreshView(false);
+  view.refreshGrid();
   view.persistState();
 }

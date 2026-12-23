@@ -24,9 +24,9 @@ import type {
 /** The branches the grid and the drawer read for every target. */
 export const ROW_BRANCHES: BranchList = [["tags"], ["images"], ["objects"]];
 
-/** The `presets` map from one snapshot frame, or `null` for other frames. */
+/** The `presets` map from an `INIT` frame, or `null` for other frames. */
 export function presetsFromMessage(message: WsMessage): PresetMap | null {
-  if (message.type === "INIT" || message.type === "LOGIC_UPDATE") {
+  if (message.type === "INIT") {
     return message.presets ?? null;
   }
   return null;
@@ -182,6 +182,33 @@ export function entityViewRequest(media: string, id: string): ViewRequest {
   };
 }
 
+/** The persistent `focus` View request for the open drawer or its closed state. */
+export function focusViewRequest(media: string | null, id: string | null): ViewRequest {
+  if (!media || !id) {
+    return { predicate: false, branches: [[]] };
+  }
+  return entityViewRequest(media, id);
+}
+
+/** The persistent `queue` View request for the unique album owner ids. */
+export function queueViewRequest(albumIds: string[]): ViewRequest {
+  if (albumIds.length === 0) {
+    return { predicate: false, branches: [[]] };
+  }
+  return {
+    predicate: { or: albumIds.map((id) => ({ media: "album", id })) },
+    branches: [[]]
+  };
+}
+
+/** The persistent `covers` View request for every album cover address. */
+export function coversViewRequest(predicate: PredicateExpr): ViewRequest {
+  return {
+    predicate,
+    branches: [["images", "main", 1, "address"]]
+  };
+}
+
 function composePredicate(
   presets: PresetMap,
   preset: PresetDef | null,
@@ -229,7 +256,7 @@ function composeSplit(
   return groupDef?.split;
 }
 
-/** Builds the one `POST /api/view` request for one screen. */
+/** Builds the grid View request for one screen. */
 export function viewRequest(
   presets: PresetMap,
   preset: PresetDef | null,
@@ -296,13 +323,13 @@ export function cardsFromView(response: ViewResponse): AlbumCardItem[] {
   );
 }
 
-function targetKey(target: ViewTarget): string {
-  return `${target.media}:${target.id}`;
+export function targetKey(media: string, id: string): string {
+  return `${media}:${id}`;
 }
 
 function bucketNode(bucket: ViewBucket, positions: Map<string, number>): BucketTreeNode {
   const indices = bucket.targets
-    .map((target) => positions.get(targetKey(target)))
+    .map((target) => positions.get(targetKey(target.media, target.id)))
     .filter((index): index is number => index !== undefined)
     .sort((left, right) => left - right);
   const children = bucket.buckets?.map((child) => bucketNode(child, positions));
@@ -317,7 +344,9 @@ function bucketNode(bucket: ViewBucket, positions: Map<string, number>): BucketT
 
 /** The sidebar tree of one View response's buckets. */
 export function bucketTree(response: ViewResponse): BucketTreeNode[] {
-  const positions = new Map(response.targets.map((target, index) => [targetKey(target), index]));
+  const positions = new Map(
+    response.targets.map((target, index) => [targetKey(target.media, target.id), index])
+  );
   return (response.buckets ?? []).map((bucket) => bucketNode(bucket, positions));
 }
 

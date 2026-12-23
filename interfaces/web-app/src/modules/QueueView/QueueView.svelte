@@ -1,8 +1,6 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
-import { collection } from "../../library/collection.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
-import { albumOwner } from "../../library/nowPlaying.ts";
 import { view } from "../../library/view.svelte.ts";
 import { nav } from "../../navigation.svelte.ts";
 
@@ -13,7 +11,6 @@ import TrackPanel from "./TrackPanel.svelte";
 import QueuePanel from "./QueuePanel.svelte";
 import Sidebar from "./Sidebar.svelte";
 
-let activeId = $derived(nowPlaying.mediaId);
 let imageHash = $derived(nowPlaying.imageHash);
 let palette = $derived(nowPlaying.palette);
 let hasPalette = $derived(nowPlaying.hasPalette);
@@ -43,22 +40,6 @@ let isViewVisible = $derived(nav.activeTab === "queue");
 let isPlaying = $derived(player.state === "play");
 
 let moduleWidth = $state(0);
-
-$effect(() => {
-  const uniqueIds = [
-    ...new Set(
-      player.queue
-        .map((item) => albumOwner(item.owners)?.id)
-        .filter((id): id is string => Boolean(id))
-    )
-  ];
-  if (activeId && !uniqueIds.includes(activeId)) {
-    uniqueIds.push(activeId);
-  }
-  uniqueIds.forEach((id) => {
-    collection.fetchEntity("album", id);
-  });
-});
 </script>
 
 <div class="queue-view-container" class:shader-off={!isShaderOn} style={queueContainerStyle}>

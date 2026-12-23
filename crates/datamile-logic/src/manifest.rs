@@ -1,4 +1,4 @@
-//! The logic manifest: every declared filter, grouper, order, and Preset, in
+//! The logic manifest: every declared Filter, Facet, Order, and Preset, in
 //! the order the user wrote them.
 //!
 //! The manifest is pure data. It is built once from Lua, normalized for the
@@ -36,42 +36,28 @@ where
     }
 }
 
-/// Whether a declared media list names `media_type`.
-#[must_use]
-pub fn applies_to(media: &[String], media_type: &str) -> bool {
-    media.iter().any(|declared| declared == media_type)
-}
-
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
 pub struct FilterDef {
     #[serde(default, deserialize_with = "one_or_many")]
-    pub media: Vec<String>,
-    #[serde(default, deserialize_with = "one_or_many")]
     pub reads: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
-pub struct GrouperDef {
-    #[serde(default, deserialize_with = "one_or_many")]
-    pub media: Vec<String>,
+#[serde(deny_unknown_fields)]
+pub struct FacetDef {
     #[serde(default, deserialize_with = "one_or_many")]
     pub reads: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub groups: Vec<String>,
+    /// The resolved facet value order. An evaluation pass fills this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
 pub struct OrderDef {
     #[serde(default, deserialize_with = "one_or_many")]
-    pub media: Vec<String>,
-    #[serde(default, deserialize_with = "one_or_many")]
     pub reads: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -79,7 +65,7 @@ pub struct LogicManifest {
     #[serde(default)]
     pub filters: IndexMap<String, FilterDef>,
     #[serde(default)]
-    pub groupers: IndexMap<String, GrouperDef>,
+    pub facets: IndexMap<String, FacetDef>,
     #[serde(default)]
     pub orders: IndexMap<String, OrderDef>,
     #[serde(default, skip_serializing_if = "PresetRegistry::is_empty")]
@@ -87,7 +73,7 @@ pub struct LogicManifest {
     #[serde(default)]
     pub(crate) filters_order: Vec<String>,
     #[serde(default)]
-    pub(crate) groupers_order: Vec<String>,
+    pub(crate) facets_order: Vec<String>,
     #[serde(default)]
     pub(crate) orders_order: Vec<String>,
 }
@@ -106,15 +92,16 @@ impl LogicManifest {
     /// Sorts every map into declaration order.
     pub fn normalize(&mut self) {
         sort_ordered_map(&mut self.filters, &mut self.filters_order);
-        sort_ordered_map(&mut self.groupers, &mut self.groupers_order);
+        sort_ordered_map(&mut self.facets, &mut self.facets_order);
         sort_ordered_map(&mut self.orders, &mut self.orders_order);
     }
 
     /// Every distinct read locator in the manifest, grouped by Media type.
     ///
-    /// A read contributes to the Media type its first step names, not to the
-    /// unit's `media` field. The returned map is keyed by the read locator text
-    /// so a VM can hand each chunk to the hook that declared that text.
+    /// A read contributes to the Media type its first step names, not to a
+    /// unit's separate media list. The returned map is keyed by the read
+    /// locator text so a VM can hand each chunk to the hook that declared that
+    /// text.
     pub fn read_locators(&self) -> Result<BTreeMap<String, BTreeMap<String, Steps>>> {
         let mut by_media: BTreeMap<String, BTreeMap<String, Steps>> = BTreeMap::new();
         let mut add_unit = |kind: &str, name: &str, reads: &[String]| -> Result<()> {
@@ -135,8 +122,8 @@ impl LogicManifest {
         for (name, def) in &self.filters {
             add_unit("filter", name, &def.reads)?;
         }
-        for (name, def) in &self.groupers {
-            add_unit("grouper", name, &def.reads)?;
+        for (name, def) in &self.facets {
+            add_unit("facet", name, &def.reads)?;
         }
         for (name, def) in &self.orders {
             add_unit("order", name, &def.reads)?;
@@ -150,7 +137,7 @@ impl LogicManifest {
         Ok(self.read_locators()?.remove(media_type).unwrap_or_default())
     }
 
-    /// Checks every Filter, Grouper, and Order read against the declared media
+    /// Checks every Filter, Facet, and Order read against the declared media
     /// types.
     ///
     /// A unit must declare at least one read. Each read must parse, name a
@@ -167,9 +154,9 @@ impl LogicManifest {
                 ReadLimit::ManyPerMedia,
             )?;
         }
-        for (name, def) in &self.groupers {
+        for (name, def) in &self.facets {
             validate_unit_reads(
-                "grouper",
+                "facet",
                 name,
                 &def.reads,
                 declared_media,

@@ -110,8 +110,8 @@ pub struct EntityRecord {
 #[derive(Clone, Debug, Default)]
 pub struct EvaluatedEntity {
     pub filters: BTreeSet<String>,
-    /// The bucket names each grouper returned, in the order the hook gave them.
-    pub groupers: HashMap<String, Vec<String>>,
+    /// The facet values each Facet returned, in the order the hook gave them.
+    pub facets: HashMap<String, Vec<String>>,
     pub orders: HashMap<String, SortKey>,
 }
 
@@ -158,7 +158,7 @@ pub struct LogicEngine {
     pub(crate) identity_rank: Vec<u32>,
     pub(crate) media_bitmaps: HashMap<String, RoaringBitmap>,
     pub(crate) filters_cache: HashMap<String, RoaringBitmap>,
-    pub(crate) groupers_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
+    pub(crate) facets_cache: HashMap<String, HashMap<String, RoaringBitmap>>,
     pub(crate) orders_cache: HashMap<String, Vec<u32>>,
     pub(crate) order_sets_cache: HashMap<String, RoaringBitmap>,
     pub image_lookup: HashMap<String, CachedImageLookup>,
@@ -182,7 +182,7 @@ impl LogicEngine {
             identity_rank: Vec::new(),
             media_bitmaps: HashMap::new(),
             filters_cache: HashMap::new(),
-            groupers_cache: HashMap::new(),
+            facets_cache: HashMap::new(),
             orders_cache: HashMap::new(),
             order_sets_cache: HashMap::new(),
             image_lookup: HashMap::new(),
@@ -342,7 +342,7 @@ impl LogicEngine {
         self.identity_rank.clear();
         self.media_bitmaps.clear();
         self.filters_cache.clear();
-        self.groupers_cache.clear();
+        self.facets_cache.clear();
         self.orders_cache.clear();
         self.order_sets_cache.clear();
         self.image_lookup.clear();
@@ -350,49 +350,49 @@ impl LogicEngine {
         self.next_uid = 1;
     }
 
-    /// The observed group names of every declared Grouper, in natural order.
+    /// The observed facet values of every declared Facet, in natural order.
     #[must_use]
-    pub fn observed_groups(&self) -> HashMap<String, Vec<String>> {
+    pub fn observed_facet_values(&self) -> HashMap<String, Vec<String>> {
         let mut observed: HashMap<String, Vec<String>> = self
             .manifest
-            .groupers
+            .facets
             .keys()
             .map(|name| (name.clone(), Vec::new()))
             .collect();
 
         for eval in self.evaluated_logic.values() {
-            for (grouper_id, names) in &eval.groupers {
-                let Some(entry) = observed.get_mut(grouper_id) else {
+            for (facet_id, values) in &eval.facets {
+                let Some(entry) = observed.get_mut(facet_id) else {
                     continue;
                 };
-                for name in names {
-                    if !name.is_empty() {
-                        entry.push(name.clone());
+                for value in values {
+                    if !value.is_empty() {
+                        entry.push(value.clone());
                     }
                 }
             }
         }
 
-        for names in observed.values_mut() {
-            names.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
-            names.dedup();
+        for values in observed.values_mut() {
+            values.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
+            values.dedup();
         }
 
         observed
     }
 
-    /// Stores the ordered group list of each Grouper on the manifest.
+    /// Stores the ordered facet value list of each Facet on the manifest.
     ///
     /// Returns true when at least one list changed, so the caller can tell
-    /// clients to reload the logic wire.
-    pub fn set_grouper_groups(&mut self, ordered: HashMap<String, Vec<String>>) -> bool {
+    /// clients to reload the snapshot.
+    pub fn set_facet_values(&mut self, ordered: HashMap<String, Vec<String>>) -> bool {
         let mut changed = false;
-        for (name, groups) in ordered {
-            let Some(def) = self.manifest.groupers.get_mut(&name) else {
+        for (name, values) in ordered {
+            let Some(def) = self.manifest.facets.get_mut(&name) else {
                 continue;
             };
-            if def.groups != groups {
-                def.groups = groups;
+            if def.values != values {
+                def.values = values;
                 changed = true;
             }
         }
@@ -477,7 +477,7 @@ impl LogicEngine {
         for bitmap in self.filters_cache.values_mut() {
             bitmap.remove(uid);
         }
-        for groups in self.groupers_cache.values_mut() {
+        for groups in self.facets_cache.values_mut() {
             for bitmap in groups.values_mut() {
                 bitmap.remove(uid);
             }

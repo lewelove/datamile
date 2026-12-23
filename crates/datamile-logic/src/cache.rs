@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
+use datamile_lock::{Locator, expand_locator};
+
+use crate::SortKey;
 use crate::engine::{EntityRecord, LogicEngine};
 use crate::order::{OrderInput, sort_order};
-use crate::{SortKey, applies_to};
 
 impl LogicEngine {
     pub fn build_cache(&mut self) {
@@ -18,7 +20,7 @@ impl LogicEngine {
 
         self.rebuild_identity_order();
         self.populate_eval_caches();
-        self.populate_groupers_cache();
+        self.populate_facets_cache();
         self.populate_orders_cache();
     }
 
@@ -33,14 +35,13 @@ impl LogicEngine {
             else {
                 continue;
             };
-
             for filter_id in &eval_res.filters {
-                if self
+                let covered = self
                     .manifest
                     .filters
                     .get(filter_id)
-                    .is_some_and(|def| applies_to(&def.media, &media_type))
-                {
+                    .is_some_and(|def| reads_cover(&def.reads, &media_type));
+                if covered {
                     self.filters_cache
                         .entry(filter_id.clone())
                         .or_default()
@@ -50,16 +51,30 @@ impl LogicEngine {
         }
     }
 
-    fn populate_groupers_cache(&mut self) {
-        self.groupers_cache.clear();
+    fn populate_facets_cache(&mut self) {
+        self.facets_cache.clear();
 
         for (&uid, eval_res) in &self.evaluated_logic {
-            for (grouper_id, names) in &eval_res.groupers {
-                let entry = self.groupers_cache.entry(grouper_id.clone()).or_default();
-
-                for name in names {
-                    if !name.is_empty() {
-                        entry.entry(name.clone()).or_default().insert(uid);
+            let Some(media_type) = self
+                .entities
+                .get(&uid)
+                .map(|record| record.media_type.clone())
+            else {
+                continue;
+            };
+            for (facet_id, values) in &eval_res.facets {
+                let covered = self
+                    .manifest
+                    .facets
+                    .get(facet_id)
+                    .is_some_and(|def| reads_cover(&def.reads, &media_type));
+                if !covered {
+                    continue;
+                }
+                let entry = self.facets_cache.entry(facet_id.clone()).or_default();
+                for value in values {
+                    if !value.is_empty() {
+                        entry.entry(value.clone()).or_default().insert(uid);
                     }
                 }
             }
@@ -86,14 +101,14 @@ impl LogicEngine {
         let mut orders = HashMap::new();
         let mut order_sets = HashMap::new();
 
-        for (order_id, def) in &self.manifest.orders {
+        for order_id in self.manifest.orders.keys() {
             let inputs: Vec<OrderInput<'_>> = self
                 .identity_order
                 .iter()
                 .map(|&uid| OrderInput {
                     uid,
                     identity_rank: self.identity_rank[uid as usize],
-                    key: self.order_key_for(uid, order_id, &def.media),
+                    key: self.order_key_for(uid, order_id),
                 })
                 .collect();
 
@@ -107,20 +122,23 @@ impl LogicEngine {
         self.order_sets_cache = order_sets;
     }
 
-    fn order_key_for<'a>(
-        &'a self,
-        uid: u32,
-        order_id: &str,
-        media: &[String],
-    ) -> Option<&'a SortKey> {
+    fn order_key_for(&self, uid: u32, order_id: &str) -> Option<&SortKey> {
         let record = self.entities.get(&uid)?;
-        if !applies_to(media, &record.media_type) {
+        let def = self.manifest.orders.get(order_id)?;
+        if !reads_cover(&def.reads, &record.media_type) {
             return None;
         }
-
         let eval = self.evaluated_logic.get(&uid)?;
         eval.orders.get(order_id)
     }
+}
+
+/// Whether any read names the Media type in its first step.
+fn reads_cover(reads: &[String], media_type: &str) -> bool {
+    reads.iter().any(|read| {
+        expand_locator(Locator::from(read.as_str()))
+            .is_ok_and(|expanded| expanded.media == media_type)
+    })
 }
 
 /// The media type and id of one entity, or empty text for a stale uid.

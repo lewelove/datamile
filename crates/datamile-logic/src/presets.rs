@@ -1,18 +1,16 @@
-//! Presets: named containers over Logic units.
+//! Presets: named interface records over Logic primitives.
 //!
-//! A Preset carries a ready-made View query, ordered option lists, and child
-//! references. The logic layer validates the data at configuration load and
-//! never evaluates it.
+//! A Preset carries ready-made View values, display text, an optional Action
+//! offering, and ordered child references. The logic layer validates the data
+//! at configuration load and never evaluates it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Result, bail};
-use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::Sequence;
 use crate::manifest::LogicManifest;
-use crate::set::{SetExpr, validate_set_expression};
+use crate::predicate::{PredicateExpr, Sequence, Split, validate_predicate_expression};
 
 /// One Preset identity: its role and its name.
 ///
@@ -46,24 +44,32 @@ impl From<PresetRef> for (String, String) {
     }
 }
 
-/// One declared Preset, after defaults are applied.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+/// One declared Preset, emitted exactly as declared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PresetDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default)]
-    pub set: SetExpr,
-    #[serde(default)]
-    pub sequence: Sequence,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub filters: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub orders: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groupers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub presets: Vec<PresetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<Sequence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<Split>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presets: Option<Vec<PresetRef>>,
+}
+
+impl PresetDef {
+    /// The child references in declared order.
+    #[must_use]
+    pub fn references(&self) -> &[PresetRef] {
+        self.presets.as_deref().unwrap_or(&[])
+    }
 }
 
 /// Every declared Preset, nested by role and then name.
@@ -118,66 +124,111 @@ impl PresetRegistry {
 impl LogicManifest {
     /// Checks every Preset at configuration load.
     ///
-    /// References, duplicates, cycles, and the set and sequence grammar are
-    /// checked here. Every error names the Preset and the field.
-    pub fn validate_presets(&self, declared_media: &[String]) -> Result<()> {
+    /// Identity, references, duplicates, cycles, and the predicate, sequence,
+    /// and split grammar are checked here. Every error names the Preset and the
+    /// field.
+    pub fn validate_presets(
+        &self,
+        declared_media: &[String],
+        declared_actions: &[String],
+    ) -> Result<()> {
         let declared: BTreeSet<String> = declared_media.iter().cloned().collect();
+        let actions: BTreeSet<&str> =
+            declared_actions.iter().map(String::as_str).collect();
 
         for (role, name, def) in self.presets.iter() {
+            validate_identity_part("preset role", role)?;
+            validate_identity_part("preset name", name)?;
             let owner = format!("preset ['{role}', '{name}']");
-            validate_preset_def(self, &declared, &owner, def)?;
+            validate_preset_def(self, &declared, &actions, &owner, def)?;
         }
 
         validate_preset_cycles(&self.presets)
     }
 }
 
+fn validate_identity_part(label: &str, name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.chars().any(|c| !c.is_ascii_digit());
+
+    if valid {
+        return Ok(());
+    }
+
+    bail!("{label} '{name}' must match [a-z0-9_]+ and contain a non-digit")
+}
+
 fn validate_preset_def(
     manifest: &LogicManifest,
     declared: &BTreeSet<String>,
+    actions: &BTreeSet<&str>,
     owner: &str,
     def: &PresetDef,
 ) -> Result<()> {
-    if let Some(label) = &def.label
-        && label.is_empty()
-    {
-        bail!("{owner}: 'label' must be a non-empty string");
+    validate_preset_text(owner, "label", def.label.as_deref())?;
+    validate_preset_text(owner, "description", def.description.as_deref())?;
+    if let Some(action) = &def.action {
+        if action.is_empty() {
+            bail!("{owner}: 'action' must be a non-empty string");
+        }
+        if !actions.contains(action.as_str()) {
+            bail!("{owner}: unknown action '{action}' in 'action'");
+        }
     }
 
-    validate_option_list(owner, "filters", &def.filters, &manifest.filters)?;
-    validate_option_list(owner, "orders", &def.orders, &manifest.orders)?;
-    validate_option_list(owner, "groupers", &def.groupers, &manifest.groupers)?;
-    validate_preset_refs(manifest, owner, &def.presets)?;
-
-    validate_set_expression(manifest, declared, &def.set)
-        .map_err(|error| anyhow::anyhow!("{owner}: {error:#}"))?;
-
-    if let Some(order) = &def.sequence.order
-        && !manifest.orders.contains_key(order)
-    {
-        bail!("{owner}: sequence field 'order': unknown order '{order}'");
+    if let Some(predicate) = &def.predicate {
+        validate_predicate_expression(manifest, declared, predicate)
+            .map_err(|error| anyhow::anyhow!("{owner}: {error:#}"))?;
+    }
+    if let Some(sequence) = &def.sequence {
+        validate_preset_sequence(manifest, owner, sequence)?;
+    }
+    if let Some(split) = &def.split {
+        validate_preset_split(manifest, owner, split)?;
+    }
+    if let Some(references) = &def.presets {
+        validate_preset_refs(manifest, owner, references)?;
     }
 
     Ok(())
 }
 
-/// Checks one ordered option list: every name exists and no name repeats.
-fn validate_option_list<V>(
+fn validate_preset_text(owner: &str, field: &str, value: Option<&str>) -> Result<()> {
+    if value.is_some_and(str::is_empty) {
+        bail!("{owner}: '{field}' must be a non-empty string");
+    }
+    Ok(())
+}
+
+fn validate_preset_sequence(
+    manifest: &LogicManifest,
     owner: &str,
-    field: &str,
-    names: &[String],
-    declared: &IndexMap<String, V>,
+    sequence: &Sequence,
 ) -> Result<()> {
-    let mut seen = HashSet::new();
-    for name in names {
-        if !seen.insert(name.as_str()) {
-            bail!("{owner}: duplicate name '{name}' in '{field}'");
-        }
-        if !declared.contains_key(name) {
-            bail!("{owner}: unknown name '{name}' in '{field}'");
+    if sequence.order.is_none() && sequence.reverse.is_none() {
+        bail!("{owner}: 'sequence' must carry 'order' or 'reverse'");
+    }
+    if let Some(order) = &sequence.order
+        && !manifest.orders.contains_key(order)
+    {
+        bail!("{owner}: sequence field 'order': unknown order '{order}'");
+    }
+    Ok(())
+}
+
+fn validate_preset_split(
+    manifest: &LogicManifest,
+    owner: &str,
+    split: &Split,
+) -> Result<()> {
+    for (index, leaf) in split.leaves().iter().enumerate() {
+        if !manifest.facets.contains_key(&leaf.facet) {
+            bail!("{owner}: split[{index}]: unknown facet '{}'", leaf.facet);
         }
     }
-
     Ok(())
 }
 
@@ -189,6 +240,8 @@ fn validate_preset_refs(
 ) -> Result<()> {
     let mut seen = HashSet::new();
     for reference in references {
+        validate_identity_part("preset reference role", &reference.role)?;
+        validate_identity_part("preset reference name", &reference.name)?;
         if !seen.insert(reference) {
             bail!(
                 "{owner}: duplicate preset ['{}', '{}'] in 'presets'",
@@ -245,7 +298,7 @@ fn visit_preset(
     stack.push(current.clone());
 
     if let Some(def) = registry.preset(current) {
-        for child in &def.presets {
+        for child in def.references() {
             visit_preset(registry, child, state, stack)?;
         }
     }

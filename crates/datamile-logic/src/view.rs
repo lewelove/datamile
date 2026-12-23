@@ -1,12 +1,12 @@
-//! The View query: one set, one sequence, optional branches, and optional
-//! Grouper groups over the one universe `U`.
+//! The View query: one predicate, one sequence, optional split buckets, and
+//! optional branch trees over the one universe `U`.
 //!
-//! A View runs no Lua. The engine evaluates the set to one bitmap, walks the
-//! sequence, and keeps the uids in the set. The row order is the sequence
-//! order. Branches project each Entity's Lock into a tree, and groups list the
-//! positions of the returned rows.
+//! A View runs no Lua. The engine evaluates the predicate to one bitmap, walks
+//! the sequence, and keeps the uids in the predicate. The target order is the
+//! sequence order. Branches project each Entity's Lock into a tree keyed by
+//! Media type and Entity id. Buckets nest in the requested facet order.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 use datamile_lock::{Locator, Step, Steps, parse_locator};
@@ -15,12 +15,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::engine::{EntityRecord, LogicEngine};
-use crate::set::{Sequence, SetExpr, field_path, json_type};
+use crate::predicate::{
+    FacetLeaf, PredicateExpr, Sequence, Split, field_path, json_type,
+};
 
 /// One branch list: a list of `Steps` paths inside the Entity.
 pub type BranchList = Vec<Steps>;
 
-/// The branches of a View request: one list for every row, or one list per
+/// The branches of a View request: one list for every target, or one list per
 /// Media type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Branches {
@@ -30,57 +32,58 @@ pub enum Branches {
 
 /// One View request over the one universe `U`.
 ///
-/// An omitted `set` means `true`, and an omitted `sequence` means the builtin
-/// identity sequence over `(media_type, id)`.
+/// An omitted `predicate` means `true`, and an omitted `sequence` means the
+/// builtin identity sequence over `(media_type, id)`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewRequest {
     #[serde(default)]
-    pub set: SetExpr,
+    pub predicate: PredicateExpr,
     #[serde(default)]
     pub sequence: Sequence,
-    /// The Grouper names to group the returned rows by, in chain order.
-    /// Omitted means no grouping, and `groups` is then absent from the
-    /// response.
     #[serde(default)]
-    pub groupers: Option<Vec<String>>,
-    /// The tree projection. Omitted means rows carry identity only.
+    pub split: Option<Split>,
     #[serde(default)]
     pub branches: Option<Branches>,
 }
 
-/// One View row: the Entity identity and its optional projected tree.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ViewRow {
+/// One target reference: the Media type and the Entity id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewTarget {
     pub media: String,
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tree: Option<Value>,
 }
 
-/// One View group: a group name and the 0-based positions of the rows in it.
+/// One bucket: a Facet name, one facet value, its member targets, and the
+/// nested buckets for the next split level.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ViewGroup {
-    pub group: String,
-    pub indices: Vec<usize>,
-    /// The next Grouper level in a chain. Absent on the last level.
+pub struct ViewBucket {
+    pub facet: String,
+    pub value: String,
+    pub targets: Vec<ViewTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<ViewGroup>>,
+    pub buckets: Option<Vec<ViewBucket>>,
 }
 
-/// One View response: the ordered rows and, when requested, the groups.
+/// Projected trees keyed by Media type and Entity id.
+pub type ViewTrees = BTreeMap<String, BTreeMap<String, Value>>;
+
+/// One View response: the ordered targets and, when requested, their trees and
+/// buckets.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ViewResponse {
-    pub targets: Vec<ViewRow>,
+    pub targets: Vec<ViewTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<ViewGroup>>,
+    pub trees: Option<ViewTrees>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buckets: Option<Vec<ViewBucket>>,
 }
 
 /// Why one View request failed.
 #[derive(Debug)]
 pub enum ViewError {
-    /// The request names an unknown unit, Media type, or group, or its shape
-    /// does not match the set, sequence, or branches grammar.
+    /// The request names an unknown unit, Media type, or facet, or its shape
+    /// does not match the predicate, sequence, split, or branches grammar.
     Invalid(String),
     /// A stored Lock could not be read for a tree projection.
     CorruptLock {
@@ -202,13 +205,13 @@ impl LogicEngine {
         request: &ViewRequest,
     ) -> std::result::Result<ViewResponse, ViewError> {
         let set = self
-            .evaluate_set(&request.set)
+            .evaluate_predicate(&request.predicate)
             .map_err(|error| ViewError::invalid(&error))?;
         let sequence = self
             .sequence(&request.sequence)
             .map_err(|error| ViewError::invalid(&error))?;
-        if let Some(groupers) = &request.groupers {
-            self.validate_groupers(groupers)?;
+        if let Some(split) = &request.split {
+            self.validate_split(split)?;
         }
         if let Some(branches) = &request.branches {
             self.validate_branches(branches)?;
@@ -219,36 +222,28 @@ impl LogicEngine {
             .filter(|uid| set.contains(*uid))
             .collect();
 
-        let mut targets = Vec::with_capacity(selected.len());
-        for &uid in &selected {
-            let record = self
-                .entities
-                .get(&uid)
-                .expect("a sequence uid always names an indexed entity");
-            let tree = match &request.branches {
-                Some(branches) => row_tree(record, branches)?,
-                None => None,
-            };
-            targets.push(ViewRow {
-                media: record.media_type.clone(),
-                id: record.id.clone(),
-                tree,
-            });
-        }
+        let targets: Vec<ViewTarget> =
+            selected.iter().map(|&uid| self.target_for(uid)).collect();
 
-        let groups = request
-            .groupers
-            .as_deref()
-            .map(|names| self.view_groups(names, &selected));
+        let trees = self.view_trees(&selected, request.branches.as_ref())?;
+        let buckets = request
+            .split
+            .as_ref()
+            .map(|split| self.view_buckets(split, &selected));
 
-        Ok(ViewResponse { targets, groups })
+        Ok(ViewResponse {
+            targets,
+            trees,
+            buckets,
+        })
     }
 
-    fn validate_groupers(&self, names: &[String]) -> std::result::Result<(), ViewError> {
-        for (index, name) in names.iter().enumerate() {
-            if !self.manifest.groupers.contains_key(name) {
+    fn validate_split(&self, split: &Split) -> std::result::Result<(), ViewError> {
+        for (index, leaf) in split.leaves().iter().enumerate() {
+            if !self.manifest.facets.contains_key(&leaf.facet) {
                 return Err(ViewError::Invalid(format!(
-                    "groupers[{index}]: unknown grouper '{name}'"
+                    "split[{index}]: unknown facet '{}'",
+                    leaf.facet
                 )));
             }
         }
@@ -271,78 +266,117 @@ impl LogicEngine {
         Ok(())
     }
 
-    fn view_groups(&self, names: &[String], selected: &[u32]) -> Vec<ViewGroup> {
-        let entries: Vec<(usize, u32)> = selected.iter().copied().enumerate().collect();
-        self.groups_at(names, &entries)
+    fn target_for(&self, uid: u32) -> ViewTarget {
+        let record = self
+            .entities
+            .get(&uid)
+            .expect("a selected uid always names an indexed entity");
+        ViewTarget {
+            media: record.media_type.clone(),
+            id: record.id.clone(),
+        }
     }
 
-    /// Builds the groups of one Grouper level and, when a next level exists,
-    /// nests its groups inside each group.
-    ///
-    /// One walk over the entries collects the rows that selected each group
-    /// name. Every entry keeps its top-level row position, so every level's
-    /// indices point at the response `targets` array.
-    fn groups_at(&self, names: &[String], entries: &[(usize, u32)]) -> Vec<ViewGroup> {
-        let Some((name, rest)) = names.split_first() else {
+    fn view_trees(
+        &self,
+        selected: &[u32],
+        branches: Option<&Branches>,
+    ) -> std::result::Result<Option<ViewTrees>, ViewError> {
+        let Some(branches) = branches else {
+            return Ok(None);
+        };
+        let mut trees: ViewTrees = BTreeMap::new();
+        for &uid in selected {
+            let record = self
+                .entities
+                .get(&uid)
+                .expect("a selected uid always names an indexed entity");
+            if let Some(tree) = row_tree(record, branches)? {
+                trees
+                    .entry(record.media_type.clone())
+                    .or_default()
+                    .insert(record.id.clone(), tree);
+            }
+        }
+        Ok(Some(trees))
+    }
+
+    fn view_buckets(&self, split: &Split, selected: &[u32]) -> Vec<ViewBucket> {
+        self.build_bucket_level(split.leaves(), selected)
+    }
+
+    fn build_bucket_level(
+        &self,
+        leaves: &[FacetLeaf],
+        members: &[u32],
+    ) -> Vec<ViewBucket> {
+        let Some((leaf, rest)) = leaves.split_first() else {
             return Vec::new();
         };
 
-        let mut members: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
-        for &(position, uid) in entries {
-            let Some(eval) = self.evaluated_logic.get(&uid) else {
+        let mut buckets = Vec::new();
+        for value in self.ordered_facet_values(&leaf.facet) {
+            let matched: Vec<u32> = members
+                .iter()
+                .copied()
+                .filter(|uid| {
+                    self.evaluated_logic.get(uid).is_some_and(|eval| {
+                        eval.facets.get(&leaf.facet).is_some_and(|values| {
+                            values.iter().any(|item| item == &value)
+                        })
+                    })
+                })
+                .collect();
+            if matched.is_empty() {
                 continue;
-            };
-            let Some(groups) = eval.groupers.get(name) else {
-                continue;
-            };
-            let mut seen = HashSet::new();
-            for group in groups {
-                if seen.insert(group.as_str()) {
-                    members
-                        .entry(group.clone())
-                        .or_default()
-                        .push((position, uid));
-                }
             }
-        }
 
-        let mut groups = Vec::new();
-        for group in self.ordered_groups(name) {
-            let Some(rows) = members.remove(&group) else {
-                continue;
-            };
-            let indices: Vec<usize> =
-                rows.iter().map(|(position, _)| *position).collect();
-            let children = if rest.is_empty() {
+            let mut sorted = matched.clone();
+            sorted.sort_by(|&a, &b| self.compare_uid_identity(a, b));
+            let targets: Vec<ViewTarget> =
+                sorted.iter().map(|&uid| self.target_for(uid)).collect();
+            let child_buckets = if rest.is_empty() {
                 None
             } else {
-                Some(self.groups_at(rest, &rows))
+                Some(self.build_bucket_level(rest, &matched))
             };
-            groups.push(ViewGroup {
-                group,
-                indices,
-                groups: children,
+            buckets.push(ViewBucket {
+                facet: leaf.facet.clone(),
+                value,
+                targets,
+                buckets: child_buckets,
             });
         }
 
-        groups
+        buckets
     }
 
-    /// The group order of one Grouper: the declared `groups` list, or natural
-    /// order when the list is empty.
-    fn ordered_groups(&self, grouper: &str) -> Vec<String> {
-        if let Some(def) = self.manifest.groupers.get(grouper)
-            && !def.groups.is_empty()
+    fn ordered_facet_values(&self, facet: &str) -> Vec<String> {
+        if let Some(def) = self.manifest.facets.get(facet)
+            && !def.values.is_empty()
         {
-            return def.groups.clone();
+            return def.values.clone();
         }
 
-        let mut names: Vec<String> = match self.groupers_cache.get(grouper) {
-            Some(groups) => groups.keys().cloned().collect(),
+        let mut values: Vec<String> = match self.facets_cache.get(facet) {
+            Some(entries) => entries.keys().cloned().collect(),
             None => Vec::new(),
         };
-        names.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
-        names
+        values.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
+        values
+    }
+
+    fn compare_uid_identity(&self, left: u32, right: u32) -> std::cmp::Ordering {
+        let left = self
+            .entities
+            .get(&left)
+            .expect("compared uid names an indexed entity");
+        let right = self
+            .entities
+            .get(&right)
+            .expect("compared uid names an indexed entity");
+        alphanumeric_sort::compare_str(&left.media_type, &right.media_type)
+            .then_with(|| alphanumeric_sort::compare_str(&left.id, &right.id))
     }
 }
 

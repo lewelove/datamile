@@ -3,9 +3,9 @@ mod chunk;
 mod engine;
 mod manifest;
 mod order;
+mod predicate;
 mod presets;
 mod query;
-mod set;
 mod sort;
 mod view;
 
@@ -18,10 +18,11 @@ pub use engine::{
     ImageSpecMeta, ImageUpsert, LocationOwner, LogicEngine, OwnerTarget, PathConflict,
     ReadChunkJob,
 };
-pub use manifest::{LogicManifest, applies_to};
+pub use manifest::{FacetDef, FilterDef, LogicManifest, OrderDef};
+pub use predicate::{FacetLeaf, PredicateExpr, Sequence, Split};
 pub use presets::{PresetDef, PresetRef, PresetRegistry};
-pub use set::{Sequence, SetExpr};
 pub use sort::SortKey;
 pub use view::{
-    BranchList, Branches, ViewError, ViewGroup, ViewRequest, ViewResponse, ViewRow,
+    BranchList, Branches, ViewBucket, ViewError, ViewRequest, ViewResponse, ViewTarget,
+    ViewTrees,
 };

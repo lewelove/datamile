@@ -12,8 +12,8 @@ use crate::engine::{
     ImageUpsert, LocationOwner, LogicEngine,
 };
 use crate::{
-    BytecodeChunk, EntityChunks, LogicManifest, PresetDef, Sequence, SetExpr, SortKey,
-    ViewRequest,
+    BytecodeChunk, EntityChunks, LogicManifest, PredicateExpr, PresetDef, Sequence,
+    SortKey, ViewBucket, ViewRequest, ViewTarget,
 };
 
 const ALBUM: &str = "album";
@@ -21,9 +21,9 @@ const BOOK: &str = "book";
 
 fn manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": "album", "label": "Owned" } },
-        "groupers": { "genre": { "media": "album", "label": "Genre" } },
-        "orders": { "alpha": { "media": "album", "label": "A-Z" } }
+        "filters": { "owned": { "reads": ["album.tags.genre"] } },
+        "facets": { "genre": { "reads": ["album.tags.genre"], "values": ["Jazz", "Rock"] } },
+        "orders": { "alpha": { "reads": ["album.tags.genre"] } }
     }))
     .expect("manifest fixture parses");
     manifest.normalize();
@@ -72,7 +72,7 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
 fn eval(filter: &str, genre: &str, title: &str) -> EvaluatedEntity {
     EvaluatedEntity {
         filters: BTreeSet::from([filter.to_string()]),
-        groupers: HashMap::from([("genre".to_string(), vec![genre.to_string()])]),
+        facets: HashMap::from([("genre".to_string(), vec![genre.to_string()])]),
         orders: HashMap::from([(
             "alpha".to_string(),
             SortKey::String(title.to_string()),
@@ -158,16 +158,15 @@ fn evaluation_inputs_hand_out_read_chunk_handles() {
     assert_eq!(uids.len(), 2, "every entity has its own uid");
 }
 
-/// Read locators come from every unit's reads across Media types and ignore
-/// each unit's `media` field.
+/// Read locators come from every unit's reads across Media types.
 ///
-/// This catches a read set that filters by the unit's `media` field or drops
-/// the second Media type in a multi-media read.
+/// This catches a read set that drops the second Media type in a
+/// multi-media read.
 #[test]
 fn read_locators_cover_every_media_type_from_reads_alone() {
     let manifest: LogicManifest = serde_json::from_value(json!({
         "filters": { "f": { "reads": ["album.tags.genre", "book.tags.title"] } },
-        "groupers": { "g": { "reads": ["album.tags.genre", "album.nodes.track"] } },
+        "facets": { "g": { "reads": ["album.tags.genre", "album.nodes.track"] } },
         "orders": { "o": { "reads": ["book.id"] } }
     }))
     .expect("manifest");
@@ -243,7 +242,8 @@ fn read_chunk_sync_keeps_adds_and_drops_chunks() {
         .sync_read_chunks(&reduced, &HashMap::new())
         .expect("drop removed reads");
     for record in engine.entities.values() {
-        assert!(record.chunks.reads.is_empty());
+        assert_eq!(record.chunks.reads.len(), 1);
+        assert!(record.chunks.reads.contains_key("album.tags.genre"));
     }
 }
 
@@ -319,7 +319,7 @@ fn apply_evaluations_drops_stale_results() {
     engine.apply_evaluations(&PathBuf::from("/config/next.lua"), manifest(), results);
 
     let response = engine
-        .view(&parse_view(json!({ "set": { "filter": "owned" } })))
+        .view(&parse_view(json!({ "predicate": { "filter": "owned" } })))
         .expect("view");
     assert_eq!(
         row_identities(&response),
@@ -351,7 +351,7 @@ fn apply_evaluations_isolates_one_failed_entity() {
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
 
     let response = engine
-        .view(&parse_view(json!({ "set": { "filter": "owned" } })))
+        .view(&parse_view(json!({ "predicate": { "filter": "owned" } })))
         .expect("view");
     assert_eq!(
         row_identities(&response),
@@ -843,13 +843,13 @@ fn upsert_entity_registers_lookups() {
     assert_eq!(parsed["id"], json!("a"));
 }
 
-/// Observed group names are unique and in natural string order.
-/// This catches a hook input that repeats a group or arrives unsorted.
+/// Observed facet values are unique and in natural string order.
+/// This catches a hook input that repeats a value or arrives unsorted.
 #[test]
-fn observed_groups_are_natural_and_unique() {
+fn observed_facet_values_are_natural_and_unique() {
     let engine = engine_with_two_entities();
 
-    let observed = engine.observed_groups();
+    let observed = engine.observed_facet_values();
 
     assert_eq!(
         observed["genre"],
@@ -857,32 +857,26 @@ fn observed_groups_are_natural_and_unique() {
     );
 }
 
-/// The stored group order drives View group output and the manifest wire.
-/// This catches View output and wire that disagree with the stored order.
+/// The stored facet value order drives View buckets and the manifest values.
+/// This catches View output and manifest that disagree with the stored order.
 #[test]
-fn set_grouper_groups_orders_view_groups_and_wire() {
+fn set_facet_values_orders_view_buckets_and_manifest() {
     let mut engine = engine_with_two_entities();
-    let groups = vec!["Rock".to_string(), "Jazz".to_string()];
+    let values = vec!["Rock".to_string(), "Jazz".to_string()];
 
     assert!(
-        engine
-            .set_grouper_groups(HashMap::from([("genre".to_string(), groups.clone(),)]))
+        engine.set_facet_values(HashMap::from([("genre".to_string(), values.clone(),)]))
     );
     let response = engine
-        .view(&parse_view(json!({ "groupers": ["genre"] })))
+        .view(&parse_view(json!({ "split": [{ "facet": "genre" }] })))
         .expect("view");
-    let values: Vec<&str> = response
-        .groups
-        .as_ref()
-        .expect("groups")
-        .iter()
-        .map(|group| group.group.as_str())
-        .collect();
-    assert_eq!(values, vec!["Rock", "Jazz"]);
+    let buckets = response.buckets.expect("buckets");
+    let ordered: Vec<&str> = buckets.iter().map(|bucket| bucket.value.as_str()).collect();
+    assert_eq!(ordered, vec!["Rock", "Jazz"]);
 
     let wire = serde_json::to_value(&engine.manifest).expect("manifest json");
-    assert_eq!(wire["groupers"]["genre"]["groups"], json!(groups));
-    assert!(!engine.set_grouper_groups(HashMap::from([("genre".to_string(), groups,)])));
+    assert_eq!(wire["facets"]["genre"]["values"], json!(values));
+    assert!(!engine.set_facet_values(HashMap::from([("genre".to_string(), values,)])));
 }
 
 /// Removing by type and path also drops the owner and image lookups.
@@ -1236,47 +1230,20 @@ fn find_ids_is_scoped() {
     );
 }
 
-/// The Lua DSL accepts `media = "album"` and `media = { "album", "book" }`;
-/// both land in one list so every consumer reads the same shape.
+/// A logic unit declaration accepts no `media` or `label` fields.
+/// This catches old interface fields that the manifest must refuse.
 #[test]
-fn media_accepts_one_string_or_a_list() {
-    let manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": {
-            "one": { "media": "album", "label": "One" },
-            "two": { "media": ["album", "book"], "label": "Two" }
-        }
-    }))
-    .expect("manifest parses");
-
-    assert_eq!(manifest.filters["one"].media, vec!["album"]);
-    assert_eq!(manifest.filters["two"].media, vec!["album", "book"]);
-}
-
-/// A unit declared for one media type never indexes another type's entities,
-/// even when that type's evaluated logic claims the unit.
-#[test]
-fn single_media_units_stay_out_of_other_type_caches() {
-    let mut manifest = multi_media_manifest();
-    manifest.filters["owned"].media = vec![ALBUM.to_string()];
-
-    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest);
-    engine
-        .upsert_entity(
-            record(BOOK, "b", "/books/b"),
-            Vec::new(),
-            eval("owned", "Jazz", "Alpha"),
-        )
-        .expect("book ingests");
-    engine.build_cache();
-
-    let book_uid = engine.id_to_uid[&(BOOK.to_string(), "b".to_string())];
-    assert!(
-        !engine
-            .filters_cache
-            .get("owned")
-            .is_some_and(|bitmap| bitmap.contains(book_uid)),
-        "an album-only filter must not index a book"
-    );
+fn logic_unit_deserialization_rejects_removed_fields() {
+    for value in [
+        json!({ "filters": { "one": { "media": "album", "reads": "album.tags" } } }),
+        json!({ "filters": { "one": { "label": "One", "reads": "album.tags" } } }),
+        json!({ "facets": { "one": { "groups": [], "reads": "album.tags" } } }),
+    ] {
+        assert!(
+            serde_json::from_value::<LogicManifest>(value).is_err(),
+            "removed logic fields must fail"
+        );
+    }
 }
 
 /// Removing the last entity keeps its media type in the type list with a zero
@@ -1453,18 +1420,25 @@ fn a_nan_sort_key_still_has_an_order() {
 #[test]
 fn normalize_keeps_declaration_order() {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "b": { "label": "B" }, "a": { "label": "A" } },
-        "groupers": { "g": { "label": "G" } },
-        "orders": { "z": { "label": "Z" }, "y": { "label": "Y" } }
+        "filters": {
+            "b": { "reads": ["album.tags.genre"] },
+            "a": { "reads": ["album.tags.genre"] }
+        },
+        "facets": { "g": { "reads": ["album.tags.genre"] } },
+        "orders": {
+            "z": { "reads": ["album.tags.genre"] },
+            "y": { "reads": ["album.tags.genre"] }
+        }
     }))
     .expect("manifest parses");
     manifest.normalize();
 
     assert_eq!(manifest.filters_order, vec!["b", "a"]);
+    assert_eq!(manifest.facets_order, vec!["g"]);
     assert_eq!(manifest.orders_order, vec!["z", "y"]);
 }
 
-fn parse_set(value: Value) -> SetExpr {
+fn parse_predicate(value: Value) -> PredicateExpr {
     serde_json::from_value(value).expect("set expression parses")
 }
 
@@ -1479,9 +1453,12 @@ fn identities(items: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn set_identities(engine: &LogicEngine, expr: &SetExpr) -> Vec<(String, String)> {
+fn predicate_identities(
+    engine: &LogicEngine,
+    expr: &PredicateExpr,
+) -> Vec<(String, String)> {
     let mut values: Vec<(String, String)> = engine
-        .evaluate_set(expr)
+        .evaluate_predicate(expr)
         .expect("set evaluates")
         .iter()
         .map(|uid| {
@@ -1508,37 +1485,40 @@ fn sequence_identities(
         .collect()
 }
 
-/// Every set leaf selects the right entities.
+/// Every predicate leaf selects the right entities.
 /// This catches a leaf that reads the wrong cache or ignores its name.
 #[test]
-fn set_leaves_select_the_right_entities() {
+fn predicate_leaves_select_the_right_entities() {
     let engine = engine_with_two_entities();
 
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "media": "album" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "media": "album" }))),
         identities(&[(ALBUM, "a"), (ALBUM, "b")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "media": "album", "id": "a" }))),
+        predicate_identities(
+            &engine,
+            &parse_predicate(json!({ "media": "album", "id": "a" }))
+        ),
         identities(&[(ALBUM, "a")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "filter": "owned" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "filter": "owned" }))),
         identities(&[(ALBUM, "a"), (ALBUM, "b")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "grouper": "genre" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "facet": "genre" }))),
         identities(&[(ALBUM, "a"), (ALBUM, "b")])
     );
     assert_eq!(
-        set_identities(
+        predicate_identities(
             &engine,
-            &parse_set(json!({ "grouper": "genre", "group": "Jazz" }))
+            &parse_predicate(json!({ "facet": "genre", "value": "Jazz" }))
         ),
         identities(&[(ALBUM, "b")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "order": "alpha" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "order": "alpha" }))),
         identities(&[(ALBUM, "a"), (ALBUM, "b")])
     );
 }
@@ -1546,7 +1526,7 @@ fn set_leaves_select_the_right_entities() {
 /// Empty `and`, empty `or`, and `not` follow the one universe `U`.
 /// This catches a complement that ignores media types or empty combinators.
 #[test]
-fn set_combinators_use_the_universe() {
+fn predicate_combinators_use_the_universe() {
     let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
     engine.set_declared_media(&[ALBUM.to_string(), BOOK.to_string()]);
     engine
@@ -1569,19 +1549,22 @@ fn set_combinators_use_the_universe() {
     engine.build_cache();
 
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "and": [] }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "and": [] }))),
         identities(&[(ALBUM, "a"), (BOOK, "b")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "or": [] }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "or": [] }))),
         Vec::<(String, String)>::new()
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "not": { "filter": "owned" } }))),
+        predicate_identities(
+            &engine,
+            &parse_predicate(json!({ "not": { "filter": "owned" } }))
+        ),
         identities(&[(BOOK, "b")])
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "not": true }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "not": true }))),
         Vec::<(String, String)>::new()
     );
 }
@@ -1590,16 +1573,16 @@ fn set_combinators_use_the_universe() {
 /// id selects nothing.
 /// This catches a validator that guesses a default or rejects an absent id.
 #[test]
-fn set_names_validate_and_absent_ids_select_nothing() {
+fn predicate_names_validate_and_absent_ids_select_nothing() {
     let mut engine = engine_with_two_entities();
     engine.set_declared_media(&[ALBUM.to_string(), "film".to_string()]);
 
     for (value, expected) in [
         (json!({ "filter": "missing" }), "unknown filter 'missing'"),
-        (json!({ "grouper": "missing" }), "unknown grouper 'missing'"),
+        (json!({ "facet": "missing" }), "unknown facet 'missing'"),
         (
-            json!({ "grouper": "genre", "group": "Missing" }),
-            "unknown grouper group 'Missing'",
+            json!({ "facet": "genre", "value": "Missing" }),
+            "unknown facet value 'Missing' for facet 'genre'",
         ),
         (json!({ "order": "missing" }), "unknown order 'missing'"),
         (
@@ -1607,9 +1590,9 @@ fn set_names_validate_and_absent_ids_select_nothing() {
             "unknown media type 'missing'",
         ),
     ] {
-        let expr = parse_set(value);
+        let expr = parse_predicate(value);
         let err = engine
-            .evaluate_set(&expr)
+            .evaluate_predicate(&expr)
             .expect_err("an unknown name must fail");
         assert!(
             format!("{err:#}").contains(expected),
@@ -1618,14 +1601,14 @@ fn set_names_validate_and_absent_ids_select_nothing() {
     }
 
     assert_eq!(
-        set_identities(
+        predicate_identities(
             &engine,
-            &parse_set(json!({ "media": "album", "id": "missing" }))
+            &parse_predicate(json!({ "media": "album", "id": "missing" }))
         ),
         Vec::<(String, String)>::new()
     );
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "media": "film" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "media": "film" }))),
         Vec::<(String, String)>::new()
     );
 }
@@ -1644,7 +1627,7 @@ fn order_set_and_sequence_forms_match_the_spec() {
     let engine = engine_with_order_keys(multi_media_manifest(), &entries);
 
     assert_eq!(
-        set_identities(&engine, &parse_set(json!({ "order": "alpha" }))),
+        predicate_identities(&engine, &parse_predicate(json!({ "order": "alpha" }))),
         identities(&[(ALBUM, "b")])
     );
     assert_eq!(
@@ -1688,17 +1671,17 @@ fn sequence_defaults_to_identity_and_reverses_the_full_universe() {
 /// This catches a parser that drops unknown keys or reports a vague shape
 /// error.
 #[test]
-fn set_and_sequence_shape_errors_name_the_field_and_path() {
+fn predicate_and_sequence_shape_errors_name_the_field_and_path() {
     for (value, expected) in [
         (json!({}), "must carry one form"),
         (json!({ "unknown": "x" }), "unknown field 'unknown'"),
         (
             json!({ "filter": ["owned"] }),
-            "set expression at 'filter': expected a string, got array",
+            "predicate at 'filter': expected a string, got array",
         ),
         (
             json!({ "and": [{ "order": 3 }] }),
-            "set expression at 'and[0].order': expected a string, got number",
+            "predicate at 'and[0].order': expected a string, got number",
         ),
         (
             json!({ "media": "album", "filter": "owned" }),
@@ -1706,19 +1689,19 @@ fn set_and_sequence_shape_errors_name_the_field_and_path() {
         ),
         (
             json!({ "and": [{ "filter": "missing" }] }),
-            "set expression at 'and[0]': unknown filter 'missing'",
+            "predicate at 'and[0]': unknown filter 'missing'",
         ),
     ] {
-        if let Ok(expr) = serde_json::from_value::<SetExpr>(value.clone()) {
+        if let Ok(expr) = serde_json::from_value::<PredicateExpr>(value.clone()) {
             let err = engine_with_two_entities()
-                .evaluate_set(&expr)
+                .evaluate_predicate(&expr)
                 .expect_err("bad expression must fail");
             assert!(
                 format!("{err:#}").contains(expected),
                 "expected '{expected}' in {err:#}"
             );
         } else {
-            let err = serde_json::from_value::<SetExpr>(value.clone())
+            let err = serde_json::from_value::<PredicateExpr>(value.clone())
                 .expect_err("bad expression must fail to parse");
             assert!(
                 err.to_string().contains(expected),
@@ -1753,9 +1736,9 @@ fn set_and_sequence_shape_errors_name_the_field_and_path() {
 /// A manifest whose logic units are shared by two media types.
 fn multi_media_manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": ["album", "book"], "label": "Owned" } },
-        "groupers": { "genre": { "media": ["album", "book"], "label": "Genre" } },
-        "orders": { "alpha": { "media": ["album", "book"], "label": "A-Z" } }
+        "filters": { "owned": { "reads": ["album.tags.genre", "book.tags.genre"] } },
+        "facets": { "genre": { "reads": ["album.tags.genre", "book.tags.genre"], "values": ["Jazz", "Rock"] } },
+        "orders": { "alpha": { "reads": ["album.tags.genre", "book.tags.genre"] } }
     }))
     .expect("multi-media manifest parses");
     manifest.normalize();
@@ -1772,6 +1755,14 @@ fn row_identities(response: &crate::ViewResponse) -> Vec<(String, String)> {
         .iter()
         .map(|row| (row.media.clone(), row.id.clone()))
         .collect()
+}
+
+fn target_tree<'a>(
+    response: &'a crate::ViewResponse,
+    media: &str,
+    id: &str,
+) -> Option<&'a Value> {
+    response.trees.as_ref()?.get(media)?.get(id)
 }
 
 /// One entity whose stored Lock carries the given entity object.
@@ -1805,12 +1796,12 @@ fn record_from_lock(
 /// images, objects, and nodes for branch projection.
 fn engine_with_trees() -> LogicEngine {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": ["album", "book"] } },
-        "groupers": {
-            "genre": { "media": ["album", "book"], "groups": ["Jazz", "Rock"] },
-            "mood": { "media": ["album", "book"], "groups": ["Calm", "Loud"] }
+        "filters": { "owned": { "reads": ["album.tags.album", "book.tags.title"] } },
+        "facets": {
+            "genre": { "reads": ["album.tags.genre", "book.tags.genre"], "values": ["Jazz", "Rock"] },
+            "mood": { "reads": ["album.tags.genre", "book.tags.genre"], "values": ["Calm", "Loud"] }
         },
-        "orders": { "alpha": { "media": ["album", "book"] } }
+        "orders": { "alpha": { "reads": ["album.tags.album", "book.tags.title"] } }
     }))
     .expect("manifest parses");
     manifest.normalize();
@@ -1838,7 +1829,7 @@ fn engine_with_trees() -> LogicEngine {
             Vec::new(),
             EvaluatedEntity {
                 filters: BTreeSet::from(["owned".to_string()]),
-                groupers: HashMap::from([
+                facets: HashMap::from([
                     (
                         "genre".to_string(),
                         vec!["Rock".to_string(), "Jazz".to_string()],
@@ -1855,7 +1846,7 @@ fn engine_with_trees() -> LogicEngine {
             Vec::new(),
             EvaluatedEntity {
                 filters: BTreeSet::from(["owned".to_string()]),
-                groupers: HashMap::from([
+                facets: HashMap::from([
                     ("genre".to_string(), vec!["Jazz".to_string()]),
                     ("mood".to_string(), vec!["Calm".to_string()]),
                 ]),
@@ -1867,12 +1858,11 @@ fn engine_with_trees() -> LogicEngine {
     engine
 }
 
-/// A View returns the rows in sequence order, keeps the set, and applies
-/// reverse to the full sequence.
-/// This catches a View that ignores the set, uses uid order, or drops the
-/// keyless tail.
+/// A View returns the rows in sequence order and applies the predicate.
+/// This catches a View that ignores the predicate, uses uid order, or drops
+/// the keyless tail.
 #[test]
-fn view_returns_ordered_rows_from_set_and_sequence() {
+fn view_returns_ordered_rows_from_predicate_and_sequence() {
     let entries = vec![
         OrderCase::new(ALBUM, "b", Some(SortKey::String("A".to_string()))),
         OrderCase::new(ALBUM, "a", Some(SortKey::String("B".to_string()))),
@@ -1888,7 +1878,7 @@ fn view_returns_ordered_rows_from_set_and_sequence() {
         row_identities(
             &engine
                 .view(&parse_view(json!({
-                    "set": { "media": "album" },
+                    "predicate": { "media": "album" },
                     "sequence": { "order": "alpha" }
                 })))
                 .expect("view")
@@ -1915,7 +1905,7 @@ fn view_returns_ordered_rows_from_set_and_sequence() {
         row_identities(
             &engine
                 .view(&parse_view(
-                    json!({ "set": { "media": "album", "id": "missing" } })
+                    json!({ "predicate": { "media": "album", "id": "missing" } })
                 ))
                 .expect("view")
         ),
@@ -1934,28 +1924,37 @@ fn view_errors_name_the_field() {
         (json!({ "sequence": {} }), "must carry 'order' or 'reverse'"),
         (json!({ "unknown": true }), "unknown field `unknown`"),
         (
-            json!({ "set": { "filter": "missing" } }),
+            json!({ "predicate": { "filter": "missing" } }),
             "unknown filter 'missing'",
         ),
         (
-            json!({ "set": { "grouper": "genre", "group": "Missing" } }),
-            "unknown grouper group 'Missing'",
+            json!({ "predicate": { "facet": "genre", "value": "Missing" } }),
+            "unknown facet value 'Missing' for facet 'genre'",
         ),
         (
-            json!({ "set": { "media": "film" } }),
+            json!({ "predicate": { "media": "film" } }),
             "unknown media type 'film'",
         ),
         (
-            json!({ "set": { "order": "missing" } }),
+            json!({ "predicate": { "order": "missing" } }),
             "unknown order 'missing'",
         ),
         (
             json!({ "sequence": { "order": "missing" } }),
             "unknown order 'missing'",
         ),
+        (json!({ "split": [] }), "split: must be a non-empty list"),
         (
-            json!({ "groupers": ["missing"] }),
-            "groupers[0]: unknown grouper 'missing'",
+            json!({ "split": [{ "facet": "missing" }] }),
+            "split[0]: unknown facet 'missing'",
+        ),
+        (
+            json!({ "split": [{ "facet": "genre" }, { "facet": "genre" }] }),
+            "duplicate facet 'genre'",
+        ),
+        (
+            json!({ "split": [{ "grouper": "genre" }] }),
+            "split[0]: unknown field 'grouper'",
         ),
         (
             json!({ "branches": { "film": [] } }),
@@ -1968,9 +1967,14 @@ fn view_errors_name_the_field() {
             "a branch must start with a key",
         ),
         (
-            json!({ "set": { "and": [{ "order": 3 }] } }),
+            json!({ "predicate": { "and": [{ "order": 3 }] } }),
             "and[0].order",
         ),
+        (
+            json!({ "set": { "filter": "owned" } }),
+            "unknown field `set`",
+        ),
+        (json!({ "groupers": ["genre"] }), "unknown field `groupers`"),
     ] {
         let outcome = serde_json::from_value::<ViewRequest>(value)
             .map_err(|error| error.to_string())
@@ -1986,9 +1990,10 @@ fn view_errors_name_the_field() {
     }
 }
 
-/// `branches` projects one tree per row: prefixes combine, a prefix wins, a
-/// missing key stays absent, arrays keep their source length with null gaps,
-/// and the empty forms return the full envelope or whole entity.
+/// `branches` projects one tree per target under the `trees` section:
+/// prefixes combine, a prefix wins, a missing key stays absent, arrays keep
+/// their source length with null gaps, and the empty forms return the full
+/// envelope or whole entity.
 /// This catches a projection that invents keys or drops array positions.
 #[test]
 fn view_branches_project_the_entity_tree() {
@@ -1997,13 +2002,13 @@ fn view_branches_project_the_entity_tree() {
     let full = engine
         .view(&parse_view(json!({ "branches": [] })))
         .expect("view");
-    let envelope = full.targets[0].tree.clone().expect("tree");
+    let envelope = target_tree(&full, ALBUM, "a").expect("tree");
     assert_eq!(envelope["album"]["id"], json!("a"));
 
     let whole = engine
         .view(&parse_view(json!({ "branches": [[]] })))
         .expect("view");
-    let entity = whole.targets[0].tree.clone().expect("tree");
+    let entity = target_tree(&whole, ALBUM, "a").expect("tree");
     assert_eq!(entity["id"], json!("a"));
     assert_eq!(entity["tags"]["album"], json!("Alpha"));
 
@@ -2017,10 +2022,10 @@ fn view_branches_project_the_entity_tree() {
             ]
         })))
         .expect("view");
-    let tree = list.targets[0].tree.clone().expect("tree");
+    let tree = target_tree(&list, ALBUM, "a").expect("tree");
     assert_eq!(
         tree,
-        json!({
+        &json!({
             "tags": { "album": "Alpha", "albumartist": "Artist" },
             "images": { "main": [ null, { "address": "two" } ] }
         })
@@ -2033,21 +2038,21 @@ fn view_branches_project_the_entity_tree() {
             "branches": [["tags"], ["tags", "album"]]
         })))
         .expect("view");
-    let tree = prefix.targets[0].tree.clone().expect("tree");
+    let tree = target_tree(&prefix, ALBUM, "a").expect("tree");
     assert_eq!(tree["tags"]["album"], json!("Alpha"));
     assert_eq!(tree["tags"]["genre"], json!("Rock"));
 
     let array_end = engine
         .view(&parse_view(json!({ "branches": [["images", "main"]] })))
         .expect("view");
-    let tree = array_end.targets[0].tree.clone().expect("tree");
+    let tree = target_tree(&array_end, ALBUM, "a").expect("tree");
     assert_eq!(tree["images"]["main"].as_array().expect("array").len(), 2);
     assert_eq!(tree["images"]["main"][0]["address"], json!("one"));
 
     let empty = engine
         .view(&parse_view(json!({ "branches": [["objects", "list", 1]] })))
         .expect("view");
-    let tree = empty.targets[0].tree.clone().expect("tree");
+    let tree = target_tree(&empty, ALBUM, "a").expect("tree");
     assert_eq!(tree["objects"]["list"], json!([]));
 
     let map = engine
@@ -2056,122 +2061,221 @@ fn view_branches_project_the_entity_tree() {
         })))
         .expect("view");
     assert_eq!(
-        map.targets[0].tree,
-        Some(json!({ "tags": { "album": "Alpha" } }))
+        target_tree(&map, ALBUM, "a"),
+        Some(&json!({ "tags": { "album": "Alpha" } }))
     );
-    assert!(map.targets[1].tree.is_none(), "book has no map entry");
+    assert!(
+        target_tree(&map, BOOK, "b").is_none(),
+        "book has no map entry"
+    );
+
+    let no_branches = engine.view(&parse_view(json!({}))).expect("view");
+    assert!(no_branches.trees.is_none());
 }
 
-/// `groupers` returns positions in the returned rows, in the Grouper order,
-/// and a chain nests every level with top-level positions.
-/// This catches groups computed from the wrong order or a chain that shifts
-/// positions at deeper levels.
+/// `split` nests buckets in facet value order, uses canonical target identity
+/// order for bucket membership, and places a multi-valued target in each
+/// matching bucket.
+/// This catches buckets computed from View order or a single-value facet.
 #[test]
-fn view_groupers_list_positions_and_chain() {
+fn view_split_buckets_order_and_overlap() {
     let engine = engine_with_trees();
 
     let none = engine.view(&parse_view(json!({}))).expect("view");
-    assert!(none.groups.is_none());
+    assert!(none.buckets.is_none());
 
     let flat = engine
-        .view(&parse_view(json!({ "groupers": ["genre"] })))
+        .view(&parse_view(json!({ "split": [{ "facet": "genre" }] })))
         .expect("view");
-    let groups = flat.groups.clone().expect("groups");
     assert_eq!(
-        groups,
+        flat.buckets.clone().expect("buckets"),
         vec![
-            crate::ViewGroup {
-                group: "Jazz".to_string(),
-                indices: vec![0, 1],
-                groups: None,
+            crate::ViewBucket {
+                facet: "genre".to_string(),
+                value: "Jazz".to_string(),
+                targets: vec![
+                    ViewTarget {
+                        media: ALBUM.to_string(),
+                        id: "a".to_string(),
+                    },
+                    ViewTarget {
+                        media: BOOK.to_string(),
+                        id: "b".to_string(),
+                    },
+                ],
+                buckets: None,
             },
-            crate::ViewGroup {
-                group: "Rock".to_string(),
-                indices: vec![0],
-                groups: None,
+            crate::ViewBucket {
+                facet: "genre".to_string(),
+                value: "Rock".to_string(),
+                targets: vec![ViewTarget {
+                    media: ALBUM.to_string(),
+                    id: "a".to_string(),
+                }],
+                buckets: None,
             },
         ]
     );
 
-    let chain = engine
-        .view(&parse_view(json!({ "groupers": ["genre", "mood"] })))
+    let reversed = engine
+        .view(&parse_view(json!({
+            "predicate": { "media": "album" },
+            "sequence": { "reverse": true },
+            "split": [{ "facet": "genre" }]
+        })))
         .expect("view");
-    let groups = chain.groups.clone().expect("groups");
-    assert_eq!(groups[0].group, "Jazz");
-    assert_eq!(groups[0].indices, vec![0, 1]);
-    let jazz_children = groups[0].groups.clone().expect("children");
-    assert_eq!(jazz_children[0].group, "Calm");
-    assert_eq!(jazz_children[0].indices, vec![1]);
-    assert_eq!(jazz_children[1].group, "Loud");
-    assert_eq!(jazz_children[1].indices, vec![0]);
+    assert_eq!(
+        reversed.buckets.expect("buckets")[0].targets,
+        vec![ViewTarget {
+            media: ALBUM.to_string(),
+            id: "a".to_string(),
+        }]
+    );
 
-    assert_eq!(groups[1].group, "Rock");
-    assert_eq!(groups[1].indices, vec![0]);
-    let rock_children = groups[1].groups.clone().expect("children");
+    let chain = engine
+        .view(&parse_view(json!({
+            "split": [{ "facet": "genre" }, { "facet": "mood" }]
+        })))
+        .expect("view");
+    let buckets = chain.buckets.clone().expect("buckets");
+    assert_eq!(buckets[0].facet, "genre");
+    assert_eq!(buckets[0].value, "Jazz");
+    let jazz_children = buckets[0].buckets.clone().expect("children");
+    assert_eq!(
+        jazz_children,
+        vec![
+            ViewBucket {
+                facet: "mood".to_string(),
+                value: "Calm".to_string(),
+                targets: vec![ViewTarget {
+                    media: BOOK.to_string(),
+                    id: "b".to_string(),
+                }],
+                buckets: None,
+            },
+            ViewBucket {
+                facet: "mood".to_string(),
+                value: "Loud".to_string(),
+                targets: vec![ViewTarget {
+                    media: ALBUM.to_string(),
+                    id: "a".to_string(),
+                }],
+                buckets: None,
+            },
+        ]
+    );
+    let rock_children = buckets[1].buckets.clone().expect("children");
     assert_eq!(rock_children.len(), 1);
-    assert_eq!(rock_children[0].group, "Loud");
-    assert_eq!(rock_children[0].indices, vec![0]);
+    assert_eq!(rock_children[0].value, "Loud");
 }
 
-/// Preset validation checks references, duplicates, cycles, and the set and
-/// sequence grammar, and names the Preset and field.
-/// This catches a bad reference or cycle that reaches the client.
+/// A target with no value for a nested facet stays in its parent bucket's
+/// `targets` and creates no child bucket.
+/// This catches a nested split that drops a member from the parent.
 #[test]
-fn preset_validation_names_the_preset_and_field() {
-    let manifest = |presets: Value| -> LogicManifest {
-        let mut manifest: LogicManifest = serde_json::from_value(json!({
-            "filters": { "owned": { "media": "album" } },
-            "groupers": {
-                "genre": { "media": "album", "groups": ["Jazz"] },
-                "loose": { "media": "album" }
-            },
-            "orders": { "alpha": { "media": "album" } },
-            "presets": presets
-        }))
-        .expect("manifest parses");
-        manifest.normalize();
-        manifest
-    };
-    let declared = vec![ALBUM.to_string()];
+fn nested_bucket_keeps_a_target_without_a_child_value() {
+    let mut engine = engine_with_trees();
+    let book_uid = engine.id_to_uid[&(BOOK.to_string(), "b".to_string())];
+    engine
+        .evaluated_logic
+        .get_mut(&book_uid)
+        .expect("book eval")
+        .facets
+        .remove("mood");
+    engine.build_cache();
 
-    let valid = manifest(json!({
+    let response = engine
+        .view(&parse_view(json!({
+            "split": [{ "facet": "genre" }, { "facet": "mood" }]
+        })))
+        .expect("view");
+    let jazz = &response.buckets.expect("buckets")[0];
+    assert!(
+        jazz.targets
+            .iter()
+            .any(|target| target.media == BOOK && target.id == "b")
+    );
+    let children = jazz.buckets.clone().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].value, "Loud");
+}
+
+fn preset_manifest(presets: &Value) -> LogicManifest {
+    let mut manifest: LogicManifest = serde_json::from_value(json!({
+        "filters": { "owned": { "reads": "album.tags.genre" } },
+        "facets": {
+            "genre": {
+                "reads": "album.tags.genre",
+                "values": ["Jazz", "Rock"]
+            },
+            "loose": { "reads": "album.tags.genre" }
+        },
+        "orders": { "alpha": { "reads": "album.tags.genre" } },
+        "presets": presets
+    }))
+    .expect("manifest parses");
+    manifest.normalize();
+    manifest
+}
+
+fn assert_preset_fails(cases: &[(Value, &str)]) {
+    let declared = vec![ALBUM.to_string()];
+    let actions = vec!["play".to_string()];
+    for (presets, expected) in cases {
+        let manifest = preset_manifest(presets);
+        let error = manifest
+            .validate_presets(&declared, &actions)
+            .expect_err("an invalid preset must fail")
+            .to_string();
+        assert!(
+            error.contains("preset [") || error.contains("preset role"),
+            "error must name a preset: {error}"
+        );
+        assert!(error.contains(expected), "expected '{expected}' in {error}");
+    }
+}
+
+/// A valid Preset loads, and an unresolved Facet accepts any value at config
+/// load.
+/// This catches valid Preset fields that the validator rejects.
+#[test]
+fn preset_validation_accepts_valid_presets() {
+    let declared = vec![ALBUM.to_string()];
+    let actions = vec!["play".to_string()];
+    let valid = preset_manifest(&json!({
+        "action": { "play": { "label": "Play", "action": "play" } },
         "shelf": {
             "ambient": {
                 "label": "Ambient",
-                "set": { "filter": "owned" },
+                "description": "Quiet albums",
+                "predicate": { "filter": "owned" },
                 "sequence": { "order": "alpha" },
-                "filters": ["owned"],
-                "orders": ["alpha"],
-                "groupers": ["genre"]
+                "split": [{ "facet": "genre" }],
+                "presets": [["action", "play"]]
             }
         }
     }));
-    valid.validate_presets(&declared).expect("valid preset");
+    valid
+        .validate_presets(&declared, &actions)
+        .expect("valid preset");
 
-    let loose = manifest(json!({
-        "shelf": { "ambient": { "set": { "grouper": "loose", "group": "Anything" } } }
+    let loose = preset_manifest(&json!({
+        "shelf": {
+            "ambient": {
+                "predicate": { "facet": "loose", "value": "Anything" }
+            }
+        }
     }));
     loose
-        .validate_presets(&declared)
-        .expect("an unobserved grouper accepts any group at config load");
+        .validate_presets(&declared, &actions)
+        .expect("an unresolved facet accepts any value at config load");
+}
 
-    for (presets, expected) in [
-        (
-            json!({ "shelf": { "a": { "filters": ["owned", "owned"] } } }),
-            "duplicate name 'owned' in 'filters'",
-        ),
-        (
-            json!({ "shelf": { "a": { "filters": ["missing"] } } }),
-            "unknown name 'missing' in 'filters'",
-        ),
-        (
-            json!({ "shelf": { "a": { "orders": ["missing"] } } }),
-            "unknown name 'missing' in 'orders'",
-        ),
-        (
-            json!({ "shelf": { "a": { "groupers": ["missing"] } } }),
-            "unknown name 'missing' in 'groupers'",
-        ),
+/// Preset references, duplicates, and cycles fail with the Preset named.
+/// This catches a reference graph that would leave a client invalid.
+#[test]
+fn preset_validation_rejects_references_and_cycles() {
+    assert_preset_fails(&[
         (
             json!({ "shelf": { "a": { "presets": [["shelf", "missing"]] } } }),
             "unknown preset ['shelf', 'missing'] in 'presets'",
@@ -2192,54 +2296,68 @@ fn preset_validation_names_the_preset_and_field() {
             }),
             "preset cycle",
         ),
+    ]);
+}
+
+/// Preset query, action, split, text, and identity errors name the field.
+/// This catches malformed Preset data that reaches the client.
+#[test]
+fn preset_validation_rejects_query_and_text_errors() {
+    assert_preset_fails(&[
         (
-            json!({ "shelf": { "a": { "set": { "filter": "missing" } } } }),
+            json!({ "shelf": { "a": { "predicate": { "filter": "missing" } } } }),
             "unknown filter 'missing'",
         ),
         (
-            json!({ "shelf": { "a": { "set": { "grouper": "genre", "group": "Rock" } } } }),
-            "unknown grouper group 'Rock'",
+            json!({ "shelf": { "a": { "predicate": { "facet": "genre", "value": "Missing" } } } }),
+            "unknown facet value 'Missing' for facet 'genre'",
         ),
         (
             json!({ "shelf": { "a": { "sequence": { "order": "missing" } } } }),
             "sequence field 'order': unknown order 'missing'",
         ),
         (
+            json!({ "shelf": { "a": { "action": "missing" } } }),
+            "unknown action 'missing' in 'action'",
+        ),
+        (
+            json!({ "shelf": { "a": { "split": [{ "facet": "missing" }] } } }),
+            "split[0]: unknown facet 'missing'",
+        ),
+        (
             json!({ "shelf": { "a": { "label": "" } } }),
             "'label' must be a non-empty string",
         ),
-    ] {
-        let manifest = manifest(presets);
-        let error = manifest
-            .validate_presets(&declared)
-            .expect_err("an invalid preset must fail")
-            .to_string();
-        assert!(
-            error.contains("preset ['"),
-            "error must name a preset: {error}"
-        );
-        assert!(error.contains(expected), "expected '{expected}' in {error}");
-    }
+        (
+            json!({ "shelf": { "a": { "description": "" } } }),
+            "'description' must be a non-empty string",
+        ),
+        (
+            json!({ "shelf": { "a": { "action": "" } } }),
+            "'action' must be a non-empty string",
+        ),
+        (
+            json!({ "Shelf": { "a": {} } }),
+            "preset role 'Shelf' must match [a-z0-9_]+ and contain a non-digit",
+        ),
+    ]);
 }
 
-/// A Preset wire entry carries defaults and keeps declared list order, while
-/// absent labels and empty lists stay out of the payload.
-/// This catches a serializer that drops defaults or leaks empty keys.
+/// A Preset wire entry carries only declared fields verbatim, with no resolved
+/// predicate or sequence defaults, and a bare Preset emits an empty object.
+/// This catches a serializer that invents fields or drops declared ones.
 #[test]
-fn preset_serialization_applies_defaults_and_omits_empty_lists() {
+fn preset_serialization_is_verbatim() {
     let bare: PresetDef = serde_json::from_value(json!({})).expect("bare preset");
-    assert_eq!(
-        serde_json::to_value(&bare).expect("serialize"),
-        json!({ "set": true, "sequence": { "reverse": false } })
-    );
+    assert_eq!(serde_json::to_value(&bare).expect("serialize"), json!({}));
 
     let full: PresetDef = serde_json::from_value(json!({
         "label": "Ambient 50",
-        "set": { "and": [{ "filter": "owned" }, { "order": "alpha" }] },
-        "sequence": { "order": "alpha", "reverse": true },
-        "filters": ["owned", "other"],
-        "orders": ["alpha"],
-        "groupers": ["genre"],
+        "description": "Quiet albums",
+        "action": "play",
+        "predicate": { "and": [{ "filter": "owned" }, { "facet": "genre", "value": "Jazz" }] },
+        "sequence": { "order": "alpha" },
+        "split": [{ "facet": "genre" }],
         "presets": [["shelf", "other"]]
     }))
     .expect("full preset");
@@ -2248,11 +2366,11 @@ fn preset_serialization_applies_defaults_and_omits_empty_lists() {
         wire,
         json!({
             "label": "Ambient 50",
-            "set": { "and": [{ "filter": "owned" }, { "order": "alpha" }] },
-            "sequence": { "order": "alpha", "reverse": true },
-            "filters": ["owned", "other"],
-            "orders": ["alpha"],
-            "groupers": ["genre"],
+            "description": "Quiet albums",
+            "action": "play",
+            "predicate": { "and": [{ "filter": "owned" }, { "facet": "genre", "value": "Jazz" }] },
+            "sequence": { "order": "alpha" },
+            "split": [{ "facet": "genre" }],
             "presets": [["shelf", "other"]]
         })
     );
@@ -2263,15 +2381,15 @@ fn preset_serialization_applies_defaults_and_omits_empty_lists() {
         json!({ "media": "album" }),
         json!({ "media": "album", "id": "a" }),
         json!({ "filter": "owned" }),
-        json!({ "grouper": "genre" }),
-        json!({ "grouper": "genre", "group": "Jazz" }),
+        json!({ "facet": "genre" }),
+        json!({ "facet": "genre", "value": "Jazz" }),
         json!({ "order": "alpha" }),
         json!({ "and": [] }),
         json!({ "or": [{ "not": { "filter": "owned" } }] }),
     ];
     for value in expressions {
-        let expression: SetExpr =
-            serde_json::from_value(value.clone()).expect("set parses");
+        let expression: PredicateExpr =
+            serde_json::from_value(value.clone()).expect("predicate parses");
         assert_eq!(serde_json::to_value(&expression).expect("serialize"), value);
     }
 }

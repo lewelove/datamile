@@ -1,38 +1,43 @@
-//! Presets on the wire: `INIT` carries the nested `presets` map beside `logic`,
-//! and `LOGIC_UPDATE` replaces it on a reload.
+//! Presets on the wire: the init snapshot carries the nested `presets` map
+//! verbatim, and a reload replaces it.
 
 use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, TestSocket};
 use serde_json::{Value, json};
 
 const PRESETS: &str = r#"
+datamile.preset({ "action", "open_folder" }, {
+    label = "Open folder",
+    description = "Open the entity folder",
+    action = "open_folder",
+})
 datamile.preset({ "shelf", "ambient" }, {
     label = "Ambient",
-    set = { filter = "owned" },
+    description = "Quiet albums",
+    predicate = { filter = "owned" },
     sequence = { order = "alpha" },
-    filters = { "owned" },
-    orders = { "alpha" },
-    groupers = { "genre" }
+    split = { { facet = "genre" } },
+    presets = { { "action", "open_folder" } },
 })
 datamile.preset({ "cabinet", "music" }, {
-    presets = { { "shelf", "ambient" } }
+    label = "Music",
+    presets = { { "shelf", "ambient" } },
 })
 "#;
 
 const NEXT_PRESETS: &str = r#"
 datamile.preset({ "shelf", "next" }, {
     label = "Next",
-    set = false,
-    sequence = { reverse = true }
+    predicate = false,
+    sequence = { order = "alpha", reverse = true },
 })
 "#;
 
-/// `INIT` carries the full nested Preset map with defaults and references,
-/// and a reload replaces the map.
-/// This catches a wire that drops defaults, inlines children, or keeps stale
-/// Presets after a reload.
+/// INIT carries the snapshot fields and the nested Preset map verbatim, and a
+/// reload replaces the snapshot on `LOGIC_UPDATE` with a higher revision.
+/// This catches resolved Preset defaults or a stale Preset map.
 #[tokio::test]
-async fn presets_wire_and_reload() -> Result<()> {
+async fn snapshot_presets_wire_and_reload() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
     let base = std::fs::read_to_string(env.config_path())?;
@@ -43,34 +48,50 @@ async fn presets_wire_and_reload() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    assert_eq!(init["media"], json!(["album"]));
+    assert_eq!(init["filters"], json!(["owned"]));
+    assert_eq!(init["orders"], json!(["alpha"]));
+    assert_eq!(init["facets"], json!({ "genre": ["Rock"] }));
+    assert_eq!(
+        init["presets"]["action"]["open_folder"],
+        json!({
+            "label": "Open folder",
+            "description": "Open the entity folder",
+            "action": "open_folder"
+        })
+    );
     assert_eq!(
         init["presets"]["shelf"]["ambient"],
         json!({
             "label": "Ambient",
-            "set": { "filter": "owned" },
-            "sequence": { "order": "alpha", "reverse": false },
-            "filters": ["owned"],
-            "orders": ["alpha"],
-            "groupers": ["genre"]
+            "description": "Quiet albums",
+            "predicate": { "filter": "owned" },
+            "sequence": { "order": "alpha" },
+            "split": [{ "facet": "genre" }],
+            "presets": [["action", "open_folder"]]
         })
     );
     assert_eq!(
         init["presets"]["cabinet"]["music"],
         json!({
-            "set": true,
-            "sequence": { "reverse": false },
+            "label": "Music",
             "presets": [["shelf", "ambient"]]
         })
     );
-    let keys: Vec<&str> = init["presets"]
+    let roles: Vec<&str> = init["presets"]
         .as_object()
         .expect("presets object")
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, ["cabinet", "shelf"]);
+    assert_eq!(roles, ["action", "cabinet", "shelf"]);
+    assert_eq!(
+        init["actions"],
+        json!(["fail", "open_album", "open_folder", "record"])
+    );
+    assert!(init.get("logic").is_none());
     assert!(init.get("manifest").is_none());
-    assert!(init["logic"]["filters"].is_object());
+    let init_revision = init["revision"].as_u64().expect("revision");
 
     env.write_config(&format!("{base}{NEXT_PRESETS}"))?;
     let response = server.post_json("/api/reload", &json!({})).await?;
@@ -78,34 +99,37 @@ async fn presets_wire_and_reload() -> Result<()> {
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert!(event.get("manifest").is_none());
+    assert!(event["revision"].as_u64().expect("revision") > init_revision);
     assert_eq!(
         event["presets"],
         json!({
             "shelf": {
                 "next": {
                     "label": "Next",
-                    "set": false,
-                    "sequence": { "reverse": true }
+                    "predicate": false,
+                    "sequence": { "order": "alpha", "reverse": true }
                 }
             }
         })
     );
+    assert_eq!(event["filters"], json!(["owned"]));
+    assert_eq!(event["orders"], json!(["alpha"]));
+    assert!(event.get("logic").is_none());
 
     drop(socket);
     server.shutdown().await
 }
 
-/// One shelf Preset from INIT drives a View request and returns its rows.
-/// This catches a Preset whose set or sequence cannot be sent straight to
-/// `POST /api/view`.
+/// One shelf Preset from INIT drives a View request and returns its targets
+/// and projected trees.
+/// This catches a Preset whose values cannot be sent straight to a View.
 #[tokio::test]
 async fn a_preset_drives_a_view() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
     let base = std::fs::read_to_string(env.config_path())?;
     env.write_config(&format!(
-        "{base}\ndatamile.preset({{ \"shelf\", \"owned\" }}, {{\n    label = \"Owned\",\n    set = {{ filter = \"owned\" }},\n    sequence = {{ order = \"alpha\" }}\n}})\n"
+        "{base}\ndatamile.preset({{ \"shelf\", \"owned\" }}, {{\n    label = \"Owned\",\n    predicate = {{ filter = \"owned\" }},\n    sequence = {{ order = \"alpha\" }}\n}})\n"
     ))?;
     let mut server = TestServer::start(&env).await?;
     let mut socket = TestSocket::connect(&server).await?;
@@ -117,7 +141,7 @@ async fn a_preset_drives_a_view() -> Result<()> {
         .post_json(
             "/api/view",
             &json!({
-                "set": preset["set"],
+                "predicate": preset["predicate"],
                 "sequence": preset["sequence"],
                 "branches": [["tags", "album"]]
             }),
@@ -126,7 +150,10 @@ async fn a_preset_drives_a_view() -> Result<()> {
     assert!(response.status().is_success());
     let body: Value = response.json().await?;
     assert_eq!(body["targets"][0]["media"], json!("album"));
-    assert!(body["targets"][0]["tree"]["tags"]["album"].is_string());
+    assert_eq!(
+        body["trees"]["album"][body["targets"][0]["id"].as_str().expect("id")]["tags"]["album"],
+        json!("A")
+    );
 
     drop(socket);
     server.shutdown().await

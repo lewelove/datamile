@@ -78,6 +78,31 @@ async fn media_by_id_truncates_to_the_requested_depth() -> Result<()> {
     server.shutdown().await
 }
 
+/// `GET /api/init` returns the same snapshot fields as the socket bootstrap.
+/// This catches missing fields or entity data in the HTTP snapshot.
+#[tokio::test]
+async fn init_route_returns_the_snapshot() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+
+    let body: Value = server.get("/api/init").await?.json().await?;
+    assert!(body["revision"].is_u64());
+    assert_eq!(body["media"], json!(["album"]));
+    assert_eq!(body["filters"], json!(["owned"]));
+    assert_eq!(body["orders"], json!(["alpha"]));
+    assert_eq!(body["facets"], json!({ "genre": ["Rock"] }));
+    assert_eq!(body["presets"], json!({}));
+    assert_eq!(
+        body["actions"],
+        json!(["fail", "open_album", "open_folder", "record"])
+    );
+    assert_eq!(body["ui_state"], json!({}));
+    assert!(body.get("type").is_none());
+
+    server.shutdown().await
+}
+
 /// `/api/identity` names the served config and its version, which is what the
 /// CLI compares before it delegates.
 #[tokio::test]
@@ -102,7 +127,8 @@ async fn identity_reports_the_config_and_version() -> Result<()> {
     server.shutdown().await
 }
 
-/// `POST /api/reset` rebuilds the index and broadcasts the action map.
+/// `POST /api/reset` rebuilds the index from the stored Locks.
+/// This catches a reset that leaves the old index serving.
 #[tokio::test]
 async fn reset_rebuilds_the_index() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
@@ -346,10 +372,11 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
     server.shutdown().await
 }
 
-/// `POST /api/reset` broadcasts `LOGIC_UPDATE` with the action map, so a
-/// connected client refreshes its actions without a reconnect.
+/// `POST /api/reset` broadcasts the current snapshot on `LOGIC_UPDATE`, so a
+/// connected client refreshes its snapshot and actions without a reconnect.
+/// This catches a reset that does not publish the snapshot or revision.
 #[tokio::test]
-async fn reset_broadcasts_the_action_map() -> Result<()> {
+async fn reset_broadcasts_the_snapshot_actions() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
@@ -357,17 +384,27 @@ async fn reset_broadcasts_the_action_map() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
-    assert_eq!(
-        init["actions"]["open_folder"]["label"],
-        json!("Open folder")
+    assert!(
+        init["actions"]
+            .as_array()
+            .expect("actions")
+            .contains(&json!("open_folder"))
     );
+    let revision = init["revision"].as_u64().expect("revision");
 
     let response = server.post_json("/api/reset", &json!({})).await?;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert_eq!(event["actions"]["open_album"]["label"], json!("Open album"));
+    assert!(event["revision"].as_u64().expect("revision") > revision);
+    assert!(
+        event["actions"]
+            .as_array()
+            .expect("actions")
+            .contains(&json!("open_album"))
+    );
+    assert!(event.get("logic").is_none());
 
     drop(socket);
     server.shutdown().await

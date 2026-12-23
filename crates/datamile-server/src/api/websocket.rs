@@ -6,10 +6,9 @@ use ax_ws::WebSocket;
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
 use datamile_mpd::MpdCommand;
-use serde_json::json;
 use tokio::sync::broadcast;
 
-use crate::state::{ServerState, logic_payload, presets_payload};
+use crate::state::ServerState;
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
@@ -19,19 +18,11 @@ pub(crate) async fn ws_handler(
 }
 
 pub(crate) async fn init_payload(state: &ServerState) -> String {
-    let init = state.init_snapshot().await;
-    let logic = logic_payload(&init.manifest);
-    let presets = presets_payload(&init.manifest);
-
-    json!({
-        "type": "INIT",
-        "media": init.media,
-        "logic": logic,
-        "presets": presets,
-        "actions": init.actions,
-        "ui_state": init.ui_state
-    })
-    .to_string()
+    let revision = state.revision();
+    state
+        .snapshot_payload(Some("INIT"), revision)
+        .await
+        .to_string()
 }
 
 /// Subscribes a new socket before it asks MPD for a status.

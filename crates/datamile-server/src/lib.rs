@@ -25,9 +25,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use datamile_domain::worker_pool::PoolCost;
 pub use datamile_domain::{
-    ActionDef, ActionInput, ActionLock, ActionMap, ActionTarget, ActionTargets,
-    ConfigSnapshot, ForceMode, MediaEngine, ResolvedActionTarget, UpdateScope,
-    default_port,
+    ActionInput, ActionLock, ActionNames, ActionTarget, ActionTargets, ConfigSnapshot,
+    ForceMode, MediaEngine, ResolvedActionTarget, UpdateScope, default_port,
 };
 use datamile_domain::{AllowedOrigin, ParsedEntity};
 pub use datamile_lock::{EntityKey, Step};
@@ -157,7 +156,7 @@ impl Server {
                     return Err(error);
                 }
             }
-            startup_actor.apply_grouper_groups(&mut logic)?;
+            startup_actor.apply_facet_values(&mut logic)?;
             logic.build_cache();
             let ui_state = load_state(&snapshot.state_root);
 

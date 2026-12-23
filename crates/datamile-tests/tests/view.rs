@@ -1,5 +1,5 @@
-//! `POST /api/view` against a real daemon: ordered rows, branch trees, group
-//! positions, chained groupers, and rejected requests.
+//! `POST /api/view` against a real daemon: ordered targets, branch trees,
+//! split buckets, and rejected requests.
 
 use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer};
@@ -71,35 +71,35 @@ d.filter("rock", {
     end,
 })
 
--- Returns the observed groups in the declared order.
-local function ordered(groups, order)
+-- Returns the observed values in the declared order.
+local function ordered(values, order)
     local result = {}
     for _, wanted in ipairs(order) do
-        for _, group in ipairs(groups) do
-            if group == wanted then
-                table.insert(result, group)
+        for _, value in ipairs(values) do
+            if value == wanted then
+                table.insert(result, value)
             end
         end
     end
     return result
 end
 
-d.grouper("genre", {
+d.facet("genre", {
     reads = { "album.tags.genre", "book.tags.genre" },
-    groups = function(groups)
-        return ordered(groups, { "Rock", "Jazz" })
-    end,
     select = function(genre)
         return genre
     end,
-})
-d.grouper("year", {
-    reads = "album.tags.year",
-    groups = function(groups)
-        return ordered(groups, { "2002", "2001" })
+    values = function(values)
+        return ordered(values, { "Rock", "Jazz" })
     end,
+})
+d.facet("year", {
+    reads = "album.tags.year",
     select = function(year)
         return year and string.format("%d", year)
+    end,
+    values = function(values)
+        return ordered(values, { "2002", "2001" })
     end,
 })
 
@@ -173,11 +173,19 @@ fn rows(body: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The View returns rows from a set and a sequence, and rejects every bad name
-/// and shape with a `400` that names the field.
-/// This catches an endpoint that disagrees with the set or sequence contract.
+fn target_tree<'a>(body: &'a Value, media: &str, id: &str) -> Option<&'a Value> {
+    body.get("trees")?.get(media)?.get(id)
+}
+
+fn target(media: &str, id: &str) -> Value {
+    json!({ "media": media, "id": id })
+}
+
+/// The View returns targets from a predicate and sequence, and rejects every
+/// bad name and shape with a `400` that names the field.
+/// This catches a View that ignores a predicate, sequence, or facet value.
 #[tokio::test]
-async fn view_rows_and_errors() -> Result<()> {
+async fn view_targets_and_errors() -> Result<()> {
     let mut server = start_view_server().await?;
 
     let (status, body) = post_view(&server, json!({})).await?;
@@ -190,14 +198,27 @@ async fn view_rows_and_errors() -> Result<()> {
             ("book".to_string(), "Beta".to_string()),
         ]
     );
-    assert!(body["targets"][0].get("tree").is_none());
-    assert!(body.get("groups").is_none());
+    assert!(body.get("trees").is_none());
+    assert!(body.get("buckets").is_none());
 
     let (_, filtered) =
-        post_view(&server, json!({ "set": { "filter": "rock" } })).await?;
+        post_view(&server, json!({ "predicate": { "filter": "rock" } })).await?;
     assert_eq!(
         rows(&filtered),
         vec![("album".to_string(), "Artist - Zeta".to_string())]
+    );
+
+    let (_, facet_value) = post_view(
+        &server,
+        json!({ "predicate": { "facet": "genre", "value": "Jazz" } }),
+    )
+    .await?;
+    assert_eq!(
+        rows(&facet_value),
+        vec![
+            ("album".to_string(), "Artist - Alpha".to_string()),
+            ("book".to_string(), "Beta".to_string()),
+        ]
     );
 
     let (_, ordered) =
@@ -215,10 +236,6 @@ async fn view_rows_and_errors() -> Result<()> {
         post_view(&server, json!({ "sequence": { "order": "default" } })).await?;
     assert_eq!(rows(&user_default), rows(&ordered));
 
-    let (_, forward) =
-        post_view(&server, json!({ "sequence": { "reverse": false } })).await?;
-    assert_eq!(rows(&forward), rows(&body));
-
     let (_, reversed) =
         post_view(&server, json!({ "sequence": { "reverse": true } })).await?;
     assert_eq!(
@@ -230,11 +247,14 @@ async fn view_rows_and_errors() -> Result<()> {
         ]
     );
 
-    let (_, empty) = post_view(&server, json!({ "set": { "or": [] } })).await?;
+    let (_, empty) = post_view(&server, json!({ "predicate": { "or": [] } })).await?;
     assert_eq!(rows(&empty), Vec::<(String, String)>::new());
 
-    let (_, not_album) =
-        post_view(&server, json!({ "set": { "not": { "media": "album" } } })).await?;
+    let (_, not_album) = post_view(
+        &server,
+        json!({ "predicate": { "not": { "media": "album" } } }),
+    )
+    .await?;
     assert_eq!(
         rows(&not_album),
         vec![("book".to_string(), "Beta".to_string())]
@@ -242,32 +262,47 @@ async fn view_rows_and_errors() -> Result<()> {
 
     let (_, absent_id) = post_view(
         &server,
-        json!({ "set": { "media": "album", "id": "missing" } }),
+        json!({ "predicate": { "media": "album", "id": "missing" } }),
     )
     .await?;
     assert_eq!(absent_id["targets"], json!([]));
 
+    server.shutdown().await
+}
+
+/// Bad View names and shapes fail with a `400` that names the field path.
+/// This catches a parser that accepts an old field or returns no field path.
+#[tokio::test]
+async fn view_request_errors_name_the_field() -> Result<()> {
+    let mut server = start_view_server().await?;
+
     for (request, expected) in [
         (json!({ "sequence": {} }), "must carry 'order' or 'reverse'"),
         (json!({ "unknown": true }), "unknown field `unknown`"),
+        (json!({ "set": true }), "unknown field `set`"),
+        (json!({ "groupers": ["genre"] }), "unknown field `groupers`"),
         (
-            json!({ "set": { "filter": "missing" } }),
+            json!({ "predicate": { "filter": "missing" } }),
             "unknown filter 'missing'",
         ),
         (
-            json!({ "set": { "grouper": "genre", "group": "Missing" } }),
-            "unknown grouper group 'Missing'",
+            json!({ "predicate": { "facet": "genre", "value": "Missing" } }),
+            "unknown facet value 'Missing' for facet 'genre'",
         ),
         (
-            json!({ "set": { "order": "missing" } }),
+            json!({ "predicate": { "grouper": "genre" } }),
+            "unknown field 'grouper'",
+        ),
+        (
+            json!({ "predicate": { "order": "missing" } }),
             "unknown order 'missing'",
         ),
         (
-            json!({ "set": { "media": "film" } }),
+            json!({ "predicate": { "media": "film" } }),
             "unknown media type 'film'",
         ),
         (
-            json!({ "set": { "and": [{ "order": 3 }] } }),
+            json!({ "predicate": { "and": [{ "order": 3 }] } }),
             "and[0].order",
         ),
         (
@@ -275,8 +310,12 @@ async fn view_rows_and_errors() -> Result<()> {
             "unknown order 'missing'",
         ),
         (
-            json!({ "groupers": ["missing"] }),
-            "groupers[0]: unknown grouper 'missing'",
+            json!({ "split": ["genre"] }),
+            "split[0]: expected an object, got string",
+        ),
+        (
+            json!({ "split": [{ "facet": "missing" }] }),
+            "split[0]: unknown facet 'missing'",
         ),
     ] {
         let (status, body) = post_view(&server, request).await?;
@@ -288,22 +327,23 @@ async fn view_rows_and_errors() -> Result<()> {
     server.shutdown().await
 }
 
-/// `branches` projects each row's tree, handles both forms, and rejects a bad
-/// path or Media type key.
-/// This catches a projection that invents keys or drops array positions.
+/// `branches` projects each target's tree under `trees`, handles both forms,
+/// and rejects a bad path or Media type key.
+/// This catches a tree that invents keys or drops array positions.
 #[tokio::test]
 async fn view_branches_and_trees() -> Result<()> {
     let mut server = start_view_server().await?;
 
     let (_, envelope) = post_view(&server, json!({ "branches": [] })).await?;
     assert_eq!(
-        envelope["targets"][0]["tree"]["album"]["id"],
+        target_tree(&envelope, "album", "Artist - Alpha").expect("tree")["album"]["id"],
         json!("Artist - Alpha")
     );
 
     let (_, whole) = post_view(&server, json!({ "branches": [[]] })).await?;
-    assert_eq!(whole["targets"][0]["tree"]["id"], json!("Artist - Alpha"));
-    assert_eq!(whole["targets"][0]["tree"]["tags"]["album"], json!("Alpha"));
+    let tree = target_tree(&whole, "album", "Artist - Alpha").expect("tree");
+    assert_eq!(tree["id"], json!("Artist - Alpha"));
+    assert_eq!(tree["tags"]["album"], json!("Alpha"));
 
     let (_, projected) = post_view(
         &server,
@@ -317,7 +357,7 @@ async fn view_branches_and_trees() -> Result<()> {
         }),
     )
     .await?;
-    let tree = &projected["targets"][0]["tree"];
+    let tree = target_tree(&projected, "album", "Artist - Alpha").expect("tree");
     assert_eq!(tree["tags"]["album"], json!("Alpha"));
     assert_eq!(tree["tags"]["albumartist"], json!("Artist"));
     assert!(tree["tags"].get("missing").is_none());
@@ -331,7 +371,10 @@ async fn view_branches_and_trees() -> Result<()> {
         json!({ "branches": [["tags"], ["tags", "album"]] }),
     )
     .await?;
-    assert_eq!(prefix["targets"][0]["tree"]["tags"]["genre"], json!("Jazz"));
+    assert_eq!(
+        target_tree(&prefix, "album", "Artist - Alpha").expect("tree")["tags"]["genre"],
+        json!("Jazz")
+    );
 
     let (_, per_media) = post_view(
         &server,
@@ -344,12 +387,12 @@ async fn view_branches_and_trees() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        per_media["targets"][0]["tree"],
-        json!({ "tags": { "album": "Alpha" } })
+        target_tree(&per_media, "album", "Artist - Alpha"),
+        Some(&json!({ "tags": { "album": "Alpha" } }))
     );
     assert_eq!(
-        per_media["targets"][2]["tree"],
-        json!({ "tags": { "title": "Beta" } })
+        target_tree(&per_media, "book", "Beta"),
+        Some(&json!({ "tags": { "title": "Beta" } }))
     );
 
     for (request, expected) in [
@@ -373,36 +416,113 @@ async fn view_branches_and_trees() -> Result<()> {
     server.shutdown().await
 }
 
-/// `groupers` returns positions in the returned rows in the Grouper order, and
-/// a chain nests every level with top-level positions.
-/// This catches groups computed from the wrong order or shifted chain indices.
+/// Single Entity and full Lock reads use View predicates and branches.
+/// This catches an Entity read that misses the tree or returns a stale tree.
 #[tokio::test]
-async fn view_groupers_and_chain() -> Result<()> {
+async fn entity_reads_use_view_branches() -> Result<()> {
     let mut server = start_view_server().await?;
 
-    let (_, grouped) = post_view(&server, json!({ "groupers": ["genre"] })).await?;
+    let (status, whole) = post_view(
+        &server,
+        json!({
+            "predicate": { "media": "album", "id": "Artist - Alpha" },
+            "branches": [[]]
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(whole["targets"], json!([target("album", "Artist - Alpha")]));
+    let tree = target_tree(&whole, "album", "Artist - Alpha").expect("tree");
+    assert_eq!(tree["id"], json!("Artist - Alpha"));
+    assert_eq!(tree["tags"]["album"], json!("Alpha"));
+
+    let (_, envelope) = post_view(
+        &server,
+        json!({
+            "predicate": { "media": "album", "id": "Artist - Alpha" },
+            "branches": []
+        }),
+    )
+    .await?;
+    let tree = target_tree(&envelope, "album", "Artist - Alpha").expect("tree");
+    assert_eq!(tree["album"]["id"], json!("Artist - Alpha"));
+
+    let (_, missing) = post_view(
+        &server,
+        json!({
+            "predicate": { "media": "album", "id": "missing" },
+            "branches": [[]]
+        }),
+    )
+    .await?;
+    assert_eq!(missing["targets"], json!([]));
+    assert_eq!(missing["trees"], json!({}));
+
+    server.shutdown().await
+}
+
+/// `split` nests buckets in facet value order, and bucket membership uses
+/// canonical target identity order.
+/// This catches buckets in View order or a nested split with wrong order.
+#[tokio::test]
+async fn view_split_buckets_and_chain() -> Result<()> {
+    let mut server = start_view_server().await?;
+
+    let (_, split) =
+        post_view(&server, json!({ "split": [{ "facet": "genre" }] })).await?;
     assert_eq!(
-        grouped["groups"],
+        split["buckets"],
         json!([
-            { "group": "Rock", "indices": [1] },
-            { "group": "Jazz", "indices": [0, 2] }
+            {
+                "facet": "genre",
+                "value": "Rock",
+                "targets": [target("album", "Artist - Zeta")]
+            },
+            {
+                "facet": "genre",
+                "value": "Jazz",
+                "targets": [
+                    target("album", "Artist - Alpha"),
+                    target("book", "Beta")
+                ]
+            }
         ])
     );
 
-    let (_, chained) =
-        post_view(&server, json!({ "groupers": ["genre", "year"] })).await?;
+    let (_, chained) = post_view(
+        &server,
+        json!({ "split": [{ "facet": "genre" }, { "facet": "year" }] }),
+    )
+    .await?;
     assert_eq!(
-        chained["groups"],
+        chained["buckets"],
         json!([
             {
-                "group": "Rock",
-                "indices": [1],
-                "groups": [ { "group": "2001", "indices": [1] } ]
+                "facet": "genre",
+                "value": "Rock",
+                "targets": [target("album", "Artist - Zeta")],
+                "buckets": [
+                    {
+                        "facet": "year",
+                        "value": "2001",
+                        "targets": [target("album", "Artist - Zeta")]
+                    }
+                ]
             },
             {
-                "group": "Jazz",
-                "indices": [0, 2],
-                "groups": [ { "group": "2002", "indices": [0] } ]
+                "facet": "genre",
+                "value": "Jazz",
+                "targets": [
+                    target("album", "Artist - Alpha"),
+                    target("book", "Beta")
+                ],
+                "buckets": [
+                    {
+                        "facet": "year",
+                        "value": "2002",
+                        "targets": [target("album", "Artist - Alpha")]
+                    }
+                ]
             }
         ])
     );

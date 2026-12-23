@@ -553,18 +553,18 @@ pub(crate) fn ingest_outcome(
         }
     }
 
-    let old_groups: HashMap<String, Vec<String>> = next
+    let old_values: HashMap<String, Vec<String>> = next
         .manifest
-        .groupers
+        .facets
         .iter()
-        .map(|(name, def)| (name.clone(), def.groups.clone()))
+        .map(|(name, def)| (name.clone(), def.values.clone()))
         .collect();
-    actor.apply_grouper_groups(&mut next)?;
+    actor.apply_facet_values(&mut next)?;
     let logic_changed = next
         .manifest
-        .groupers
+        .facets
         .iter()
-        .any(|(name, def)| old_groups.get(name) != Some(&def.groups));
+        .any(|(name, def)| old_values.get(name) != Some(&def.values));
     next.build_cache();
     *logic = next;
 

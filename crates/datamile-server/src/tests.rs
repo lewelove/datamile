@@ -86,9 +86,9 @@ fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
 
 fn manifest() -> LogicManifest {
     let mut manifest: LogicManifest = serde_json::from_value(json!({
-        "filters": { "owned": { "media": "album", "label": "Owned" } },
-        "groupers": { "genre": { "media": "album", "label": "Genre" } },
-        "orders": { "alpha": { "media": "album", "label": "A-Z" } }
+        "filters": { "owned": { "reads": ["album.tags.genre"] } },
+        "facets": { "genre": { "reads": ["album.tags.genre"], "values": ["Jazz", "Rock"] } },
+        "orders": { "alpha": { "reads": ["album.tags.genre"] } }
     }))
     .expect("manifest fixture");
     manifest.normalize();
@@ -106,7 +106,7 @@ fn empty_engine() -> LogicEngine {
 fn album_eval() -> EvaluatedEntity {
     EvaluatedEntity {
         filters: BTreeSet::from(["owned".to_string()]),
-        groupers: HashMap::from([("genre".to_string(), vec!["Rock".to_string()])]),
+        facets: HashMap::from([("genre".to_string(), vec!["Rock".to_string()])]),
         orders: HashMap::from([("alpha".to_string(), SortKey::String("a".to_string()))]),
     }
 }
@@ -149,7 +149,6 @@ const TEST_CONFIG: &str = "
      id = function() return \"x\" end,
  })
  d.action(\"open_folder\", {
-     label = \"Open folder\",
      run = function(_ctx) end,
  })
 ";
@@ -523,7 +522,7 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
     }
 }
 
-/// A reload that fails at Grouper ordering keeps all old state active.
+/// A reload that fails at Facet value ordering keeps all old state active.
 /// This catches a reload that swaps the VM or media state before every
 /// fallible step finishes.
 #[tokio::test]
@@ -569,15 +568,16 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
     assert!(state.reload_error().await.is_some());
 
     let config = state.config_snapshot().await;
-    assert!(config.actions.contains_key("open_folder"));
-    assert!(!config.actions.contains_key("new_action"));
+    assert!(config.actions.contains("open_folder"));
+    assert!(!config.actions.contains("new_action"));
     assert_eq!(config.state.media_types(), ["album"]);
 
-    let init = state.init_snapshot().await;
-    assert!(init.manifest.filters.contains_key("old_filter"));
-    assert!(!init.manifest.filters.contains_key("new_filter"));
-    assert!(init.manifest.groupers.contains_key("old_grouper"));
-    assert!(!init.manifest.groupers.contains_key("boom"));
+    let init = state.snapshot_payload(Some("INIT"), state.revision()).await;
+    assert_eq!(init["filters"], json!(["old_filter"]));
+    assert_eq!(init["actions"], json!(["open_folder"]));
+    assert!(init["facets"].get("old_facet").is_some());
+    assert!(init["facets"].get("boom").is_none());
+    assert_eq!(init["media"], json!(["album"]));
 
     let media_state = state.media.state().expect("media state");
     assert_eq!(media_state.media_types(), ["album"]);
@@ -618,14 +618,16 @@ d.filter("old_filter", {
     reads = "album.tags",
     match = function(_) return true end,
 })
-d.grouper("old_grouper", { reads = "album.tags" })
+d.facet("old_facet", {
+    reads = "album.tags",
+    select = function(value) return value end,
+})
 d.action("open_folder", {
-    label = "Open folder",
     run = function(_ctx) end,
 })
 "#;
 
-/// The new config fails while the Grouper groups hook runs.
+/// The new config fails while the Facet values hook runs.
 const NEW_RELOAD_CONFIG: &str = r#"
 d.config({
     storage = { cache = "../cache", state = "../state" },
@@ -650,24 +652,28 @@ d.filter("new_filter", {
     reads = "album.tags",
     match = function(_) return true end,
 })
-d.grouper("old_grouper", { reads = "album.tags" })
-d.grouper("boom", {
+d.facet("old_facet", {
     reads = "album.tags",
-    groups = function(_groups) error("boom") end,
+    select = function(value) return value end,
+})
+d.facet("boom", {
+    reads = "album.tags",
+    select = function(value) return value end,
+    values = function(_values) error("boom") end,
 })
 d.action("open_folder", {
-    label = "Open folder",
     run = function(_ctx) error("new vm is active") end,
 })
 d.action("new_action", {
-    label = "New action",
     run = function(_ctx) end,
 })
 "#;
 
-/// INIT carries both media types, even when they share an id.
+/// INIT carries the target snapshot: declared media names, primitive name
+/// arrays, facet value lists, Preset map, sorted Action names, and UI state.
+/// This catches missing fields or Entity data in the media section.
 #[tokio::test]
-async fn init_payload_groups_media_by_type() {
+async fn init_payload_carries_the_snapshot_fields() {
     let state = test_state(engine_with(&[
         (ALBUM, "Dune", album_eval()),
         (BOOK, "Dune", books_eval()),
@@ -678,69 +684,32 @@ async fn init_payload_groups_media_by_type() {
             .expect("init payload");
 
     assert_eq!(payload["type"], json!("INIT"));
-    assert_eq!(payload["media"][ALBUM]["Dune"]["id"], json!("Dune"));
-    assert_eq!(payload["media"][BOOK]["Dune"]["id"], json!("Dune"));
-    assert_eq!(
-        payload["actions"]["open_folder"]["label"],
-        json!("Open folder")
-    );
-}
-
-/// The whole-library snapshot sorts its keys, so the same state always
-/// serializes to the same bytes instead of `HashMap` iteration order.
-#[tokio::test]
-async fn init_payload_sorts_media_keys() {
-    let state = test_state(engine_with(&[
-        (ALBUM, "b", album_eval()),
-        (ALBUM, "a", album_eval()),
-        (BOOK, "c", books_eval()),
-    ]));
-
-    let init: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init json");
-
-    let keys = |value: &Value| -> Vec<String> {
-        value.as_object().expect("object").keys().cloned().collect()
-    };
-    assert_eq!(keys(&init["media"]), [ALBUM, BOOK]);
-    assert_eq!(keys(&init["media"][ALBUM]), ["a", "b"]);
-}
-
-/// An empty config still produces the INIT skeleton: empty media, logic, and
-/// Preset maps, not a missing or invented one.
-#[tokio::test]
-async fn init_payload_on_an_empty_config_is_an_empty_skeleton() {
-    let state = test_state(empty_engine());
-
-    let payload: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init payload");
-
-    assert_eq!(payload["type"], json!("INIT"));
-    assert_eq!(payload["media"], json!({}));
-    assert_eq!(payload["logic"]["filters"], json!({}));
+    assert_eq!(payload["revision"], json!(state.revision()));
+    assert_eq!(payload["media"], json!(["album"]));
+    assert_eq!(payload["filters"], json!(["owned"]));
+    assert_eq!(payload["orders"], json!(["alpha"]));
+    assert_eq!(payload["facets"], json!({ "genre": ["Jazz", "Rock"] }));
     assert_eq!(payload["presets"], json!({}));
-    assert!(payload.get("manifest").is_none());
+    assert_eq!(payload["actions"], json!(["open_folder"]));
+    assert_eq!(payload["ui_state"], json!({}));
 }
 
-/// INIT carries the `logic` object with its three unit maps.
-/// This catches maps that leak declaration arrays or non-logic units, or
-/// labels and group order that do not match the configuration.
+/// Snapshot names use natural order and each Facet carries its ordered values.
+/// This catches a snapshot that leaks declaration order or Grouper fields.
 #[tokio::test]
-async fn init_payload_carries_the_logic_wire_shape() {
+async fn init_payload_sorts_names_naturally_and_reports_facets() {
     let mut custom: LogicManifest = serde_json::from_value(json!({
         "filters": {
-            "filter10": { "media": "album", "label": "Ten" },
-            "filter2": { "media": "album" }
+            "filter10": { "reads": ["album.tags.genre"] },
+            "filter2": { "reads": ["album.tags.genre"] }
         },
-        "groupers": {
-            "g10": { "media": "album", "groups": ["Rock", "Jazz"] },
-            "g2": { "media": "album", "label": "Two" }
+        "facets": {
+            "g10": { "reads": ["album.tags.genre"], "values": ["Rock", "Jazz"] },
+            "g2": { "reads": ["album.tags.genre"], "values": [] }
         },
         "orders": {
-            "order10": { "media": "album" },
-            "order2": { "media": "album", "label": "Two" }
+            "order10": { "reads": ["album.tags.genre"] },
+            "order2": { "reads": ["album.tags.genre"] }
         }
     }))
     .expect("manifest fixture");
@@ -751,53 +720,58 @@ async fn init_payload_carries_the_logic_wire_shape() {
 
     let payload: Value =
         serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init payload");
-    let logic = &payload["logic"];
+            .expect("init json");
     let keys = |value: &Value| -> Vec<String> {
         value.as_object().expect("object").keys().cloned().collect()
     };
 
-    assert_eq!(keys(logic), ["filters", "groupers", "orders"]);
-    assert_eq!(keys(&logic["filters"]), ["filter2", "filter10"]);
-    assert!(logic["filters"]["filter2"].get("label").is_none());
-    assert_eq!(logic["filters"]["filter10"]["label"], json!("Ten"));
-    assert_eq!(keys(&logic["groupers"]), ["g2", "g10"]);
-    assert!(logic["groupers"]["g10"].get("label").is_none());
-    assert_eq!(logic["groupers"]["g10"]["groups"], json!(["Rock", "Jazz"]));
-    assert_eq!(logic["groupers"]["g2"]["label"], json!("Two"));
-    assert_eq!(keys(&logic["orders"]), ["order2", "order10"]);
-    assert!(logic["orders"]["order10"].get("label").is_none());
-    assert!(logic.get("filters_order").is_none());
-    assert!(logic.get("groupers_order").is_none());
-    assert!(logic.get("orders_order").is_none());
+    assert_eq!(payload["filters"], json!(["filter2", "filter10"]));
+    assert_eq!(payload["orders"], json!(["order2", "order10"]));
+    assert_eq!(keys(&payload["facets"]), ["g2", "g10"]);
+    assert_eq!(payload["facets"]["g10"], json!(["Rock", "Jazz"]));
+    assert_eq!(payload["facets"]["g2"], json!([]));
+    assert_eq!(payload["media"], json!(["album"]));
+    assert!(payload.get("logic").is_none());
     assert!(payload.get("manifest").is_none());
 }
 
-/// `LOGIC_UPDATE` replaces the `logic` maps with the new manifest.
-/// This catches a payload that keeps old entries or drops the `logic` key.
-#[test]
-fn logic_update_payload_replaces_the_logic_maps() {
-    let mut first: LogicManifest = serde_json::from_value(json!({
-        "filters": { "old": { "media": "album" } }
-    }))
-    .expect("first manifest");
-    first.normalize();
-    let mut second: LogicManifest = serde_json::from_value(json!({
-        "filters": { "new": { "media": "album", "label": "New" } }
-    }))
-    .expect("second manifest");
-    second.normalize();
-    let actions = datamile_domain::ActionMap::new();
+/// A config with no logic declarations still produces empty snapshot sections.
+/// This catches missing or invented sections in an empty snapshot.
+#[tokio::test]
+async fn init_payload_on_an_empty_manifest_is_an_empty_skeleton() {
+    let state = test_state(empty_engine());
 
-    let first_payload = crate::state::logic_update_payload(&first, &actions);
-    assert!(first_payload["logic"]["filters"].get("old").is_some());
-    assert!(first_payload["logic"]["filters"].get("new").is_none());
-    assert!(first_payload.get("manifest").is_none());
+    let payload: Value =
+        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
+            .expect("init payload");
 
-    let second_payload = crate::state::logic_update_payload(&second, &actions);
-    assert!(second_payload["logic"]["filters"].get("new").is_some());
-    assert!(second_payload["logic"]["filters"].get("old").is_none());
-    assert!(second_payload.get("manifest").is_none());
+    assert_eq!(payload["type"], json!("INIT"));
+    assert_eq!(payload["filters"], json!([]));
+    assert_eq!(payload["orders"], json!([]));
+    assert_eq!(payload["facets"], json!({}));
+    assert_eq!(payload["presets"], json!({}));
+    assert_eq!(payload["actions"], json!(["open_folder"]));
+}
+
+/// The socket INIT and the config update payload share one snapshot builder
+/// and carry the revision the caller supplies.
+/// This catches two transports that drift or drop the revision.
+#[tokio::test]
+async fn snapshot_payload_is_shared_with_config_updates() {
+    let state = test_state(engine_with(&[]));
+
+    let init: Value =
+        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
+            .expect("init payload");
+    let update = state.snapshot_payload(Some("LOGIC_UPDATE"), 7).await;
+
+    assert_eq!(update["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(update["revision"], json!(7));
+    for field in [
+        "media", "filters", "orders", "facets", "presets", "actions", "ui_state",
+    ] {
+        assert_eq!(update[field], init[field], "field {field}");
+    }
 }
 
 /// A directory that leaves the needed set is unwatched, and a directory that

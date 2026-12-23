@@ -35,6 +35,12 @@ pub(crate) async fn trigger_update(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// `GET /api/init`: the one client bootstrap snapshot.
+pub(crate) async fn init(State(state): State<Arc<ServerState>>) -> Response {
+    let revision = state.revision();
+    Json(state.snapshot_payload(None, revision).await).into_response()
+}
+
 /// `GET /api/identity`: what a CLI compares before it delegates anything.
 pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response {
     // Already canonical: the config load resolved it once, so this handler does
@@ -99,7 +105,7 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     let scanned =
         tokio::task::spawn_blocking(move || state_for_scan.rebuild_index()).await;
 
-    let (count, manifest) = match scanned {
+    let (count, _manifest) = match scanned {
         Ok(Ok(rescan)) => (rescan.count, rescan.manifest),
         Ok(Err(e)) => {
             log::error!("Failed to rescan the library: {e}");
@@ -123,8 +129,7 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     log::info!("Updated {count} media items.");
     log::info!("Rebuilt Logic Engine in {elapsed}ms.");
 
-    let actions = state.config_snapshot().await.actions.clone();
-    state.broadcast(&crate::state::logic_update_payload(&manifest, &actions));
+    state.broadcast_config_update().await;
 
     Json(json!({"status": "ok"})).into_response()
 }

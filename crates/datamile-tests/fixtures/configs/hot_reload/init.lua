@@ -40,7 +40,6 @@ album.tag("genre", function(_ctx)
 end)
 
 d.action("open_folder", {
-    label = "Open folder",
     run = function(_ctx)
         return true
     end,

@@ -64,25 +64,21 @@ local function mark(name, ctx)
 end
 
 d.action("open_folder", {
-    label = "Open folder",
     run = function(ctx)
         mark("open_folder", ctx)
     end,
 })
 d.action("open_album", {
-    label = "Open album",
     run = function(ctx)
         mark("open_album", ctx)
     end,
 })
 d.action("open_book", {
-    label = "Open book",
     run = function(ctx)
         mark("open_book", ctx)
     end,
 })
 d.action("open_any", {
-    label = "Open any",
     run = function(ctx)
         mark("open_any", ctx)
     end,

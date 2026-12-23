@@ -24,6 +24,7 @@ pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
 pub(crate) fn router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/ws", get(websocket::ws_handler))
+        .route("/api/init", get(system::init))
         .route("/api/media", get(media::list_types))
         .route("/api/media/{media_type}", get(media::list_media))
         .route("/api/media/{media_type}/{*id}", get(media::media_by_id))

@@ -46,13 +46,16 @@ async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
 
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
-    assert_eq!(init["media"], json!({}));
+    assert_eq!(init["media"], json!([]));
+    assert_eq!(init["filters"], json!([]));
+    assert_eq!(init["orders"], json!([]));
+    assert_eq!(init["facets"], json!({}));
     assert_eq!(init["presets"], json!({}));
+    assert_eq!(init["actions"], json!([]));
+    assert_eq!(init["ui_state"], json!({}));
+    assert!(init["revision"].is_u64());
+    assert!(init.get("logic").is_none());
     assert!(init.get("manifest").is_none());
-    assert_eq!(
-        init["logic"],
-        json!({ "filters": {}, "groupers": {}, "orders": {} })
-    );
 
     drop(boot.socket);
     boot.server.shutdown().await
@@ -122,7 +125,7 @@ async fn view_on_an_empty_config_returns_no_rows() -> Result<()> {
 
     let unknown = boot
         .server
-        .post_json("/api/view", &json!({ "set": { "media": "album" } }))
+        .post_json("/api/view", &json!({ "predicate": { "media": "album" } }))
         .await?;
     assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
 

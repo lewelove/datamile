@@ -9,22 +9,21 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
-    ActionLock, ActionMap, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode,
-    MediaEngine, ParsedEntity, PassOutcome, ResolvedActionTarget, UpdateScope,
-    UpdateSink,
+    ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
+    ParsedEntity, PassOutcome, ResolvedActionTarget, UpdateScope, UpdateSink,
 };
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, LogicEngine, LogicManifest, OwnerTarget, PresetDef,
-    ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
+    CachedImageLookup, EntityRecord, FacetDef, LogicEngine, LogicManifest, OwnerTarget,
+    PresetDef, ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
 };
 use datamile_mpd::MpdEngine;
-use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
@@ -192,14 +191,6 @@ impl ShutdownSignal {
     }
 }
 
-/// Everything the first `/ws` frame carries, read from one consistent index.
-pub(crate) struct InitSnapshot {
-    pub(crate) media: BTreeMap<String, BTreeMap<String, Box<RawValue>>>,
-    pub(crate) manifest: LogicManifest,
-    pub(crate) actions: ActionMap,
-    pub(crate) ui_state: Value,
-}
-
 /// The result of rebuilding the index from the lock files on disk.
 pub(crate) struct Rescan {
     pub(crate) count: usize,
@@ -249,6 +240,8 @@ pub struct ServerState {
     /// What a logic pass costs on this machine, measured across passes. It
     /// decides between the actor's warm VM and a pool of worker VMs.
     logic_cost: Arc<PoolCost>,
+    /// Monotonic revision of the committed server state.
+    revision: AtomicU64,
 }
 
 impl ServerState {
@@ -291,6 +284,7 @@ impl ServerState {
             actor,
             update_queue: UpdateQueue::default(),
             logic_cost,
+            revision: AtomicU64::new(0),
         }
     }
 
@@ -299,6 +293,51 @@ impl ServerState {
     /// runs.
     pub(crate) async fn config_snapshot(&self) -> Arc<ConfigSnapshot> {
         Arc::clone(&*self.config.read().await)
+    }
+
+    /// The current committed state revision.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Advances the committed state revision and returns the new value.
+    pub(crate) fn advance_revision(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Broadcasts one snapshot update with the next revision.
+    pub(crate) async fn broadcast_config_update(&self) {
+        let revision = self.advance_revision();
+        let payload = self.snapshot_payload(Some("LOGIC_UPDATE"), revision).await;
+        self.broadcast(&payload);
+    }
+
+    /// Builds the one snapshot object shared by `GET /api/init` and `/ws`.
+    pub(crate) async fn snapshot_payload(
+        &self,
+        frame_type: Option<&str>,
+        revision: u64,
+    ) -> Value {
+        let manifest = self.logic.read().await.manifest.clone();
+        let config = self.config.read().await;
+        let media = natural_names(config.state.media_types().iter().cloned());
+        let actions = natural_names(config.actions.iter().cloned());
+        drop(config);
+        let ui_state = self.ui.read().await.clone();
+
+        let mut payload = Map::new();
+        if let Some(frame_type) = frame_type {
+            payload.insert("type".to_string(), json!(frame_type));
+        }
+        payload.insert("revision".to_string(), json!(revision));
+        payload.insert("media".to_string(), json!(media));
+        payload.insert("filters".to_string(), json!(sorted_filters(&manifest)));
+        payload.insert("orders".to_string(), json!(sorted_orders(&manifest)));
+        payload.insert("facets".to_string(), facets_payload(&manifest));
+        payload.insert("presets".to_string(), presets_payload(&manifest));
+        payload.insert("actions".to_string(), json!(actions));
+        payload.insert("ui_state".to_string(), ui_state);
+        Value::Object(payload)
     }
 
     /// The `server.host` and `server.port` the daemon binds.
@@ -318,10 +357,8 @@ impl ServerState {
         let _reload = self.reload_lock.lock().await;
         match self.reload_snapshot().await {
             Ok(snapshot) => {
-                let manifest = self.logic.read().await.manifest.clone();
-                let actions = snapshot.actions.clone();
                 self.replace_config(Arc::clone(&snapshot)).await;
-                self.broadcast(&logic_update_payload(&manifest, &actions));
+                self.broadcast_config_update().await;
 
                 Ok(snapshot)
             }
@@ -372,7 +409,7 @@ impl ServerState {
                     snapshot.manifest.clone(),
                     results,
                 );
-                actor.apply_grouper_groups_pending(token, &mut next)?;
+                actor.apply_facet_values_pending(token, &mut next)?;
                 Ok(())
             })();
 
@@ -449,6 +486,7 @@ impl ServerState {
 
         let state_file = self.config.read().await.state_root.join("state.json");
         tokio::fs::write(state_file, data).await?;
+        self.advance_revision();
 
         Ok(())
     }
@@ -593,34 +631,6 @@ impl ServerState {
         self.logic.blocking_read().view(request)
     }
 
-    /// Everything the first `/ws` frame carries, read once.
-    pub(crate) async fn init_snapshot(&self) -> InitSnapshot {
-        let (media, manifest) = {
-            let logic = self.logic.read().await;
-
-            let mut media: BTreeMap<String, BTreeMap<String, Box<RawValue>>> =
-                BTreeMap::new();
-            for record in logic.all_entities() {
-                media
-                    .entry(record.media_type.clone())
-                    .or_default()
-                    .insert(record.id.clone(), record.dict_raw.clone());
-            }
-
-            (media, logic.manifest.clone())
-        };
-
-        let actions = self.config.read().await.actions.clone();
-        let ui_state = self.ui.read().await.clone();
-
-        InitSnapshot {
-            media,
-            manifest,
-            actions,
-            ui_state,
-        }
-    }
-
     /// Every indexed entity key.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
@@ -716,7 +726,7 @@ impl ServerState {
                 return Err(error);
             }
         }
-        self.actor.apply_grouper_groups(&mut next)?;
+        self.actor.apply_facet_values(&mut next)?;
         next.build_cache();
         let count = next.entity_count();
         let manifest = next.manifest.clone();
@@ -798,15 +808,20 @@ impl ServerState {
     /// The engine only returns the data; the broadcast lives here so the lower
     /// layer stays blind to WebSocket payloads.
     pub(crate) async fn broadcast_update(&self, outcome: UpdateOutcome) {
+        if !outcome.logic_changed && outcome.updates.is_empty() {
+            return;
+        }
+
+        let revision = self.advance_revision();
         if outcome.logic_changed {
-            let manifest = self.logic.read().await.manifest.clone();
-            let actions = self.config.read().await.actions.clone();
-            self.broadcast(&logic_update_payload(&manifest, &actions));
+            let payload = self.snapshot_payload(Some("LOGIC_UPDATE"), revision).await;
+            self.broadcast(&payload);
         }
 
         for update in outcome.updates {
             self.broadcast(&json!({
                 "type": "MEDIA_UPDATED",
+                "revision": revision,
                 "media_type": update.media_type,
                 "updated": update.updated,
                 "removed": update.removed,
@@ -815,59 +830,37 @@ impl ServerState {
     }
 }
 
-/// The `logic` object shared by `INIT` and `LOGIC_UPDATE`.
-///
-/// The maps are in natural name order. An absent label has no key, and a
-/// Grouper always carries its ordered `groups` list.
-pub(crate) fn logic_payload(manifest: &LogicManifest) -> Value {
-    let mut filters: Vec<_> = manifest.filters.iter().collect();
-    filters.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
-    let filter_map: Map<String, Value> = filters
-        .into_iter()
-        .map(|(name, def)| (name.clone(), unit_entry(def.label.as_deref(), None)))
-        .collect();
-
-    let mut groupers: Vec<_> = manifest.groupers.iter().collect();
-    groupers.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
-    let grouper_map: Map<String, Value> = groupers
-        .into_iter()
-        .map(|(name, def)| {
-            (
-                name.clone(),
-                unit_entry(def.label.as_deref(), Some(def.groups.as_slice())),
-            )
-        })
-        .collect();
-
-    let mut orders: Vec<_> = manifest.orders.iter().collect();
-    orders.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
-    let order_map: Map<String, Value> = orders
-        .into_iter()
-        .map(|(name, def)| (name.clone(), unit_entry(def.label.as_deref(), None)))
-        .collect();
-
-    json!({
-        "filters": Value::Object(filter_map),
-        "groupers": Value::Object(grouper_map),
-        "orders": Value::Object(order_map)
-    })
+/// The Filter names in natural name order.
+fn sorted_filters(manifest: &LogicManifest) -> Vec<String> {
+    natural_names(manifest.filters.keys().cloned())
 }
 
-fn unit_entry(label: Option<&str>, groups: Option<&[String]>) -> Value {
-    let mut entry = Map::new();
-    if let Some(label) = label {
-        entry.insert("label".to_string(), json!(label));
-    }
-    if let Some(groups) = groups {
-        entry.insert("groups".to_string(), json!(groups));
-    }
-    Value::Object(entry)
+/// The Order names in natural name order.
+fn sorted_orders(manifest: &LogicManifest) -> Vec<String> {
+    natural_names(manifest.orders.keys().cloned())
+}
+
+/// One name list in natural name order.
+fn natural_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by(|a, b| alphanumeric_sort::compare_str(a, b));
+    names
+}
+
+/// The Facet map in natural name order, each with its ordered values.
+fn facets_payload(manifest: &LogicManifest) -> Value {
+    let mut facets: Vec<(&String, &FacetDef)> = manifest.facets.iter().collect();
+    facets.sort_by(|a, b| alphanumeric_sort::compare_str(a.0, b.0));
+    let facets: Map<String, Value> = facets
+        .into_iter()
+        .map(|(name, def)| (name.clone(), json!(def.values)))
+        .collect();
+    Value::Object(facets)
 }
 
 /// The `presets` object shared by `INIT` and `LOGIC_UPDATE`.
 ///
-/// Presets are nested by role and then name, and each entry is already
-/// defaulted and validated by the logic layer. Both key levels use natural
+/// Presets are nested by role and then name. Both key levels use natural
 /// name order so the same manifest always serializes to the same bytes.
 pub(crate) fn presets_payload(manifest: &LogicManifest) -> Value {
     let mut roles: Vec<_> = manifest.presets.roles().collect();
@@ -890,19 +883,6 @@ pub(crate) fn presets_payload(manifest: &LogicManifest) -> Value {
         .collect();
 
     Value::Object(roles)
-}
-
-/// The `LOGIC_UPDATE` frame shared by reload, reset, and a changed group list.
-pub(crate) fn logic_update_payload(
-    manifest: &LogicManifest,
-    actions: &ActionMap,
-) -> Value {
-    json!({
-        "type": "LOGIC_UPDATE",
-        "logic": logic_payload(manifest),
-        "presets": presets_payload(manifest),
-        "actions": actions
-    })
 }
 
 /// The two lines that keep the update stream contract when a pass cannot even

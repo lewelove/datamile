@@ -134,7 +134,7 @@ async fn pasted_album_is_discovered_and_added() -> Result<()> {
     server.shutdown().await
 }
 
-/// A config change reloads the action map but never recompiles locks.
+/// A config change reloads the snapshot and actions but never recompiles locks.
 #[tokio::test]
 async fn config_change_reloads_without_recompiling_locks() -> Result<()> {
     let env = TestEnv::new("hot_reload")?;
@@ -151,7 +151,7 @@ async fn config_change_reloads_without_recompiling_locks() -> Result<()> {
     let mut init = std::fs::read_to_string(env.config_path())?;
     init.push_str(
         "\nalbum.tag(\"extra\", function(_ctx) return \"x\" end)\n\
-         d.action(\"new_action\", { label = \"New\", run = function(_ctx) return true end })\n",
+         d.action(\"new_action\", { run = function(_ctx) return true end })\n",
     );
     env.write("config/init.lua", &init)?;
 
@@ -344,7 +344,7 @@ async fn config_reload_refreshes_allowed_origins() -> Result<()> {
         "allowed_origins = { \"10.0.0.5\", \"[fd00::1]\" }",
     );
     let init = format!(
-        "{init}\nd.action(\"reload_probe\", {{ label = \"Probe\", run = function(_ctx) return true end }})\n"
+        "{init}\nd.action(\"reload_probe\", {{ run = function(_ctx) return true end }})\n"
     );
     env.write("config/init.lua", &init)?;
 

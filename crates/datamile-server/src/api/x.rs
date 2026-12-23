@@ -55,7 +55,7 @@ pub(crate) async fn run(
     };
 
     let config = state.config_snapshot().await;
-    let known = config.actions.contains_key(&request.name);
+    let known = config.actions.contains(&request.name);
     drop(config);
 
     if !known {

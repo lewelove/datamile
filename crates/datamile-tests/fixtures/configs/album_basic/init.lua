@@ -75,21 +75,18 @@ end)
 
 d.filter("owned", {
     reads = "album.objects.info",
-    label = "Owned",
     match = function(info)
         return info.owned
     end,
 })
-d.grouper("genre", {
+d.facet("genre", {
     reads = "album.tags.genre",
-    label = "Genre",
     select = function(genre)
         return genre
     end,
 })
 d.order("alpha", {
     reads = "album.tags.album",
-    label = "A-Z",
     sort = function(album)
         return album
     end,
@@ -111,19 +108,16 @@ local function mark(name, ctx)
 end
 
 d.action("open_folder", {
-    label = "Open folder",
     run = function(ctx)
         mark("open_folder", ctx)
     end,
 })
 d.action("open_album", {
-    label = "Open album",
     run = function(ctx)
         mark("open_album", ctx)
     end,
 })
 d.action("record", {
-    label = "Record targets",
     run = function(ctx)
         local path = d.fs.joinpath(REGISTRY.config_dir, "../state/record.txt")
         local file = assert(io.open(path, "a"))
@@ -137,7 +131,6 @@ d.action("record", {
     end,
 })
 d.action("fail", {
-    label = "Fail",
     run = function(_ctx)
         error("the action raised")
     end,

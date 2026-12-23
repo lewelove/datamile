@@ -1,5 +1,5 @@
-//! `POST /api/view`: one query that returns the ordered rows, the row trees,
-//! and the sidebar groups in one response.
+//! `POST /api/view`: one query that returns the ordered targets, optional
+//! projected trees, and optional split buckets in one response.
 
 use std::sync::Arc;
 

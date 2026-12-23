@@ -1,5 +1,5 @@
-//! Grouper `groups` ordering against a real daemon: load, broadcast, View
-//! output, and a failed pass that keeps the previous state.
+//! Facet `values` ordering against a real daemon: load, snapshot, buckets,
+//! and a failed pass that keeps the previous state.
 
 use anyhow::{Context, Result};
 use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT};
@@ -27,17 +27,16 @@ album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
 end)
 
-d.grouper("genre", {
+d.facet("genre", {
     reads = "album.tags.genre",
-    label = "Genre",
-    groups = function(groups)
+    select = function(genre) return genre end,
+    values = function(values)
         local reversed = {}
-        for index = #groups, 1, -1 do
-            table.insert(reversed, groups[index])
+        for index = #values, 1, -1 do
+            table.insert(reversed, values[index])
         end
         return reversed
     end,
-    select = function(genre) return genre end,
 })
 "#;
 
@@ -63,16 +62,15 @@ album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
 end)
 
-d.grouper("genre", {
+d.facet("genre", {
     reads = "album.tags.genre",
-    label = "Genre",
-    groups = function(groups)
-        if #groups > 1 then
-            return { groups[1] }
-        end
-        return groups
-    end,
     select = function(genre) return genre end,
+    values = function(values)
+        if #values > 1 then
+            return { values[1] }
+        end
+        return values
+    end,
 })
 "#;
 
@@ -97,11 +95,20 @@ async fn next_message(socket: &mut TestSocket, wanted: &str) -> Result<Value> {
     }
 }
 
-/// A changed group list broadcasts a logic update and reaches View output.
-/// This catches a server that updates its cache without telling clients or
-/// that leaves View buckets in natural order.
+fn bucket_values(body: &Value) -> Vec<String> {
+    body["buckets"]
+        .as_array()
+        .expect("buckets array")
+        .iter()
+        .map(|bucket| bucket["value"].as_str().expect("value").to_string())
+        .collect()
+}
+
+/// A changed facet value list broadcasts a snapshot update and reaches View
+/// bucket order.
+/// This catches a facet change that misses the snapshot frame or bucket order.
 #[tokio::test]
-async fn a_group_list_change_broadcasts_a_logic_update() -> Result<()> {
+async fn a_facet_value_change_broadcasts_a_snapshot_update() -> Result<()> {
     let env = TestEnv::blank()?;
     env.write_config(CONFIG)?;
     add_genre_album(&env, "A", "A", "Rock")?;
@@ -109,66 +116,47 @@ async fn a_group_list_change_broadcasts_a_logic_update() -> Result<()> {
     let mut socket = TestSocket::connect(&server).await?;
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert!(init.get("manifest").is_none());
-    assert_eq!(
-        init["logic"]["groupers"]["genre"]["groups"],
-        json!(["Rock"])
-    );
+    assert!(init.get("logic").is_none());
+    assert_eq!(init["facets"]["genre"], json!(["Rock"]));
 
     let before: Value = server
-        .post_json("/api/view", &json!({ "groupers": ["genre"] }))
+        .post_json("/api/view", &json!({ "split": [{ "facet": "genre" }] }))
         .await?
         .json()
         .await?;
-    let before_values: Vec<&str> = before["groups"]
-        .as_array()
-        .expect("groups")
-        .iter()
-        .map(|group| group["group"].as_str().expect("group"))
-        .collect();
-    assert_eq!(before_values, vec!["Rock"]);
+    assert_eq!(bucket_values(&before), vec!["Rock"]);
 
     add_genre_album(&env, "B", "B", "Jazz")?;
     let _events = server.post_ndjson("/api/update", &json!({})).await?;
 
     let event = next_message(&mut socket, "LOGIC_UPDATE").await?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert!(event.get("manifest").is_none());
-    assert_eq!(
-        event["logic"]["groupers"]["genre"]["groups"],
-        json!(["Rock", "Jazz"])
-    );
+    assert!(event.get("logic").is_none());
+    assert_eq!(event["facets"]["genre"], json!(["Rock", "Jazz"]));
 
     let after: Value = server
-        .post_json("/api/view", &json!({ "groupers": ["genre"] }))
+        .post_json("/api/view", &json!({ "split": [{ "facet": "genre" }] }))
         .await?
         .json()
         .await?;
-    let values: Vec<&str> = after["groups"]
-        .as_array()
-        .expect("groups")
-        .iter()
-        .map(|group| group["group"].as_str().expect("group"))
-        .collect();
-    assert_eq!(values, vec!["Rock", "Jazz"]);
+    assert_eq!(bucket_values(&after), vec!["Rock", "Jazz"]);
 
     server.shutdown().await
 }
 
-/// A wrong groups result fails the pass and keeps the old index and groups.
+/// A wrong facet values result fails the pass and keeps the old index and
+/// facet value order.
 /// This catches a failed pass that swaps half-built state into the daemon.
 #[tokio::test]
-async fn a_bad_groups_result_fails_the_pass_and_keeps_the_old_state() -> Result<()> {
+async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> Result<()>
+{
     let env = TestEnv::blank()?;
     env.write_config(FAILING_CONFIG)?;
     add_genre_album(&env, "A", "A", "Rock")?;
     let mut server = TestServer::start(&env).await?;
     let mut socket = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(
-        init["logic"]["groupers"]["genre"]["groups"],
-        json!(["Rock"])
-    );
+    assert_eq!(init["facets"]["genre"], json!(["Rock"]));
 
     add_genre_album(&env, "B", "B", "Jazz")?;
     let events = server.post_ndjson("/api/update", &json!({})).await?;
@@ -182,10 +170,7 @@ async fn a_bad_groups_result_fails_the_pass_and_keeps_the_old_state() -> Result<
 
     let mut fresh = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&fresh.next_text().await?)?;
-    assert_eq!(
-        init["logic"]["groupers"]["genre"]["groups"],
-        json!(["Rock"])
-    );
+    assert_eq!(init["facets"]["genre"], json!(["Rock"]));
 
     drop(fresh);
     drop(socket);

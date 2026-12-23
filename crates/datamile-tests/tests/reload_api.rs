@@ -19,7 +19,12 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
-    assert!(init["logic"]["filters"].get("reload_filter").is_none());
+    assert!(
+        !init["filters"]
+            .as_array()
+            .expect("filters")
+            .contains(&json!("reload_filter"))
+    );
     assert_eq!(
         action_status(&server, "reload_probe").await?,
         StatusCode::NOT_FOUND
@@ -27,8 +32,8 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 
     let mut config = std::fs::read_to_string(env.config_path())?;
     config.push_str(
-        "\nd.action(\"reload_probe\", { label = \"Reload probe\", run = function(_ctx) return true end })\n\
-         d.filter(\"reload_filter\", { reads = \"album.tags\", label = \"Reload filter\", match = function(_tags) return true end })\n",
+        "\nd.action(\"reload_probe\", { run = function(_ctx) return true end })\n\
+         d.filter(\"reload_filter\", { reads = \"album.tags\", match = function(_tags) return true end })\n",
     );
     env.write_config(&config)?;
 
@@ -39,14 +44,18 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert_eq!(
-        event["actions"]["reload_probe"]["label"],
-        json!("Reload probe")
+    assert!(
+        event["actions"]
+            .as_array()
+            .expect("actions")
+            .contains(&json!("reload_probe"))
     );
-    assert!(event.get("manifest").is_none());
-    assert_eq!(
-        event["logic"]["filters"]["reload_filter"]["label"],
-        json!("Reload filter")
+    assert!(event.get("logic").is_none());
+    assert!(
+        event["filters"]
+            .as_array()
+            .expect("filters")
+            .contains(&json!("reload_filter"))
     );
 
     assert_ne!(

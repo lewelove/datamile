@@ -135,7 +135,7 @@ async fn a_config_reload_evaluates_the_config_once() -> Result<()> {
 
     let mut init = std::fs::read_to_string(env.config_path())?;
     init.push_str(
-        "\nd.action(\"reload_probe\", { label = \"Probe\", run = function(_ctx) return true end })\n",
+        "\nd.action(\"reload_probe\", { run = function(_ctx) return true end })\n",
     );
     env.write_config(&init)?;
 

@@ -43,7 +43,7 @@ enum Command {
         requests: Vec<EvaluationRequest>,
         reply: oneshot::Sender<Result<Vec<Result<EvaluatedEntity>>>>,
     },
-    EvaluateGrouperGroupsPending {
+    EvaluateFacetValuesPending {
         token: u64,
         observed: HashMap<String, Vec<String>>,
         reply: oneshot::Sender<Result<HashMap<String, Vec<String>>>>,
@@ -68,7 +68,7 @@ enum Command {
         requests: Vec<EvaluationRequest>,
         reply: oneshot::Sender<Result<Vec<Result<EvaluatedEntity>>>>,
     },
-    EvaluateGrouperGroups {
+    EvaluateFacetValues {
         observed: HashMap<String, Vec<String>>,
         reply: oneshot::Sender<Result<HashMap<String, Vec<String>>>>,
     },
@@ -143,28 +143,28 @@ impl LuaActor {
         })?
     }
 
-    /// Orders every Grouper's observed groups on one prepared reload VM.
-    pub fn evaluate_grouper_groups_pending(
+    /// Orders every Facet's observed values on one prepared reload VM.
+    pub fn evaluate_facet_values_pending(
         &self,
         token: u64,
         observed: &HashMap<String, Vec<String>>,
     ) -> Result<HashMap<String, Vec<String>>> {
-        self.call(|reply| Command::EvaluateGrouperGroupsPending {
+        self.call(|reply| Command::EvaluateFacetValuesPending {
             token,
             observed: observed.clone(),
             reply,
         })?
     }
 
-    /// Applies the prepared VM's group order to the index.
-    pub(crate) fn apply_grouper_groups_pending(
+    /// Applies the prepared VM's facet value order to the index.
+    pub(crate) fn apply_facet_values_pending(
         &self,
         token: u64,
         logic: &mut LogicEngine,
     ) -> Result<()> {
-        let observed = logic.observed_groups();
-        let ordered = self.evaluate_grouper_groups_pending(token, &observed)?;
-        logic.set_grouper_groups(ordered);
+        let observed = logic.observed_facet_values();
+        let ordered = self.evaluate_facet_values_pending(token, &observed)?;
+        logic.set_facet_values(ordered);
         Ok(())
     }
 
@@ -215,22 +215,22 @@ impl LuaActor {
         self.call(|reply| Command::EvaluateLogicBatch { requests, reply })?
     }
 
-    /// Runs each Grouper `groups` hook once for a pass on the actor VM.
-    pub fn evaluate_grouper_groups(
+    /// Runs each Facet `values` hook once for a pass on the actor VM.
+    pub fn evaluate_facet_values(
         &self,
         observed: &HashMap<String, Vec<String>>,
     ) -> Result<HashMap<String, Vec<String>>> {
-        self.call(|reply| Command::EvaluateGrouperGroups {
+        self.call(|reply| Command::EvaluateFacetValues {
             observed: observed.clone(),
             reply,
         })?
     }
 
-    /// Orders every Grouper's observed groups on the engine.
-    pub(crate) fn apply_grouper_groups(&self, logic: &mut LogicEngine) -> Result<()> {
-        let observed = logic.observed_groups();
-        let ordered = self.evaluate_grouper_groups(&observed)?;
-        logic.set_grouper_groups(ordered);
+    /// Orders every Facet's observed values on the engine.
+    pub(crate) fn apply_facet_values(&self, logic: &mut LogicEngine) -> Result<()> {
+        let observed = logic.observed_facet_values();
+        let ordered = self.evaluate_facet_values(&observed)?;
+        logic.set_facet_values(ordered);
         Ok(())
     }
 
@@ -409,14 +409,14 @@ fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
                     .map(|vm| evaluate_on_vm(vm, &requests));
                 let _ = reply.send(result);
             }
-            Command::EvaluateGrouperGroupsPending {
+            Command::EvaluateFacetValuesPending {
                 token,
                 observed,
                 reply,
             } => {
                 let result = state
                     .pending_vm(token)
-                    .and_then(|vm| vm.evaluate_grouper_groups(&observed));
+                    .and_then(|vm| vm.evaluate_facet_values(&observed));
                 let _ = reply.send(result);
             }
             Command::CommitReload { token, reply } => {
@@ -457,9 +457,9 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
                 require_vm(state.vm.as_ref()).map(|vm| evaluate_on_vm(vm, &requests));
             let _ = reply.send(result);
         }
-        Command::EvaluateGrouperGroups { observed, reply } => {
+        Command::EvaluateFacetValues { observed, reply } => {
             let result = require_vm(state.vm.as_ref())
-                .and_then(|vm| vm.evaluate_grouper_groups(&observed));
+                .and_then(|vm| vm.evaluate_facet_values(&observed));
             let _ = reply.send(result);
         }
         Command::ResolveWatch {
@@ -488,7 +488,7 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
         | Command::PrepareReload { .. }
         | Command::BuildReadChunksPending { .. }
         | Command::EvaluateLogicBatchPending { .. }
-        | Command::EvaluateGrouperGroupsPending { .. }
+        | Command::EvaluateFacetValuesPending { .. }
         | Command::CommitReload { .. }
         | Command::AbortReload { .. } => {
             unreachable!("reload commands are handled by the actor loop")

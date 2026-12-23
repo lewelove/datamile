@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use datamile_logic::LogicManifest;
 use serde::Deserialize;
 
 use crate::lua_vm::MediaVm;
@@ -100,10 +99,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// Phase 0: validates the DSL before any `init` directory is touched.
-pub fn validate_media_schema(
-    manifest: &MediaManifest,
-    logic: &LogicManifest,
-) -> Result<()> {
+pub fn validate_media_schema(manifest: &MediaManifest) -> Result<()> {
     let mut seen = HashSet::new();
     for name in &manifest.roots_order {
         if !valid_name(name) {
@@ -141,39 +137,6 @@ pub fn validate_media_schema(
         }
     }
 
-    // Every logic unit must name at least one media type.
-    let require = |name: &str, kind: &str, media: &[String]| {
-        require_media(name, kind, media, manifest)
-    };
-
-    for (name, def) in &logic.filters {
-        require(name, "filter", &def.media)?;
-    }
-    for (name, def) in &logic.groupers {
-        require(name, "grouper", &def.media)?;
-    }
-    for (name, def) in &logic.orders {
-        require(name, "order", &def.media)?;
-    }
-
-    Ok(())
-}
-
-fn require_media(
-    name: &str,
-    kind: &str,
-    media_types: &[String],
-    manifest: &MediaManifest,
-) -> Result<()> {
-    if media_types.is_empty() {
-        bail!("{kind} '{name}' must declare at least one media type");
-    }
-
-    for media in media_types {
-        if !manifest.roots.contains_key(media) {
-            bail!("{kind} '{name}' declares unknown media type '{media}'");
-        }
-    }
     Ok(())
 }
 

@@ -11,7 +11,7 @@ use mlua::{Lua, LuaSerdeExt, Table};
 use serde::de::DeserializeOwned;
 
 use crate::action::{ActionInput, ActionLock};
-use crate::config::{ActionDef, ActionMap, DomainConfig, InterfaceDef};
+use crate::config::{ActionNames, DomainConfig, InterfaceDef};
 use crate::lua_state::{CompileGuard, EngineState};
 
 const LUA_CORE: &str = include_str!("core.lua");
@@ -32,19 +32,12 @@ pub struct MediaVm {
 pub(crate) struct EvaluatedDomainData {
     pub config: DomainConfig,
     pub interfaces: HashMap<String, InterfaceDef>,
-    pub actions: ActionMap,
+    pub actions: ActionNames,
     pub dependencies: Vec<PathBuf>,
     pub manifest: LogicManifest,
 }
 
 /// One `d.action` declaration as the Lua registry reports it.
-#[derive(serde::Deserialize)]
-struct DeclaredAction {
-    name: String,
-    #[serde(flatten)]
-    def: ActionDef,
-}
-
 impl MediaVm {
     /// Builds a VM whose object readers cache under the default user cache.
     pub(crate) fn new() -> Result<Self> {
@@ -112,18 +105,16 @@ impl MediaVm {
 
         let interfaces: HashMap<String, InterfaceDef> =
             self.call_global("__DATAMILE_GET_INTERFACES")?;
-        let declared: Vec<DeclaredAction> = self.call_global("__DATAMILE_GET_ACTIONS")?;
-        let actions = declared
-            .into_iter()
-            .map(|action| (action.name, action.def))
-            .collect();
+        let declared: Vec<String> = self.call_global("__DATAMILE_GET_ACTIONS")?;
+        let actions: ActionNames = declared.into_iter().collect();
         let mut manifest: LogicManifest =
             self.call_global("__DATAMILE_GET_LOGIC_MANIFEST")?;
         manifest.normalize();
         manifest.presets = self.read_presets()?;
         let media = crate::schema::read_media_manifest(self)?;
         manifest.validate_reads(&media.roots_order)?;
-        manifest.validate_presets(&media.roots_order)?;
+        let action_names: Vec<String> = actions.iter().cloned().collect();
+        manifest.validate_presets(&media.roots_order, &action_names)?;
 
         let mut dependencies: Vec<PathBuf> =
             self.take_dependencies().into_iter().collect();
@@ -326,29 +317,29 @@ impl MediaVm {
 
         Ok(EvaluatedEntity {
             filters: true_names(&res, "filters")?,
-            groupers: grouper_names(&res)?,
+            facets: facet_values(&res)?,
             orders: orders(&res)?,
         })
     }
 
-    /// Runs each Grouper `groups` hook once over the observed group names.
+    /// Runs each Facet `values` hook once over the observed facet values.
     ///
     /// Observed names arrive in natural string order. A hook error or an
     /// invalid result returns an error so the caller can keep the old state.
-    pub fn evaluate_grouper_groups(
+    pub fn evaluate_facet_values(
         &self,
         observed: &HashMap<String, Vec<String>>,
     ) -> Result<HashMap<String, Vec<String>>> {
         self.clear_entity_env()?;
         let order_fn: mlua::Function =
-            self.lua.globals().get("__DATAMILE_ORDER_GROUPS")?;
+            self.lua.globals().get("__DATAMILE_ORDER_FACETS")?;
         let argument = self.encode(observed)?;
         let value: mlua::Value = order_fn
             .call(argument)
-            .context("Failed to order grouper groups")?;
+            .context("Failed to order facet values")?;
 
         self.decode(value)
-            .context("Grouper groups hook returned an invalid map")
+            .context("Facet values hook returned an invalid map")
     }
 
     /// Runs Phase 1 discovery for one media root and returns the selected
@@ -527,26 +518,26 @@ fn true_names(res: &Table, field: &str) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-/// The bucket names every grouper returned.
+/// The facet values every Facet returned.
 ///
 /// The Lua hook already renders each value as text and wraps a scalar in a
-/// list, so this reads one list of strings per grouper.
-fn grouper_names(res: &Table) -> Result<HashMap<String, Vec<String>>> {
-    let Some(table) = optional_table(res, "groupers")? else {
+/// list, so this reads one list of strings per Facet.
+fn facet_values(res: &Table) -> Result<HashMap<String, Vec<String>>> {
+    let Some(table) = optional_table(res, "facets")? else {
         return Ok(HashMap::new());
     };
-    let mut groupers = HashMap::new();
+    let mut facets = HashMap::new();
 
     for pair in table.pairs::<String, Table>() {
         let (name, list) = pair?;
-        let mut names = Vec::new();
+        let mut values = Vec::new();
         for item in list.sequence_values::<String>() {
-            names.push(item?);
+            values.push(item?);
         }
-        groupers.insert(name, names);
+        facets.insert(name, values);
     }
 
-    Ok(groupers)
+    Ok(facets)
 }
 
 /// The Order keys the Lua result declared, keyed by unit name.

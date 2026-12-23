@@ -15,7 +15,7 @@ use datamile_lock::EntityKey;
 use datamile_logic::LogicManifest;
 
 use crate::compiler::CompiledRoot;
-use crate::config::{ActionMap, InterfaceDef, ServerConfig, default_port};
+use crate::config::{ActionNames, InterfaceDef, ServerConfig, default_port};
 use crate::deps::{MediaShared, UpdateScope};
 use crate::ingest::ParsedEntity;
 use crate::load::{DiscoveredStandalone, load_discovered};
@@ -36,7 +36,7 @@ pub struct ConfigSnapshot {
     /// Every file the config read, plus `init.lua` itself, watched for changes.
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
-    pub actions: ActionMap,
+    pub actions: ActionNames,
     pub manifest: LogicManifest,
     /// Every registered `d.media` init directory, watched recursively.
     pub watch_roots: Vec<PathBuf>,

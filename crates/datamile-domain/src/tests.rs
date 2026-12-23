@@ -43,9 +43,9 @@ fn engine_for(config_path: &Path) -> MediaVm {
     engine_and_data(config_path).0
 }
 
-/// Validates a schema with no logic or action declarations attached.
+/// Validates a schema with no logic declarations attached.
 fn validate_schema_alone(media: &MediaManifest) -> anyhow::Result<()> {
-    validate_media_schema(media, &LogicManifest::default())
+    validate_media_schema(media)
 }
 
 fn write(path: &Path, content: &str) {
@@ -162,9 +162,9 @@ fn fixture() -> Fixture {
 }
 
 fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
-    let (engine, evaluated) = engine_and_data(&f.config);
+    let (engine, _evaluated) = engine_and_data(&f.config);
     let media = read_media_manifest(&engine).expect("media manifest");
-    validate_media_schema(&media, &evaluated.manifest).expect("schema");
+    validate_media_schema(&media).expect("schema");
     let roots = discover_roots(&engine, &media, f.config.parent().expect("dir"))
         .expect("discovery")
         .roots;
@@ -182,7 +182,7 @@ fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
         compiler_jobs: None,
     };
 
-    (state, evaluated.manifest)
+    (state, _evaluated.manifest)
 }
 
 fn lock_path(lib: &Path, album: &str) -> PathBuf {
@@ -292,45 +292,33 @@ fn schema_rejects_missing_select_and_id() {
     );
 }
 
-/// A logic declaration that names an undeclared media type is refused.
+/// A logic declaration that reads an undeclared media type is refused.
 #[test]
 fn schema_rejects_unknown_logic_media() {
-    let media = two_root_manifest();
     let logic: LogicManifest = serde_json::from_value(json!({
-        "filters": { "movies": { "media": "movie" } }
+        "filters": { "movies": { "reads": "movie.tags" } }
     }))
     .expect("logic manifest");
 
-    let err = validate_media_schema(&media, &logic).expect_err("unknown media must fail");
+    let err = logic
+        .validate_reads(&["album".to_string(), "book".to_string()])
+        .expect_err("unknown media must fail");
     assert!(err.to_string().contains("movie"), "unexpected: {err}");
 }
 
-/// A media manifest with two valid roots, for target-validation tests.
-fn two_root_manifest() -> MediaManifest {
-    serde_json::from_value(json!({
-        "roots_order": ["album", "book"],
-        "roots": {
-            "album": { "init": "/tmp/album", "has_select": true, "has_id": true },
-            "book": { "init": "/tmp/book", "has_select": true, "has_id": true }
-        }
-    }))
-    .expect("media manifest")
-}
-
-/// A logic unit with no media never applies, so Phase 0 refuses it.
+/// A logic unit with no reads never applies, so Phase 0 refuses it.
 #[test]
 fn schema_rejects_a_logic_unit_without_media() {
-    let media = two_root_manifest();
     let logic: LogicManifest = serde_json::from_value(json!({
-        "filters": { "x": { "label": "X" } }
+        "filters": { "x": { "reads": [] } }
     }))
     .expect("logic manifest");
 
-    let err =
-        validate_media_schema(&media, &logic).expect_err("an empty media list must fail");
+    let err = logic
+        .validate_reads(&["album".to_string(), "book".to_string()])
+        .expect_err("an empty read list must fail");
     assert!(
-        err.to_string()
-            .contains("must declare at least one media type"),
+        err.to_string().contains("must declare at least one read"),
         "unexpected: {err}"
     );
 }

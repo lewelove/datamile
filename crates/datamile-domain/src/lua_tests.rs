@@ -504,11 +504,13 @@ fn action_runs_targetless_with_an_empty_list() {
     assert_eq!(targets, 0);
 }
 
-/// `d.action` accepts only `label`, `description` and `run`. A `media` key or
-/// any other field fails the load, because no other field is read.
+/// `d.action` accepts only `run`. Any other field fails the load, because no
+/// other field is read.
 #[test]
 fn action_rejects_unknown_fields() {
     for field in [
+        "label = \"Probe\"",
+        "description = \"Probe action\"",
         "media = \"album\"",
         "config = {}",
         "match = function() return true end",
@@ -526,38 +528,14 @@ fn action_rejects_unknown_fields() {
     }
 }
 
-/// `label` and `description` are optional static text. A function, an empty
-/// string or any other type fails the load.
+/// Declared action names reach the config snapshot as one set of names.
+/// This catches an action that keeps interface text or is dropped.
 #[test]
-fn action_text_fields_are_static_non_empty_strings() {
-    for (field, value) in [
-        ("label", "function(_media) return \"x\" end"),
-        ("label", "\"\""),
-        ("label", "7"),
-        ("description", "function(_media) return \"x\" end"),
-        ("description", "\"\""),
-    ] {
-        let (_dir, mut engine, path) = setup(&format!(
-            "datamile.action(\"probe\", {{ {field} = {value}, run = function(_ctx) end }})"
-        ));
-
-        let err = engine.evaluate_config(&path).unwrap_err();
-        let message = format!("{err:#}");
-        assert!(
-            message.contains(field),
-            "error for {field} = {value}: {message}"
-        );
-    }
-}
-
-/// The action map is flat and keeps declaration order. A missing label stays
-/// absent so a client can show its own fallback.
-#[test]
-fn action_map_is_flat_and_ordered() {
+fn action_names_are_declared_without_interface_text() {
     let (_dir, mut engine, path) = setup(
         r#"
-        datamile.action("second", { label = "Second", run = function(_ctx) end })
-        datamile.action("first", { description = "First action", run = function(_ctx) end })
+        datamile.action("second", { run = function(_ctx) end })
+        datamile.action("first", { run = function(_ctx) end })
         "#,
     );
 
@@ -565,15 +543,10 @@ fn action_map_is_flat_and_ordered() {
         .evaluate_config(&path)
         .expect("evaluate config")
         .actions;
-    let names: Vec<&str> = actions.keys().map(String::as_str).collect();
 
-    assert_eq!(names, ["second", "first"]);
-    assert_eq!(actions["second"].label.as_deref(), Some("Second"));
-    assert!(actions["second"].description.is_none());
-    assert!(actions["first"].label.is_none());
     assert_eq!(
-        actions["first"].description.as_deref(),
-        Some("First action")
+        actions.into_iter().collect::<Vec<_>>(),
+        ["first".to_string(), "second".to_string()]
     );
 }
 
@@ -582,7 +555,7 @@ fn action_map_is_flat_and_ordered() {
 fn action_without_a_run_function_is_refused() {
     let (_dir, mut engine, path) = setup(
         r#"
-        datamile.action("probe", { label = "Probe" })
+        datamile.action("probe", {})
         "#,
     );
 
@@ -729,7 +702,7 @@ fn evaluate_logic_accepts_any_entity_table() {
         r#"
         d.media("album", {})
         datamile.filter("odd", { reads = "album", match = function(e) return e.n % 2 == 1 end })
-        datamile.grouper("parity", {
+        datamile.facet("parity", {
             reads = "album",
             select = function(e) return e.n % 2 == 0 and "even" or "odd" end
         })
@@ -744,7 +717,7 @@ fn evaluate_logic_accepts_any_entity_table() {
         .expect("evaluate logic");
 
     assert!(res.filters.contains("odd"));
-    assert_eq!(res.groupers["parity"], vec!["odd".to_string()]);
+    assert_eq!(res.facets["parity"], vec!["odd".to_string()]);
     assert_eq!(res.orders["n"], SortKey::Tuple(vec![SortKey::Number(3)]));
 }
 
@@ -1039,7 +1012,7 @@ fn evaluate_in_parallel_matches_single_and_multi_worker_runs() {
         let many = many.as_ref().expect("multi worker");
 
         assert_eq!(one.filters, many.filters, "request {index} filters");
-        assert_eq!(one.groupers, many.groupers, "request {index} groupers");
+        assert_eq!(one.facets, many.facets, "request {index} facets");
         assert_eq!(one.orders, many.orders, "request {index} orders");
     }
 }
@@ -1168,14 +1141,14 @@ fn load_extension_runs_before_init_lua() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.filter("from_init", { reads = "album", label = "I" })
+        datamile.filter("from_init", { reads = "album", match = function() return true end })
         "#,
     );
 
     engine
         .load_extension(
             "extension.lua",
-            r#"d.filter("from_extension", { reads = "album", label = "E" })"#,
+            r#"d.filter("from_extension", { reads = "album", match = function() return true end })"#,
         )
         .expect("load extension");
 
@@ -1211,9 +1184,7 @@ fn logic_is_scoped_by_media_type() {
         "#,
     );
 
-    let eval = engine.evaluate_config(&path).expect("evaluate config");
-    assert_eq!(eval.manifest.filters["printed"].media, vec!["book"]);
-    assert_eq!(eval.manifest.filters["legacy"].media, vec!["album"]);
+    engine.evaluate_config(&path).expect("evaluate config");
 
     let album = engine
         .evaluate_json("album", r#"{"album": {}}"#)
@@ -1378,13 +1349,13 @@ fn evaluate_logic_maps_empty_tables_and_missing_keys_to_null() {
     assert_eq!(res.orders["all_nil"], SortKey::Null);
 }
 
-/// Every Filter, Grouper, and Order must declare reads.
+/// Every Filter, Facet, and Order must declare reads.
 #[test]
 fn logic_units_require_reads() {
     for decl in [
-        r#"datamile.filter("x", { label = "X" })"#,
-        r#"datamile.grouper("x", { label = "X" })"#,
-        r#"datamile.order("x", { label = "X" })"#,
+        r#"datamile.filter("x", { match = function() return true end })"#,
+        r#"datamile.facet("x", { select = function() return "A" end })"#,
+        r#"datamile.order("x", { sort = function() return 1 end })"#,
     ] {
         let (_dir, mut engine, path) = setup(decl);
         let err = engine
@@ -1416,12 +1387,12 @@ fn undeclared_unit_kinds_fail_the_load() {
 #[test]
 fn logic_units_reject_blank_reads() {
     for decl in [
-        r#"datamile.filter("x", { reads = "", label = "X" })"#,
-        r#"datamile.filter("x", { reads = {}, label = "X" })"#,
-        r#"datamile.filter("x", { reads = { "" }, label = "X" })"#,
-        r#"datamile.filter("x", { reads = 1, label = "X" })"#,
-        r#"datamile.grouper("x", { reads = {}, label = "X" })"#,
-        r#"datamile.order("x", { reads = "", label = "X" })"#,
+        r#"datamile.filter("x", { reads = "", match = function() return true end })"#,
+        r#"datamile.filter("x", { reads = {}, match = function() return true end })"#,
+        r#"datamile.filter("x", { reads = { "" }, match = function() return true end })"#,
+        r#"datamile.filter("x", { reads = 1, match = function() return true end })"#,
+        r#"datamile.facet("x", { reads = {}, select = function() return "A" end })"#,
+        r#"datamile.order("x", { reads = "", sort = function() return 1 end })"#,
     ] {
         let (_dir, mut engine, path) = setup(decl);
         let err = engine
@@ -1444,13 +1415,12 @@ fn logic_units_accept_a_read_list() {
         d.media("book", {})
         datamile.filter("x", {
             reads = { "album.tags", "album.objects", "book.tags" },
-            label = "X",
+            match = function() return true end,
         })
         "#,
     );
     let evaluated = engine.evaluate_config(&path).expect("evaluate config");
 
-    assert_eq!(evaluated.manifest.filters["x"].media, vec!["album", "book"]);
     assert_eq!(
         evaluated.manifest.filters["x"].reads,
         vec!["album.tags", "album.objects", "book.tags"]
@@ -1489,9 +1459,9 @@ fn logic_reads_fail_the_config_load() {
         (
             r#"
             d.media("album", {})
-            datamile.grouper("bad", {
+            datamile.facet("bad", {
                 reads = { "album.tags", "album.tags" },
-                select = function() end,
+                select = function() return "A" end,
             })
             "#,
             "duplicate read",
@@ -1569,12 +1539,12 @@ fn logic_return_shapes_name_unit_locator_and_type() {
         (
             r#"
             d.media("album", {})
-            datamile.grouper("genre", {
+            datamile.facet("genre", {
                 reads = "album.tags.styles",
                 select = function() return 1 end,
             })
             "#,
-            "grouper 'genre' locator 'album.tags.styles': select returned a number, expected a string, a list of strings or nil",
+            "facet 'genre' locator 'album.tags.styles': select returned a number, expected a string, a list of strings or nil",
         ),
         (
             r#"
@@ -1602,13 +1572,13 @@ fn logic_return_shapes_name_unit_locator_and_type() {
     }
 }
 
-/// A Grouper rejects an empty string and treats an empty list as no group.
+/// A Facet rejects an empty string and treats an empty list as no value.
 #[test]
-fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
+fn facet_empty_string_errors_and_empty_list_contributes_nothing() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("bad", {
+        datamile.facet("bad", {
             reads = "album.tags.genre",
             select = function() return "" end,
         })
@@ -1618,11 +1588,11 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
 
     let err = engine
         .evaluate_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
-        .expect_err("an empty group name must fail");
+        .expect_err("an empty facet value must fail");
     let message = format!("{err:#}");
     assert!(
         message.contains(
-            "grouper 'bad' locator 'album.tags.genre': select returned an empty string, expected a string, a list of strings or nil"
+            "facet 'bad' locator 'album.tags.genre': select returned an empty string, expected a string, a list of strings or nil"
         ),
         "{message}"
     );
@@ -1630,7 +1600,7 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("none", {
+        datamile.facet("none", {
             reads = "album.tags.genre",
             select = function() return {} end,
         })
@@ -1640,8 +1610,8 @@ fn grouper_empty_string_errors_and_empty_list_contributes_nothing() {
 
     let res = engine
         .evaluate_json("album", r#"{"album":{"tags":{"genre":"Noise"}}}"#)
-        .expect("an empty list is no group");
-    assert!(!res.groupers.contains_key("none"));
+        .expect("an empty list is no facet value");
+    assert!(!res.facets.contains_key("none"));
 }
 
 /// An Order hook returns multiple values with a fixed tuple length.
@@ -1794,10 +1764,10 @@ fn logic_hook_globals_do_not_leak_between_entities() {
     }
 }
 
-/// A Grouper `groups` hook does not see a global written by Entity evaluation.
-/// This catches a Grouper pass that starts with the last Entity's globals.
+/// A Facet `values` hook does not see a global written by Entity evaluation.
+/// This catches a Facet pass that starts with the last Entity's globals.
 #[test]
-fn grouper_groups_hook_does_not_see_entity_globals() {
+fn facet_values_hook_does_not_see_entity_globals() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
@@ -1808,11 +1778,12 @@ fn grouper_groups_hook_does_not_see_entity_globals() {
                 return true
             end,
         })
-        datamile.grouper("g", {
+        datamile.facet("g", {
             reads = "album.tags.genre",
-            groups = function(groups)
-                if SEEN then error("an Entity global leaked into the groups hook") end
-                return groups
+            select = function(value) return value end,
+            values = function(values)
+                if SEEN then error("an Entity global leaked into the values hook") end
+                return values
             end,
         })
         "#,
@@ -1826,11 +1797,11 @@ fn grouper_groups_hook_does_not_see_entity_globals() {
         .expect("evaluate logic");
 
     let ordered = engine
-        .evaluate_grouper_groups(&HashMap::from([(
+        .evaluate_facet_values(&HashMap::from([(
             "g".to_string(),
             vec!["Noise".to_string()],
         )]))
-        .expect("the groups hook starts from the config baseline");
+        .expect("the values hook starts from the config baseline");
     assert_eq!(ordered["g"], vec!["Noise"]);
 }
 
@@ -1873,14 +1844,14 @@ fn a_throwing_hook_fails_one_entity_and_keeps_the_rest() {
     assert!(results[2].as_ref().expect("third").filters.contains("ok"));
 }
 
-/// A Grouper declares two reads that can return the same group name.
+/// A Facet declares two reads that can return the same value name.
 /// This checks that both reads contribute and that a repeated name lands once.
 #[test]
-fn a_multi_read_grouper_contributes_from_each_read() {
+fn a_multi_read_facet_contributes_from_each_read() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("genre_or_style", {
+        datamile.facet("genre_or_style", {
             reads = { "album.tags.genre", "album.tags.styles" },
             select = function(value) return value end,
         })
@@ -1895,7 +1866,7 @@ fn a_multi_read_grouper_contributes_from_each_read() {
         )
         .expect("two reads");
     assert_eq!(
-        both.groupers["genre_or_style"],
+        both.facets["genre_or_style"],
         vec![
             "Electronic".to_string(),
             "Post Rock".to_string(),
@@ -1908,80 +1879,85 @@ fn a_multi_read_grouper_contributes_from_each_read() {
             "album",
             r#"{"album":{"tags":{"genre":"Noise","styles":"Noise"}}}"#,
         )
-        .expect("same group twice");
-    assert_eq!(same.groupers["genre_or_style"], vec!["Noise".to_string()]);
+        .expect("same value twice");
+    assert_eq!(same.facets["genre_or_style"], vec!["Noise".to_string()]);
 }
 
-/// The loader accepts a Grouper `groups` table or function.
+/// The loader accepts a Facet `values` table or function.
 /// This catches a loader that rejects either ordering form.
 #[test]
-fn grouper_groups_accepts_a_table_or_function() {
-    for groups in [
+fn facet_values_accepts_a_table_or_function() {
+    for values in [
         r#"{ "A", "B" }"#,
         r#"{ "" }"#,
-        r"function(groups) return groups end",
+        r"function(values) return values end",
     ] {
         let declaration = format!(
             r#"
             d.media("album", {{}})
-            datamile.grouper("g", {{ reads = "album", groups = {groups} }})
+            datamile.facet("g", {{ reads = "album", select = function(value) return value end, values = {values} }})
             "#
         );
         let (_dir, mut engine, path) = setup(&declaration);
         engine
             .evaluate_config(&path)
-            .unwrap_or_else(|err| panic!("groups = {groups}: {err:#}"));
+            .unwrap_or_else(|err| panic!("values = {values}: {err:#}"));
     }
 }
 
-/// A Grouper `groups` field of any other type fails the config load.
+/// A Facet `values` field of any other type fails the config load.
 /// This catches a wrong type that only fails when the pass runs instead of at
 /// the configuration boundary.
 #[test]
-fn grouper_groups_rejects_other_types() {
-    for groups in ["\"A\"", "1", "true", "{ \"A\", 1 }", "{ a = \"A\" }"] {
+fn facet_values_rejects_other_types() {
+    for values in ["\"A\"", "1", "true", "{ \"A\", 1 }", "{ a = \"A\" }"] {
         let declaration = format!(
             r#"
             d.media("album", {{}})
-            datamile.grouper("g", {{ reads = "album", groups = {groups} }})
+            datamile.facet("g", {{ reads = "album", select = function(value) return value end, values = {values} }})
             "#
         );
         let (_dir, mut engine, path) = setup(&declaration);
         let err = engine
             .evaluate_config(&path)
-            .expect_err("a bad groups field must fail the load");
+            .expect_err("a bad values field must fail the load");
 
         assert!(
-            format!("{err:#}").contains("'groups'"),
-            "groups = {groups}: {err:#}"
+            format!("{err:#}").contains("'values'"),
+            "values = {values}: {err:#}"
         );
     }
 }
 
-/// A table or function orders the observed groups, and an omitted field keeps
-/// the observed order.
+/// A table or function orders the observed facet values, and an omitted field
+/// keeps the observed order.
 /// This catches a hook that ignores its input or an omitted field that reorders
-/// the groups.
+/// the values.
 #[test]
-fn grouper_groups_order_observed_names() {
+fn facet_values_order_observed_names() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("table", {
+        datamile.facet("table", {
             reads = "album",
-            groups = { "B", "A" },
+            select = function(value) return value end,
+            values = { "B", "A" },
         })
-        datamile.grouper("function", {
+        datamile.facet("function", {
             reads = "album",
-            groups = function(groups) return { groups[2], groups[1] } end,
+            select = function(value) return value end,
+            values = function(values) return { values[2], values[1] } end,
         })
-        datamile.grouper("omitted", { reads = "album" })
+        datamile.facet("omitted", {
+            reads = "album",
+            select = function(value) return value end,
+        })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
 
     let ordered = engine
-        .evaluate_grouper_groups(&HashMap::from([
+        .evaluate_facet_values(&HashMap::from([
             ("table".to_string(), vec!["A".to_string(), "B".to_string()]),
             (
                 "function".to_string(),
@@ -1992,22 +1968,22 @@ fn grouper_groups_order_observed_names() {
                 vec!["A".to_string(), "B".to_string()],
             ),
         ]))
-        .expect("order groups");
+        .expect("order values");
 
     assert_eq!(ordered["table"], vec!["B", "A"]);
     assert_eq!(ordered["function"], vec!["B", "A"]);
     assert_eq!(ordered["omitted"], vec!["A", "B"]);
 }
 
-/// A wrong groups result fails with the Grouper name and the reason.
+/// A wrong values result fails with the Facet name and the reason.
 /// This catches a missing, extra, duplicate, non-string, or non-list result that
 /// would otherwise reach the wire.
 #[test]
-fn grouper_groups_reject_bad_results() {
+fn facet_values_reject_bad_results() {
     for (body, expected) in [
-        (r#"return { "A" }"#, "missing group 'B'"),
-        (r#"return { "A", "B", "C" }"#, "unknown group 'C'"),
-        (r#"return { "A", "A", "B" }"#, "duplicate group 'A'"),
+        (r#"return { "A" }"#, "missing value 'B'"),
+        (r#"return { "A", "B", "C" }"#, "unknown value 'C'"),
+        (r#"return { "A", "A", "B" }"#, "duplicate value 'A'"),
         (r#"return { "A", "B", 3 }"#, "contains a number"),
         (r#"return "A""#, "must be a list of strings"),
         (r#"return { a = "A" }"#, "must be a list of strings"),
@@ -2016,9 +1992,10 @@ fn grouper_groups_reject_bad_results() {
         let declaration = format!(
             r#"
             d.media("album", {{}})
-            datamile.grouper("g", {{
+            datamile.facet("g", {{
                 reads = "album",
-                groups = function() {body} end,
+                select = function(value) return value end,
+                values = function() {body} end,
             }})
             "#
         );
@@ -2026,14 +2003,14 @@ fn grouper_groups_reject_bad_results() {
         engine.evaluate_config(&path).expect("evaluate config");
 
         let err = engine
-            .evaluate_grouper_groups(&HashMap::from([(
+            .evaluate_facet_values(&HashMap::from([(
                 "g".to_string(),
                 vec!["A".to_string(), "B".to_string()],
             )]))
-            .expect_err("a bad groups result must fail");
+            .expect_err("a bad values result must fail");
         let message = format!("{err:#}");
 
-        assert!(message.contains("grouper 'g' groups"), "{message}");
+        assert!(message.contains("facet 'g' values"), "{message}");
         assert!(
             message.contains(expected),
             "expected '{expected}' in {message}"
@@ -2043,32 +2020,37 @@ fn grouper_groups_reject_bad_results() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("g", { reads = "album", groups = { "A" } })
+        datamile.facet("g", {
+            reads = "album",
+            select = function(value) return value end,
+            values = { "A" },
+        })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
     let err = engine
-        .evaluate_grouper_groups(&HashMap::from([(
+        .evaluate_facet_values(&HashMap::from([(
             "g".to_string(),
             vec!["A".to_string(), "B".to_string()],
         )]))
-        .expect_err("a table missing a group must fail");
-    assert!(format!("{err:#}").contains("missing group 'B'"));
+        .expect_err("a table missing a value must fail");
+    assert!(format!("{err:#}").contains("missing value 'B'"));
 }
 
-/// A Grouper `groups` hook runs once per pass, not once per observed name.
+/// A Facet `values` hook runs once per pass, not once per observed value.
 /// This catches a per-Entity hook call that would multiply side effects.
 #[test]
-fn grouper_groups_hook_runs_once_per_pass() {
+fn facet_values_hook_runs_once_per_pass() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        GROUPS_CALLS = 0
-        datamile.grouper("g", {
+        VALUES_CALLS = 0
+        datamile.facet("g", {
             reads = "album",
-            groups = function(groups)
-                GROUPS_CALLS = GROUPS_CALLS + 1
-                return groups
+            select = function(value) return value end,
+            values = function(values)
+                VALUES_CALLS = VALUES_CALLS + 1
+                return values
             end,
         })
         "#,
@@ -2076,28 +2058,29 @@ fn grouper_groups_hook_runs_once_per_pass() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     engine
-        .evaluate_grouper_groups(&HashMap::from([(
+        .evaluate_facet_values(&HashMap::from([(
             "g".to_string(),
             vec!["A".to_string(), "B".to_string()],
         )]))
-        .expect("order groups");
+        .expect("order values");
 
-    let calls: usize = env_value(&engine, "GROUPS_CALLS");
+    let calls: usize = env_value(&engine, "VALUES_CALLS");
     assert_eq!(calls, 1);
 }
 
-/// A groups hook cannot shrink or grow the expected observed list.
+/// A values hook cannot shrink or grow the expected observed list.
 /// This catches validation against the mutated table the hook received.
 #[test]
-fn grouper_groups_hook_cannot_rewrite_the_observed_list() {
+fn facet_values_hook_cannot_rewrite_the_observed_list() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
-        datamile.grouper("g", {
+        datamile.facet("g", {
             reads = "album",
-            groups = function(groups)
-                table.remove(groups, 1)
-                return groups
+            select = function(value) return value end,
+            values = function(values)
+                table.remove(values, 1)
+                return values
             end,
         })
         "#,
@@ -2105,13 +2088,13 @@ fn grouper_groups_hook_cannot_rewrite_the_observed_list() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let err = engine
-        .evaluate_grouper_groups(&HashMap::from([(
+        .evaluate_facet_values(&HashMap::from([(
             "g".to_string(),
             vec!["A".to_string(), "B".to_string()],
         )]))
-        .expect_err("a hook that drops a group must fail");
+        .expect_err("a hook that drops a value must fail");
 
-    assert!(format!("{err:#}").contains("missing group 'A'"));
+    assert!(format!("{err:#}").contains("missing value 'A'"));
 }
 
 /// A compile guard hides lock files from every reader and drops its hold when
@@ -2156,10 +2139,32 @@ const NAME_UNITS: [(&str, &str); 7] = [
         "d.interface",
         r"d.interface({name}, { run = function(_ctx) end })",
     ),
-    ("d.filter", r#"d.filter({name}, { reads = "album" })"#),
-    ("d.grouper", r#"d.grouper({name}, { reads = "album" })"#),
-    ("d.order", r#"d.order({name}, { reads = "album" })"#),
+    (
+        "d.filter",
+        r#"d.filter({name}, { reads = "album", match = function() return true end })"#,
+    ),
+    (
+        "d.facet",
+        r#"d.facet({name}, { reads = "album", select = function() return "A" end })"#,
+    ),
+    (
+        "d.order",
+        r#"d.order({name}, { reads = "album", sort = function() return 1 end })"#,
+    ),
 ];
+
+/// The old Grouper declaration fails the load and names the replacement.
+#[test]
+fn grouper_declaration_fails_the_load() {
+    let message = preset_error(
+        r#"
+        d.media("album", {})
+        datamile.grouper("genre", { reads = "album", select = function(v) return v end })
+        "#,
+    );
+    assert!(message.contains("d.grouper"), "{message}");
+    assert!(message.contains("d.facet"), "{message}");
+}
 
 /// A declaration name is a lowercase identifier, because a dot path splits on
 /// `.` and a numeric segment reads as an array index. An all-digit name would
@@ -2229,29 +2234,40 @@ fn preset_error(init: &str) -> String {
     format!("{err:#}")
 }
 
-/// A valid query Preset loads with its label, option lists, and ready-made
-/// query; a container Preset keeps its child references in declared order.
-/// This catches a declaration that drops fields or reorders lists.
+/// A valid Preset loads verbatim with label, description, action, predicate,
+/// sequence, split, and child references. A container Preset keeps its child
+/// references in declared order, and an empty Preset emits no fields.
+/// This catches a loader that adds defaults or reorders references.
 #[test]
-fn presets_load_with_queries_lists_and_children() {
+fn presets_load_verbatim_and_keep_declared_children() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.filter("owned", { reads = "album", match = function() return true end })
         datamile.order("alpha", { reads = "album", sort = function() return 1 end })
-        datamile.grouper("genre", { reads = "album", groups = { "Rock" }, select = function() return "Rock" end })
+        datamile.facet("genre", {
+            reads = "album.tags.genre",
+            select = function(value) return value end,
+            values = { "Rock" },
+        })
+        datamile.action("play", { run = function(_ctx) end })
+        datamile.preset({ "action", "play" }, {
+            label = "Play",
+            description = "Replace the queue",
+            action = "play",
+        })
         datamile.preset({ "shelf", "ambient" }, {
             label = "Ambient",
-            set = { grouper = "genre", group = "Rock" },
+            description = "Quiet albums",
+            predicate = { facet = "genre", value = "Rock" },
             sequence = { order = "alpha" },
-            filters = { "owned" },
-            orders = { "alpha" },
-            groupers = { "genre" }
+            split = { { facet = "genre" } },
+            presets = { { "action", "play" } },
         })
         datamile.preset({ "shelf", "aaa" }, {})
         datamile.preset({ "cabinet", "music" }, {
             label = "Music",
-            presets = { { "shelf", "ambient" }, { "shelf", "aaa" } }
+            presets = { { "shelf", "ambient" }, { "shelf", "aaa" } },
         })
         "#,
     );
@@ -2260,41 +2276,47 @@ fn presets_load_with_queries_lists_and_children() {
     assert_eq!(
         wire,
         json!({
+            "action": {
+                "play": {
+                    "label": "Play",
+                    "description": "Replace the queue",
+                    "action": "play",
+                },
+            },
             "shelf": {
                 "ambient": {
                     "label": "Ambient",
-                    "set": { "grouper": "genre", "group": "Rock" },
-                    "sequence": { "order": "alpha", "reverse": false },
-                    "filters": ["owned"],
-                    "orders": ["alpha"],
-                    "groupers": ["genre"]
+                    "description": "Quiet albums",
+                    "predicate": { "facet": "genre", "value": "Rock" },
+                    "sequence": { "order": "alpha" },
+                    "split": [{ "facet": "genre" }],
+                    "presets": [["action", "play"]],
                 },
-                "aaa": { "set": true, "sequence": { "reverse": false } }
+                "aaa": {},
             },
             "cabinet": {
                 "music": {
                     "label": "Music",
-                    "set": true,
-                    "sequence": { "reverse": false },
-                    "presets": [["shelf", "ambient"], ["shelf", "aaa"]]
-                }
-            }
+                    "presets": [["shelf", "ambient"], ["shelf", "aaa"]],
+                },
+            },
         })
     );
 }
 
-/// Omitted `set` and `sequence` take their defaults, and each field alone
-/// leaves the other defaulted.
-/// This catches a loader that leaves a missing query field absent on the wire.
+/// Omitted Preset fields stay absent from the wire, and each declared field
+/// appears exactly as written, with no resolved predicate or sequence default.
+/// This catches a loader that adds defaults the config never wrote.
 #[test]
-fn preset_defaults_set_and_sequence() {
+fn presets_omit_undeclared_fields_and_resolved_defaults() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.media("album", {})
         datamile.order("alpha", { reads = "album", sort = function() return 1 end })
         datamile.preset({ "shelf", "all" }, {})
         datamile.preset({ "shelf", "ordered" }, { sequence = { order = "alpha" } })
-        datamile.preset({ "shelf", "filtered" }, { set = false })
+        datamile.preset({ "shelf", "reversed" }, { sequence = { reverse = true } })
+        datamile.preset({ "shelf", "filtered" }, { label = "Filtered" })
         "#,
     );
     let eval = engine.evaluate_config(&path).expect("evaluate config");
@@ -2303,13 +2325,11 @@ fn preset_defaults_set_and_sequence() {
         wire,
         json!({
             "shelf": {
-                "all": { "set": true, "sequence": { "reverse": false } },
-                "ordered": {
-                    "set": true,
-                    "sequence": { "order": "alpha", "reverse": false }
-                },
-                "filtered": { "set": false, "sequence": { "reverse": false } }
-            }
+                "all": {},
+                "ordered": { "sequence": { "order": "alpha" } },
+                "reversed": { "sequence": { "reverse": true } },
+                "filtered": { "label": "Filtered" },
+            },
         })
     );
 }
@@ -2317,9 +2337,10 @@ fn preset_defaults_set_and_sequence() {
 const PRESET_BASE: &str = "d.media(\"album\", {})\n\
     datamile.filter(\"owned\", { reads = \"album\", match = function() return true end })\n\
     datamile.order(\"alpha\", { reads = \"album\", sort = function() return 1 end })\n\
-    datamile.grouper(\"genre\", { reads = \"album\", groups = { \"Rock\" }, select = function() return \"Rock\" end })\n";
+    datamile.facet(\"genre\", { reads = \"album\", select = function(value) return value end })\n\
+    datamile.action(\"play\", { run = function(_ctx) end })\n";
 
-/// Bad Preset identities, fields, and option lists fail the load.
+/// Bad Preset identities, fields, and reference lists fail the load.
 /// This catches a malformed declaration that reaches the client.
 #[test]
 fn preset_declaration_errors_fail_the_load() {
@@ -2354,24 +2375,32 @@ fn preset_declaration_errors_fail_the_load() {
             "unknown field",
         ),
         (
+            "datamile.preset({ \"shelf\", \"a\" }, { set = false })",
+            "unknown field",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\" } })",
+            "unknown field",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { groupers = { \"genre\" } })",
+            "unknown field",
+        ),
+        (
             "datamile.preset({ \"shelf\", \"a\" }, { label = 7 })",
-            "invalid type",
+            "'label' must be a non-empty string",
         ),
         (
             "datamile.preset({ \"shelf\", \"a\" }, { label = \"\" })",
             "'label' must be a non-empty string",
         ),
         (
-            "datamile.preset({ \"shelf\", \"a\" }, { set = { grouper = \"genre\", group = \"Typo\" } })",
-            "unknown grouper group 'Typo'",
+            "datamile.preset({ \"shelf\", \"a\" }, { description = 7 })",
+            "'description' must be a non-empty string",
         ),
         (
-            "datamile.preset({ \"shelf\", \"a\" }, { filters = \"owned\" })",
-            "'filters' must be a list of strings",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\", \"\" } })",
-            "'filters' must be a list of non-empty strings",
+            "datamile.preset({ \"shelf\", \"a\" }, { action = \"missing\" })",
+            "unknown action 'missing'",
         ),
         (
             "datamile.preset({ \"shelf\", \"a\" }, { presets = \"shelf\" })",
@@ -2390,34 +2419,38 @@ fn preset_declaration_errors_fail_the_load() {
     }
 }
 
-/// Unknown references, query leaves, and sequences fail the load.
+/// Unknown references, split leaves, and query values fail the load.
 /// This catches a typo in a Preset reference or query that reaches the client.
 #[test]
 fn preset_reference_and_query_errors_fail_the_load() {
     for (declaration, expected) in [
         (
-            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\", \"owned\" } })",
-            "duplicate name 'owned' in 'filters'",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"missing\" } })",
-            "unknown name 'missing' in 'filters'",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { orders = { \"missing\" } })",
-            "unknown name 'missing' in 'orders'",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { groupers = { \"missing\" } })",
-            "unknown name 'missing' in 'groupers'",
-        ),
-        (
             "datamile.preset({ \"shelf\", \"a\" }, { presets = { { \"shelf\", \"missing\" } } })",
             "unknown preset ['shelf', 'missing'] in 'presets'",
         ),
         (
-            "datamile.preset({ \"shelf\", \"a\" }, { set = { filter = \"missing\" } })",
+            "datamile.preset({ \"shelf\", \"a\" }, { presets = { { \"shelf\", \"a\" } } })",
+            "preset cycle",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { predicate = { filter = \"missing\" } })",
             "unknown filter 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { predicate = { facet = \"missing\" } })",
+            "unknown facet 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { predicate = { order = \"missing\" } })",
+            "unknown order 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { predicate = { grouper = \"genre\" } })",
+            "unknown field 'grouper'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { predicate = {} })",
+            "must carry one form",
         ),
         (
             "datamile.preset({ \"shelf\", \"a\" }, { sequence = {} })",
@@ -2426,6 +2459,22 @@ fn preset_reference_and_query_errors_fail_the_load() {
         (
             "datamile.preset({ \"shelf\", \"a\" }, { sequence = { order = \"missing\" } })",
             "unknown order 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { split = {} })",
+            "split: expected an array",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { split = { { facet = \"missing\" } } })",
+            "unknown facet 'missing'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { split = { { facet = \"genre\" }, { facet = \"genre\" } } })",
+            "duplicate facet 'genre'",
+        ),
+        (
+            "datamile.preset({ \"shelf\", \"a\" }, { split = { { facet = \"genre\", extra = 1 } } })",
+            "unknown field 'extra'",
         ),
     ] {
         let message = preset_error(&format!("{PRESET_BASE}{declaration}\n"));

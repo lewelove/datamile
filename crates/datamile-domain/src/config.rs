@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -314,18 +315,8 @@ pub fn validate_jobs(jobs: Option<usize>) -> Result<(), String> {
     Ok(())
 }
 
-/// What a client shows for one action. A missing field means the client keeps
-/// its own fallback text.
-#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
-pub struct ActionDef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
-/// Every declared action, in declaration order.
-pub type ActionMap = indexmap::IndexMap<String, ActionDef>;
+/// Every declared Action name.
+pub type ActionNames = BTreeSet<String>;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct InterfaceDef {

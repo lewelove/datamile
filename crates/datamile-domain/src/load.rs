@@ -86,7 +86,7 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
     let mut vm = MediaVm::new()?;
     let evaluated = vm.evaluate_config(config_path)?;
     let media = read_media_manifest(&vm)?;
-    validate_media_schema(&media, &evaluated.manifest)?;
+    validate_media_schema(&media)?;
 
     let discovery = discover_roots(&vm, &media, &config_dir)?;
     if let Some((media_type, error)) = discovery.failures.first() {

@@ -21,24 +21,15 @@ _G.datamile.interface = function(name, t)
     }
 end
 
-local ACTION_FIELDS = { label = true, description = true, run = true }
+local ACTION_FIELDS = { run = true }
 
--- Fails when a field is not one of `label`, `description` or `run`, or when
--- `label`/`description` is not static text.
+-- Fails when a field is not `run`.
 local function validate_action(name, t)
     for field in pairs(t) do
         if not ACTION_FIELDS[field] then
             error(string.format(
-                "action '%s': unknown field '%s'; use label, description, or run",
+                "action '%s': unknown field '%s'; use run",
                 name, tostring(field)))
-        end
-    end
-
-    for _, field in ipairs({ "label", "description" }) do
-        local value = t[field]
-        if value ~= nil and (type(value) ~= "string" or value == "") then
-            error(string.format(
-                "action '%s': '%s' must be a non-empty string", name, field))
         end
     end
 end
@@ -54,11 +45,7 @@ _G.datamile.action = function(name, t)
     validate_action(name, t)
 
     table.insert(REGISTRY.actions_order, name)
-    REGISTRY.actions[name] = {
-        label = t.label,
-        description = t.description,
-        run = t.run
-    }
+    REGISTRY.actions[name] = { run = t.run }
 end
 
 _G.datamile.filter = function(name, t)
@@ -67,10 +54,16 @@ _G.datamile.filter = function(name, t)
     REGISTRY.filters[name] = t
 end
 
-_G.datamile.grouper = function(name, t)
-    __DATAMILE_DECLARE("d.grouper", name, REGISTRY.groupers)
-    table.insert(REGISTRY.groupers_order, name)
-    REGISTRY.groupers[name] = t
+_G.datamile.facet = function(name, t)
+    __DATAMILE_DECLARE("d.facet", name, REGISTRY.facets)
+    table.insert(REGISTRY.facets_order, name)
+    REGISTRY.facets[name] = t
+end
+
+_G.datamile.grouper = function(name)
+    error(string.format(
+        "d.grouper '%s' is not supported; declare d.facet with reads and select",
+        tostring(name)), 0)
 end
 
 _G.datamile.order = function(name, t)
@@ -91,19 +84,19 @@ local function preset_identity(owner, value)
     return role, name
 end
 
--- Fails when an option list is not a list of non-empty strings.
-local function preset_name_list(owner, field, value)
-    if value == nil then
-        return
-    end
-    if type(value) ~= "table" or not datamile.tbl.islist(value) then
-        error(string.format("%s: '%s' must be a list of strings", owner, field))
-    end
-    for _, entry in ipairs(value) do
-        if type(entry) ~= "string" or entry == "" then
-            error(string.format(
-                "%s: '%s' must be a list of non-empty strings", owner, field))
-        end
+local PRESET_FIELDS = {
+    label = true,
+    description = true,
+    action = true,
+    predicate = true,
+    sequence = true,
+    split = true,
+    presets = true,
+}
+
+local function validate_preset_text(owner, field, value)
+    if value ~= nil and type(value) ~= "string" then
+        error(string.format("%s: '%s' must be a non-empty string", owner, field))
     end
 end
 
@@ -113,9 +106,14 @@ _G.datamile.preset = function(identity, t)
     if type(t) ~= "table" then
         error(string.format("%s: expected table, got %s", owner, type(t)))
     end
-    preset_name_list(owner, "filters", t.filters)
-    preset_name_list(owner, "orders", t.orders)
-    preset_name_list(owner, "groupers", t.groupers)
+    for field in pairs(t) do
+        if not PRESET_FIELDS[field] then
+            error(string.format("%s: unknown field '%s'", owner, tostring(field)))
+        end
+    end
+    validate_preset_text(owner, "label", t.label)
+    validate_preset_text(owner, "description", t.description)
+    validate_preset_text(owner, "action", t.action)
     if t.presets ~= nil then
         if type(t.presets) ~= "table" or not datamile.tbl.islist(t.presets) then
             error(string.format(

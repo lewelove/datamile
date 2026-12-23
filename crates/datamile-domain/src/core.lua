@@ -8,8 +8,8 @@ _G.REGISTRY = {
     actions_order = {},
     filters = {},
     filters_order = {},
-    groupers = {},
-    groupers_order = {},
+    facets = {},
+    facets_order = {},
     orders = {},
     orders_order = {},
     presets = {}
@@ -61,17 +61,11 @@ function __DATAMILE_ASSERT_NAME(kind, name)
     assert_name(kind, name)
 end
 
--- The client map, as a list in declaration order. A Lua map has no order, so
--- Rust reads the list and builds the ordered map itself.
+-- The declared Action names in declaration order.
 function __DATAMILE_GET_ACTIONS()
     local result = {}
     for _, name in ipairs(REGISTRY.actions_order or {}) do
-        local action = REGISTRY.actions[name]
-        table.insert(result, {
-            name = name,
-            label = action.label,
-            description = action.description
-        })
+        table.insert(result, name)
     end
     return result
 end

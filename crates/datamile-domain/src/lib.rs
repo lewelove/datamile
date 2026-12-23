@@ -31,8 +31,8 @@ pub use action::{
 };
 pub use compiler::preview_root;
 pub use config::{
-    ActionDef, ActionMap, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef,
-    ServerConfig, available_threads, default_port, validate_jobs,
+    ActionNames, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef, ServerConfig,
+    available_threads, default_port, validate_jobs,
 };
 pub use engine::{ConfigSnapshot, MediaEngine};
 pub use evaluate::{

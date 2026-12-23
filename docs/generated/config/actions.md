@@ -1,22 +1,20 @@
 # `d.action`
 
 ```lua
-d.action(name, {
-    label = "Open album",
-    description = "Open a terminal in the album directory",
+d.action("play", {
     run = function(ctx) ... end,
 })
 ```
 
 One named operation. A client calls it with `POST /api/x`, and the CLI calls it
-with `datamile x`. Datamile ships no action of its own: every action is
-declared by the configuration.
+with `datamile x`. Datamile ships no action of its own: every action is declared
+by the configuration.
 
 ## The name
 
-The name must match `[a-z0-9_]+` and must contain at least one letter or
-underscore. An all-digit name is refused. A name outside this rule, such as
-`Open-Terminal` or `open.terminal`, fails the load.
+The name must match `[a-z0-9_]+` and must contain at least one non-digit. An
+all-digit name is refused. A name outside this rule, such as `Open-Terminal` or
+`open.terminal`, fails the load.
 
 A name is unique. A second declaration with the same name fails the load.
 
@@ -29,14 +27,9 @@ spelling. `datamile x` replaces `-` with `_` before lookup, so
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `run` | required | The function the action runs. |
-| `label` | none | The text a client shows. |
-| `description` | none | A second line a client can show. |
 
-A body without a `run` function fails the load. A field outside the three names
-fails the load, so a typo is not carried along unused.
-
-`label` and `description` are optional static text. A function, an empty string,
-or any other type fails the load.
+A body without a `run` function fails the load. A field outside `run` fails the
+load. Display text belongs to a Preset whose `action` names this Action.
 
 ## The run context
 
@@ -48,8 +41,8 @@ or any other type fails the load.
 | `options` | The trailing arguments, as a list of strings. |
 | `isatty` | `true` when the caller has a terminal on standard input. |
 
-`run` is called once per request, with every target in one context. A batch does
-not call `run` once per target.
+`run` is called once per request, with every target in one context. A batch
+does not call `run` once per target.
 
 ### One target
 
@@ -69,7 +62,6 @@ the value at that path, or `nil` when the path does not land.
 
 ```lua
 d.action("open_terminal", {
-    label = "Open Terminal",
     run = function(ctx)
         for _, target in ipairs(ctx.targets) do
             local dir = target.value.location.path
@@ -79,27 +71,29 @@ d.action("open_terminal", {
 })
 ```
 
-An omitted `steps` or `steps: []` gives the EntityLock table as `value`. A
-steps list `["nodes", "track", 1]` gives that node. A steps list
-`["tags", "album"]` gives the tag value.
+## Snapshot
 
-## The action map
-
-A client reads the declared actions as one flat map, keyed by name and in
-declaration order.
+`GET /api/init` and the socket `INIT` frame carry one sorted array of declared
+Action names:
 
 ```json
 {
-  "open_folder": {
-    "label": "Open folder",
-    "description": "Open the entity folder"
-  },
-  "open_terminal": { "label": "Open Terminal" }
+  "actions": ["play", "queue"]
 }
 ```
 
-A field that the config leaves out is absent. A client shows its own fallback
-text when `label` is absent.
+An action Preset carries the display text and names the Action:
+
+```lua
+d.preset({ "action", "play" }, {
+    label = "Play",
+    description = "Replace the queue with the chosen tracks",
+    action = "play",
+})
+```
+
+The client shows the Preset label and description and calls the Action by its
+`action` field value.
 
 ## Validation
 
@@ -108,8 +102,6 @@ text when `label` is absent.
 | the name matches `[a-z0-9_]+` and is not all digits | declaration |
 | the name is unique | declaration |
 | `run` is a function | declaration |
-| `label` and `description` are non-empty static strings | declaration |
-| no other field is present | declaration |
+| no field other than `run` is present | declaration |
 
 A declaration error stops `init.lua`.
-

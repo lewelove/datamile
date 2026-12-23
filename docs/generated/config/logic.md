@@ -2,263 +2,224 @@
 
 ```lua
 d.filter(name, def)
-d.grouper(name, def)
+d.facet(name, def)
 d.order(name, def)
 d.preset({ role, name }, def)
 ```
 
-The logic manifest: the filters, groupers, orders, and Presets a configuration
-declares. A logic unit is pure data plus hooks. The engine evaluates it after a
-Lock is compiled, and the Entity index keeps the result.
+The logic manifest holds the Filters, Facets, Orders, and Presets a
+configuration declares. A logic unit carries engine data and hooks. The engine
+evaluates it after a Lock is compiled, and the Entity index keeps the result.
+Interface text lives in Presets.
+
+## One universe
+
+Every indexed Entity has one uid inside `U`. Media type is a property of an
+Entity in that one index. Filter bitmaps, Facet value bitmaps, and Order
+sequences all use `U`.
+
+A read covers the Media type named by its first segment. A unit runs once per
+Entity per covering read. A unit with an `album` read and a `book` read runs
+for each album and each book.
 
 ## Reads
 
-Every Filter, Grouper, and Order declares `reads`. A read is a lock-rooted
+Every Filter, Facet, and Order declares `reads`. A read is a lock-rooted
 locator whose first step names a Media type.
 
 ```lua
-d.filter("owned", { reads = "album.objects.info", label = "Owned", match = ... })
-d.grouper("genre", { reads = { "album.tags.genre", "film.tags.genre" }, select = ... })
+d.filter("owned", { reads = "album.objects.info", match = ... })
+d.facet("genre", { reads = { "album.tags.genre", "book.tags.genre" }, select = ... })
+d.order("alpha", { reads = { "album.tags.album", "book.tags.title" }, sort = ... })
 ```
 
-- A string names one read. A list names several.
+- A string names one read. A non-empty list names several.
 - An empty string, an empty list, a non-list, a sparse list, a non-string entry,
-  and a missing field all fail the load.
+  and a missing field fail the load.
 - A locator that does not parse fails the load.
-- A first step that no media root declares fails the load.
+- A first step that names no declared Media type fails the load.
 - A duplicate locator in one unit fails the load.
-- An Order takes exactly one read per media type.
-- Steps after the first are not checked against the schema. A step that does
-  not land gives `nil` at runtime.
+- An Order takes exactly one read per Media type.
+- Steps after the first are syntax-checked only. A step that lands nowhere
+  gives `nil` at runtime.
 
-The unit runs once per Entity per covering read, and its coverage is the set of
-Media types named by the first step of its reads. A leaf locator is the form to
-prefer. A root read, such as `album`, lets the hook read any field under the
-entity, and a typo in the hook becomes `nil` at runtime.
-
-## Common fields
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `reads` | required | The lock-rooted locators the unit reads. |
-| `label` | none | Optional text a client shows. |
-
-If `label` is absent, the wire has no `label` key. A client falls back to the
-declared name.
+Each unit accepts only the fields its declaration defines. Any other field
+fails the load.
 
 ## `d.filter`
 
 ```lua
 d.filter("owned", {
     reads = "album.objects.info",
-    label = "Owned",
     match = function(info) return info.owned end,
 })
 ```
 
-`match` receives the value at the read. It must return `true`, `false`, or
-`nil`. Any other value fails that Entity with an error that names the unit, the
-locator, and the received type. `true` adds the Entity to the filter. A unit
-with no `match` function never matches.
+`match` is required. It receives the value at the read and returns `true`,
+`false`, or `nil`. A table, number, string, or other type fails that Entity's
+evaluation with an error that names the unit, the locator, and the received
+type. `true` adds the Entity to the Filter bitmap. `false` and `nil` add
+nothing.
 
-## `d.grouper`
+## `d.facet`
 
 ```lua
-d.grouper("genre", {
+d.facet("genre", {
     reads = "album.tags.genre",
-    label = "Genre",
-    groups = function(groups) return groups end,
     select = function(genre) return genre end,
+    values = function(values) return values end,
 })
 ```
 
-`select` receives the value at the read. It returns a non-empty string, a list
-of non-empty strings, or `nil`.
+`select` is required. It receives the value at the read and returns a non-empty
+string, a list of non-empty strings, or `nil`.
 
-| Return | Buckets |
+| Return | Facet values |
 | --- | --- |
-| a non-empty string | one bucket |
-| a list of non-empty strings | one bucket per entry |
-| `{}` or `nil` | no bucket |
+| a non-empty string | one value |
+| a list of non-empty strings | one entry per value |
+| `{}` or `nil` | no value |
 
 An empty string, a non-string entry, a non-list table, or another type fails
-that Entity with an error that names the unit, the locator, and the received
-type.
+that Entity's evaluation with an error that names the unit, the locator, and
+the received type. One Entity adds each value once, even across several reads.
+
+`values` is optional. It orders the observed facet values for View buckets and
+the snapshot.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `groups` | natural order | A table of strings or a function that orders all group names. |
+| `values` | natural order | A table of strings or a function over the observed values. |
 
-`groups` is a table of strings or a function. A function receives the observed
-group names in natural order and returns the ordered list. An omitted field
-keeps natural order. The result must contain each observed group exactly once.
-A missing group, extra group, duplicate, non-string, or non-list result fails
-the whole pass and keeps the previous state.
-
-The logic wire carries the ordered `groups` list. A value missing from the
-list is ignored in a View group response.
+A function receives the observed facet values in natural string order and
+returns the ordered list. The result must contain every observed value exactly
+once. A missing value, extra value, duplicate, non-string, or non-list result
+fails the whole evaluation pass and keeps the previous index active. A
+`values` field of another type fails the configuration load.
 
 ## `d.order`
 
 ```lua
 d.order("alpha", {
     reads = "album.tags.album",
-    label = "A-Z",
     sort = function(album) return album end,
 })
 ```
 
-`sort` receives the value at the read. It returns zero or more values. Each
-value is a string, a finite number, or `nil`. The return count is the tuple
-length, so trailing `nil` slots stay. Zero values or all-`nil` values mean
-keyless. An empty string is a valid string value. A unit with no `sort`
-function produces no key.
+`sort` is required. It receives the value at the read and returns zero or more
+values. Each value is a non-empty or empty string, a finite number, or `nil`.
+The return count is the tuple length, so trailing `nil` slots stay. Zero values
+or an all-`nil` tuple mean keyless. A table, boolean, function, thread, `NaN`,
+or infinity fails that Entity's evaluation with an error that names the unit,
+the locator, and the received type.
 
-A table, boolean, function, thread, `NaN`, or infinity fails that Entity with an
-error that names the unit, the locator, and the received type.
+A key sorts by these rules:
 
-### Sort keys
-
-A sort key is a tuple of hook return values, compared slot by slot:
-
-1. Numbers compare by value. Integers and floats mix.
-2. Strings compare in natural order.
-3. A number sorts before a string, and a string or number sorts before `nil`.
-4. A shorter tuple that is a prefix of a longer tuple sorts first.
-5. Equal hook tuples break by the Entity identity, so the order does not depend
-   on insertion order.
-
-A keyless Entity forms a tail after every keyed Entity.
+1. Compare tuple slots left to right.
+2. Numbers compare numerically. Strings compare in natural string order. A
+   number sorts before a string, and a number or string sorts before `nil`.
+3. A shorter tuple that is a prefix of a longer tuple sorts first.
+4. Equal tuples break by the Entity identity `(media type, id)` in natural
+   order.
+5. A keyless Entity sorts after every keyed Entity.
 
 ## `d.preset`
 
 ```lua
-d.preset({ "shelf", "ambient50" }, {
-    label = "Ambient 50",
-    set = { order = "ambient50_position" },
-    sequence = { order = "ambient50_position" },
-    filters = { "owned" },
-    orders = { "ambient50_position" },
-    groupers = { "decade" },
-    presets = { { "shelf", "other" } },
+d.preset({ "shelf", "ambient" }, {
+    label = "Ambient",
+    description = "Quiet albums",
+    predicate = { filter = "owned" },
+    sequence = { order = "alpha" },
+    split = { { facet = "genre" } },
+    presets = { { "action", "play" } },
 })
 ```
 
-A Preset is a named container over Logic units. Its identity is a two-element
-list `[role, name]`. The role is free-form text the client uses to pick a
-renderer, and the domain carries it as data.
+A Preset is a named interface record. Its identity is `[role, name]`. Both
+parts match `[a-z0-9_]+` and contain at least one non-digit. A duplicate
+`(role, name)` fails the load.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `label` | none | Optional non-empty text a client shows. |
-| `set` | `true` | The ready-made View set expression. |
-| `sequence` | `{ "reverse": false }` | The ready-made View sequence. |
-| `filters` | empty | Ordered Filter names for a client menu. |
-| `orders` | empty | Ordered Order names for a client menu. |
-| `groupers` | empty | Ordered Grouper names for a client menu. |
-| `presets` | empty | Child Preset references as `[role, name]` pairs. |
+| `label` | none | Optional non-empty display text. |
+| `description` | none | Optional non-empty second line of display text. |
+| `action` | none | Optional declared Action name offered by this Preset. |
+| `predicate` | none | A ready-made View predicate. |
+| `sequence` | none | A ready-made View sequence. |
+| `split` | none | A ready-made non-empty View split list. |
+| `presets` | none | Ordered child Preset references as `[role, name]` pairs. |
 
-The definition carries no `media` field, and an unknown field fails the load.
-Both identity strings match `[a-z0-9_]+` and contain at least one non-digit. A
-duplicate `(role, name)` fails the load.
+The definition is closed. Any other field fails the load. `predicate` is
+validated with the View predicate grammar. `sequence` is validated with the
+View sequence grammar. `split` names declared Facets and rejects an empty list
+and duplicate Facet names. `action` names a declared Action. Every child
+reference must name an existing Preset, must not repeat in one list, and the
+reference graph must be acyclic.
 
-Every name in `filters`, `orders`, and `groupers` must exist in its kind, and
-every child reference must name an existing Preset. A duplicate name in a list
-fails the load. The Preset graph must be acyclic. `set` and `sequence` are
-validated as data with the same rules as a View request. Every error names the
-Preset and the field.
+Presets are emitted verbatim. A field appears on the wire exactly when the
+declaration contains it. Role and name keys use natural name order. Reference
+lists keep declaration order.
 
-The logic layer validates a Preset at configuration load and never evaluates
-it. `INIT` and `LOGIC_UPDATE` carry the full Preset map in a top-level
-`presets` object beside `logic`, nested by role and then name. Each entry
-always carries `set` and `sequence`; an omitted `label` has no key; references
-stay two-element arrays; child Presets are not inlined; and list order is kept.
+## Snapshot sections
 
-## The read value
+`GET /api/init` and the socket `INIT` frame carry these top-level sections:
 
-A Filter, Grouper, or Order hook receives the value at its read, not the whole
-Lock. Each run gets a fresh deep copy, so a hook cannot change the value that
-the next run sees.
-
-A root read, such as `album`, gives the whole compiled entity:
-
-| Field | Value |
-| --- | --- |
-| `id` | the entity id |
-| `location` | `{ kind = "dir", path = <entity dir> }` |
-| `tags` | the tag map |
-| `objects` | the object map |
-| `images` | the image namespaces |
-| `nodes` | the node lists, with their tags and objects |
-
-```lua
-d.filter("has_tracks", {
-    reads = "album",
-    match = function(entity)
-        return #(entity.nodes.track or {}) > 0
-    end,
-})
+```json
+{
+  "revision": 42,
+  "media": ["album", "film"],
+  "filters": ["main_library", "vapor_memory"],
+  "orders": ["az", "default"],
+  "facets": {
+    "artist_tree": [],
+    "chroma": ["Unsorted", "Monochrome"]
+  },
+  "presets": {},
+  "actions": ["play", "queue"],
+  "ui_state": {}
+}
 ```
+
+- `media` lists declared Media type names in natural name order.
+- `filters` and `orders` list declared names in natural name order.
+- `facets` maps each Facet name in natural name order to its ordered facet value
+  list after an evaluation pass, or `[]` before a pass.
+- `presets` holds every Preset nested by role and name in natural name order.
+- `actions` lists declared Action names in natural name order.
+- `revision` increases on each committed server state publish.
+
+`LOGIC_UPDATE` carries the same snapshot fields with the new `revision` when a
+reload, reset, or facet value order changes.
 
 ## Evaluation
 
-The engine runs each Filter, Grouper, and Order once per Entity per covering
+The engine runs each Filter, Facet, and Order once per Entity per covering
 read.
 
-- `match` runs for filters.
-- `select` runs for groupers.
-- `sort` runs for orders.
-- A hook that raises an error fails the evaluation of that entity. The daemon
-  logs the error and indexes the entity with no logic result, so one broken
-  hook does not stop the pass.
-- A wrong return shape fails that Entity the same way, with an error that names
-  the unit, the locator, and the received type.
-- A unit that returned `false` or `nil` is absent from the result. The caches
-  only read names that matched.
-
-The evaluation runs again when the configuration reloads. A reload re-runs every
-hook against the stored Lock text, so no Lock is recompiled.
+- `match` runs for Filters.
+- `select` runs for Facets.
+- `sort` runs for Orders.
+- A hook that raises an error or returns a wrong shape fails that Entity's
+  evaluation. The daemon logs the error and the Entity contributes nothing to
+  Filter, Facet, or Order results. The rest of the pass continues.
+- After all Entity evaluations, each Facet `values` hook runs once over the
+  observed facet values. A bad result fails the pass and keeps the previous
+  index active.
+- An Update pass re-evaluates changed and new Entities. Clean Entities keep
+  their stored results. A configuration reload re-runs every hook against the
+  stored Lock text.
 
 ## Validation
 
-Phase 0 checks every logic unit before discovery.
-
 | Check | Error |
 | --- | --- |
+| the unit declares only allowed fields | the unit and unknown field are named |
 | the unit declares `reads` | the unit must declare at least one read |
 | every locator parses | the locator is not valid |
-| the first step names a declared media type | the unit reads an undeclared media type |
+| the first step names a declared Media type | the read names an undeclared Media type |
 | no locator appears twice | the unit declares a duplicate read |
-| an Order has one read per media type | the order takes one read per media type |
-| Preset references, lists, cycles, and queries | the Preset and field are named |
-
-## A full example
-
-```lua
-d.filter("owned", {
-    reads = "album.objects.info",
-    label = "Owned",
-    match = function(info) return info.owned end,
-})
-
-d.grouper("genre", {
-    reads = "album.tags.genre",
-    label = "Genre",
-    select = function(genre) return genre end,
-})
-
-d.order("alpha", {
-    reads = "album.tags.album",
-    label = "A-Z",
-    sort = function(album) return album end,
-})
-
-d.preset({ "shelf", "ambient" }, {
-    label = "Ambient",
-    set = { filter = "owned" },
-    sequence = { order = "alpha" },
-    filters = { "owned" },
-    orders = { "alpha" },
-    groupers = { "genre" },
-})
-```
+| an Order has one read per Media type | the order takes one read per Media type |
+| required hook is a function | the unit is missing its hook function |
+| Facet `values` is a table of strings, a function, or omitted | the Facet and field are named |
+| Preset identity, fields, references, cycles, and queries | the Preset and field are named |

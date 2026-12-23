@@ -215,7 +215,7 @@ The crate re-exports the types a caller needs to drive it:
 | Re-export | Source |
 | --- | --- |
 | `EntityKey`, `Step` | `datamile-lock` |
-| `ActionDef`, `ActionInput`, `ActionLock`, `ActionMap`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `ResolvedActionTarget`, `UpdateScope`, `default_port` | `datamile-domain` |
+| `ActionInput`, `ActionLock`, `ActionNames`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `ResolvedActionTarget`, `UpdateScope`, `default_port` | `datamile-domain` |
 | `XRequest`, `XResponse` | this crate's action API |
 | `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
 | `ShutdownSignal` | this crate's state |

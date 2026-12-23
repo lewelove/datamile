@@ -80,9 +80,9 @@ The system has three layers. A layer never reaches into the one above it.
 
 1. Compile. `d.media` and `d.node` read the files on disk and produce the
    Lock.
-2. Logic. `d.library`, `d.filter`, `d.grouper`, `d.order`, `d.shelf`, and
-   `d.cabinet` run over the compiled Entity. The logic layer does not walk the
-   disk the way a Compile does.
+2. Logic. `d.filter`, `d.facet`, `d.order`, and `d.preset` run over the
+   compiled Entity. The logic layer does not walk the disk the way a Compile
+   does.
 3. Serve and interface. `d.action`, `d.interface`, the HTTP routes, and the
    WebSocket frames. The web app is one client. A terminal client, a script, or
    your own front end talks to the same API.

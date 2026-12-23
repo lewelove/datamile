@@ -1,5 +1,8 @@
 # Media routes
 
+The Entity data read path is `POST /api/view`; see [view.md](view.md). These
+media routes remain available beside it.
+
 | Method | Path | Returns |
 | --- | --- | --- |
 | `GET` | `/api/media` | the Entity count of every Media type |

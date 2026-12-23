@@ -52,7 +52,7 @@ declaration:
 | `config` | the table passed to `d.config` |
 | `interfaces` | the declared interfaces |
 | `actions` | the declared actions |
-| `filters`, `groupers`, `orders`, `presets` | the declared logic units and Presets |
+| `filters`, `facets`, `orders`, `presets` | the declared logic units and Presets |
 | `*_order` | the order each unit was declared in |
 | `media_roots`, `media_nodes` | the declared schema |
 | `config_dir` | the configuration directory as a string |
@@ -130,7 +130,7 @@ The next start binds the new address. A reload never moves a live socket.
 | --- | --- |
 | [config.md](config.md) | `d.config`: storage, server, MPD, and compiler settings. |
 | [media.md](media.md) | `d.media` and `d.node`: the schema and its hooks. |
-| [logic.md](logic.md) | `d.filter`, `d.grouper`, `d.order`, and `d.preset`. |
+| [logic.md](logic.md) | `d.filter`, `d.facet`, `d.order`, and `d.preset`. |
 | [actions.md](actions.md) | `d.action`: named operations that clients and the CLI run. |
 | [interfaces.md](interfaces.md) | `d.interface`: named client launchers. |
 

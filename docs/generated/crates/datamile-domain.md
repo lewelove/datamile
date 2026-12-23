@@ -137,12 +137,7 @@ wider than the address width matches nothing, so a hand-built value cannot mean
 ### Actions and interfaces
 
 ```rust
-pub struct ActionDef {
-    pub label: Option<String>,
-    pub description: Option<String>,
-}
-
-pub type ActionMap = IndexMap<String, ActionDef>;
+pub type ActionNames = BTreeSet<String>;
 
 pub struct ActionTarget {
     pub media: String,
@@ -180,9 +175,7 @@ pub struct InterfaceDef {
 }
 ```
 
-- `ActionDef` is what a client shows. A field the config leaves out stays
-  absent.
-- `ActionMap` keeps declaration order.
+- `ActionNames` is the set of declared Action names.
 - `ActionTarget` is one request target. `steps` is optional; omitted and `[]`
   both select the whole Entity object.
 - `ResolvedActionTarget` adds the 1-based `lock_index` into the `locks` list.
@@ -367,7 +360,7 @@ pub struct ConfigSnapshot {
     pub state_root: PathBuf,
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
-    pub actions: ActionMap,
+    pub actions: ActionNames,
     pub manifest: LogicManifest,
     pub watch_roots: Vec<PathBuf>,
     pub state: MediaState,

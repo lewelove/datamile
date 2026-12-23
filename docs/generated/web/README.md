@@ -5,6 +5,7 @@ script, or the CLI talks to it.
 
 | Area | Path | Page |
 | --- | --- | --- |
+| Init | `/api/init` | [view.md](view.md) and [ws.md](ws.md) |
 | Media | `/api/media`, `/api/media/{type}`, `/api/media/{type}/{id}` | [media.md](media.md) |
 | View | `/api/view` | [view.md](view.md) |
 | Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |

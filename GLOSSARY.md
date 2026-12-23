@@ -96,20 +96,20 @@ Recompiling affected **Entities** or reloading configuration automatically in re
 ## Logic
 
 **Logic manifest**:
-The declared set of **Filters**, **Groupers**, **Orders**, and **Presets** in configuration.
+The declared set of **Filters**, **Facets**, **Orders**, and **Presets** in configuration.
 _Avoid_: manifest (unqualified)
 
 **Filter**:
-A named predicate restricting which **Entities** appear in a **View**.
+A named predicate over the value of its reads restricting which **Entities** appear in a **View**.
 
-**Grouper**:
-A named selector extracting bucket keys from each **Entity** for sidebar grouping.
+**Facet**:
+A named selector over the value of its reads that produces ordered facet values for sidebar buckets. Its optional `values` table or hook orders the observed values for buckets and the **Init snapshot**.
 
 **Order**:
 A named sort-key selector defining how **Entities** are ordered in a **View**.
 
 **Preset**:
-A named container record with identity `(role, name)` that carries a ready-made View query, ordered option lists, and child **Preset** references. The logic layer validates it at configuration evaluation time and the server emits it. It never evaluates it.
+A named interface record with identity `(role, name)` that carries optional `label`, `description`, `action`, `predicate`, `sequence`, `split`, and ordered child **Preset** references. The logic layer validates it at configuration evaluation time and the server emits it verbatim.
 
 **Preset role**:
 The first part of a **Preset** identity. The client uses it to choose a renderer. The domain carries it as data.
@@ -118,16 +118,16 @@ The first part of a **Preset** identity. The client uses it to choose a renderer
 A two-element array `[role, name]` that names one **Preset**.
 
 **View**:
-The ordered rows a **View** query returns: the **Entities** in the query's set, in the query's sequence order, with optional row trees and groups.
+The result of one View query: the matching targets in sequence order, optional projected trees, and optional split buckets.
 
-**View row**:
-One entry in a View response `targets` array. It carries `media`, the resolved `id`, and an optional `tree`.
+**View target**:
+One entry in a View response `targets` array. It carries `media` and the Entity `id`.
 
 **View tree**:
-The **Lock** value returned by a View after applying **Branches**. The response key is `tree`. The root is the full **Lock** envelope when Branches is `[]`, and the **Entity** object otherwise.
+The **Lock** value returned for one target under the View response `trees` object, keyed by Media type and Entity id. The root is the full **Lock** envelope when Branches is `[]`, and the **Entity** object otherwise.
 
-**Group**:
-A group name and the 0-based positions of the **View rows** in that group.
+**Bucket**:
+One split node with its **Facet** name, facet value, member targets in canonical identity order, and optional nested buckets for the next split level.
 
 **Read chunk**:
 Lua bytecode for one **Entity** and one read. It returns the value at the read's steps, or nil.
@@ -161,8 +161,11 @@ A named user-defined Lua operation invoked once over every **Action target** (or
 **Action context**:
 `{ targets, options, isatty }`. Each target carries `media`, `id`, optional `steps`, `lock`, and `value`, in request order with duplicates preserved.
 
-**Action map**:
-The flat map of declared **Actions** broadcast to clients, keyed by name in declaration order, each holding an optional label and description.
+**Action list**:
+The sorted array of declared **Action** names in the **Init snapshot**. Action display text lives in action **Presets**.
+
+**Init snapshot**:
+The object returned by `GET /api/init` and the socket `INIT` frame. It carries `revision`, declared `media` names, `filters`, `orders`, `facets`, `presets`, `actions`, and `ui_state`.
 
 **Interface**:
 A named client launcher declared in configuration (such as the web app).
@@ -176,11 +179,11 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - An **Entity** is keyed by its **Entity key**, lives in an **Entity dir**, and compiles to one **Lock**
 - An **Entity** contains nested **Nodes**, **Tags**, **Objects**, and **Images**
 - An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
-- A **Logic manifest** defines **Filters**, **Groupers**, **Orders**, and **Presets**
+- A **Logic manifest** defines **Filters**, **Facets**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
 - An **Action** receives an **Action context** whose **Action targets** are resolved from the **Entity index**
-- An **Action map** lists declared **Actions** for clients
+- The **Action list** names declared **Actions** for clients, and action **Presets** carry their labels and descriptions
 
 ## Flagged ambiguities
 

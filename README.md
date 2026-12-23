@@ -1,7 +1,8 @@
 # Design
 
-This folder holds the target model. Each document owns one domain and
-describes the target state.
+This folder holds the target model of the whole codebase. Each document owns
+one area and describes the target state. The model covers the crates,
+`interfaces/`, and `actions/`.
 
 ## Documents
 

@@ -1,0 +1,206 @@
+# View API
+
+The View query is one request object that selects targets, orders them, splits them into buckets, and projects row trees. `POST /api/view` returns the complete response document. The live view socket in `ws-view.md` uses the same request fields and the same response sections; this document owns their definitions.
+
+## Request
+
+```json
+POST /api/view
+{
+  "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
+  "sequence": { "order": "az" },
+  "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
+  "branches": [["tags"], ["images"], ["objects"]]
+}
+```
+
+The request has exactly these top-level keys: `predicate`, `sequence`, `split`, `branches`. Any other key is an error.
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `predicate` | no | `true` | The boolean condition choosing the target Entities over `U` |
+| `sequence` | no | `{ "reverse": false }` | The order of the target list |
+| `split` | no | no buckets | An ordered list of facet leaves that group the targets into nested buckets |
+| `branches` | no | no trees | The Lock projection paths that produce each target's tree |
+
+### `predicate`
+
+The predicate grammar and evaluation are defined in `logic-model.md`. It is `true`, `false`, or one object from: media, media with id, filter, facet with optional value, order, `and`, `or`, `not`.
+
+- An omitted predicate means `true`, the full universe `U`.
+- Unknown names, unknown fields, and wrong value types are errors that name the field path.
+- A known Media type with an absent Entity id selects nothing and is not an error.
+
+### `sequence`
+
+The sequence shape and order rules are defined in `logic-model.md`. It is `{ "order"?: "name", "reverse"?: bool }` with at least one key.
+
+- An omitted sequence is `{ "reverse": false }`, the builtin identity sequence over `(media_type, id)` in natural order.
+- The sequence walks the Order's sequence form, which is the full universe `U` including the keyless tail.
+- `reverse` reverses the full sequence, including the keyless tail.
+- `{}` and unknown keys are errors; an unknown Order name is an error.
+
+The targets are the Entities in the sequence order that satisfy the predicate. Each Entity appears at most once.
+
+### `split`
+
+`split` is a non-empty list of facet leaves. Each element is an object with exactly one key:
+
+```json
+{ "facet": "genre" }
+```
+
+- The facet name must be a declared Facet.
+- Any other key, a missing or non-string facet, an unknown facet, a duplicate facet name in one split, or an empty `split` list is an error.
+- The list order is the bucket nesting order: the first facet makes the top-level buckets, the second makes their children, and so on.
+- The same `{ "facet": "name" }` shape is a valid predicate leaf. In a predicate it selects Entities with any value of that Facet; in `split` it names a level of buckets.
+
+### `branches`
+
+`branches` is optional. It has two forms:
+
+- A list of `Steps` paths applying to every target.
+- A map from Media type to a list of `Steps` paths. Each key must be a declared Media type. A target whose Media type is absent from the map gets no tree entry.
+
+A branch is an entity-rooted `Steps` path as defined in `locator.md`. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock.
+
+Tree rules:
+
+- Branches overlay one another by shared prefix. A path that is a prefix of another wins; the narrower path adds nothing.
+- A leaf value is the value at that path in the Entity object.
+- A key the Lock does not hold stays absent. The tree never invents a key or writes `null` for a missing object key.
+- A path that ends at an array returns the whole array unchanged.
+- `branches: []` has no branches and returns the full Lock envelope `{ [media] = entity }` as the tree root.
+- `branches: [[]]` is one branch with zero steps and returns the whole entity object as the tree root.
+- A malformed branch `Steps` list, or a branches map key that is not a declared Media type, is an error before any Entity is read.
+
+Array rules:
+
+- An array in the tree has the same length as the source array.
+- Position `j` is 0-based and corresponds to source index `j + 1` in the `Steps` path.
+- When source index `j + 1` is selected, position `j` holds the selected value. When it is not selected, position `j` is `null`.
+- An absent source array key stays absent. An empty source array produces an empty array.
+- An index above the source length produces no position. A client reads it as absent or `null` by its own bounds check.
+
+## Response document
+
+The response has up to three sections:
+
+```json
+{
+  "targets": [
+    { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" },
+    { "media": "album", "id": "Aphex Twin - 1996 - Richard D. James Album" }
+  ],
+  "trees": {
+    "album": {
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "images": {}, "objects": {} },
+      "Aphex Twin - 1996 - Richard D. James Album": { "tags": {}, "images": {}, "objects": {} }
+    }
+  },
+  "buckets": [
+    {
+      "facet": "artist_tree",
+      "value": "Aphex Twin",
+      "targets": [
+        { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" },
+        { "media": "album", "id": "Aphex Twin - 1996 - Richard D. James Album" }
+      ],
+      "buckets": [
+        {
+          "facet": "year",
+          "value": "1996",
+          "targets": [ { "media": "album", "id": "Aphex Twin - 1996 - Richard D. James Album" } ]
+        },
+        {
+          "facet": "year",
+          "value": "2005",
+          "targets": [ { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" } ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+A target reference is always `{ "media": "type", "id": "entity-id" }`.
+
+### `targets`
+
+- Always present, as an array.
+- Each target identifies one selected Entity.
+- Order is the requested `sequence` order. This array is the only place View order is written.
+- A selected Entity appears once.
+
+### `trees`
+
+- Present only when `branches` was requested. It is absent when `branches` was omitted.
+- An object keyed by Media type, then Entity id. Each value is that target's tree from the branch projection.
+- A target with no branch projection, for example a Media type absent from a branches map, has no entry.
+- When `branches` was requested and there are no targets, `trees` is `{}`.
+- Tree order is not significant. A client looks up a tree by the target's Media type and id.
+- A complete View replaces the tree of a target as one value. A delta may replace or remove one target's tree without touching others.
+
+### `buckets`
+
+- Present only when `split` was requested. It is absent when `split` was omitted.
+- It is an array of bucket nodes at the first split level. If `split` was requested and there are no matches, `buckets` is `[]`.
+
+Each bucket node has:
+
+| Field | Meaning |
+| --- | --- |
+| `facet` | The Facet name of this split level |
+| `value` | The facet value naming this bucket |
+| `targets` | The member target references |
+| `buckets` | Nested buckets for the next split level, at non-final levels |
+
+Bucket rules:
+
+- Bucket order is the Facet's declared `values` order, or natural string order when no order is declared. It is never View order.
+- A bucket appears only when at least one target in its parent has that facet value. Empty buckets are omitted.
+- A non-final bucket always carries `buckets`. It is `[]` when no member target has a value for the next Facet.
+- A final-level bucket omits `buckets`.
+- `targets` is membership as a set of target references. It is not ordered by View order. It is serialized in canonical target identity order; a client renders member rows using the top-level `targets` order.
+- A target appears at most once in one bucket.
+- A multi-valued Facet places the target in each of its value buckets at that level. Nesting can place the same target under several bucket paths.
+- A target with no value for a Facet is absent from that level's buckets but remains in its parent bucket's `targets`.
+- `facet` and `value` form the bucket identity and equal the predicate leaf `{ "facet": "...", "value": "..." }`. A bucket can be sent back as a predicate leaf to select its members.
+
+### Single-entity read
+
+A focused Entity read is a View with `predicate: { "media": "...", "id": "..." }`, no `sequence`, no `split`, and `branches: [[]]`. The response is one target and its whole entity tree.
+
+## Validation and errors
+
+HTTP errors use the JSON body `{ "error": "<message>" }`.
+
+| Condition | Result |
+| --- | --- |
+| Malformed JSON body or not an object | `400` naming the body |
+| Unknown top-level key | `400` naming the key |
+| Malformed predicate, wrong value type, unknown Filter, Facet, Order, Media type, or facet value | `400` naming the field path |
+| `sequence: {}`, unknown key in sequence, unknown Order | `400` naming the field |
+| `split` not a non-empty list, bad facet leaf, unknown Facet, duplicate Facet | `400` naming the field path |
+| Malformed branch `Steps` list or unknown branches map key | `400` naming the field path before any Entity is read |
+| Known Media type with an absent Entity id | `200` with no matching target |
+| Stored Lock unreadable during tree projection | `500` naming the target and error |
+
+Data absence is not an error. A missing branch value stays absent. A missing array position in the tree is `null`. A missing target id selects nothing.
+
+## Cost
+
+- The predicate evaluates one bitmap over `U` from precomputed Filter, Facet, and Order bitmaps, with bitmap `and`, `or`, and `not`.
+- The sequence walks one cached Order sequence or the builtin identity sequence, then filters it by the predicate bitmap.
+- The split walks the selected targets once per split level. It adds no second query.
+- The tree projection walks the selected branches for each target with a projection. A projection cache keyed by target identity and the requested branch list avoids re-reading an unchanged Lock object. A complete tree is cached with the target record and invalidated when the Lock changes.
+- No Lua runs during a View request.
+
+## Boundaries
+
+- The predicate grammar is closed. There are no joins, aggregates, arbitrary comparisons, or query-time hooks.
+- Pagination and limits are not part of this model. The response carries every matching target and the client slices it.
+- Search is not modeled here. A future search predicate leaf will evaluate to one bitmap over `U` and compose with the existing grammar.
+- The response document is shared with `ws-view.md`; HTTP always returns the complete document. The live socket adds the `type`, `view`, and frame rules defined there.
+- Preset composition is defined in `presets.md`. Presets carry ready-made `predicate`, `sequence`, and `split` values that fit this request unchanged.
+- Action invocation over selected targets is defined in `actions.md`. View targets are already the target shape actions accept, except optional `steps`.

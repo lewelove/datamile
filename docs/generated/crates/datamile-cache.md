@@ -123,6 +123,7 @@ pub enum CacheError {
 | `Io` | the read or the stat failed |
 | `JsonParse` | the text is not valid JSON |
 | `TomlParse` | the text is not valid TOML |
-| `JsonSerialize` | the store of a computed value failed |
+| `JsonSerialize` | reserved for a computed value that cannot serialize; the current write path ignores a failed serialization and returns the computed value |
 
-`Io` and `JsonSerialize` convert with `?`, so a caller can use `?` on both.
+`Io`, `JsonParse`, and `TomlParse` convert with `?`, so a caller can use `?` on
+them.

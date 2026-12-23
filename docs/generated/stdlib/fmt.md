@@ -30,9 +30,9 @@ d.fmt.duration(0 / 0)    -- error
 
 Formats a byte count with one of `B`, `KB`, `MB`, `GB`, or `TB`.
 
-A count below 1024 must be a whole number. The call writes it without a
-fraction, and a fraction raises an error. A count of 1024 or more is divided by
-1024 and shown with one decimal. The unit stops at `TB`.
+A count below 1024 is shown with `%d`, which truncates any fraction. A negative
+or non-finite count raises an error. A count of 1024 or more is divided by 1024
+and shown with one decimal. The unit stops at `TB`.
 
 ```lua
 d.fmt.bytes(0)             -- "0 B"

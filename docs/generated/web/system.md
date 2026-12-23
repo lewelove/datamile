@@ -116,7 +116,7 @@ debounce delay.
 2. Re-evaluates every Logic manifest hook over the stored Locks.
 3. Rebuilds the Entity index caches and swaps the config and the
    `Host`/`Origin` allowlist.
-4. Broadcasts `LOGIC_UPDATE` over `/ws` with the new snapshot and revision.
+4. Broadcasts `CONFIG_UPDATE` over `/ws` with the new revision.
 
 The body is empty. The response is `{ "status": "ok" }`.
 
@@ -137,7 +137,7 @@ The body is empty. The response is `{ "status": "ok" }`.
 Rebuilds the Entity index from every Lock file on disk.
 
 - The response is `{ "status": "ok" }`.
-- The Daemon broadcasts `LOGIC_UPDATE` with the snapshot and the new revision.
+- The Daemon broadcasts `CONFIG_UPDATE` with the new revision.
 - A rebuild that fails answers `500` with `{ "error": "<message>" }`.
 
 The route does not compile anything. It reads the Locks the last pass wrote.

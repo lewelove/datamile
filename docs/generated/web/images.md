@@ -19,12 +19,13 @@ format. The daemon keeps it in memory, or on disk when the request asks for it.
 | --- | --- | --- |
 | `size` | the master edge | The longest edge of the result. `1` to `4096`. |
 | `filter` | `catmullrom` | The resampling filter. |
-| `quality` | `100` | JPEG quality, `1` to `100`. Other formats ignore it. |
+| `quality` | `100` | JPEG quality, `1` to `100`. A present value must be in range for every format; other formats ignore it. |
 | `cache` | `false` | `true` saves a rendered derivative on disk. |
 
 A filter name is one of `box`, `bilinear`, `catmullrom`, `gaussian`, `hamming`,
 `lanczos`, or `mitchell`. A format is one of `qoi`, `bmp`, `png`, `jpg`, or
-`jpeg`. A `cache` value that is not `true` or `false` answers `400`.
+`jpeg`. A `cache` value that is not `true` or `false` answers `400`. A
+`quality` value outside `1..=100` answers `400` for every format.
 
 ### What each method does
 
@@ -48,7 +49,7 @@ the same derivative each render in memory, because neither one writes a file.
 The daemon runs at most `compiler.jobs` renders at the same time, or the
 available parallelism when that value is not set. The daemon reads this value
 when it starts, so a later change to `compiler.jobs` does not change the render
-budget. A value of `0` still allows one render.
+budget. A value of `0` fails the configuration load.
 
 A client sends `HEAD ?cache=true` to warm a derivative on disk without a
 transfer. A client sends `HEAD` without `cache` to make sure that an address

@@ -55,7 +55,7 @@ discovery failure, and a bind failure.
 The HTTP and WebSocket routes are documented in `../web/`. In short:
 
 - `/api/*` answers media, playback, images, state, and the update stream.
-- `/ws` pushes the Entity index, logic updates, and MPD status.
+- `/ws` pushes the snapshot, state updates, View frames, and MPD status.
 - `/api/identity` reports the configuration path, the version, and the last
   reload error. Every delegating command compares it before it sends work.
 

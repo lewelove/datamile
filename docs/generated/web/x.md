@@ -87,4 +87,5 @@ Resolution reads the in-memory index, never the file on disk.
 | `403` | The `Host` or `Origin` guard refused the request. |
 | `404` | The Action is not declared, or the Entity is not indexed. |
 | `415` | The body arrived without a JSON content type. |
+| `422` | The body is malformed JSON. |
 | `500` | A stored lock is unreadable, or the Action raised an error. |

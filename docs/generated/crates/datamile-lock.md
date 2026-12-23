@@ -192,8 +192,9 @@ pub enum Location {
 `EntityLocation` is the directory a lock was compiled from. Its wire form is
 `{ "kind": "dir", "path": "..." }`.
 
-- The path must be absolute. A relative path fails with
-  `LockError::RelativeLocation`.
+- The path must be absolute. During lock JSON parsing, a relative path is a
+  JSON error wrapped as `LockError::Json`. The crate-private constructor
+  rejects it with `LockError::RelativeLocation`.
 - The field stays private, so a caller cannot build a relative location later.
 
 `Location` is where one node lives. It carries a `kind` tag: `dir` or `file`.
@@ -333,7 +334,7 @@ Every way a lock read, parse, or write can fail.
 | `RelativeNodeLocation { media_type, id, path }` | a node location path is not absolute |
 | `Json(serde_json::Error)` | the text is not a valid lock |
 | `MediaTypeMismatch { expected, found }` | the envelope names another media type |
-| `InvalidTargetPath(String)` | a target path has bad syntax or does not land in the lock |
+| `InvalidTargetPath(String)` | a target path has bad syntax |
 | `ReadOnly { path }` | the write hit a permission error or a read-only filesystem |
 | `Write { path, source }` | any other write error |
 

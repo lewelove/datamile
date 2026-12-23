@@ -256,6 +256,10 @@ impl MediaVm {
         media_type: &str,
         read_chunks: &BTreeMap<String, BytecodeChunk>,
     ) -> anyhow::Result<EvaluatedEntity>;
+    pub fn evaluate_facet_values(
+        &self,
+        observed: &HashMap<String, Vec<String>>,
+    ) -> anyhow::Result<HashMap<String, Vec<String>>>;
     pub fn build_read_chunks(
         &self,
         media_type: &str,
@@ -280,6 +284,8 @@ A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
   the entry.
 - `evaluate_logic_chunks` loads the Entity's read chunks, calls them per read,
   and returns the typed result. A malformed chunk fails that Entity.
+- `evaluate_facet_values` runs each Facet `values` hook once over the observed
+  facet values and returns the ordered lists.
 - `build_read_chunks` builds read chunks for the given locators from the stored
   Lock text.
 
@@ -294,6 +300,8 @@ impl MediaEngine {
     pub fn new(config_path: PathBuf) -> Self;
     pub fn shared(&self) -> Arc<MediaShared>;
     pub fn load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
+    pub fn prepare_load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
+    pub fn install_state(&self, state: &MediaState) -> anyhow::Result<()>;
     pub fn state(&self) -> anyhow::Result<MediaState>;
     pub fn scan_locks<'a>(
         &self,
@@ -327,6 +335,9 @@ impl MediaEngine {
 
 The concrete engine. It knows nothing about HTTP, WebSocket payloads, or the
 entity index.
+
+`open_logic_vm(config_path)` opens a config-only `MediaVm` for a logic
+evaluation pass.
 
 - `new` stores the `init.lua` path. A reload re-reads exactly this file.
 - `shared` returns the shared slot that holds the loaded state and the external
@@ -544,8 +555,9 @@ impl PassOutcome {
 }
 ```
 
-`classification` reports `Added` for a key the entity index did not know,
-`Updated` when the lock bytes changed, and `Unchanged` otherwise.
+`classification` reports `Added` for a key the pass did not know from the
+previous state entries, `Updated` when the lock bytes changed, and `Unchanged`
+otherwise.
 
 ### `run_local`
 

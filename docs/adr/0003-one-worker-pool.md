@@ -1,6 +1,6 @@
 # One worker pool for every pass that runs Lua VMs on several threads
 
-Compiling entities and evaluating logic both run Lua on several threads, and both are moving onto one shape. The shape lives in one place: `crates/datamile-domain/src/worker_pool`. Compiling uses it today. Logic evaluation keeps its own chunked evaluator until the change that adds its cost gate lands, and that change deletes it.
+Compiling entities and evaluating logic both run Lua on several threads, and both use one shape. The shape lives in one place: `crates/datamile-domain/src/worker_pool`.
 
 A pass builds a Rayon pool with a fixed thread count, runs one closure on every thread of it with `broadcast`, and collects what each thread produced. The closure owns its VM. It opens one on its own stack when it takes its first item, and keeps it for the rest of the pass.
 

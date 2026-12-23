@@ -105,8 +105,8 @@ become no-ops and no status is broadcast.
 | --- | --- | --- |
 | `jobs` | none | Number of compile workers. |
 
-`jobs = nil` means the available parallelism. `jobs = 0` also means one worker,
-because the engine never builds a pool with zero threads.
+`jobs = nil` means the available parallelism. `jobs = 0` or a value above the
+available parallelism fails the configuration load.
 
 A pass never starts more workers than it has roots to compile.
 

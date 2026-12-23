@@ -67,10 +67,9 @@ back to another configuration.
 | `1` | The command failed, or one part of it failed. |
 | `2` | The arguments did not parse. This is the parser's own code. |
 
-A top-level failure prints `Error: <message>` to standard error. The message
-keeps the full context chain, so the last line names the cause and the earlier
-lines name the steps. A per-target failure of `x` prints `error: <message>`
-instead.
+A top-level failure prints `Error: <message>` to standard error on one line. The
+message uses the full context chain joined with `: `, so the cause stays on the
+same line. A per-target failure of `x` prints `error: <message>` instead.
 
 A failed Update pass and a failed Action run exit `1`, even under `--silent`.
 `--silent` hides the log lines, never the status.

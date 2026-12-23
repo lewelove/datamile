@@ -23,9 +23,10 @@ name.
 
 Appends a range of `src` to `dst` and returns `dst`. The call changes `dst`.
 
-`start` defaults to `1` and `finish` defaults to `#src`. A bound must be an
-integer. `start` must be inside `1..#src`, and `finish` must be inside
-`start..#src`.
+`start` defaults to `1` and `finish` defaults to `#src`. A `false` bound
+behaves like an omitted bound because the Lua `or` default applies first. A
+present non-integer bound raises an error. `start` must be inside `1..#src`,
+and `finish` must be inside `start..#src`.
 
 An empty `src` adds nothing. A `start` or a `finish` on an empty `src` raises an
 error.

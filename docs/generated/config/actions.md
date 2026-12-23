@@ -39,7 +39,7 @@ load. Display text belongs to a Preset whose `action` names this Action.
 | --- | --- |
 | `targets` | Every target, in request order. Empty for a targetless run. |
 | `options` | The trailing arguments, as a list of strings. |
-| `isatty` | `true` when the caller has a terminal on standard input. |
+| `isatty` | `true` when a CLI caller has a terminal on standard input; `false` for `/api/x`. |
 
 `run` is called once per request, with every target in one context. A batch
 does not call `run` once per target.

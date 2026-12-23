@@ -42,9 +42,10 @@ pub fn expand_path(raw: &str) -> PathBuf;
   `nil` field becomes an omitted key, not a JSON `null`, which is what every
   reader in the library expects.
 - `expand_path` expands a leading `~` to the home directory of the current user.
-  `"~"` becomes the home directory, `"~/music"` becomes `<home>/music`, and
-  every other input comes back unchanged. A missing home directory leaves the
-  input untouched.
+  Any path with a leading `~` becomes `<home>` joined with the rest, so `~`
+  becomes `<home>`, `~/music` becomes `<home>/music`, and `~other/music`
+  becomes `<home>/other/music`. An input without a leading `~` comes back
+  unchanged. A missing home directory leaves the input untouched.
 
 The crate keeps its own copy of `expand_path` on purpose. It must not depend on
 `datamile-fs`.

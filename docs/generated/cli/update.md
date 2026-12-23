@@ -32,7 +32,8 @@ process:
 
 1. Load the configuration and run discovery.
 2. Run the pass over the discovered root Entities.
-3. Print `Started`, one line per root Entity, and `Finished`.
+3. Print `Started`, an event line for each Compile that produces one, and
+   `Finished`.
 4. Release the lock.
 
 A discovery failure stops the command before the pass, with exit `1`.

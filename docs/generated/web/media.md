@@ -19,8 +19,8 @@ can contain `/`.
 { "types": { "album": 120, "book": 40 } }
 ```
 
-One entry per indexed Media type. A Media type with no indexed Entity is
-absent.
+One entry per declared Media type. A Media type with no indexed Entity has
+count `0`.
 
 ## `GET /api/media/{media_type}`
 

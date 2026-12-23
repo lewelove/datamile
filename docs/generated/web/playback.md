@@ -12,9 +12,9 @@
 | `POST` | `/api/playback/clear` | clear the queue |
 | `POST` | `/api/playback/toggle-pause` | pause, resume, or start the current song |
 
-Every route answers `{ "status": "ok" }` with `200`. The route answers once the
-command is queued, not after MPD runs it. A command that MPD refuses goes to
-the Daemon log, not to the caller.
+Every `POST` route answers `{ "status": "ok" }` with `200`. The route answers
+once the command is queued, not after MPD runs it. A command that MPD refuses
+goes to the Daemon log, not to the caller.
 
 A `POST` under `/api/` also passes the `Host` and `Origin` guard, so a refused
 request answers `403`.

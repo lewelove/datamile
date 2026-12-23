@@ -67,8 +67,8 @@ levels above it.
 
 ## Layer rules
 
-The `lint` script in `devenv.nix` enforces most of these rules. A change that
-breaks one of them fails the gate. The last rule is a review rule.
+The `lint` script in `devenv.nix` enforces every rule below except the action
+dependency rule.
 
 - `datamile-domain` must not depend on `datamile-server`. The engine returns
   typed records. The server owns the async queue and the entity index.
@@ -91,10 +91,12 @@ breaks one of them fails the gate. The last rule is a review rule.
 Three crates have a strict runtime shape. A caller that breaks it sees a hang
 or a panic, not a compile error.
 
-- `datamile-domain` is synchronous and single-threaded. One `MediaVm` belongs to
-  one thread. The server keeps it alive on one blocking thread.
-- `datamile-server` owns the only async runtime. It starts the MPD actor, the
+- `datamile-domain` is synchronous and runs one `MediaVm` on one thread. It also
+  runs compile and evaluation work on its own worker pool. The server keeps the
+  main VM alive on one blocking thread.
+- `datamile-server` owns the daemon's Tokio runtime. It starts the MPD actor, the
   watcher, and the HTTP listener. It calls the engine through `spawn_blocking`.
+  The CLI and some action binaries also use Tokio for their own async work.
 - `datamile-mpd` is async and reconnects on its own. Its status feed is a
   broadcast channel, so any number of consumers can read the same snapshot.
 

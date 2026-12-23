@@ -87,8 +87,6 @@ Save this script as `search-cover.py`, make executable, and provide the action r
 
 ```lua
 d.action("search_cover", {
-  label = "Search Cover",
-  description = "Search high-res artwork on MusicHoarders",
   run = function(ctx)
     for _, target in ipairs(ctx.targets) do
       local album = target.lock[target.media]

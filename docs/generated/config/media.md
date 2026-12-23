@@ -116,9 +116,8 @@ A location has one of two shapes:
 | file | `path`, `mtime`, `byte_size` |
 | dir | `path` |
 
-`location.path` is relative to the entity directory when the item is inside it.
-An item outside the entity directory keeps an absolute path and becomes a
-watched dependency.
+`location.path` is the canonical absolute path. An item outside the entity
+directory becomes a watched dependency.
 
 The `ctx` hook runs first and can add fields. Then the engine adds `tags` and
 `objects`. The `sort` hook runs last, so it can read both.
@@ -142,13 +141,13 @@ The node `select` receives the parent context. It can return:
 
 | Return | Meaning |
 | --- | --- |
-| a list | one item per entry, in list order |
+| a table | a list with one item per entry, in list order |
 | a string | one physical item at that path |
-| a table | one virtual item, which becomes `ctx.item` |
 | `nil` | no items |
 
-An item in a list can be a path string or a table. A path resolves against the
-root entity directory. A missing path fails the compile.
+A list entry can be a path string or a table. A string entry resolves against
+the root entity directory. A missing path fails the compile. A table entry is
+a virtual item and becomes `ctx.item`.
 
 A virtual item has no location. It exists only in the lock.
 
@@ -203,12 +202,13 @@ album.object("info", function(_ctx) return { owned = true } end)
   every depth.
 - Object keys are sorted, so two equal objects produce equal bytes.
 - A hook can read another object through `ctx.objects.<name>`. The engine
-  evaluates it on first read and caches the result.
+  evaluates it on first read and caches a non-`nil` result. A `nil` result
+  runs again on the next read.
 - A cycle between two objects fails the compile and names the object.
 
 ### `image`
 
-The hook returns one image specification or `nil`.
+The hook returns one image specification, a list of specifications, or `nil`.
 
 ```lua
 album.image("main", function(ctx)
@@ -269,8 +269,10 @@ A node `sort` returns one sort value.
 sort = function(ctx) return { ctx.tags.tracknumber, ctx.tags.title } end
 ```
 
-A value uses the same rules as an order sort key. See
-[logic.md](logic.md#sort-values).
+A node sort value can be `nil`, a boolean, a finite number, a string, or a
+flat list of those values. A list can hold `nil` holes. A nested table, a map
+key, an index below 1, a non-finite number, a function, or a thread fails the
+compile and names the node.
 
 The engine sorts a node list when its node declares `sort`. The order is:
 
@@ -279,9 +281,7 @@ The engine sorts a node list when its node declares `sort`. The order is:
 3. For two physical items, the path in natural order.
 4. For two virtual items, the order `select` returned.
 
-A `nil` sort value sorts last. A sort value that JSON cannot hold fails the
-compile and names the node. That covers a nested table, a map, an index below
-1, a non-finite number, a function, and a thread.
+A `nil` sort value sorts last.
 
 ## The engine readers
 
@@ -357,7 +357,7 @@ is reported as a Failed event and skipped, so the rest of the pass continues.
 
 | Check | Error |
 | --- | --- |
-| `init` resolves to a directory | the init is not a directory |
+| `init` resolves to a path | the init path cannot be resolved |
 | a selected path is a directory | the media root selected a non-directory |
 | roots of one media type do not nest | the roots cannot nest |
 

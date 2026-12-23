@@ -87,7 +87,7 @@ The in-memory map from external input files (outside any **Entity dir**) to the 
 _Avoid_: index (unqualified), dependency index
 
 **Entity index**:
-The **Daemon**'s in-memory catalog of discovered **Entities** and their compiled **Locks**, holding **Playable URIs** and image references.
+The **Daemon**'s in-memory catalog of discovered **Entities** and their compiled **Locks**, holding their **Locations**, and image references.
 _Avoid_: index (unqualified), database
 
 **Hot reload**:

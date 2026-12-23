@@ -22,8 +22,9 @@ pub enum ImageWireFormat {
 }
 ```
 
-- `MAX_IMAGE_DIMENSION` is the hard upper bound for a rendered master and for a
-  derivative edge. A larger request is clamped to it.
+- `MAX_IMAGE_DIMENSION` is the hard upper bound for derivative edges and
+  rendered masters, except `FitMode::Crop` uses the requested target dimensions
+  unchanged. A larger non-crop request is clamped to it.
 - `FitMode::Crop` fills the target box and cuts the overflow. `FitMode::Inside`
   fits the source inside the box and keeps its aspect ratio.
 - `ImageWireFormat::mime_type()` returns the HTTP type: `image/x-qoi`,

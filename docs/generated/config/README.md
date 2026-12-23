@@ -35,9 +35,9 @@ discovery, and actions.
 
 ### Compile VMs
 
-A compile pass opens one VM per worker. Each worker evaluates `init.lua` once
-before it takes its first Entity. A hook therefore runs against a fresh copy of
-the configuration globals.
+A compile pass opens one VM per worker. A worker opens its VM when it takes
+its first Entity, and that VM evaluates `init.lua` once. A hook therefore runs
+against a fresh copy of the configuration globals.
 
 A failed Compile drops its worker's VM, so the next Entity starts on a fresh
 configuration. Keep `init.lua` free of side effects that must happen only once.
@@ -78,8 +78,8 @@ directory.
 
 A Compile cannot read a Lock. While a Compile runs, every `d.fs` reader refuses
 a `*.lock.json` path and every directory walk hides Lock files. The guard drops
-when the Compile ends, even on an error, so one failed Compile leaves the VM
-usable.
+when the Compile ends, even on an error. A failed Compile also drops its
+worker's VM, so the next Entity opens a fresh VM.
 
 ### The per-Entity memo
 

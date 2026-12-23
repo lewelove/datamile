@@ -97,8 +97,8 @@ d.fs.joinpath("", nil, "")                        -- ""
 Returns an absolute path.
 
 A relative path resolves against the working directory of the process. An
-absolute path stays as it is. The function expands `$VAR`, `${VAR}`, and `~`
-before it decides.
+absolute path is normalized (`/a/../b` becomes `/b`). The function expands
+`$VAR`, `${VAR}`, and `~` before it decides.
 
 | Option | Default | Effect |
 | --- | --- | --- |

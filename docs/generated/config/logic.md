@@ -189,8 +189,8 @@ lists keep declaration order.
 - `actions` lists declared Action names in natural name order.
 - `revision` increases on each committed server state publish.
 
-`LOGIC_UPDATE` carries the same snapshot fields with the new `revision` when a
-reload, reset, or facet value order changes.
+`INIT` and `GET /api/init` carry this snapshot. `CONFIG_UPDATE` announces that
+the snapshot changed after a reload, reset, or facet value order change.
 
 ## Evaluation
 

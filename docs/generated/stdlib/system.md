@@ -31,7 +31,7 @@ Every key is optional. An unknown key raises an error.
 | `stdio` | mode | `"pipe"` | Set the default for all three streams. |
 | `stdout` | mode | `stdio` | Set the standard output stream. |
 | `stderr` | mode | `stdio` | Set the standard error stream. |
-| `timeout` | number | none | Kill the child after this many milliseconds. |
+| `timeout` | number | none | Kill the child's process group after this many milliseconds. |
 | `detach` | boolean | `false` | Return at once and let the child run. |
 
 A mode is `"pipe"`, `"inherit"`, or `"null"`. The value `true` means `"pipe"` and
@@ -41,7 +41,8 @@ Data in `stdin` implies `"pipe"`. Data with an explicit mode that is not
 `"pipe"` raises an error. A boolean `stdin` combined with `stdin_mode` also
 raises an error.
 
-When `detach` is true, the default for all three streams is `"null"`.
+When `detach` is true, the default for all three streams is `"null"`. `detach`
+with a piped `stdout` or `stderr`, or with `timeout`, raises an error.
 
 ### Result
 
@@ -59,9 +60,10 @@ A non-zero exit is a normal result. It does not raise an error.
 
 The wait is blocking. The call does not poll the child.
 
-On a timeout, the call sends SIGKILL to the child and waits for it to end. The
-result has `ok = false`, `code = nil`, and `signal` set to the reported signal or
-`9`. The `stderr` field starts with `Process timed out after <n>ms`.
+On a timeout, the call sends SIGKILL to the child's process group and waits for
+the child to end. The result has `ok = false`, `code = nil`, and `signal` set to
+the reported signal or `9`. The `stderr` field starts with
+`Process timed out after <n>ms`.
 
 With `detach = true`, the call returns `{ pid = <number>, ok = true }` at once.
 The child keeps running. When `stdin` holds data, the call writes it and closes

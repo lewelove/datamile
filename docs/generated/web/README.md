@@ -61,16 +61,18 @@ so an image loads from any page.
 | Code | Meaning in this API |
 | --- | --- |
 | `200` | The request succeeded. |
-| `202` | The request was accepted and runs in the background. |
 | `304` | The client's `If-None-Match` matches the current `ETag`. |
 | `400` | A parameter or a body value is wrong. |
 | `403` | The `Host` or `Origin` guard refused the request. |
 | `404` | The Entity, the image, or the Action does not exist. |
-| `415` | A JSON body arrived without a JSON content type. |
-| `422` | The JSON body does not parse into the expected shape. |
+| `415` | A route that requires a JSON content type received another content type. |
+| `422` | A route maps a malformed JSON body to `422`. |
 | `500` | The Daemon cannot read its own cache directory. |
 
-An error body is always `{ "error": "<message>" }`.
+Error responses use `{ "error": "<message>" }` except where a route documents an
+empty body. Route-specific rules apply: `/api/view` answers `400` for a rejected
+JSON body, while `/api/x` answers `422` for malformed JSON and `400` for a
+request-shape error.
 
 A `404` means "not in the Entity index". It never means "the Daemon is broken".
 
@@ -89,7 +91,8 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 
 The Daemon holds every compiled Entity in one Entity index. A route reads that
 Entity index, never a Lock file on disk, with one exception: the full Lock
-route serves the stored Lock text.
+route serves the stored Lock text. `POST /api/reset` scans the Lock files on
+disk to rebuild the index.
 
 The Entity index changes on three events:
 

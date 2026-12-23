@@ -5,7 +5,7 @@ the update queue, and the watcher. The crate depends on `datamile-fs`,
 `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain`, and
 `datamile-mpd`.
 
-This crate owns the only async runtime in the workspace. The media engine is
+This crate runs the daemon on a Tokio async runtime. The media engine is
 synchronous, so every engine call runs on a blocking thread.
 
 The HTTP and WebSocket contract is documented in `../web/`. This page documents

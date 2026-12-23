@@ -1,6 +1,7 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+How the engineering skills should consume this repo's glossary, generated docs,
+ADRs, and design when exploring the codebase.
 
 ## Before exploring, read these
 
@@ -10,7 +11,9 @@ How the engineering skills should consume this repo's domain documentation when 
   `crates/` for the Rust boundaries, and `web/` for the daemon API. Read it when
   touching media, locks, or the daemon.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
-- **`design/`**: the future model of the engine, one doc per area. Read the area doc when writing a spec or cutting tickets for a change.
+- **`design/`**: the future model of the whole codebase, grouped by area under
+  `design/`. Read the docs for the area when writing a spec or cutting tickets
+  for a change.
 
 If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. `/domain-modeling` creates ADRs lazily only when a decision actually clears the bar.
 
@@ -41,7 +44,8 @@ If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; 
 `GLOSSARY.md`, `docs/`, and `docs/adr/` describe the code that exists today,
 the present.
 
-`design/` describes the engine we intend to build, the future. A design doc may
+`design/` describes the codebase we intend to build, the future, including the
+crates, `interfaces/`, and `actions/`. A design doc may
 name concepts the glossary does not have yet, and maps each target term to the
 current glossary term at first use. Only a design change edits it.
 

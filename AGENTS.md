@@ -42,7 +42,7 @@ Work is split by time.
 
 Code branches are the present. They hold the codebase as it exists now, including its tests, `GLOSSARY.md`, user docs, and ADRs.
 
-`design/` is the target model. It holds the maintained plaintext model we intend to build, detailed enough for an agent to work from. It records the target state. Only a design change edits it. A domain design document states what the thing is: its purpose, shape, fields, inputs, outputs, invariants, and behavior. It does not define the thing by what it lacks or what it replaced. It cross-references another document where a related concept is defined. `design/README.md` owns the document index and the coverage gap list.
+`design/` is the target model of the whole codebase. It holds the maintained plaintext model we intend to build, detailed enough for an agent to work from. It records the target state for every part of the repository, including the crates, `interfaces/`, and `actions/`. Only a design change edits it. A design document states what the thing is: its purpose, shape, fields, inputs, outputs, invariants, and behavior. It does not define the thing by what it lacks or what it replaced. It cross-references another document where a related concept is defined. `design/README.md` owns the document index and the coverage gap list.
 
 `specs/` holds one folder per change with `spec.md`. The user picks one spec and runs `/to-tickets`. `tickets/` is a local Git-ignored folder holding that work set. Tickets stay until the change has landed and passed review. The spec stays as the review reference until the user asks to remove it. Specs describe actual differences between two concrete shapes, so they may name current fields, shapes, routes, and behavior that the change adds, changes, or removes.
 
@@ -52,7 +52,9 @@ The gap between the code and `design/` is an actual difference, not stateful neg
 
 A change lands when the code reaches the design for its scope. The spec stays as the review reference until the user asks to remove its `specs/<change>/` folder from the branch tip. Git history keeps it. A design document is not disposable. Edit it when the user agrees the target changes.
 
-Code and design must agree when a change lands. Design is the target model, so it cannot be out of date with the code. Code that differs from design is unfinished relative to the target. When implementation shows that the design is unclear, contradictory, or impractical, stop and discuss the conflict with the user. Do not edit `design/` to match the implementation. After the user decides the target, edit `design/` on the design branch first, then update the spec and the code. `GLOSSARY.md`, the user docs, and the ADRs move in the landing commit.
+Code and design must agree when a change lands. Design is the target model, so it cannot be out of date with the code. Code that differs from design is unfinished relative to the target. When implementation shows that the design is unclear, contradictory, or impractical, stop and discuss the conflict with the user. Do not edit `design/` to match the implementation.
+
+The work flow is discussion, then `design/`, then `specs/`, then `tickets/`, then code. The discussion settles the target. Commit the design change on the `design` branch before writing or updating any spec. The spec states the concrete change from the current code to that design. The user picks one spec and runs `/to-tickets` to write the local ticket set. Code changes follow the ticket workflow in `docs/agents/issue-tracker.md`. `GLOSSARY.md`, the user docs, and the ADRs move in the landing commit.
 
 `design/`, `specs/`, `notes/`, and `exp/` are four branches with no shared history with the code branches. They hold documents and experiment code, never product code. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
 

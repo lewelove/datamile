@@ -7,8 +7,10 @@ and the worktree setup.
 
 ## Layers
 
-- `design/<area>.md` on the design branch is the target model. It has no status,
-  no ticket links, and no current-code snapshots. Only a design change edits it.
+- `design/` on the design branch holds the target model of the whole codebase,
+  including the crates, `interfaces/`, and `actions/`. Documents are grouped by
+  area, for example `design/web-app/view.md`. It has no status, no ticket
+  links, and no current-code snapshots. Only a design change edits it.
 - Code branches are the present: the codebase, its tests, `GLOSSARY.md`, user
   docs, and ADRs as they exist now.
 - `specs/<change>/spec.md` is the path from the present to the target for one
@@ -26,8 +28,14 @@ agent-implementable model lives in `design/`.
 
 ## The flow and the skills
 
-- Modeling the future: update `design/<area>.md` for the target state. Edit the
-  design worktree directly.
+The flow is discussion, then design, then spec, then tickets, then code. The
+discussion settles the target. A design change commits on the `design` branch
+before any spec describes it. The spec states the concrete path from the
+present code to that design. `/to-tickets` turns the picked spec into a local
+ticket set. Tickets drive code changes and review.
+
+- Modeling the future: update the target design document under `design/` for
+  the target state. Edit the design worktree directly.
 - `/to-spec` turns the conversation, the design, and the current code into
   `specs/<change>/spec.md`. The spec is written once against the present state.
   It may name target terms the glossary does not have yet, and maps them to the
@@ -45,8 +53,8 @@ agent-implementable model lives in `design/`.
 When implementation shows that the design is unclear, contradictory, or
 impractical, stop and discuss the conflict with the user. Do not edit `design/`
 to match the code. After the user decides, update `design/` on the design branch
-first, then update the spec, then the code. Code must not silently diverge from
-`design/`.
+before any spec change, then update the spec. Code updates follow the ticket
+flow. Code must not silently diverge from `design/`.
 
 ## When a skill says "fetch the relevant ticket"
 

@@ -10,6 +10,7 @@ How the engineering skills should consume this repo's domain documentation when 
   `crates/` for the Rust boundaries, and `web/` for the daemon API. Read it when
   touching media, locks, or the daemon.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
+- **`design/`**: the future model of the engine, one doc per area. Read the area doc when writing a spec or cutting tickets for a change.
 
 If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. `/domain-modeling` creates ADRs lazily only when a decision actually clears the bar.
 
@@ -35,22 +36,28 @@ If `docs/adr/` doesn't exist yet, **proceed silently**. Don't flag its absence; 
 └── interfaces/
 ```
 
-## Glossary versus specs
+## Glossary, design, and specs
 
-`GLOSSARY.md` describes the code that exists today. A spec under `specs/`
-describes a change that has not landed, so it may name concepts the glossary
-does not have and may contradict a term the code still uses. That is expected,
-not a drift.
+`GLOSSARY.md`, `docs/`, and `docs/adr/` describe the code that exists today,
+the present.
 
-Update the glossary in the commit that lands the code change, never in the spec
-that proposes it. A ticket whose work changes a domain term carries a glossary
+`design/` describes the engine we intend to build, the future. A design doc may
+name concepts the glossary does not have yet, and maps each target term to the
+current glossary term at first use. Only a design change edits it.
+
+A spec under `specs/` describes the path from the present code to the design
+for one change. It is disposable and may contradict the code and the glossary.
+That is expected, not drift.
+
+Update the glossary in the commit that lands the code change, never in a design
+doc or a spec. A ticket whose work changes a domain term carries a glossary
 line in its acceptance criteria, so the term and the code move together.
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+When your output names a domain concept in code, docs, a ticket, or a test name, use the term as defined in `GLOSSARY.md`. Do not drift to synonyms the glossary explicitly avoids.
 
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+A design doc or change spec may name a concept the glossary does not have yet. Map the target term to the current glossary term, and land the glossary change with the code. A concept that is outside the modeled design is either invented language (reconsider) or a real gap (note it for `/domain-modeling`).
 
 ## Flag ADR conflicts
 

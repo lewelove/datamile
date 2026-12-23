@@ -36,39 +36,56 @@ After all work is finalized (code committed, `lint` and `tests` pass), run
 `devenv shell -- build`. This step is mandatory: you use the built binaries and
 the built web app, so a finished change must leave a fresh build behind.
 
-## Specs, notes, and exp branches
+## Design, specs, notes, and exp
 
-`specs/`, `notes/`, and `exp/` are three branches with no shared history with the code branches. They hold documents and experiment code, never product code. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
+Work is split by time.
 
-The code branch ignores all three folders (see `.gitignore`). A commit on a code branch never includes a document or a harness. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
+Code branches are the present. They hold the codebase as it exists now, including its tests, `GLOSSARY.md`, user docs, and ADRs.
+
+`design/` is the target model. It holds the maintained plaintext model we intend to build, detailed enough for an agent to work from. It records the target state. Only a design change edits it. A domain design document states what the thing is: its purpose, shape, fields, inputs, outputs, invariants, and behavior. It does not define the thing by what it lacks or what it replaced. It cross-references another document where a related concept is defined. `design/README.md` owns the document index and the coverage gap list.
+
+`specs/` holds one folder per change with `spec.md`. The user picks one spec and runs `/to-tickets`. `tickets/` is a local Git-ignored folder holding that work set. Tickets stay until the change has landed and passed review. The spec stays as the review reference until the user asks to remove it. Specs describe actual differences between two concrete shapes, so they may name current fields, shapes, routes, and behavior that the change adds, changes, or removes.
+
+`notes/` and `exp/` hold findings and measurements. They are records tied to the date and the code they were written against.
+
+The gap between the code and `design/` is an actual difference, not stateful negation. The current code states what exists today. The design states the target shape. A spec states the concrete changes in that gap for its scope: additions, changes, and removals. A field that is absent from the design does not by itself order a change. The spec and tickets name the removal inside their scope.
+
+A change lands when the code reaches the design for its scope. The spec stays as the review reference until the user asks to remove its `specs/<change>/` folder from the branch tip. Git history keeps it. A design document is not disposable. Edit it when the user agrees the target changes.
+
+Code and design must agree when a change lands. Design is the target model, so it cannot be out of date with the code. Code that differs from design is unfinished relative to the target. When implementation shows that the design is unclear, contradictory, or impractical, stop and discuss the conflict with the user. Do not edit `design/` to match the implementation. After the user decides the target, edit `design/` on the design branch first, then update the spec and the code. `GLOSSARY.md`, the user docs, and the ADRs move in the landing commit.
+
+`design/`, `specs/`, `notes/`, and `exp/` are four branches with no shared history with the code branches. They hold documents and experiment code, never product code. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
+
+The code branch ignores all four folders (see `.gitignore`). A commit on a code branch never includes a document or a harness. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
 
 The branch root maps to the folder. A path in the branch is the same path inside the worktree folder.
 
-`exp` is an **orphan** branch: it was created with `git worktree add --orphan -b exp exp`, so it has no parent commit and nothing to merge. After the first push it behaves like the other two.
+`design` and `exp` are orphan branches. `design` was created with `git worktree add --orphan -b design design`, and `exp` with the same command. Neither has a parent commit, so there is nothing to merge. After the first push each behaves like the other two.
 
 ### Set up the worktrees on a fresh clone
 
 1. Clone the repo and go to its root.
 2. Run `git fetch origin`.
-3. Run `git worktree add --track -b specs specs origin/specs`.
-4. Run `git worktree add --track -b notes notes origin/notes`.
-5. Run `git worktree add --track -b exp exp origin/exp`.
-6. Run `git worktree list` and make sure that four entries appear.
+3. Run `git worktree add --track -b design design origin/design`.
+4. Run `git worktree add --track -b specs specs origin/specs`.
+5. Run `git worktree add --track -b notes notes origin/notes`.
+6. Run `git worktree add --track -b exp exp origin/exp`.
+7. Run `git worktree list` and make sure that five entries appear.
 
-Steps 3 to 5 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
+Steps 3 to 6 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
 
 ### Work in a worktree
 
 `git status` in the repo root does not show these folders. Run git inside the folder that owns the branch:
 
 ```fish
-cd specs
+cd design
 git add path/to/file.md
-git commit -m "docs(specs): ..."
-git push origin specs
+git commit -m "docs(design): ..."
+git push origin design
 ```
 
-`cd notes` works the same way with the `notes` branch, and `cd exp` with the `exp` branch.
+`cd specs` works the same way with the `specs` branch, and so do `cd notes` and `cd exp`.
 
 ### Research harnesses in `exp`
 
@@ -82,10 +99,10 @@ Because the harnesses sit outside the workspace, `devenv shell -- lint` and `dev
 ### Rules
 
 - Commit a document on the branch that owns its folder. Do not copy it into a code branch.
-- Do not merge `specs`, `notes`, or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
-- Keep the `.gitignore` lines that name `specs/`, `notes/`, `exp/`, and `spec.md`. They keep the code branch clean.
-- Run `git worktree remove specs` to drop a worktree and keep its branch. The same works for `notes` and `exp`.
-- A finding is not a spec. `exp` records what was measured and what it suggests; a decision belongs in `specs` or in `docs/adr/`.
+- Do not merge `design`, `specs`, `notes`, or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
+- Keep the `.gitignore` lines that name `design/`, `specs/`, `notes/`, `exp/`, and `spec.md`. They keep the code branch clean.
+- Run `git worktree remove design` to drop a worktree and keep its branch. The same works for `specs`, `notes`, and `exp`.
+- A finding is not a spec. `exp` records what was measured and what it suggests. A durable design decision belongs in `design/` or `docs/adr/`. A change decision belongs in its change spec.
 
 ## Agent skills
 
@@ -95,7 +112,7 @@ Because the harnesses sit outside the workspace, `devenv shell -- lint` and `dev
 
 ### Issue tracker
 
-None configured yet; specs and runbooks live locally in `specs/`. See `docs/agents/issue-tracker.md` for the file layout, and `Specs and notes branches` above for the git setup.
+None configured yet; change specs and tickets live locally in `specs/<change>/`. See `docs/agents/issue-tracker.md` for the file layout and flow, and `Design, specs, notes, and exp` above for the git setup.
 
 ### Domain docs
 

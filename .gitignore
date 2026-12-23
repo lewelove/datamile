@@ -9,9 +9,11 @@ actions/*
 !actions/*/
 !actions/*.*
 
+design/
 notes/
 specs/
 exp/
+tickets/
 spec.md
 
 interfaces/web-app/config.json

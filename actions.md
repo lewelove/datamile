@@ -6,29 +6,25 @@ An Action is a configured side-effecting command over an ordered list of Targets
 
 ```lua
 datamile.action(name, {
-  label = "Play",                 -- optional, non-empty string
-  description = "Play targets",   -- optional, non-empty string
   run = function(ctx) ... end,    -- required function
 })
 ```
 
 - `name` is a unique identifier matching `[a-z0-9_]+` with at least one non-digit. It is matched exactly as written.
-- The definition accepts only `label`, `description`, and `run`. Any unknown field fails the configuration load.
-- `label` and `description` are static non-empty strings. When present they appear on the wire; when omitted the key is absent.
+- The definition accepts only `run`. Any unknown field fails the configuration load.
 - `run` is required and must be a function.
 
-`INIT` and `LOGIC_UPDATE` carry a top-level flat `actions` map:
+`GET /api/init` and the socket `INIT` frame carry a top-level `actions` array of
+declared names in natural name order:
 
 ```json
 {
-  "actions": {
-    "play": { "label": "Play", "description": "Play the targets" },
-    "queue": { "label": "Queue" }
-  }
+  "actions": ["play", "queue"]
 }
 ```
 
-`LOGIC_UPDATE` replaces the map. A client uses it to know which actions exist and what labels they carry.
+An Action carries a name and a `run` function. Presets carry Action labels, descriptions, and offerings (`presets.md`). `CONFIG_UPDATE` tells a client to call
+`GET /api/init` for the current snapshot.
 
 ## Target
 
@@ -38,8 +34,8 @@ datamile.action(name, {
 
 - `media` is required, non-empty, and a declared Media type.
 - `id` is required, non-empty, and a non-null string.
-- `steps` is optional. Present `steps` is a `Steps` list from `locator.md`, inside the Entity, and may be empty. Omitted is valid. `null` is invalid.
-- Only `media`, `id`, and `steps` are allowed. Unknown keys are errors.
+- `steps` is optional. Present `steps` is a `Steps` list from `locator.md`, inside the Entity, and may be empty. Omitted is valid. `steps: null` fails validation.
+- Unknown keys are errors.
 
 `steps` value modes:
 
@@ -47,7 +43,7 @@ datamile.action(name, {
 | --- | --- |
 | omitted | the whole entity object `lock[media]` |
 | `[]` | the whole entity object `lock[media]` |
-| non-empty list | the value at that path inside `lock[media]`, or `nil` when it does not land |
+| non-empty list | the value at that path inside `lock[media]`, or `nil` for an absent path |
 
 `lock` is always the full Lock envelope `{ [media] = entity }` for every mode. `value` is always `d.get(lock[media], steps)`.
 
@@ -58,7 +54,7 @@ The resolver maps every request target to one context target and calls `run(ctx)
 - Request order is preserved.
 - Duplicate targets keep their positions.
 - An empty target list gives an empty `ctx.targets`, and the action still runs.
-- A raised error from `run` fails the whole request. A partially applied side effect is never reported as success.
+- A raised error from `run` fails the whole request and reports failure.
 - Each distinct `(media, id)` is resolved once per request. Every target entry for that Entity shares one full-Lock table.
 - A full-Lock table is fresh per request. One request cannot see a mutation made by another request.
 
@@ -76,20 +72,20 @@ ctx = {
 - `id` is the Entity id.
 - `steps` is the `steps` list from the request inside the Entity. It is `nil` when the request omitted `steps` and `[]` when the request sent `[]`.
 - `lock` is the full Lock envelope shared by all targets of the same Entity in this request.
-- `value` is `d.get(lock[media], steps)`, a reference into the shared `lock` table, not a copy. Omitted steps and `steps: []` give `lock[media]`. A non-empty path gives the value at that path or `nil`.
+- `value` is `d.get(lock[media], steps)`, a reference into the shared `lock` table. Omitted steps and `steps: []` give `lock[media]`. A non-empty path gives the value at that path or `nil`.
 - `options` is the list of option strings from the request.
 - `isatty` says whether standard input is a terminal.
 
 ## Resolution
 
-Resolution runs against the in-memory Entity index, never disk.
+Resolution runs against the in-memory Entity index.
 
 1. Check the request shape: unknown keys, missing or non-string `media` or `id`, non-string or `null` `steps`, and malformed `steps` entries are request errors.
 2. Check `media` is a declared Media type.
 3. `id` must be non-empty.
-4. A `steps` list is valid when each step is a non-empty key or a 1-based index at most `2^53 - 1`. An empty list is valid. Steps are not checked against a data schema.
-5. If the Entity id is not in the index, the whole request fails with `404`.
-6. A well-formed `steps` path that does not land gives `value = nil`. It does not filter or drop the target.
+4. Steps are syntax-checked: each step is a non-empty key or a 1-based index at most `2^53 - 1`. An empty list is valid. Data schema belongs to the Lock.
+5. An unknown Entity id fails the whole request with `404`.
+6. A well-formed `steps` path that lands nowhere gives `value = nil`. The target stays in the request.
 7. Each request target produces one context target in order. Duplicate targets each produce an entry.
 8. When the request executes, the full-Lock bytecode chunk is loaded and called once per distinct `(media, id)`. Every target of that Entity shares the resulting table. See `logic-runtime.md`.
 
@@ -111,7 +107,7 @@ Responses:
 
 - Unknown action: `404`.
 - `execute: true`: resolve, run `run(ctx)` once with every target, then answer `{ "status": "ok" }`. An action error is `500` with its message.
-- `execute: false`: resolve and return `ActionTargets` without running Lua:
+- `execute: false`: resolve and return `ActionTargets` before Lua execution:
 
 ```json
 {
@@ -159,16 +155,15 @@ datamile x NAME [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 
 - One request target costs one entry in `ctx.targets`.
 - Each distinct `(media, id)` costs one full-Lock chunk load and one Lua table. All duplicate targets for that Entity share the table.
-- `execute: false` loads no bytecode and runs no Lua.
+- `execute: false` resolves stored Lock data before Lua execution.
 - A View produces rows in sequence order; a client sends those rows as action targets to preserve sequence. The action receives the target order the caller wrote.
 
 ## Boundaries
 
-- One run per request with every target. Per-target runs and batched streaming are not part of this model.
-- No target deduplication. Duplicates are kept in place because queue actions may enqueue the same media twice.
-- No wildcard steps. A step path names one exact chain; to select a whole list, name the list.
-- Steps are syntax-checked only, never against a Lock schema.
-- No predicate-to-sequence expansion in `/api/x`; a View produces the ordered target list first.
-- `targets` entries name one Entity and optional steps inside it. A target always needs `media` and `id`.
-- `d.x` invocation from Lua is not provided.
-- Actions, their names, and their side effects belong to configuration. The server has no fixed playback policy routes; playback actions are declared configuration that calls `d.mpd` (see `playback.md`).
+- One run per request covers the full ordered target list.
+- Target duplicates stay in request order because queue actions may enqueue the same media twice.
+- A step path names one exact chain. To select a whole list, name the list.
+- Steps are syntax-checked only.
+- A View produces the ordered target list first. The client sends that list to `/api/x`.
+- `targets` entries name one Entity and optional steps inside it. A target needs `media` and `id`.
+- Actions, their names, and their side effects belong to configuration. Playback actions are declared configuration that calls `d.mpd` (see `playback.md`).

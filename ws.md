@@ -1,0 +1,294 @@
+# `/ws` socket
+
+One WebSocket endpoint carries the live push protocol. A connection holds the
+bootstrap snapshot, push-only update notifications, and named View
+subscriptions. The request fields and response sections for a View are defined
+in `view.md`. The snapshot shape is defined in `http.md`.
+
+## Frames and directions
+
+Client to server:
+
+- `VIEW_REQUEST`
+- `VIEW_CLOSE`
+
+Server to client:
+
+- `INIT`
+- `CONFIG_UPDATE`
+- `MEDIA_UPDATE`
+- `SESSIONS_UPDATE`
+- `VIEW`
+- `VIEW_DELTA`
+- `VIEW_ERROR`
+- `ERROR`
+
+Every frame is a JSON text object with a `type` string. Update frames are
+push-only server-to-client notifications. A client acts on one by calling the
+HTTP read route named by the frame.
+
+## Connection lifecycle
+
+1. The client upgrades `GET /ws`.
+2. The server subscribes the socket before it sends `INIT`. This makes sure that
+   later state changes reach the socket.
+3. The server sends `INIT` first, before any other frame. It also asks MPD for a
+   fresh sample.
+4. After `INIT`, the client can call HTTP read routes and send `VIEW_REQUEST`
+   frames.
+
+`INIT` carries the snapshot from `http.md` with `"type": "INIT"` and the
+current `revision`. It replaces all earlier server state for the client.
+
+## Revision
+
+Every committed server state change increases the monotonic `revision`. All
+frames from one state publish carry the same `revision`. `INIT` carries the
+revision at send time.
+
+## Update frames
+
+### `CONFIG_UPDATE`
+
+```json
+{ "type": "CONFIG_UPDATE", "revision": 42 }
+```
+
+The `/api/init` snapshot changed. This covers declared Media types, `filters`,
+`orders`, `facets` or facet value order, `presets`, and `actions`. The client
+calls `GET /api/init`.
+
+### `MEDIA_UPDATE`
+
+```json
+{
+  "type": "MEDIA_UPDATE",
+  "revision": 42,
+  "media_type": "album",
+  "changed": ["AFX - 2005 - Hangable Auto Bulb"],
+  "removed": ["Old Album"]
+}
+```
+
+Entity data changed for one Media type. `changed` lists new or changed Entity
+ids. `removed` lists ids that left the index. Both arrays use natural string
+order. A `MEDIA_UPDATE` occurs for a Media type with at least one id in
+`changed` or `removed`.
+
+The client calls `POST /api/view` for its current View or for the changed
+Entities.
+
+### `SESSIONS_UPDATE`
+
+```json
+{ "type": "SESSIONS_UPDATE", "revision": 43 }
+```
+
+Playback session state changed. The client calls `GET /api/sessions`.
+
+## Frame order
+
+One writer task per socket keeps frame order. `INIT` is always first.
+
+One state publish sends frames in this order:
+
+1. `CONFIG_UPDATE` when the snapshot sections changed.
+2. `MEDIA_UPDATE` for each changed Media type.
+3. `SESSIONS_UPDATE` when session state can change.
+4. `VIEW` or `VIEW_DELTA` for each open View, in open-view order.
+
+A valid `VIEW_REQUEST` answer is one `VIEW` frame. The client can send
+`VIEW_REQUEST` at any time after `INIT`.
+
+## View ids
+
+Every `VIEW_REQUEST` and `VIEW_CLOSE` frame carries a `view` field. The client
+chooses a non-empty string for each open View on its socket. The id is unique
+among the open Views on its socket and lives for one open View on one
+connection. A client can use names such as `"grid"`, `"focus"`, or `"queue"`.
+
+## Client frames
+
+### `VIEW_REQUEST`
+
+```json
+{
+  "type": "VIEW_REQUEST",
+  "view": "grid",
+  "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
+  "sequence": { "order": "az" },
+  "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
+  "branches": [["tags"], ["images"], ["objects"]]
+}
+```
+
+- `view` is required and must be a non-empty string.
+- `predicate`, `sequence`, `split`, and `branches` have the exact shapes and
+  defaults in `view.md`.
+- Unknown request fields fail with `VIEW_ERROR`.
+- If `view` is not open, this opens it.
+- If `view` is open, this replaces its request and its last-sent state.
+- Every valid `VIEW_REQUEST` receives one `VIEW` frame.
+
+### `VIEW_CLOSE`
+
+```json
+{ "type": "VIEW_CLOSE", "view": "focus" }
+```
+
+- `type` and `view` are the only allowed fields.
+- `view` is required and must be a non-empty string.
+- The server removes the View and all its server state.
+- The server ignores a close for an id that is not open.
+- `VIEW_CLOSE` is silent.
+- Closing the socket drops every open View.
+- The socket allows 16 open Views. A `VIEW_REQUEST` that opens a seventeenth
+  View fails with `VIEW_ERROR`. Replacing an open View keeps its existing slot.
+
+## Server frames
+
+### `INIT`
+
+The current snapshot from `http.md` with `"type": "INIT"`.
+
+### `VIEW`
+
+```json
+{
+  "type": "VIEW",
+  "view": "grid",
+  "targets": [
+    { "media": "album", "id": "AFX - 2005 - Hangable Auto Bulb" },
+    { "media": "album", "id": "Aphex Twin - 1996 - Richard D. James Album" }
+  ],
+  "trees": {
+    "album": {
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "images": {}, "objects": {} }
+    }
+  },
+  "buckets": [
+    {
+      "facet": "artist_tree",
+      "value": "Aphex Twin",
+      "targets": [ { "media": "album", "id": "Aphex Twin - 1996 - Richard D. James Album" } ]
+    }
+  ]
+}
+```
+
+A `VIEW` frame is the complete current document for that View. It replaces the
+client's entire state for that View:
+
+- `targets` is always present and ordered by the request's `sequence`.
+- `trees` is present if and only if the request carried `branches`.
+- `buckets` is present if and only if the request carried `split`.
+
+The server sends `VIEW`:
+
+1. as the answer to every valid `VIEW_REQUEST`;
+2. when a server-side change would produce a `VIEW_DELTA` whose JSON is not
+   smaller than the full `VIEW`;
+3. on reconnect, in answer to each `VIEW_REQUEST` the client sends again.
+
+### `VIEW_DELTA`
+
+```json
+{
+  "type": "VIEW_DELTA",
+  "view": "grid",
+  "trees": {
+    "album": {
+      "Syro": { "tags": {}, "images": {}, "objects": {} }
+    }
+  }
+}
+```
+
+A `VIEW_DELTA` carries only sections that differ from the server's last-sent
+document for that View. An absent section is unchanged. A present section
+replaces or merges by its rule:
+
+- `targets` present: replace the full ordered target list. The client drops
+  `trees` entries whose target leaves the new `targets`.
+- `trees` present: an object of target entries. A present entry replaces that
+  target's whole tree. An entry value of `null` removes that target's tree. An
+  absent entry stays unchanged.
+- `buckets` present: replace the whole `buckets` section.
+- A present section with an empty value (`targets: []`, `trees: {}`,
+  `buckets: []`) clears that section.
+- `trees` and `buckets` appear only for Views whose request carried `branches`
+  or `split`.
+
+### `VIEW_ERROR`
+
+```json
+{ "type": "VIEW_ERROR", "view": "grid", "error": "split[0]: unknown facet 'none'" }
+```
+
+- `view` is present when the client frame had a valid non-empty view string.
+  It is omitted when the frame did not name a valid View.
+- `error` is a string naming the failing field path and cause, using the same
+  messages as `POST /api/view` validation.
+- A failed `VIEW_REQUEST` leaves an existing open View unchanged. A failed
+  request for an unopened id leaves that id closed.
+- A failed frame keeps the socket and other open Views unchanged.
+- If a server-side recomputation for an open View fails, for example an
+  unreadable stored Lock during tree projection, the server sends `VIEW_ERROR`
+  for that View and keeps its last-sent state. A later successful recomputation
+  sends `VIEW` or `VIEW_DELTA`.
+
+### `ERROR`
+
+```json
+{ "type": "ERROR", "error": "unknown frame type 'play'" }
+```
+
+`ERROR` carries `type` and `error`. The server replies with `ERROR` for a frame
+with malformed JSON, JSON that is not an object, a missing or non-string
+`type`, or a `type` string outside `VIEW_REQUEST` and `VIEW_CLOSE`.
+
+The server dispatches on exact `type` values.
+
+Both `VIEW_ERROR` and `ERROR` keep the socket open.
+
+## View lifecycle and recomputation
+
+- A socket holds a map from open View ids to View state. Each entry holds the
+  last accepted request, the last-sent complete document, and the comparison
+  base for the next delta.
+- On `VIEW_REQUEST`, the server evaluates the request against the current Entity
+  index and Logic state and sends one `VIEW` frame. It stores that document as
+  the last-sent state for the View.
+- On an Entity index change, Logic change, or Reload, the server re-evaluates
+  each open View on the socket against the current state. If the result equals
+  the last-sent document, it sends nothing for that View.
+- If the result differs, the server builds the section delta and encodes both
+  the delta and the full `VIEW`. If the encoded delta is not smaller than the
+  encoded full frame, it sends `VIEW`. Otherwise, it sends `VIEW_DELTA`. It
+  then stores the document it sent as the new last-sent state.
+- The comparison uses the last state sent on this socket.
+- Frames on one socket are ordered. A batch of frames from one state publish
+  uses the order in the Frame order section.
+- TCP delivery keeps frames in order. The server holds the comparison base. A
+  reconnect repairs state when the client sends `VIEW_REQUEST` again, and the
+  first answer is `VIEW`. A reconnecting client establishes each View with
+  `VIEW_REQUEST`.
+
+## Slow socket
+
+The server broadcasts state events through one channel with room for 1024
+frames. If a socket falls behind and the channel reports lagged frames, the
+server closes that socket with a clear close reason. The client reconnects,
+receives a fresh `INIT`, fetches the HTTP read routes it needs, and sends
+`VIEW_REQUEST` again for its open Views.
+
+## Boundaries
+
+- `/ws` is the only WebSocket endpoint. This document owns its connection,
+  frames, ordering, and View subscription lifecycle.
+- `http.md` owns the `INIT` snapshot shape and HTTP read routes.
+- `view.md` owns the View request and response sections shared with HTTP.
+- `presets.md`, `logic-model.md`, `actions.md`, and `playback.md` own the shapes
+  of the snapshot sections and the state behind update frames.
+- Update frames are notifications. Resource data comes from HTTP read routes or
+  open View subscriptions.

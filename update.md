@@ -1,0 +1,58 @@
+# Update pass
+
+An Update pass compiles dirty and new Entities, evaluates Logic for them, and
+publishes one new Entity index. Only one Update pass runs at a time.
+
+## Scope and evaluation
+
+A pass runs Discovery and Compile for its requested scope. The pass evaluates
+Logic only for Entities whose Lock changed or that are new. Entities that stay
+clean keep their stored Logic results.
+
+For a removed Entity, the pass drops its stored Logic results.
+
+After all Entity evaluations, the pass runs each Facet `values` hook over the
+observed facet values. It rebuilds Filter bitmaps, Facet value bitmaps, Order
+sequences, and Order keyed bitmaps. The pass reuses stored Filter, Facet, and
+Order results for clean Entities because their Lock bytes and hook code stay the
+same. A configuration Reload replaces hook code and uses the full batch
+evaluation path in `logic-runtime.md`.
+
+## Atomic publish
+
+The pass builds the next Entity index on a copy of the current index. It
+publishes the copy only when every step succeeds:
+
+- The Entity ownership check in `locations.md`.
+- Entity Logic evaluation and upsert.
+- The Facet `values` hook result.
+- The sequence and bitmap rebuild.
+
+A path conflict, a failed Facet `values` result, or any other failure that
+prevents building the complete index keeps the previous Entity index active.
+The pass reports the failure.
+
+A hook error or a wrong hook return shape for one Entity fails only that
+Entity's evaluation. The engine logs it, and that Entity contributes nothing to
+Filter, Facet, or Order results. The rest of the pass continues.
+
+A clean pass keeps the current index and returns an empty result.
+
+## Result
+
+The pass returns the changed and removed Entity ids grouped by Media type. It
+also reports whether any Facet ordered value list changed. The server uses the
+result to send `CONFIG_UPDATE` when a Facet ordered value list changed and
+`MEDIA_UPDATE` for each changed Media type. The server also sends
+`SESSIONS_UPDATE` when the Entity index changed, because session owners derive
+from the index.
+
+## Boundaries
+
+- This document owns pass ingest and Logic update rules.
+- The pass publishes one Entity index snapshot. A reader sees either the previous
+  Entity index or the new one.
+- The pass returns changed ids and facet changes to the server layer. The server
+  layer sends update frames and recomputes open Views.
+- Update progress and per-Entity compile logs stay on the update request
+  stream.

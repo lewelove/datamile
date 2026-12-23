@@ -1,16 +1,16 @@
 # Logic model
 
-Logic units are the engine primitives over compiled Entities. There are three kinds: Filter, Order, and Facet. Each declares what parts of a Lock it reads and one pure hook. The engine runs each unit once per Entity per covering read during configuration load, Reload, Reset, and Update pass, then keeps the evaluated result in the Entity index. A View query runs no Lua.
+Logic units are the engine primitives over compiled Entities. There are three kinds: Filter, Order, and Facet. Each declares what parts of a Lock it reads and one pure hook. The engine runs each unit once per Entity per covering read during configuration load, Reload, Reset, and Update pass, then keeps the evaluated result in the Entity index. An Update pass evaluates changed and new Entities as defined in `update.md`. A View query reads precomputed bitmaps and cached sequences.
 
-Logic units carry only engine data: name, reads, hooks, and the Facet value order. They carry no label, description, menu, role, or other interface data. Interface data lives in Presets (`presets.md`).
+Logic units carry engine data: name, reads, hooks, and the Facet value order. Interface data lives in Presets (`presets.md`).
 
 ## One universe
 
 Every Entity in the index has one internal uid. The universe `U` is all indexed Entities across every Media type, in one uid space.
 
 - Filter bitmaps, Facet value bitmaps, Order sequences, and Order keyed bitmaps are all over `U`.
-- Media type is a property of an Entity, not a separate index space.
-- A unit that covers only some Media types has no bits set for other Media types. Its predicate leaf is still one bitmap over `U`; `not` of that leaf includes the Entities of the other Media types because they are in `U`.
+- Media type is a property of an Entity inside the one index space `U`.
+- A unit that covers some Media types sets bits only for Entities of those Media types. Its predicate leaf is one bitmap over `U`. The `not` leaf includes Entities of every Media type because they are in `U`.
 - A sequence walks the full `U`, including keyless Entities, and a predicate then filters it.
 
 ## Declarations
@@ -27,23 +27,23 @@ datamile.facet(name, {
 })
 ```
 
-- `name` is unique within its kind and is the name used by predicates, sequences, splits, and the logic wire.
+- `name` is unique within its kind and is the name used by predicates, sequences, splits, and the snapshot sections.
 - `reads` is one lock-rooted locator string or a non-empty list of locator strings. See `locator.md`.
 - `match`, `sort`, and `select` are required Lua functions.
-- A unit with no reads fails configuration load.
+- Every Logic unit declares a read. A unit with an empty read list fails configuration load.
 
-The loader derives coverage from the first segment of each read. A read covers an Entity when its first segment equals the Entity's Media type. A unit with one album read and one film read runs once for each album and once for each film, not twice for one Entity.
+The loader derives coverage from the first segment of each read. A read covers an Entity when its first segment equals the Entity's Media type. A unit with one album read and one film read runs once for each album and once for each film.
 
 ## Reads and runs
 
-A read is a lock-rooted locator. Its value for an Entity is the value at the locator's steps inside that Entity's Lock, or `nil` when the Lock holds nothing there. Steps after Media type are not checked against declared Tags, Objects, Images, or Nodes at load time.
+A read is a lock-rooted locator. Its value for an Entity is the value at the locator's steps inside that Entity's Lock, or `nil` when the Lock holds nothing there. Steps after Media type are syntax-checked only. A read reads whatever value the Lock holds at those steps.
 
 Each run receives a fresh value. A hook that writes into a table value cannot change the value that another run receives.
 
-A unit makes one run per Entity per covering read. Each run contributes on its own. There is no merge step, no priority, and no combining.
+A unit makes one run per Entity per covering read. Each run contributes on its own.
 
 - For a Filter, `true` adds the Entity to the Filter bitmap. `false` and `nil` contribute nothing. Inserting twice is the same as once.
-- For a Facet, one value or each value of a list adds the Entity to that facet value's bitmap. `nil` or an empty list contributes no facet value. A repeated facet value from two reads inserts the Entity once.
+- For a Facet, one value or each value of a list adds the Entity to that facet value's bitmap. `nil` or an empty list leaves the Facet value bitmaps unchanged. A repeated facet value from two reads inserts the Entity once.
 - For an Order, each covering read contributes the sort-key tuple for that Entity. The order has one key per Entity, so this requires one read per Media type the Order covers.
 
 Rules:
@@ -61,9 +61,9 @@ A Facet has an optional `values` field. It is a table of strings or a function.
 - Omitted `values` uses natural string order of the observed facet values.
 - A function receives the observed facet values in natural order and returns the ordered list.
 - A table is the ordered list.
-- The resolved list must contain every observed facet value exactly once, with no extra or missing names, no duplicates, and no non-strings.
+- The resolved list contains every observed facet value exactly once. Extra names, missing names, duplicates, and non-string entries are errors.
 - A bad `values` type fails configuration load. A bad result at evaluation time fails the whole evaluation pass and keeps the previous index state.
-- The order is the facet value order used by the logic wire and by View bucket order.
+- The order is the facet value order used by the snapshot and by View bucket order.
 - A Facet's `select` deduplicates repeated facet values for one Entity in one run.
 
 ## Order sort keys
@@ -74,11 +74,11 @@ A sort hook returns a tuple of zero or more values. A keyed tuple has at least o
 2. Numbers compare numerically. Strings compare in natural string order. A number sorts before a string, and a number or string sorts before `nil`.
 3. A shorter tuple that is a prefix of a longer tuple sorts first.
 4. If hook tuples are equal, compare the Entity identity `(media_type, id)` in natural order.
-5. A keyless Entity, one with no sort key, an all-`nil` tuple, zero returned values, or an uncovered Media type, sorts after every keyed Entity. Keyless Entities are ordered by identity `(media_type, id)` natural order.
+5. A keyless Entity sorts after every keyed Entity. A keyless Entity has an all-`nil` tuple, zero returned values, or an uncovered Media type. Keyless Entities are ordered by identity `(media_type, id)` natural order.
 
-The identity comparison is separate from hook slots and never compares a hook value with an identity value. The order is total and depends only on data, not insertion order or uid. A tuple `("A")` is a prefix of `("A", "B")` and sorts first. `("A", nil)` keeps its second slot, so it sorts after `("A", "B")` and before keyless Entities.
+The identity comparison uses its own keys after the hook slots. The order is total and depends only on data. A tuple `("A")` is a prefix of `("A", "B")` and sorts first. `("A", nil)` keeps its second slot, so it sorts after `("A", "B")` and before keyless Entities.
 
-No Order name is special. Any name, including `default`, is an ordinary Order.
+Any Order name, including `default`, is an ordinary Order.
 
 ## Predicate expression
 
@@ -101,7 +101,7 @@ Evaluation rules:
 - An empty `and` is `U`. An empty `or` is empty.
 - `and` intersects bitmaps. `or` unions bitmaps. `not` is the complement inside `U`.
 - Every unknown Filter, Facet, Order, facet value, or Media type name is an error.
-- A known Media type with an unknown id selects nothing, not an error.
+- A known Media type with an unknown id is valid and selects nothing.
 - The same object `{ "facet": "genre" }` is also the facet leaf used as an element of a View request `split` and a Preset `split`. In `split` it names a facet to group by; in a predicate it is the bitwise union of that Facet's values.
 
 ## Sequence primitive
@@ -112,34 +112,32 @@ A View request's `sequence` field and a Preset's `sequence` field carry a `Seque
 - `{ "reverse": false }` has the same meaning as an omitted sequence.
 - An explicit object must carry `order`, `reverse`, or both. `{}` is an error.
 - `order`, when present, names a declared Order.
-- The sequence walks the Order's sequence form: the full universe `U`, including the keyless tail. No Order name is special.
+- The sequence walks the Order's sequence form: the full universe `U`, including the keyless tail. Any Order name, including `default`, is an ordinary Order.
 - `reverse: true` reverses the full sequence, including the keyless tail.
-- `{ "reverse": true }` with no `order` reverses the builtin identity sequence.
+- `{ "reverse": true }` with an omitted `order` reverses the builtin identity sequence.
 - A View keeps each uid in the predicate's bitmap, in sequence order.
 
-## Logic wire
+## Snapshot sections
 
-`INIT` and `LOGIC_UPDATE` carry a `logic` object with the declared primitives:
+`GET /api/init` and the socket `INIT` frame carry the declared primitives as
+top-level keys `filters`, `orders`, and `facets`:
 
 ```json
 {
-  "logic": {
-    "filters": ["main_library", "vapor_memory"],
-    "orders": ["az", "default"],
-    "facets": {
-      "artist_tree": [],
-      "chroma": ["Unsorted", "Monochrome", "Bleak", "Standard", "Vivid", "Saturated"]
-    }
+  "filters": ["main_library", "vapor_memory"],
+  "orders": ["az", "default"],
+  "facets": {
+    "artist_tree": [],
+    "chroma": ["Unsorted", "Monochrome", "Bleak", "Standard", "Vivid", "Saturated"]
   }
 }
 ```
 
 - `filters` and `orders` are arrays of names in natural name order.
 - `facets` is an object keyed by Facet name in natural name order. Each value is that Facet's ordered facet value array from the `values` order after evaluation, or an empty array before an evaluation pass.
-- There are no labels, descriptions, hooks, reads, menus, roles, or preset data in `logic`.
-- `LOGIC_UPDATE` replaces `logic`. A pass that changes a Facet's ordered facet values emits `LOGIC_UPDATE` so the wire order is current.
+- `CONFIG_UPDATE` tells a client that the snapshot changed. A pass that changes a Facet's ordered facet values sends `CONFIG_UPDATE`. The client calls `GET /api/init` for the current snapshot.
 
-Presets carry the interface layer and are defined in `presets.md`. Interfaces that ignore presets may still read `logic` to discover primitive names and facet value order.
+Presets carry the interface layer and are defined in `presets.md`. Interfaces that ignore presets may still read the snapshot sections to discover primitive names and facet value order.
 
 ## Load-time rules
 
@@ -149,7 +147,7 @@ Presets carry the interface layer and are defined in `presets.md`. Interfaces th
 - Duplicate reads inside one unit fail the load.
 - An Order has exactly one read per Media type it covers.
 - A Facet's `values` is a table of strings, a function, or omitted.
-- No read step is checked against declared Tags, Objects, Images, or Nodes. A well-formed read that does not land gives `nil` at runtime.
+- Read steps are syntax-checked only. A well-formed read that lands nowhere gives `nil` at runtime.
 
 ## Examples
 
@@ -203,9 +201,8 @@ datamile.order("title", {
 
 ## Boundaries
 
-- The predicate grammar is closed. There are no joins, arbitrary comparisons, aggregates, or Lua calls at query time. New predicates come from named primitives, not from new syntax.
-- The Media type scopes reads and read chunks only. It is not a separate bitmap space.
-- Facet `values` orders facet values. It is engine data used in buckets and `logic`; it is not an interface label.
-- Logic units carry no interface data. Interface labels, menus, and roles belong to Presets.
+- The forms listed above are the complete predicate grammar. New predicates come from named primitives.
+- The Media type scopes reads and read chunks. Every bitmap is over `U`.
+- Facet `values` orders facet values. It is engine data used in buckets and the snapshot. Interface labels live in Presets.
 - The bytecode runtime, chunk storage, worker pool, and `d.get` path memo belong to `logic-runtime.md`.
-- The View request and response, including `split` and `buckets`, belong to `api-view.md`. The live socket belongs to `ws-view.md`.
+- The View request and response, including `split` and `buckets`, belong to `view.md`. The live socket belongs to `ws.md`.

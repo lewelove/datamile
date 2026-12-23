@@ -32,9 +32,9 @@ offerings, ready-made View values, and references. Actions carry a name and
 frame with top-level sections and a revision. Presets are validated and emitted
 verbatim in natural key order with declaration order for references. The View
 request and response use the target predicate, split, and tree shapes. All
-Entity data reads use `POST /api/view`, and the `/api/media` read routes are
-removed. The web app consumes the new snapshot, Preset and Action contracts, and
-View response.
+Entity data reads use `POST /api/view`. The old `/api/media` read routes
+are retired in `retire-media-read-api`. The web app consumes the new snapshot,
+Preset and Action contracts, and View response.
 
 The live socket subscription protocol and push-only update frames belong to
 `ws-view-subscriptions`.
@@ -71,11 +71,11 @@ The live socket subscription protocol and push-only update frames belong to
 28. As a View caller, I want `branches: []` to return the full Lock envelope and `branches: [[]]` to return the whole Entity object, so that full Entity reads use the View API.
 29. As a View caller, I want a focused Entity read to be a View with `predicate: { media, id }` and `branches: [[]]`, so that one read path serves Entity details.
 30. As a View caller, I want missing tree keys and array positions represented by absence and `null` under the View rules, so that tree projection does not invent data.
-31. As an HTTP caller, I want the `/api/media` read routes removed, so that all Entity data reads use `POST /api/view`.
+31. As an HTTP caller, I want all Entity data reads to use `POST /api/view`, so that my client reads Entities from one route.
 32. As a configuration author, I want old Logic fields, old Preset fields, and old Action fields to fail configuration load with no compatibility aliases, so that configuration matches the target model.
 33. As a web app user, I want the app to load the new init snapshot and Preset and Action data, so that menus and action labels come from Presets.
 34. As a web app user, I want the album grid and drawers to read rows and trees from the new View response, so that Entity detail and grouping work through the target View API.
-35. As a web app user, I want the app to stop calling the removed `/api/media` read routes, so that Entity data comes from one API.
+35. As a web app user, I want the app to use `POST /api/view` instead of `/api/media` read routes, so that Entity data comes from one API.
 36. As an Update pass operator, I want the pass to keep evaluating changed and new Entities, rerun Facet `values` hooks, and publish one index, so that Logic and buckets remain current after an update.
 37. As an automation caller, I want validation errors to use the HTTP error body with a field path and status code, so that scripts can report failures clearly.
 
@@ -87,7 +87,7 @@ The live socket subscription protocol and push-only update frames belong to
 - Follow `actions.md` for Action declarations and the action wire. An Action accepts `run` only. The snapshot `actions` array carries sorted declared names. Action text lives in Presets.
 - Follow `http.md` for the `/api/init` snapshot. The snapshot builder is shared by HTTP and the socket `INIT` body. The revision increments on each committed server state publish. The snapshot carries declared Media type names, not Entity data.
 - Follow `view.md` for the View request and response contract. Replace `set` with `predicate`, replace `groupers` with `split`, replace `groups` with `buckets`, and move row trees into the `trees` section. Use the target bucket, tree, validation, and cost rules.
-- Retire the `/api/media` read routes. Entity reads use `POST /api/view`, including single Entity reads and full Lock reads through branches. Command routes outside Entity data reads remain outside this spec.
+- Move all Entity data reads to `POST /api/view`, including single Entity reads and full Lock reads through branches. The `/api/media` read routes stay until `retire-media-read-api` removes them. Command routes outside Entity data reads remain outside this spec.
 - Remove compatibility aliases for removed configuration fields, snapshot fields, and View request and response fields. Old shapes fail validation.
 - Update the web app data layer for the new snapshot, Preset and Action contracts, and View response. Keep the current live socket handling until `ws-view-subscriptions` lands, and update only the payload shapes those handlers consume.
 - Keep `GET /api/init` and the socket `INIT` body on one builder so the two transports cannot drift.
@@ -99,7 +99,7 @@ The live socket subscription protocol and push-only update frames belong to
 - The primary seam is the daemon integration fixture: load a configuration, inspect `GET /api/init`, call `POST /api/view`, trigger an Update pass or Reload, and check responses and validation errors. Existing daemon integration suites for config, View, Presets, Actions, reload, and empty configuration are the prior art.
 - Use `datamile-logic` unit tests for pure engine invariants that are hard to observe cleanly through the daemon, such as Order tuple comparison, Facet value validation, and bucket membership rules. Existing logic unit suites are the prior art.
 - Use web app tests at the library store and data mapping seam for the init snapshot, Preset composition, Action labels, and View response mapping. Existing web tests for collection, Presets, Actions, and View are the prior art.
-- Tests assert user-visible results: loaded configuration behavior, snapshot JSON fields and order, View `targets`, `trees`, and `buckets`, validation errors with field paths, removed route status, and rendered or stored web data.
+- Tests assert user-visible results: loaded configuration behavior, snapshot JSON fields and order, View `targets`, `trees`, and `buckets`, validation errors with field paths, and rendered or stored web data.
 - Tests must include a failing case for old configuration fields and old View fields, a multi-valued Facet bucket overlap case, a nested split order case, a single Entity View read, a full Lock View read, and a web app path that no longer calls a media read route.
 - Do not add tests that mirror internal map layout or private helper structure. Test through public functions and transport boundaries.
 

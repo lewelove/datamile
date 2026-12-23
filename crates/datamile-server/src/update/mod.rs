@@ -17,7 +17,6 @@ use datamile_domain::{
 use datamile_lock::EntityKey;
 use datamile_logic::{EvaluatedEntity, LogicEngine};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use tokio::sync::mpsc::Sender;
 
 use crate::lua_actor::LuaActor;
@@ -104,10 +103,10 @@ pub(crate) struct UpdateOutcome {
     pub(crate) logic_changed: bool,
 }
 
-/// One media type's changed entities, ready for the `MEDIA_UPDATED` payload.
+/// One media type's changed Entity ids, ready for the `MEDIA_UPDATE` payload.
 pub(crate) struct MediaUpdate {
     pub(crate) media_type: String,
-    pub(crate) updated: HashMap<String, Box<RawValue>>,
+    pub(crate) changed: Vec<String>,
     pub(crate) removed: Vec<String>,
 }
 
@@ -264,11 +263,10 @@ impl PendingUpdate {
     }
 }
 
-/// One media type's changed entities: the refreshed dictionaries and the ids
-/// that left the index.
+/// One media type's changed Entity ids and the ids that left the index.
 #[derive(Default)]
 pub(crate) struct TypeChanges {
-    updated: HashMap<String, Box<RawValue>>,
+    changed: Vec<String>,
     removed: Vec<String>,
 }
 
@@ -472,12 +470,12 @@ async fn run_update_pass(
 
     let mut updates = Vec::new();
     for (media_type, changes) in ingested.per_type {
-        if changes.updated.is_empty() && changes.removed.is_empty() {
+        if changes.changed.is_empty() && changes.removed.is_empty() {
             continue;
         }
         updates.push(MediaUpdate {
             media_type,
-            updated: changes.updated,
+            changed: changes.changed,
             removed: changes.removed,
         });
     }
@@ -548,9 +546,7 @@ pub(crate) fn ingest_outcome(
         }
 
         let entry = per_type.entry(media_type.clone()).or_default();
-        if let Some(dict) = next.entity_dict(&media_type, &id) {
-            entry.updated.insert(id, dict.to_owned());
-        }
+        entry.changed.push(id);
     }
 
     let old_values: HashMap<String, Vec<String>> = next

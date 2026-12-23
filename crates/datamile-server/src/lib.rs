@@ -209,7 +209,7 @@ impl Server {
         )
         .await
         {
-            Ok(outcome) => state.broadcast_update(outcome).await,
+            Ok(outcome) => state.broadcast_update(outcome),
             Err(e) => log::error!("Startup auto-update error: {e}"),
         }
 

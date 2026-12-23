@@ -34,7 +34,7 @@ datamile.preset({ "shelf", "next" }, {
 "#;
 
 /// INIT carries the snapshot fields and the nested Preset map verbatim, and a
-/// reload replaces the snapshot on `LOGIC_UPDATE` with a higher revision.
+/// reload publishes `CONFIG_UPDATE` so a client refetches the new snapshot.
 /// This catches resolved Preset defaults or a stale Preset map.
 #[tokio::test]
 async fn snapshot_presets_wire_and_reload() -> Result<()> {
@@ -98,10 +98,11 @@ async fn snapshot_presets_wire_and_reload() -> Result<()> {
     assert!(response.status().is_success());
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(event["type"], json!("CONFIG_UPDATE"));
     assert!(event["revision"].as_u64().expect("revision") > init_revision);
+    let snapshot: Value = server.get("/api/init").await?.json().await?;
     assert_eq!(
-        event["presets"],
+        snapshot["presets"],
         json!({
             "shelf": {
                 "next": {
@@ -112,9 +113,9 @@ async fn snapshot_presets_wire_and_reload() -> Result<()> {
             }
         })
     );
-    assert_eq!(event["filters"], json!(["owned"]));
-    assert_eq!(event["orders"], json!(["alpha"]));
-    assert!(event.get("logic").is_none());
+    assert_eq!(snapshot["filters"], json!(["owned"]));
+    assert_eq!(snapshot["orders"], json!(["alpha"]));
+    assert!(snapshot.get("logic").is_none());
 
     drop(socket);
     server.shutdown().await

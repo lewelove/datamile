@@ -319,7 +319,7 @@ export async function runWs(options: BenchOptions): Promise<void> {
   rows.push(
     await measure(
       "POST /api/reload",
-      () => postAndWait(stream, baseUrl, "/api/reload", "LOGIC_UPDATE", options.host),
+      () => postAndWait(stream, baseUrl, "/api/reload", "CONFIG_UPDATE", options.host),
       options.runs,
       options.warmup,
     ),
@@ -327,7 +327,7 @@ export async function runWs(options: BenchOptions): Promise<void> {
   rows.push(
     await measure(
       "POST /api/reset",
-      () => postAndWait(stream, baseUrl, "/api/reset", "LOGIC_UPDATE", options.host),
+      () => postAndWait(stream, baseUrl, "/api/reset", "CONFIG_UPDATE", options.host),
       options.runs,
       options.warmup,
     ),

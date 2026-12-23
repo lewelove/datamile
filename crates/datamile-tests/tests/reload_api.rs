@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// A reload adds a new Action and Filter, and the open `/ws` client receives
-/// both in `LOGIC_UPDATE` before the next request sees them.
+/// `CONFIG_UPDATE` so it can fetch the new snapshot from `GET /api/init`.
 #[tokio::test]
 async fn reload_adds_an_action_and_filter() -> Result<()> {
     let env = TestEnv::new("hot_reload")?;
@@ -43,16 +43,18 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
     assert_eq!(body["status"], json!("ok"));
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(event["type"], json!("CONFIG_UPDATE"));
+    assert!(event["revision"].as_u64().expect("revision") > 0);
+    let snapshot: Value = server.get("/api/init").await?.json().await?;
     assert!(
-        event["actions"]
+        snapshot["actions"]
             .as_array()
             .expect("actions")
             .contains(&json!("reload_probe"))
     );
-    assert!(event.get("logic").is_none());
+    assert!(snapshot.get("logic").is_none());
     assert!(
-        event["filters"]
+        snapshot["filters"]
             .as_array()
             .expect("filters")
             .contains(&json!("reload_filter"))

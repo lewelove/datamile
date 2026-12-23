@@ -203,6 +203,38 @@ pub(crate) struct WatchDirs {
     pub(crate) non_recursive: Vec<PathBuf>,
 }
 
+/// One Media type's changed and removed Entity ids for an update frame.
+#[derive(Clone, Debug)]
+pub(crate) struct MediaUpdateNotice {
+    pub(crate) media_type: String,
+    pub(crate) changed: Vec<String>,
+    pub(crate) removed: Vec<String>,
+}
+
+/// One committed state publish shared by every socket.
+///
+/// Every frame a socket sends from this publish carries `revision`. Base
+/// update notifications come before the View frames derived from the publish.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StatePublish {
+    pub(crate) revision: u64,
+    pub(crate) config_changed: bool,
+    pub(crate) media_updates: Vec<MediaUpdateNotice>,
+    pub(crate) sessions_changed: bool,
+}
+
+/// One message on the shared socket broadcast channel.
+///
+/// A publish is handled by each socket writer so it can send the base update
+/// frames first and then recompute that socket's open Views against its own
+/// last-sent state. Plain text carries frames that need no revision, such as
+/// the fixed `MPD_STATUS` frame.
+#[derive(Clone, Debug)]
+pub(crate) enum SocketEvent {
+    Publish(StatePublish),
+    Text(String),
+}
+
 pub struct ServerState {
     logic: Arc<RwLock<LogicEngine>>,
     /// The one config snapshot. A reload replaces the whole value, so a reader
@@ -219,7 +251,7 @@ pub struct ServerState {
     /// One config reload at a time, so a second caller waits for the first.
     reload_lock: tokio::sync::Mutex<()>,
     /// One broadcast channel for every `/ws` client.
-    pub(crate) events: broadcast::Sender<String>,
+    pub(crate) events: broadcast::Sender<SocketEvent>,
     /// The MPD command sink. Its actor owns the connection and reconnects.
     pub(crate) mpd: MpdEngine,
     /// One in-flight image task per path.
@@ -306,10 +338,13 @@ impl ServerState {
     }
 
     /// Broadcasts one snapshot update with the next revision.
-    pub(crate) async fn broadcast_config_update(&self) {
+    pub(crate) fn broadcast_config_update(&self) {
         let revision = self.advance_revision();
-        let payload = self.snapshot_payload(Some("LOGIC_UPDATE"), revision).await;
-        self.broadcast(&payload);
+        self.publish(StatePublish {
+            revision,
+            config_changed: true,
+            ..StatePublish::default()
+        });
     }
 
     /// Builds the one snapshot object shared by `GET /api/init` and `/ws`.
@@ -358,7 +393,7 @@ impl ServerState {
         match self.reload_snapshot().await {
             Ok(snapshot) => {
                 self.replace_config(Arc::clone(&snapshot)).await;
-                self.broadcast_config_update().await;
+                self.broadcast_config_update();
 
                 Ok(snapshot)
             }
@@ -491,10 +526,15 @@ impl ServerState {
         Ok(())
     }
 
-    /// Sends one event to every connected `/ws` client.
+    /// Sends one frame to every connected `/ws` client.
     pub(crate) fn broadcast(&self, payload: &Value) {
         // A JSON value always serializes, and no subscribers is not an error.
-        let _ = self.events.send(payload.to_string());
+        let _ = self.events.send(SocketEvent::Text(payload.to_string()));
+    }
+
+    /// Sends one committed state publish to every connected `/ws` client.
+    pub(crate) fn publish(&self, publish: StatePublish) {
+        let _ = self.events.send(SocketEvent::Publish(publish));
     }
 
     /// The file MPD reported last, as `GET /api/playback/current` returns it.
@@ -791,7 +831,7 @@ impl ServerState {
             let force = ForceMode::from(request.force);
 
             match run_scope_update(&state, scope, force, request.jobs, event_txs).await {
-                Ok(outcome) => state.broadcast_update(outcome).await,
+                Ok(outcome) => state.broadcast_update(outcome),
                 Err(e) => {
                     log::error!("Server update failed: {e}");
                     for tx in stream_txs {
@@ -804,29 +844,41 @@ impl ServerState {
         });
     }
 
-    /// Sends the logic update and one `MEDIA_UPDATED` per changed media type.
-    /// The engine only returns the data; the broadcast lives here so the lower
-    /// layer stays blind to WebSocket payloads.
-    pub(crate) async fn broadcast_update(&self, outcome: UpdateOutcome) {
+    /// Sends one state publish with the config flag and one `MEDIA_UPDATE`
+    /// notice per changed Media type. The engine only returns the data; the
+    /// broadcast lives here so the lower layer stays blind to WebSocket frames.
+    pub(crate) fn broadcast_update(&self, outcome: UpdateOutcome) {
         if !outcome.logic_changed && outcome.updates.is_empty() {
             return;
         }
 
         let revision = self.advance_revision();
-        if outcome.logic_changed {
-            let payload = self.snapshot_payload(Some("LOGIC_UPDATE"), revision).await;
-            self.broadcast(&payload);
-        }
+        let mut media_updates: Vec<MediaUpdateNotice> = outcome
+            .updates
+            .into_iter()
+            .filter_map(|update| {
+                let changed = sorted_ids(update.changed);
+                let removed = sorted_ids(update.removed);
+                if changed.is_empty() && removed.is_empty() {
+                    return None;
+                }
+                Some(MediaUpdateNotice {
+                    media_type: update.media_type,
+                    changed,
+                    removed,
+                })
+            })
+            .collect();
+        media_updates.sort_by(|left, right| {
+            alphanumeric_sort::compare_str(&left.media_type, &right.media_type)
+        });
 
-        for update in outcome.updates {
-            self.broadcast(&json!({
-                "type": "MEDIA_UPDATED",
-                "revision": revision,
-                "media_type": update.media_type,
-                "updated": update.updated,
-                "removed": update.removed,
-            }));
-        }
+        self.publish(StatePublish {
+            revision,
+            config_changed: outcome.logic_changed,
+            media_updates,
+            sessions_changed: false,
+        });
     }
 }
 
@@ -847,6 +899,13 @@ fn natural_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
     names
 }
 
+/// Entity ids in natural name order with duplicates removed.
+fn sorted_ids(ids: Vec<String>) -> Vec<String> {
+    let mut sorted = natural_names(ids);
+    sorted.dedup();
+    sorted
+}
+
 /// The Facet map in natural name order, each with its ordered values.
 fn facets_payload(manifest: &LogicManifest) -> Value {
     let mut facets: Vec<(&String, &FacetDef)> = manifest.facets.iter().collect();
@@ -858,7 +917,7 @@ fn facets_payload(manifest: &LogicManifest) -> Value {
     Value::Object(facets)
 }
 
-/// The `presets` object shared by `INIT` and `LOGIC_UPDATE`.
+/// The `presets` object shared by `INIT` and the HTTP snapshot.
 ///
 /// Presets are nested by role and then name. Both key levels use natural
 /// name order so the same manifest always serializes to the same bytes.

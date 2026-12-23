@@ -372,8 +372,8 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
     server.shutdown().await
 }
 
-/// `POST /api/reset` broadcasts the current snapshot on `LOGIC_UPDATE`, so a
-/// connected client refreshes its snapshot and actions without a reconnect.
+/// `POST /api/reset` broadcasts a `CONFIG_UPDATE` with a higher revision, so
+/// an open client knows to refresh its snapshot and actions.
 /// This catches a reset that does not publish the snapshot or revision.
 #[tokio::test]
 async fn reset_broadcasts_the_snapshot_actions() -> Result<()> {
@@ -396,15 +396,16 @@ async fn reset_broadcasts_the_snapshot_actions() -> Result<()> {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
+    assert_eq!(event["type"], json!("CONFIG_UPDATE"));
     assert!(event["revision"].as_u64().expect("revision") > revision);
+    let snapshot: Value = server.get("/api/init").await?.json().await?;
     assert!(
-        event["actions"]
+        snapshot["actions"]
             .as_array()
             .expect("actions")
             .contains(&json!("open_album"))
     );
-    assert!(event.get("logic").is_none());
+    assert!(snapshot.get("logic").is_none());
 
     drop(socket);
     server.shutdown().await

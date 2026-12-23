@@ -132,7 +132,7 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
             )
             .await;
             match result {
-                Ok(outcome) => state.broadcast_update(outcome).await,
+                Ok(outcome) => state.broadcast_update(outcome),
                 Err(e) => log::error!("Watcher update failed: {e}"),
             }
         }

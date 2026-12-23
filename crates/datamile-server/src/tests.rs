@@ -15,7 +15,8 @@ use datamile_domain::{
 use datamile_lock::Step;
 use datamile_logic::{
     BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
-    LogicEngine, LogicManifest, OwnerTarget, SortKey,
+    LogicEngine, LogicManifest, OwnerTarget, SortKey, ViewBucket, ViewResponse,
+    ViewTarget, ViewTrees,
 };
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
@@ -753,8 +754,8 @@ async fn init_payload_on_an_empty_manifest_is_an_empty_skeleton() {
     assert_eq!(payload["actions"], json!(["open_folder"]));
 }
 
-/// The socket INIT and the config update payload share one snapshot builder
-/// and carry the revision the caller supplies.
+/// The socket INIT and the HTTP snapshot share one builder, so both transports
+/// expose the same fields.
 /// This catches two transports that drift or drop the revision.
 #[tokio::test]
 async fn snapshot_payload_is_shared_with_config_updates() {
@@ -763,15 +764,47 @@ async fn snapshot_payload_is_shared_with_config_updates() {
     let init: Value =
         serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
             .expect("init payload");
-    let update = state.snapshot_payload(Some("LOGIC_UPDATE"), 7).await;
+    let http = state.snapshot_payload(None, 7).await;
 
-    assert_eq!(update["type"], json!("LOGIC_UPDATE"));
-    assert_eq!(update["revision"], json!(7));
+    assert!(http.get("type").is_none());
+    assert_eq!(http["revision"], json!(7));
     for field in [
         "media", "filters", "orders", "facets", "presets", "actions", "ui_state",
     ] {
-        assert_eq!(update[field], init[field], "field {field}");
+        assert_eq!(http[field], init[field], "field {field}");
     }
+}
+
+/// A lagged broadcast receiver maps to the lag-close step, while a normal
+/// event and a closed channel stay distinct.
+/// This catches a lagged socket that keeps serving instead of reconnecting.
+#[test]
+fn broadcast_step_separates_lag_from_events_and_close() {
+    use tokio::sync::broadcast::error::RecvError;
+
+    let event = crate::api::websocket::broadcast_step(Ok(
+        crate::state::SocketEvent::Text("frame".to_string()),
+    ));
+    assert!(matches!(
+        event,
+        crate::api::websocket::BroadcastStep::Event(_)
+    ));
+
+    let lagged = crate::api::websocket::broadcast_step(Err(RecvError::Lagged(7)));
+    assert!(matches!(
+        lagged,
+        crate::api::websocket::BroadcastStep::Lagged(7)
+    ));
+    assert!(
+        crate::api::websocket::LAG_CLOSE_REASON.contains("lagged"),
+        "the close reason must name the lag"
+    );
+
+    let closed = crate::api::websocket::broadcast_step(Err(RecvError::Closed));
+    assert!(matches!(
+        closed,
+        crate::api::websocket::BroadcastStep::Closed
+    ));
 }
 
 /// A directory that leaves the needed set is unwatched, and a directory that
@@ -884,4 +917,165 @@ fn watch_plan_is_empty_when_nothing_changed() {
         Vec::<PathBuf>::new(),
         "a matching set must not unwatch anything"
     );
+}
+
+fn view_target(media: &str, id: &str) -> ViewTarget {
+    ViewTarget {
+        media: media.to_string(),
+        id: id.to_string(),
+    }
+}
+
+fn view_trees(entries: &[(&str, Value)]) -> ViewTrees {
+    let mut media = BTreeMap::new();
+    for (id, tree) in entries {
+        media.insert((*id).to_string(), tree.clone());
+    }
+    BTreeMap::from([("album".to_string(), media)])
+}
+
+fn view_bucket(value: &str, targets: Vec<ViewTarget>) -> ViewBucket {
+    ViewBucket {
+        facet: "genre".to_string(),
+        value: value.to_string(),
+        targets,
+        buckets: None,
+    }
+}
+
+fn parse_frame(frame: &str) -> Value {
+    serde_json::from_str(frame).expect("frame json")
+}
+
+/// A delta replaces the ordered target list and removes the tree of every
+/// target that left it.
+/// This catches a delta that leaves stale trees or omits the new order.
+#[test]
+fn delta_replaces_targets_and_removes_dropped_trees() {
+    let tree = json!({ "tags": { "album": "A" } });
+    let old = ViewResponse {
+        targets: vec![view_target(ALBUM, "A"), view_target(ALBUM, "B")],
+        trees: Some(view_trees(&[("A", tree.clone()), ("B", tree.clone())])),
+        buckets: None,
+    };
+    let new = ViewResponse {
+        targets: vec![view_target(ALBUM, "A")],
+        trees: Some(view_trees(&[("A", tree)])),
+        buckets: None,
+    };
+
+    let frame =
+        crate::api::websocket::change_frame("grid", &old, &new).expect("changed view");
+    let value = parse_frame(&frame);
+    assert_eq!(value["type"], json!("VIEW_DELTA"));
+    assert_eq!(value["view"], json!("grid"));
+    assert_eq!(value["targets"], json!([view_target(ALBUM, "A")]));
+    let trees = value["trees"][ALBUM].as_object().expect("album trees");
+    assert_eq!(trees.get("B"), Some(&Value::Null));
+    assert!(trees.get("A").is_none());
+    assert!(value.get("buckets").is_none());
+}
+
+/// A tree delta carries only the changed target entry, not the unchanged
+/// sibling trees.
+/// This catches a delta that resends every tree on one change.
+#[test]
+fn delta_replaces_only_the_changed_tree_entry() {
+    let same = json!({ "tags": { "album": "B" } });
+    let old_a = json!({ "tags": { "album": "A", "note": "old" } });
+    let new_a = json!({ "tags": { "album": "A", "note": "new" } });
+    let old = ViewResponse {
+        targets: vec![view_target(ALBUM, "A"), view_target(ALBUM, "B")],
+        trees: Some(view_trees(&[("A", old_a), ("B", same.clone())])),
+        buckets: None,
+    };
+    let new = ViewResponse {
+        targets: vec![view_target(ALBUM, "A"), view_target(ALBUM, "B")],
+        trees: Some(view_trees(&[("A", new_a), ("B", same)])),
+        buckets: None,
+    };
+
+    let frame =
+        crate::api::websocket::change_frame("grid", &old, &new).expect("changed tree");
+    let value = parse_frame(&frame);
+    assert!(value.get("targets").is_none());
+    assert!(value.get("buckets").is_none());
+    let trees = value["trees"][ALBUM].as_object().expect("album trees");
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees["A"]["tags"]["note"], json!("new"));
+    assert!(trees.get("B").is_none());
+}
+
+/// A buckets delta replaces the whole bucket section, and an empty array
+/// clears it.
+/// This catches a delta that leaves old buckets in place or omits the clear.
+#[test]
+fn delta_replaces_and_clears_buckets() {
+    let target = view_target(ALBUM, "A");
+    let old = ViewResponse {
+        targets: vec![target.clone()],
+        trees: None,
+        buckets: Some(vec![view_bucket("Rock", vec![target.clone()])]),
+    };
+    let new = ViewResponse {
+        targets: vec![target],
+        trees: None,
+        buckets: Some(Vec::new()),
+    };
+
+    let frame =
+        crate::api::websocket::change_frame("split", &old, &new).expect("changed");
+    let value = parse_frame(&frame);
+    assert_eq!(value["buckets"], json!([]));
+    assert!(value.get("targets").is_none());
+}
+
+/// An empty trees section clears every tree, so the client drops them all.
+/// This catches an empty delta section that is read as unchanged.
+#[test]
+fn delta_clears_all_trees_with_an_empty_section() {
+    let old = ViewResponse {
+        targets: vec![view_target(ALBUM, "A")],
+        trees: Some(view_trees(&[("A", json!({ "tags": { "album": "A" } }))])),
+        buckets: None,
+    };
+    let new = ViewResponse {
+        targets: vec![view_target(ALBUM, "A")],
+        trees: Some(BTreeMap::new()),
+        buckets: None,
+    };
+
+    let frame = crate::api::websocket::change_frame("grid", &old, &new).expect("changed");
+    let value = parse_frame(&frame);
+    assert_eq!(value["trees"], json!({}));
+    assert!(value.get("targets").is_none());
+}
+
+/// When every section changed, the delta is no smaller than a full `VIEW`, so
+/// the server sends the full document.
+/// This catches a server that sends a larger delta instead of the full frame.
+#[test]
+fn full_view_wins_when_the_delta_is_not_smaller() {
+    let target_a = view_target(ALBUM, "A");
+    let target_b = view_target(ALBUM, "B");
+    let old_tree = json!({ "tags": { "album": "Old" } });
+    let new_tree = json!({ "tags": { "album": "New" } });
+    let old = ViewResponse {
+        targets: vec![target_a],
+        trees: Some(view_trees(&[("A", old_tree)])),
+        buckets: Some(vec![view_bucket("Rock", vec![view_target(ALBUM, "A")])]),
+    };
+    let new = ViewResponse {
+        targets: vec![target_b.clone()],
+        trees: Some(view_trees(&[("B", new_tree)])),
+        buckets: Some(vec![view_bucket("Jazz", vec![target_b])]),
+    };
+
+    let frame =
+        crate::api::websocket::change_frame("grid", &old, &new).expect("changed view");
+    let value = parse_frame(&frame);
+    assert_eq!(value["type"], json!("VIEW"));
+    assert_eq!(value["targets"], json!([view_target(ALBUM, "B")]));
+    assert_eq!(value["trees"][ALBUM]["B"]["tags"]["album"], json!("New"));
+    assert_eq!(value["buckets"][0]["value"], json!("Jazz"));
 }

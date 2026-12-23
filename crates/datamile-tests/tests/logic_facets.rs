@@ -129,10 +129,12 @@ async fn a_facet_value_change_broadcasts_a_snapshot_update() -> Result<()> {
     add_genre_album(&env, "B", "B", "Jazz")?;
     let _events = server.post_ndjson("/api/update", &json!({})).await?;
 
-    let event = next_message(&mut socket, "LOGIC_UPDATE").await?;
-    assert_eq!(event["type"], json!("LOGIC_UPDATE"));
-    assert!(event.get("logic").is_none());
-    assert_eq!(event["facets"]["genre"], json!(["Rock", "Jazz"]));
+    let event = next_message(&mut socket, "CONFIG_UPDATE").await?;
+    assert_eq!(event["type"], json!("CONFIG_UPDATE"));
+    assert!(event["revision"].is_u64());
+    let snapshot: Value = server.get("/api/init").await?.json().await?;
+    assert!(snapshot.get("logic").is_none());
+    assert_eq!(snapshot["facets"]["genre"], json!(["Rock", "Jazz"]));
 
     let after: Value = server
         .post_json("/api/view", &json!({ "split": [{ "facet": "genre" }] }))

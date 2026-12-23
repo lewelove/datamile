@@ -29,6 +29,8 @@ const LENGTH_EXTENDED_64: u8 = 127;
 /// A client picks the mask key; any value works, so a fixed one keeps tests
 /// stable.
 const MASK_KEY: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+/// A close frame carries a two-byte status code before its reason text.
+const CLOSE_CODE_BYTES: usize = 2;
 /// A frame's fixed overhead: two header bytes, an eight-byte length and a
 /// four-byte mask.
 const FRAME_OVERHEAD: usize = 14;
@@ -117,7 +119,10 @@ impl TestSocket {
             let (opcode, payload) = self.read_frame().await?;
             match opcode {
                 OPCODE_TEXT => return String::from_utf8(payload).context("text frame"),
-                OPCODE_CLOSE => anyhow::bail!("the server closed the socket"),
+                OPCODE_CLOSE => {
+                    let (code, reason) = close_frame_parts(&payload);
+                    anyhow::bail!("the server closed the socket ({code}): {reason}");
+                }
                 _ => {}
             }
         }
@@ -161,4 +166,13 @@ impl TestSocket {
             .context("read frame")?;
         Ok(buffer)
     }
+}
+
+fn close_frame_parts(payload: &[u8]) -> (u16, String) {
+    if payload.len() < CLOSE_CODE_BYTES {
+        return (0, String::new());
+    }
+    let code = u16::from_be_bytes([payload[0], payload[1]]);
+    let reason = String::from_utf8_lossy(&payload[CLOSE_CODE_BYTES..]).into_owned();
+    (code, reason)
 }

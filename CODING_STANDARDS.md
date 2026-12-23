@@ -57,6 +57,7 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
 
 ## Testing & Verification
 
+- **Never write tests for negative space:** When a route, function, file, helper, frame, or field is removed, delete its tests in the same change. Do not add tests that prove the removed thing is absent, such as a removed route answering `404`, a removed helper having no callers, or a removed frame never being sent. Tests describe the current model and its required behavior.
 - **Separate unit tests from fixture and E2E tests:** Keep in-crate unit tests (`#[cfg(test)]`) fast, pure, and self-contained—no shared binary fixtures, no relative cross-crate fixture paths, and no mocking of upper-layer state. Place multi-crate integration tests, binary E2E tests, and shared fixtures in dedicated test crates that exercise real public entrypoints.
 - **Dedicated test files:** Keep Rust tests in files or modules dedicated to them (`tests.rs` or `tests/`) rather than mixing test code into production source files.
 - **Test-first bug fixes:** If a bug is found while you are working, or the prompt itself indicates that a bug is being fixed, don't write the fix right away. First write the test, observe it failing, then write the fix, and then observe the test passing.

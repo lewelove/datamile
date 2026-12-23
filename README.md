@@ -1,8 +1,9 @@
 # Design
 
-This folder holds the target model of the whole codebase. Each document owns
-one area and describes the target state. The model covers the crates,
-`interfaces/`, and `actions/`.
+This folder holds the target model of the whole codebase. Documents are
+grouped by area, for example `web-app/view.md`. Each document owns one part
+and describes the target state. The model covers the crates, `interfaces/`,
+and `actions/`.
 
 ## Documents
 
@@ -19,6 +20,7 @@ one area and describes the target state. The model covers the crates,
 | `playback.md` | `d.mpd`, `music_directory`, session state, elapsed time, state pipeline, and playback Actions. |
 | `http.md` | HTTP read routes and the `/api/init` snapshot shared with the socket `INIT` frame. |
 | `ws.md` | The single `/ws` socket: connection lifecycle, update frames, view subscriptions, errors, and ordering. |
+| `web-app/view.md` | Web client data sources, the open View set, request updates, offline behavior, summary map, and prewarmer order. |
 
 ## Coverage gaps
 

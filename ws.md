@@ -290,5 +290,7 @@ receives a fresh `INIT`, fetches the HTTP read routes it needs, and sends
 - `view.md` owns the View request and response sections shared with HTTP.
 - `presets.md`, `logic-model.md`, `actions.md`, and `playback.md` own the shapes
   of the snapshot sections and the state behind update frames.
+- `web-app/view.md` owns the web client View set, request updates, offline
+  behavior, and data use.
 - Update frames are notifications. Resource data comes from HTTP read routes or
   open View subscriptions.

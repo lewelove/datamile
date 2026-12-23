@@ -116,6 +116,7 @@ object:
 - `title`, `artist`, `album`, and `duration` come from MPD song tags. A missing tag is `null`. Entity tags come from the Lock through Views and Actions.
 - `path` is the absolute form of MPD `file`. A remote URL stays as MPD reports it.
 - `owners` is the Datamile field on an item. It is the list of Targets whose `location.path` equals `path`, sorted by Target identity. The owner uniqueness rule in `locations.md` makes Media type unique inside an owner list. An unindexed path has `owners: []`.
+- A client joins a queue item or the current item to Entity Lock data by its `owners` `(media, id)` pair. Entity tags, objects, images, and nodes come from a View. The MPD song tags stay as the fallback when there is no owner or no tree.
 - `d.mpd.state()` returns one session object.
 
 ## Elapsed time
@@ -178,7 +179,9 @@ The socket carries the push-only `SESSIONS_UPDATE` frame. Clients read playback 
 ## Boundaries
 
 - MPD is the player in this model. The `sessions` list carries one entry per player.
-- The client ranks owners. The server returns every owner for a path.
+- The client ranks owners. The server returns every owner for a path. The web
+  client builds its `"queue"` View from album owner ids as defined in
+  `web-app/view.md`.
 - The playback Action checks its own target shapes and fails loudly.
 - A client records the queue source when it issues the queue action. Path owners map playing files to work owners.
 - Locations use absolute paths (`locations.md`).

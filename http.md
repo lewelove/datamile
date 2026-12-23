@@ -56,6 +56,8 @@ call `GET /api/sessions`.
 
 - `/api/init` carries configuration-derived data, the declared Media type list,
   the saved UI state, and the revision.
-- Every Entity data read uses `POST /api/view`.
+- Every HTTP Entity data read uses `POST /api/view`. A live client reads Entity
+  data through open Views on `/ws` as defined in `ws.md` and
+  `web-app/view.md`.
 - `POST /api/state` saves UI state. The saved value appears in the next
   `GET /api/init` response or `INIT` frame.

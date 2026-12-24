@@ -123,8 +123,8 @@ export class ViewState {
   activeFilter: string | null = $state(null);
   activeOrder: string | null = $state(null);
   activeReverse: boolean | null = $state(null);
-  activeSidebarGrouper: string | null = $state(null);
-  activeGroupFilter: BucketFilter = $state({ key: null, val: null });
+  activeSidebarGroup: string | null = $state(null);
+  activeBucket: BucketFilter = $state({ group: null, value: null });
 
   isShaderEnabled: boolean = $state(true);
   sidebarWidth: number = $state(280);
@@ -292,8 +292,8 @@ export class ViewState {
       filter: this.activeFilter,
       order: this.activeOrder,
       reverse: this.activeReverse,
-      grouper: this.activeSidebarGrouper,
-      group: this.activeGroupFilter
+      group: this.activeSidebarGroup,
+      bucket: this.activeBucket
     });
     const sent = this.sendViewRequest("grid", request, mode, this.lastGridRequest);
     if (sent === null) {
@@ -435,7 +435,7 @@ export class ViewState {
     const cards = cardsFromView(this.gridDocument);
     this.allRows = cards;
     this.buckets = bucketTree(this.gridDocument);
-    this.reconcileGroupFilter();
+    this.reconcileBucket();
     this.updateRows();
     this.viewVersion++;
     if (this.pendingGridResetScroll) {
@@ -490,8 +490,8 @@ export class ViewState {
       filter: this.activeFilter,
       order: this.activeOrder,
       reverse: this.activeReverse,
-      grouper: this.activeSidebarGrouper,
-      group: $state.snapshot(this.activeGroupFilter)
+      group: this.activeSidebarGroup,
+      bucket: $state.snapshot(this.activeBucket)
     };
   }
 
@@ -518,8 +518,8 @@ export class ViewState {
     this.activeFilter = state.filter ?? null;
     this.activeOrder = state.order ?? null;
     this.activeReverse = state.reverse ?? null;
-    this.activeSidebarGrouper = state.grouper ?? null;
-    this.activeGroupFilter = state.group ?? { key: null, val: null };
+    this.activeSidebarGroup = state.group ?? null;
+    this.activeBucket = state.bucket ?? { group: null, value: null };
   }
 
   resetSelections() {
@@ -576,20 +576,20 @@ export class ViewState {
     }
   }
 
-  private reconcileGroupFilter() {
-    const { key, val } = this.activeGroupFilter;
+  private reconcileBucket() {
+    const { group, value } = this.activeBucket;
     if (
-      !key ||
-      !val ||
-      key !== this.activeSidebarGrouper ||
-      bucketIndices(this.buckets, val) === null
+      !group ||
+      !value ||
+      group !== this.activeSidebarGroup ||
+      bucketIndices(this.buckets, value) === null
     ) {
-      this.activeGroupFilter = { key: null, val: null };
+      this.activeBucket = { group: null, value: null };
     }
   }
 
   private updateRows() {
-    this.rows = rowsForBucket(this.allRows, this.buckets, this.activeGroupFilter);
+    this.rows = rowsForBucket(this.allRows, this.buckets, this.activeBucket);
   }
 
   toggleHomeSubView() {
@@ -666,7 +666,7 @@ export class ViewState {
       return;
     }
     this.activeFilter = this.activeFilter === key ? null : key;
-    this.activeGroupFilter = { key: null, val: null };
+    this.activeBucket = { group: null, value: null };
     this.closeFocus();
     this.refreshGrid(ScrollReset.Reset);
     this.persistState();
@@ -699,29 +699,29 @@ export class ViewState {
     this.persistState();
   }
 
-  setSidebarGrouper(key: string) {
+  setSidebarGroup(key: string) {
     if (!sync.isReady) {
       return;
     }
-    this.activeSidebarGrouper = key;
-    this.activeGroupFilter = { key: null, val: null };
+    this.activeSidebarGroup = key;
+    this.activeBucket = { group: null, value: null };
     this.closeFocus();
     this.refreshGrid(ScrollReset.Reset);
     this.persistState();
   }
 
-  applyGroupFilter(value: string) {
+  applyBucket(value: string) {
     if (!sync.isReady) {
       return;
     }
-    const key = this.activeSidebarGrouper;
-    if (!key) {
+    const group = this.activeSidebarGroup;
+    if (!group) {
       return;
     }
-    if (this.activeGroupFilter.key === key && this.activeGroupFilter.val === value) {
-      this.activeGroupFilter = { key: null, val: null };
+    if (this.activeBucket.group === group && this.activeBucket.value === value) {
+      this.activeBucket = { group: null, value: null };
     } else {
-      this.activeGroupFilter = { key, val: value };
+      this.activeBucket = { group, value };
     }
     this.closeFocus();
     this.updateRows();

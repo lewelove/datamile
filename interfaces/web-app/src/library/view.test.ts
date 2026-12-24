@@ -8,6 +8,7 @@ import { applySession } from "../modules/player.svelte.ts";
 import type {
   MpdSession,
   MpdSessionItem,
+  PersistedState,
   PresetMap,
   SnapshotWire,
   ViewTree,
@@ -236,8 +237,8 @@ describe("grid View lifecycle", () => {
             filter: "f1",
             order: null,
             reverse: null,
-            grouper: null,
-            group: null
+            group: null,
+            bucket: null
           }
         }
       }
@@ -248,8 +249,8 @@ describe("grid View lifecycle", () => {
       filter: "f1",
       order: null,
       reverse: null,
-      grouper: null,
-      group: { key: null, val: null }
+      group: null,
+      bucket: { group: null, value: null }
     });
     expect(sent[0]).toEqual({ type: "VIEW_REQUEST", view: "grid", ...expected });
     expect(sent.length).toBe(4);
@@ -758,6 +759,139 @@ describe("covers View and summary map", () => {
     expect(last("covers")).toMatchObject({
       predicate: false,
       branches: [["images", "main", 1, "address"]]
+    });
+  });
+});
+
+describe("saved Preset state", () => {
+  const groupedPresets: PresetMap = {
+    library: {
+      all: {
+        label: "All",
+        predicate: { media: "album" },
+        presets: [
+          ["group", "genre"],
+          ["group", "year"]
+        ]
+      }
+    },
+    group: {
+      genre: { label: "Genre", split: [{ facet: "genre" }] },
+      year: { label: "Year", split: [{ facet: "year" }] }
+    }
+  };
+
+  function captureStatePosts() {
+    const bodies: unknown[] = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === "/api/state") {
+        bodies.push(JSON.parse(String(init?.body)));
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    return bodies;
+  }
+
+  // The saved JSON carries the selected group option and applied bucket under
+  // group and bucket, so a reload restores both values.
+  test("saves group and bucket keys and restores them from INIT", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    const bodies = captureStatePosts();
+
+    await view.handleMessage(
+      initMessage({
+        presets: groupedPresets,
+        facets: { genre: ["Rock", "Jazz"], year: ["2001"] },
+        ui_state: {
+          activeLibrary: ["library", "all"],
+          activePreset: ["library", "all"],
+          presetStates: {
+            "library/all": {
+              filter: null,
+              order: null,
+              reverse: null,
+              group: "genre",
+              bucket: { group: "genre", value: "Rock" }
+            }
+          }
+        }
+      })
+    );
+
+    expect(view.activeSidebarGroup).toBe("genre");
+    expect(view.activeBucket).toEqual({ group: "genre", value: "Rock" });
+
+    view.persistState();
+    expect(bodies.length).toBe(1);
+    const saved = bodies[0] as {
+      presetStates: Record<string, Record<string, unknown>>;
+    };
+    expect(saved.presetStates["library/all"]).toEqual({
+      filter: null,
+      order: null,
+      reverse: null,
+      group: "genre",
+      bucket: { group: "genre", value: "Rock" }
+    });
+  });
+
+  // A saved Preset state with an object group value loads as no group and no
+  // bucket, and the next save writes the current shape.
+  test("loads an object group value as no group or bucket", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    const bodies = captureStatePosts();
+    const legacyState = {
+      activeLibrary: ["library", "all"],
+      activePreset: ["library", "all"],
+      presetStates: {
+        "library/all": {
+          filter: null,
+          order: null,
+          reverse: null,
+          group: { key: "genre", val: "Rock" }
+        },
+        "library/other": {
+          filter: null,
+          order: null,
+          reverse: null,
+          group: { key: "year", val: "2001" }
+        }
+      }
+    } as unknown as PersistedState;
+
+    await view.handleMessage(
+      initMessage({
+        presets: groupedPresets,
+        facets: { genre: ["Rock"], year: ["2001"] },
+        ui_state: legacyState
+      })
+    );
+
+    expect(view.activeSidebarGroup).toBeNull();
+    expect(view.activeBucket).toEqual({ group: null, value: null });
+
+    view.persistState();
+    expect(bodies.length).toBe(1);
+    const saved = bodies[0] as {
+      presetStates: Record<string, Record<string, unknown>>;
+    };
+    expect(saved.presetStates).toEqual({
+      "library/all": {
+        filter: null,
+        order: null,
+        reverse: null,
+        group: null,
+        bucket: { group: null, value: null }
+      },
+      "library/other": {
+        filter: null,
+        order: null,
+        reverse: null,
+        group: null,
+        bucket: null
+      }
     });
   });
 });

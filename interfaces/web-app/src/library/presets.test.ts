@@ -176,8 +176,8 @@ describe("view request composition", () => {
         filter: "recent",
         order: "az",
         reverse: true,
-        grouper: "artist_year",
-        group: { key: "artist_year", val: "Artist" }
+        group: "artist_year",
+        bucket: { group: "artist_year", value: "Artist" }
       })
     ).toEqual({
       predicate: { and: [{ media: "album" }, { filter: "recent" }] },
@@ -258,30 +258,38 @@ describe("view request composition", () => {
         filter: "recent",
         order: "az",
         reverse: true,
-        grouper: "genre",
-        group: { key: "genre", val: "Rock" }
+        group: "genre",
+        bucket: { group: "genre", value: "Rock" }
       })
     ).toEqual({
       filter: "recent",
       order: "az",
       reverse: true,
-      grouper: "genre",
-      group: { key: "genre", val: "Rock" }
+      group: "genre",
+      bucket: { group: "genre", value: "Rock" }
     });
 
     expect(
       normalizePresetState(snapshot, presets.library.all, {
         filter: "missing",
         order: "missing",
-        grouper: "genre",
-        group: { key: "genre", val: "Missing" }
+        group: "genre",
+        bucket: { group: "genre", value: "Missing" }
       })
     ).toEqual({
       filter: null,
       order: null,
       reverse: undefined,
-      grouper: "genre",
-      group: null
+      group: "genre",
+      bucket: null
+    });
+
+    expect(normalizePresetState(snapshot, presets.library.all, { group: "missing" })).toEqual({
+      filter: null,
+      order: null,
+      reverse: undefined,
+      group: "genre",
+      bucket: null
     });
   });
 });
@@ -311,9 +319,9 @@ describe("view response", () => {
     expect(bucketIndices(tree, "Noise")).toBeNull();
 
     const cards = cardsFromView(view);
-    expect(rowsForBucket(cards, tree, { key: "genre", val: "Rock" }).map((row) => row.id)).toEqual([
-      "Artist - Zeta"
-    ]);
+    expect(
+      rowsForBucket(cards, tree, { group: "genre", value: "Rock" }).map((row) => row.id)
+    ).toEqual(["Artist - Zeta"]);
     expect(rowsForBucket(cards, tree, null).map((row) => row.id)).toEqual([
       "Artist - Alpha",
       "Artist - Zeta"

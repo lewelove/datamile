@@ -37,9 +37,9 @@ let filterLabel = $derived(
     : "Filter"
 );
 let groupLabel = $derived(
-  view.activeSidebarGrouper
-    ? (groupItems.find((item) => item.key === view.activeSidebarGrouper)?.label ??
-        view.activeSidebarGrouper)
+  view.activeSidebarGroup
+    ? (groupItems.find((item) => item.key === view.activeSidebarGroup)?.label ??
+        view.activeSidebarGroup)
     : ""
 );
 let sortLabel = $derived(
@@ -78,8 +78,8 @@ function selectFilter(key: string) {
   document.getElementById("filter-menu")?.hidePopover();
 }
 
-function selectGrouper(key: string) {
-  view.setSidebarGrouper(key);
+function selectGroup(key: string) {
+  view.setSidebarGroup(key);
   document.getElementById("group-menu")?.hidePopover();
 }
 
@@ -117,12 +117,12 @@ function toggleExpand(value: string) {
 {#snippet TreeNode(item: BucketTreeNode, idPrefix: string, depth: number)}
   {@const hasChildren = Boolean(item.children && item.children.length > 0)}
   {@const isExpanded = expandedNodes.has(item.value)}
-  {@const activeGrouper = view.activeSidebarGrouper}
-  {@const currentFilterVal =
-    Boolean(activeGrouper) && view.activeGroupFilter.key === activeGrouper
-      ? view.activeGroupFilter.val
+  {@const activeGroup = view.activeSidebarGroup}
+  {@const currentBucketValue =
+    Boolean(activeGroup) && view.activeBucket.group === activeGroup
+      ? view.activeBucket.value
       : null}
-  {@const isActive = currentFilterVal !== null && currentFilterVal === item.value}
+  {@const isActive = currentBucketValue !== null && currentBucketValue === item.value}
 
   <div class="v-tree-node">
     <div class="v-tree-row" class:active={isActive} style:padding-left="{depth * 8}px">
@@ -131,7 +131,7 @@ function toggleExpand(value: string) {
         id="sidebar-item-{idPrefix}"
         class="v-sidebar-item"
         class:active={isActive}
-        onclick={() => view.applyGroupFilter(item.value)}
+        onclick={() => view.applyBucket(item.value)}
       >
         <span class="v-truncate label" title={item.label}>{item.label}</span>
         {#if item.sublabel}
@@ -320,8 +320,8 @@ function toggleExpand(value: string) {
               <button
                 type="button"
                 class="v-menu-item"
-                class:selected={view.activeSidebarGrouper === key}
-                onclick={() => selectGrouper(key)}
+                class:selected={view.activeSidebarGroup === key}
+                onclick={() => selectGroup(key)}
               >
                 {label}
               </button>

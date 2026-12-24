@@ -125,13 +125,13 @@ function optionNames(preset: PresetDef | null, role: string): string[] {
 
 /** The default UI state for one screen Preset. */
 export function defaultPresetState(preset: PresetDef | null): PresetUiState {
-  const groups = optionNames(preset, "group");
+  const groupOptions = optionNames(preset, "group");
   return {
     filter: null,
     order: null,
     reverse: preset?.sequence?.reverse,
-    grouper: groups[0] ?? null,
-    group: null
+    group: groupOptions[0] ?? null,
+    bucket: null
   };
 }
 
@@ -153,24 +153,34 @@ export function normalizePresetState(
   }
   const filters = optionNames(preset, "filter");
   const orders = ordersOverride ?? optionNames(preset, "order");
-  const groups = optionNames(preset, "group");
-  const grouper = state.grouper && groups.includes(state.grouper) ? state.grouper : base.grouper;
-  const groupDef = optionDef(snapshot.presets, preset, "group", grouper);
+  const groupOptions = optionNames(preset, "group");
+  const savedGroup: unknown = state.group;
+  let group: string | null = base.group ?? null;
+  if (savedGroup === null) {
+    group = null;
+  } else if (typeof savedGroup === "string") {
+    group = groupOptions.includes(savedGroup) ? savedGroup : (base.group ?? null);
+  } else if (savedGroup !== undefined) {
+    group = null;
+  }
+  const groupDef = optionDef(snapshot.presets, preset, "group", group);
   const facetName = groupDef?.split?.[0]?.facet;
   const groupValues = facetName ? (snapshot.facets[facetName] ?? []) : [];
-  const group: BucketFilter | null =
-    state.group?.key &&
-    state.group.val &&
-    state.group.key === grouper &&
-    groupValues.includes(state.group.val)
-      ? state.group
+  const bucket = state.bucket;
+  const appliedBucket: BucketFilter | null =
+    bucket &&
+    typeof bucket.group === "string" &&
+    typeof bucket.value === "string" &&
+    bucket.group === group &&
+    groupValues.includes(bucket.value)
+      ? bucket
       : null;
   return {
     filter: state.filter && filters.includes(state.filter) ? state.filter : null,
     order: state.order && orders.includes(state.order) ? state.order : null,
     reverse: state.reverse ?? base.reverse,
-    grouper,
-    group
+    group,
+    bucket: appliedBucket
   };
 }
 
@@ -247,12 +257,12 @@ function composeSequence(
 function composeSplit(
   presets: PresetMap,
   preset: PresetDef | null,
-  grouper: string | null | undefined
+  group: string | null | undefined
 ): Split | undefined {
-  if (!grouper) {
+  if (!group) {
     return preset?.split;
   }
-  const groupDef = optionDef(presets, preset, "group", grouper);
+  const groupDef = optionDef(presets, preset, "group", group);
   return groupDef?.split;
 }
 
@@ -271,7 +281,7 @@ export function viewRequest(
   if (sequence !== undefined) {
     request.sequence = sequence;
   }
-  const split = composeSplit(presets, preset, state.grouper);
+  const split = composeSplit(presets, preset, state.group);
   if (split !== undefined) {
     request.split = split;
   }
@@ -370,10 +380,10 @@ export function rowsForBucket(
   trees: BucketTreeNode[],
   bucket: BucketFilter | null
 ): AlbumCardItem[] {
-  if (!bucket?.val) {
+  if (!bucket?.value) {
     return rows;
   }
-  const indices = bucketIndices(trees, bucket.val);
+  const indices = bucketIndices(trees, bucket.value);
   if (indices === null) {
     return rows;
   }

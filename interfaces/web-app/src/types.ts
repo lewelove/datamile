@@ -325,16 +325,16 @@ export interface ViewRequest {
 }
 
 export interface BucketFilter {
-  key: string | null;
-  val: string | null;
+  group: string | null;
+  value: string | null;
 }
 
 export interface PresetUiState {
   filter?: string | null;
   order?: string | null;
   reverse?: boolean | null;
-  grouper?: string | null;
-  group?: BucketFilter | null;
+  group?: string | null;
+  bucket?: BucketFilter | null;
 }
 
 export interface PersistedState {

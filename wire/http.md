@@ -49,7 +49,6 @@ state.
 | `GET /api/init` | This document | The snapshot above. |
 | `POST /api/view` | `engine/view.md` | View query and Entity data read. |
 | `POST /api/x` | `config/actions.md` | Action resolution and execution. |
-| `GET /api/sessions` | `playback/playback.md` | Current playback sessions. |
 | `GET /api/images/{file}` | `library/images.md` | Image derivative read. |
 | `POST /api/state` | `wire/system.md` | Saves the UI state. |
 | `POST /api/update` | `wire/system.md` | Runs an update pass and streams its events. |
@@ -59,8 +58,8 @@ state.
 | `GET /api/identity` | `wire/system.md` | Server identity for client checks. |
 
 `CONFIG_UPDATE` on `/ws` tells a client to call `GET /api/init`. `MEDIA_UPDATE`
-tells a client to call `POST /api/view`. `SESSIONS_UPDATE` tells a client to
-call `GET /api/sessions`.
+tells a client to call `POST /api/view`. Playback state has no HTTP read route:
+the socket `SESSIONS` frame carries it (`playback/playback.md`).
 
 The route table above names every route the server registers. `GET` routes
 skip the request guard; mutating routes pass it. Either rule belongs to

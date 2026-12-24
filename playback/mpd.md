@@ -1,116 +1,104 @@
 # MPD connection
 
-Owns: the MPD connection config, the actor queue and reconnect rules, the sampled MPD fields, and the command protocol mapping.
+Owns: the MPD connection actor, reconnect rules, observed subsystems, the raw sample from `mpd_client 1.4.1`, and the projection table from `mpd_client` types to the session object.
 Code homes: crates/datamile-mpd, crates/datamile-server
 
-One MPD connection serves the daemon. An actor owns the connection, runs
-MPD commands, and publishes one raw sample after every change. The
-sessions built from that sample are defined in `playback/playback.md`.
+A daemon uses one MPD connection. One actor task owns that connection and
+publishes raw samples. The session object built from a sample is defined in
+`playback/playback.md`.
 
 ## Configuration
 
-`d.config` declares MPD keys under `mpd`; defaults and validation are in
-`config/config.md`.
-
-| Key | Meaning |
-| --- | --- |
-| `enabled` | Start the MPD actor. When false, every `d.mpd` call fails with the disabled-MPD error. |
-| `host`, `port` | MPD address. `MPD_HOST` and `MPD_PORT` override them. |
-| `music_directory` | Absolute base directory for path and URI translation. |
-
-`mpd.music_directory` is required and absolute when `mpd.enabled` is true.
-A missing or relative value fails the configuration load.
+`d.config` declares MPD keys under `mpd`; keys, defaults, and the
+`MPD_HOST` / `MPD_PORT` overrides are in `config/config.md`.
+`mpd.music_directory` is required and absolute when MPD is enabled; the path
+translation rule is in `playback/playback.md`.
 
 ## Actor
 
-One actor task owns the MPD connection:
+The actor starts with the server when `mpd.enabled` is true. When it is false,
+no actor runs and every MPD call fails with the disabled error.
 
-- The command channel holds 32 queued commands. A sender waits for capacity
-  and does not fail when the actor is gone.
-- The status broadcast holds 64 samples. Sending a sample never blocks;
-  with no receivers the sample is dropped.
-- The actor connects, sends `binarylimit 131072`, and publishes one sample.
-- A disconnection or a handshake failure logs and retries after two
-  seconds. A shutdown signal ends the retry wait and the actor.
-- A subsystem change in `player`, `queue`, or `options` publishes a new
-  sample. Other subsystems are not observed.
-- Every completed command publishes a new sample, including a command
-  that failed. A failed command logs `MPD Execution Error`; the failure
-  does not stop the actor.
+- The command channel holds 32 pending `d.mpd` calls. A sender waits for
+  capacity and does not fail when the actor is gone.
+- The sample broadcast holds 64 samples. Sending never blocks; with no receiver
+  the sample is dropped.
+- The actor connects to `host:port` through `mpd_client::Client::connect` and
+  sets the binary limit with `SetBinaryLimit(131072)`.
+- On connect it takes and publishes one sample.
+- Connection loss logs and reconnects after two seconds. A failed connect or
+  handshake also retries after two seconds. A shutdown signal ends the wait and
+  the actor.
+- The actor subscribes to `ConnectionEvents`. A `SubsystemChange` on `Player`,
+  `Queue`, or `Options` takes and publishes a sample. Other subsystems are
+  ignored. `ConnectionClosed` ends the connection.
+- A queued `d.mpd` call runs the matching `mpd_client` command; the command
+  table is in `playback/playback.md`. On success the actor takes and publishes
+  one sample. On failure the call raises a Lua error, logs it, and takes no
+  sample.
+- One actor serializes MPD commands: two Actions never send overlapping MPD
+  commands.
 
-With `mpd.enabled` false, the engine is a no-op and no sample exists.
+## Raw sample
 
-## Sampled state
+One sample is one `client.command_list((Status, Queue))` response:
+`(Status, Vec<SongInQueue>)`, plus the monotonic time the response arrived.
 
-A sample is taken with one command list of `status`, `currentsong`, and
-`playlistinfo`. It records:
+- No `CurrentSong` command is sent. `Status.current_song` is
+  `Option<(SongPosition, SongId)>` and names the current queue item.
+- `SongInQueue.song.url` is the MPD `file` value. The projection translates it
+  to an absolute path as defined in `playback/playback.md`.
+- The sample is immutable. A new sample replaces it.
 
-- Player state: `play`, `pause`, or `stop`, from MPD `state`.
-- Elapsed time and total duration in seconds; absent values are `0.0`.
-- Player flags: `volume`, `repeat`, `random`, `single`, `consume`,
-  `crossfade`.
-- The current song: its MPD song id, its file URI, and the first `title`,
-  `artist`, and `album` tags.
-- Queue items in queue order: each item's MPD song id, its file URI, and
-  the first `title`, `artist`, and `album` tags.
+## Projection to the session object
 
-A missing tag is `null`. A missing current song gives a null current item.
+`Status` and `Queue` project directly. Field names are the crate names
+lowercased and enum values are the crate variant names lowercased.
 
-Each sample carries its monotonic sample time. The session read rule that
-computes elapsed from the last sample belongs to `playback/playback.md`.
-
-## Command mapping
-
-The `d.mpd` function set and its argument semantics belong to
-`playback/playback.md`. The protocol mapping is:
-
-| Operation | MPD command list |
+| Session field | From `mpd_client 1.4.1` |
 | --- | --- |
-| Replace the queue and start at a position | `clear`, one `addid <uri>` per path, then `play <position>` |
-| Append or insert paths | One `addid <uri> [<position>]` per path |
-| Clear the queue | `clear` |
-| Remove one queue item | `deleteid <id>` |
-| Move one queue item | `moveid <id> <position>` |
-| Shuffle the queue | `shuffle` |
-| Start playback | `play` |
-| Jump to one queue item | `playid <id>` |
-| Pause, resume | `pause 1`, `pause 0` |
-| Stop | `stop` |
-| Next, previous | `next`, `previous` |
-| Seek the current item to an absolute time | `seekcur <seconds>` |
-| Seek the current item by a delta | `seekcur +<seconds>` or `seekcur -<seconds>` |
-| Seek one queue item to an absolute time | `seekid <id> <seconds>` |
-| Set the volume | `setvol <percent>` |
-| Repeat, random, single, consume | `repeat`, `random`, `single`, `consume` with 0 or 1 |
-| Crossfade | `crossfade <seconds>` |
-| Replay gain mode | `replay_gain_mode <mode>` |
-| Read current state | The sample command list above |
+| `state` | `Status.state: PlayState`: `Playing` to `"playing"`, `Paused` to `"paused"`, `Stopped` to `"stopped"` |
+| `volume` | `Status.volume: u8` |
+| `repeat`, `random`, `consume` | `Status.repeat`, `Status.random`, `Status.consume`: `bool` |
+| `single` | `Status.single: SingleMode`: `Enabled` to `"enabled"`, `Disabled` to `"disabled"`, `Oneshot` to `"oneshot"` |
+| `crossfade` | `Status.crossfade: Duration`: seconds |
+| `elapsed` | `Status.elapsed: Option<Duration>` and the sample time; see "Elapsed time" |
+| `duration` | `Status.duration: Option<Duration>`: seconds or `null` |
+| `current` | `Status.current_song: Option<(SongPosition, SongId)>`: `{ "position", "id" }` or `null` |
+| `items` | `Queue: Vec<SongInQueue>`, in queue order |
 
-A multi-command operation sends one MPD command list so it applies as one
-unit. MPD aborts the list on the first failed command. The command
-protocol sends `command_list_ok_begin` and `command_list_end` around the
-list.
+Each item projects `SongInQueue`:
 
-## Path translation
+| Item field | From `mpd_client 1.4.1` |
+| --- | --- |
+| `id` | `SongInQueue.id: SongId(u64)` |
+| `position` | `SongInQueue.position: SongPosition(usize)` |
+| `path` | `SongInQueue.song.url: String`, translated |
+| `duration` | `SongInQueue.song.duration: Option<Duration>`: seconds or `null` |
+| `tags` | `SongInQueue.song.tags: HashMap<Tag, Vec<String>>`: tag name to string list |
+| `owners` | Entity index lookup of `path`; see `model/locations.md` |
 
-MPD speaks URIs relative to `music_directory`. The daemon translates
-absolute Location paths to MPD URIs before send and translates MPD URIs
-back to absolute paths on read:
+Tag names are MPD protocol names, such as `Title`, `Artist`, `Album`, `Disc`,
+and `Track`. A tag unknown to `mpd_client` stays under its raw name. The
+`mpd_client` helpers `title()`, `artists()`, and `album()` read the first value
+of the `Title`, `Artist`, and `Album` tags; the session object carries the full
+`tags` map instead of separate text fields.
 
-- A path under `music_directory` becomes the relative URI.
-- A path outside `music_directory` fails before send and names the path.
-- An MPD URI outside the base stays a remote URL.
+These `Status` fields are not projected: `next_song`, `playlist_version`,
+`playlist_length` (`items` length gives it), `bitrate`, `update_job`, `error`,
+and `partition`.
 
-Owner lists are derived from the current Entity index at build time. A
-remote URL and an unindexed path have an empty owner list. The full rule
-set belongs to `playback/playback.md`.
+These `SongInQueue` and `Song` fields are not projected: `range`, `priority`,
+`format`, and `last_modified`.
 
 ## Boundaries
 
-- `playback/playback.md` owns the `d.mpd` function set, argument rules,
-  path translation contract, session state, elapsed time, and the state
-  pipeline that turns one raw sample into sessions.
-- `config/config.md` owns the `mpd` configuration keys and their defaults.
-- `wire/ws.md` owns `SESSIONS_UPDATE` and socket frame ordering.
-- `wire/http.md` owns `GET /api/sessions`.
-- `config/actions.md` owns the Actions that call `d.mpd`.
+- `playback/playback.md` owns the `d.mpd` function set, argument rules, the
+  session object shape and rules, the elapsed time rule, the state pipeline,
+  and playback Actions.
+- `config/config.md` owns the `mpd` configuration keys and environment
+  overrides.
+- `wire/ws.md` owns the `SESSIONS` frame envelope, revision, and order.
+- `model/locations.md` owns owner uniqueness and owner sorting.
+- `wire/system.md` owns the server startup and shutdown that start and stop the
+  actor.

@@ -35,9 +35,9 @@ The state modules under `src/library/`:
 | `nowPlaying.ts`, `nowPlaying.svelte.ts` | Maps queue and current items to Entities by owners; derives the now-playing palette. |
 | `actions.ts`, `tracks.ts`, `init.ts` | Album target builder, track list reader, and the app start call. |
 
-Modules under `modules/`: `player.svelte.ts` (the playback state built from
-`GET /api/sessions` and `SESSIONS_UPDATE`), `HomeView/` (grid, sidebar,
-drawer), `QueueView/` (shader background, track panel, queue panel,
+Modules under `modules/`: `player.svelte.ts` (the `mpd` session object from
+the last `SESSIONS` frame and the local elapsed tick), `HomeView/` (grid,
+sidebar, drawer), `QueueView/` (shader background, track panel, queue panel,
 player controls), `NavigationBar.svelte`, and `ClearCover.svelte`.
 
 ## Screens
@@ -50,6 +50,13 @@ active:
   overlay.
 - **Queue** (`queue`): the shader background, track panel, cover, queue
   panel, and playback controls.
+
+Playback controls call the Actions listed in `clients/web-app/view.md` when
+declared. The drawer, grid, and track play controls send track targets to
+`play` or `queue`: the album control sends every track of the album and a disc
+control sends only the tracks of that disc. The player controls call
+`toggle_pause`, `next`, and `previous`. Activating a queue row calls `jump`
+with the item id in `options[0]`.
 
 The grid is a Canvas-drawn virtual grid with wheel scrolling, hover, and
 click hit testing. Layout comes from `config.json`:
@@ -73,7 +80,7 @@ Window-level shortcuts are skipped when focus is in an input.
 | Ctrl/Cmd+`T` | Action `open_terminal`. |
 | Ctrl/Cmd+`L` | Action `open_lock`. |
 | Ctrl/Cmd+`D` | Action `open_folder`. |
-| Space | Play or pause the player. |
+| Space | Action `toggle_pause`. |
 | Escape | Close the drawer. |
 | `1`, `h` | Go to Home. |
 | `2`, `q` | Go to Queue. |
@@ -82,7 +89,8 @@ Window-level shortcuts are skipped when focus is in an input.
 An Action shortcut runs only when the Action is declared. Album-targeted
 shortcuts use the focused album, or the now-playing album when the drawer
 is closed. On an already-active Home tab, `1` and `h` refresh the grid and
-save the UI state. Enter on a queue row jumps to that item.
+save the UI state. Enter on a queue row calls `jump` with the queue item id
+in `options[0]`.
 
 ## Saved UI state
 
@@ -166,7 +174,7 @@ colours from the playing album's `objects.colors.foreground` with
 `public/fonts` files plus remote Google Fonts imports.
 
 The shader runs only when `isShaderEnabled` is true, the player state is
-not `stop`, and the now-playing palette is non-empty. The palette comes
+not `stopped`, and the now-playing palette is non-empty. The palette comes
 from the album `objects.colors`; at most 12 colours reach the shader.
 
 ## Boundaries
@@ -178,10 +186,12 @@ from the album `objects.colors`; at most 12 colours reach the shader.
   shallow-merge rule.
 - `library/images.md` owns the `/api/images/{file}` contract that the URL
   builder targets.
-- `playback/playback.md` owns session state; `playback/mpd.md` owns the
+- `playback/playback.md` owns the session object; `playback/mpd.md` owns the
   raw sample it derives from.
-- `config/presets.md` owns Preset values and the View request composed
-  from them.
+- `config/presets.md` owns the Preset data model; `clients/web-app/view.md`
+  owns the web app Preset roles and View composition.
+- `clients/web-app/view.md` owns the playback Action names and track target
+  building; this document owns which buttons call them.
 - `clients/interfaces.md` owns the interface launch contract.
 - Generated user docs under `docs/generated/` describe this app for
   readers; they are not the design target.

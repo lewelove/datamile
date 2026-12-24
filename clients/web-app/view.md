@@ -1,14 +1,15 @@
 # Web app data and live Views
 
-Owns: Web client data sources, the open View set, request updates, offline behavior, the summary map, and prewarmer order.
+Owns: Web client data sources, the open View set, request updates, playback control conventions, offline behavior, the summary map, and prewarmer order.
 Code homes: interfaces/web-app
 
 The web app reads configuration and saved UI state from `GET /api/init` and
 the socket `INIT` frame. It reads Entity data from live View subscriptions on
 `/ws`. The View request and response shapes are in `engine/view.md`. The socket
 frames, ordering, and reconnect rules are in `wire/ws.md`. The Preset data
-model and validation are in `config/presets.md`. Playback
-session state is in `playback/playback.md`.
+model and validation are in `config/presets.md`. Playback state arrives in the
+socket `SESSIONS` frame; its shape is in `playback/playback.md`. Playback
+changes go through configuration Actions.
 
 ## Preset roles and View composition
 
@@ -158,16 +159,53 @@ The app sends `VIEW_REQUEST` for each View whose request changed. An unchanged
 View keeps its request and receives the server recompute for that state
 publish.
 
+## Playback controls
+
+The app's playback state is the `mpd` field of the last `SESSIONS` frame. Its
+fields are in `playback/playback.md`. A `null` `mpd` means MPD is disabled: the
+app shows no playback controls. The app ticks `elapsed` locally between frames.
+
+The app changes playback only through configured Actions, called with
+`POST /api/x` (`config/actions.md`). It calls an Action by a fixed name only
+when the snapshot `actions` list declares that name. An undeclared Action
+hides its control.
+
+| Control | Action name | Targets | Options |
+| --- | --- | --- | --- |
+| Play album, disc, or track | `play` | Ordered track node targets | none |
+| Add album, disc, or track to the queue | `queue` | Ordered track node targets | none |
+| Play or pause | `toggle_pause` | none | none |
+| Next track, previous track | `next`, `previous` | none | none |
+| Activate a queue row | `jump` | none | `["<queue item id>"]` |
+
+- A queue-changing Action (`play`, `queue`) receives ordered track node targets
+  only. One target is `{ "media": "album", "id": "<album id>", "steps":
+  ["nodes", "track", N] }`, where `track` is the album's track node list and
+  `N` is the 1-based index in that list.
+- The UI builds the target list for its entry point. Playing or queueing an
+  album sends every track target in track order. A disc sends only the tracks
+  whose `discnumber` equals that disc. A track sends that one target. One
+  `play` Action serves every play control and one `queue` Action serves every
+  queue control.
+- No Action receives an album or whole-Entity target.
+- Actions that do not change the queue (`toggle_pause`, `next`, `previous`,
+  `jump`) receive no targets and read `d.mpd.state()`. `jump` takes the queue
+  item `id` from the session item in `options[0]`.
+- Target order is the queue order. Duplicates stay, so the same track may enter
+  the queue twice.
+- `/api/x` is the only playback call; there is no fixed playback route.
+
 ## Queue Entity data
 
-Playback session state owns queue membership, item order, item ids, the current
-item, player fields, elapsed, duration, path, owners, and MPD song tags.
-`playback/playback.md` defines that state.
+Playback session state is the `mpd` object of the last `SESSIONS` frame. It
+owns queue membership, item order, item ids and positions, the current item
+pointer, player fields, elapsed, duration, path, tags, and owners.
+`playback/playback.md` defines that object.
 
 The app joins each queue item and the current item to the `"queue"` trees by
 the item `owners` `(media, id)` pair. The tree supplies the Entity tags,
-objects, images, and nodes. An item with no owner or no tree uses its playback
-fields as the fallback.
+objects, images, and nodes. An item with no owner or no tree uses its `tags`
+and `duration` as the fallback.
 
 The app sends a new `"queue"` request only when the set of owned album ids
 changes. A queue reorder or a track change inside the same album set keeps the
@@ -196,7 +234,9 @@ updates the set of valid cover addresses and drops stale covers.
   shape.
 - This document owns the web app Preset roles, menu building, and the rules
   for composing a View request from Preset values.
-- `playback/playback.md` owns playback session state and owner derivation.
+- `playback/playback.md` owns the session object and owner derivation.
+- This document owns the web app playback control names, the target list
+  building, and the queue View updates.
 - `wire/http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline
   behavior, summary map, and prewarmer order.

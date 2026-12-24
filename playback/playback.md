@@ -1,9 +1,12 @@
 # Playback and MPD
 
-Owns: d.mpd, music_directory, session state, elapsed time, the state pipeline, and playback Actions.
+Owns: d.mpd, music_directory, the session object, elapsed time, the state pipeline, and playback Actions.
 Code homes: crates/datamile-mpd, crates/datamile-domain, crates/datamile-server
 
-Playback changes are configuration Actions. They call the `d.mpd` primitives to read and change an MPD session. One live state pipeline builds the session state returned by `GET /api/sessions` and `d.mpd.state()` from the same raw MPD sample and the current Entity index.
+Playback changes are configuration Actions. They call the `d.mpd` primitives to
+read and change an MPD session. One state pipeline builds one session object
+from the last raw MPD sample and the current Entity index. The socket carries
+that object in its `SESSIONS` frame. There is no playback read route.
 
 ## `d.mpd` namespace
 
@@ -12,180 +15,283 @@ Playback changes are configuration Actions. They call the `d.mpd` primitives to 
 - `d.mpd.state()` returns the current session object.
 - Every other function returns nothing on success and raises a Lua error on
   failure.
-- When MPD is disabled, every `d.mpd` call fails with an error that names MPD as disabled.
-- When the MPD connection is down, a call fails with an error that names the operation.
+- When MPD is disabled, every `d.mpd` call fails with an error that names MPD
+  as disabled.
+- When the MPD connection is down, a call fails with an error that names the
+  operation.
+
+### Argument types
+
+The function set maps one `d.mpd` call to `mpd_client 1.4.1` types and
+commands. Lua values convert directly:
+
+| Lua value | `mpd_client` type | Rule |
+| --- | --- | --- |
+| `id` | `SongId(u64)` | Integer `0..=2^53-1` |
+| `position`, `start`, `at` | `SongPosition(usize)` | Integer `0..=2^53-1`, 0-based |
+| `seconds` | `Duration` | Finite number, `0` or more |
+| `percent` | `u8` | Integer `0..=100` |
+| `single` mode | `SingleMode` | `"disabled"`, `"enabled"`, or `"oneshot"` |
+| `replay_gain` mode | `ReplayGainMode` | `"off"`, `"track"`, `"album"`, or `"auto"` |
+
+A wrong type or out-of-range value raises a Lua error that names the function
+and the argument.
 
 ### Function set
 
-The function set maps to MPD protocol primitives. `replace` and multi-path `add` send one MPD command list. `state()` reads the sampled state. `seek_by` picks one signed `seekcur` form. Every other function maps to one MPD command.
-
-| Function | Effect | MPD primitive |
+| Function | `mpd_client` command | Effect |
 | --- | --- | --- |
-| `d.mpd.state()` | Returns the current session object | `status` and `playlistinfo` |
-| `d.mpd.replace(paths, { start = 0 })` | Clears the queue, adds all paths, starts at the 0-based `start` position | `clear`, `addid` per path, `play <start>` |
-| `d.mpd.add(paths, { at = pos })` | Appends paths or inserts at the 0-based position, keeping input order | `addid <uri> [<position>]` per path |
-| `d.mpd.remove(id)` | Removes one queue item by id | `deleteid <id>` |
-| `d.mpd.move(id, position)` | Moves one queue item to the 0-based position | `moveid <id> <position>` |
-| `d.mpd.clear()` | Empties the queue | `clear` |
-| `d.mpd.shuffle()` | Shuffles the queue | `shuffle` |
-| `d.mpd.play()` | Plays the current item or resumes | `play` |
-| `d.mpd.jump(id)` | Plays one queue item by id | `playid <id>` |
-| `d.mpd.pause()` | Pauses the player | `pause 1` |
-| `d.mpd.resume()` | Resumes a paused item | `pause 0` |
-| `d.mpd.stop()` | Stops playback | `stop` |
-| `d.mpd.next()` | Skips to the next item | `next` |
-| `d.mpd.previous()` | Goes to the previous item | `previous` |
-| `d.mpd.seek(seconds)` | Seeks the current item to an absolute time | `seekcur <seconds>` |
-| `d.mpd.seek_by(seconds)` | Seeks the current item forward or backward | `seekcur +<seconds>` or `seekcur -<seconds>` |
-| `d.mpd.seek_id(id, seconds)` | Seeks one queue item to an absolute time | `seekid <id> <seconds>` |
-| `d.mpd.set_volume(percent)` | Sets volume 0 to 100 | `setvol <percent>` |
-| `d.mpd.set_repeat(on)` | Turns repeat on or off | `repeat 0` or `repeat 1` |
-| `d.mpd.set_random(on)` | Turns random order on or off | `random 0` or `random 1` |
-| `d.mpd.set_single(mode)` | Sets single mode `off`, `on`, or `oneshot` | `single 0`, `single 1`, or `single oneshot` |
-| `d.mpd.set_consume(on)` | Turns consume mode on or off | `consume 0` or `consume 1` |
-| `d.mpd.set_crossfade(seconds)` | Sets crossfade length | `crossfade <seconds>` |
-| `d.mpd.set_replay_gain(mode)` | Sets replay gain `off`, `track`, `album`, or `auto` | `replay_gain_mode <mode>` |
+| `d.mpd.state()` | none | Returns the current session object. Reads no MPD connection. |
+| `d.mpd.replace(paths, { start = 0 })` | One command list: `ClearQueue`, `Add::uri(uri)` per path, `Play::song(Song::Position(pos))` | Clears the queue, adds all paths, starts at the 0-based `start` position. |
+| `d.mpd.add(paths, { at })` | `Add::uri(uri).at(SongPosition(at + i))` per path when `at` is present, else `Add::uri(uri)` per path | Appends paths, or inserts them at the 0-based position `at`, keeping input order. |
+| `d.mpd.remove(id)` | `Delete::id(SongId)` | Removes one queue item by id. |
+| `d.mpd.move(id, position)` | `Move::id(SongId).to_position(SongPosition)` | Moves one queue item to the 0-based position. |
+| `d.mpd.clear()` | `ClearQueue` | Empties the queue. |
+| `d.mpd.shuffle()` | `Shuffle::queue()` | Shuffles the whole queue. |
+| `d.mpd.play()` | `Play::current()` | Plays or resumes the current item. |
+| `d.mpd.jump(id)` | `Play::song(Song::Id(SongId))` | Plays one queue item by id. |
+| `d.mpd.pause()` | `SetPause(true)` | Pauses the player. |
+| `d.mpd.resume()` | `SetPause(false)` | Resumes a paused item. |
+| `d.mpd.stop()` | `Stop` | Stops playback. |
+| `d.mpd.next()` | `Next` | Skips to the next item. |
+| `d.mpd.previous()` | `Previous` | Goes to the previous item. |
+| `d.mpd.seek(seconds)` | `Seek(SeekMode::Absolute(Duration))` | Seeks the current item to an absolute time. |
+| `d.mpd.seek_by(seconds)` | `Seek(SeekMode::Forward(Duration))` or `SeekMode::Backward(Duration)` | Seeks forward for a positive value, backward for a negative value. |
+| `d.mpd.seek_id(id, seconds)` | `SeekTo(Song::Id(SongId), Duration)` | Seeks one queue item to an absolute time. |
+| `d.mpd.set_volume(percent)` | `SetVolume(u8)` | Sets volume 0 to 100. |
+| `d.mpd.set_repeat(on)` | `SetRepeat(bool)` | Turns repeat on or off. |
+| `d.mpd.set_random(on)` | `SetRandom(bool)` | Turns random order on or off. |
+| `d.mpd.set_single(mode)` | `SetSingle(SingleMode)` | Sets single mode. |
+| `d.mpd.set_consume(on)` | `SetConsume(bool)` | Turns consume mode on or off. |
+| `d.mpd.set_crossfade(seconds)` | `Crossfade(Duration)` | Sets crossfade length. |
+| `d.mpd.set_replay_gain(mode)` | `SetReplayGainMode(ReplayGainMode)` | Sets replay gain. |
 
-Queue positions are 0-based, like MPD. Queue item ids are stable while the item remains in the queue. When `add` has an `at` position, each path goes to the next position so input order is preserved. The function set is the table above. Add functions when an action needs them.
+Rules:
+
+- Queue positions are 0-based. Queue item ids are `SongId`s and stay stable
+  while the item remains in the queue.
+- `add` with `at` puts the `i`th path at position `at + i` inside one command
+  list, so input order holds. An `at` past the queue length appends. Without
+  `at`, the paths append in order.
+- `replace` sends one command list, so the clear, the adds, and the start apply
+  as one MPD unit.
+- `seek_by` uses the `Forward` variant for a positive value and `Backward` for
+  a negative value.
+- `state()` returns the same object as the `SESSIONS` frame `mpd` field, built
+  at call time from the last raw sample and the current Entity index.
 
 ## Paths and `music_directory`
 
-Every path passed to `d.mpd` is an absolute path from `location.path`. Rust subtracts the configured `mpd.music_directory` before sending an MPD URI. On read, Rust joins an MPD `file` URI with `mpd.music_directory` and returns the absolute path.
+Every path passed to `d.mpd` is an absolute path from `location.path`. Rust
+subtracts the configured `mpd.music_directory` before it sends an MPD URI. On
+read, Rust joins an MPD `file` URI with `mpd.music_directory` and returns the
+absolute path.
 
-- `mpd.music_directory` is required when MPD is enabled and must be an absolute directory path. Missing or relative values fail configuration load.
-- A path outside `music_directory` fails before send with an error naming the path.
+- `mpd.music_directory` is required when MPD is enabled and must be an absolute
+  directory path. A missing or relative value fails configuration load.
+- A path outside `music_directory` fails before send with an error naming the
+  path.
 - A remote URL stays as MPD reports it and resolves to an empty owner list.
-- The server translates between absolute paths and MPD URIs. Clients use absolute paths from `location.path`.
+- Clients use absolute paths from `location.path` and providers such as the
+  MPD URI translation stay inside the server.
 
-## Session state
+## Session object
 
-`GET /api/sessions` returns:
-
-```json
-{
-  "sessions": [ ... ]
-}
-```
-
-With MPD only, `sessions` has one session. The playback update frame is a
-push-only notification:
-
-```json
-{ "type": "SESSIONS_UPDATE", "revision": 43 }
-```
-
-A client that receives `SESSIONS_UPDATE` calls `GET /api/sessions`. One session
-object:
+One session object is the `mpd` field of a `SESSIONS` frame and the value of
+`d.mpd.state()`:
 
 ```json
 {
-  "player": "mpd",
-  "state": "play",
-  "current": 7,
-  "elapsed": 12.5,
-  "duration": 294.0,
+  "state": "playing",
   "volume": 80,
   "repeat": false,
   "random": false,
-  "single": "off",
+  "single": "disabled",
   "consume": false,
   "crossfade": 0,
+  "elapsed": 12.5,
+  "duration": 294.0,
+  "current": { "position": 0, "id": 7 },
   "items": [
     {
       "id": 7,
       "position": 0,
       "path": "/music/SAW 85-92/01 Xtal.flac",
-      "title": "Xtal",
-      "artist": "Aphex Twin",
-      "album": "Selected Ambient Works 85-92",
       "duration": 294.0,
+      "tags": {
+        "Title": ["Xtal"],
+        "Artist": ["Aphex Twin"],
+        "Album": ["Selected Ambient Works 85-92"]
+      },
       "owners": [
-        {
-          "media": "album",
-          "id": "SAW 85-92",
-          "steps": ["nodes", "track", 1]
-        }
+        { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
       ]
     }
   ]
 }
 ```
 
-- `player` is `"mpd"`.
-- `state` is `play`, `pause`, or `stop`.
-- `current` is the current queue item id, or `null`.
-- `elapsed` and `duration` are seconds. A missing value is `0.0`.
-- `volume`, `repeat`, `random`, `single`, `consume`, and `crossfade` come from MPD `status`.
-- `items` comes from MPD `playlistinfo`. Each item has its MPD `id`, 0-based `position`, absolute `path`, MPD song tags `title`, `artist`, `album`, `duration`, and `owners`.
-- `title`, `artist`, `album`, and `duration` come from MPD song tags. A missing tag is `null`. Entity tags come from the Lock through Views and Actions.
-- `path` is the absolute form of MPD `file`. A remote URL stays as MPD reports it.
-- `owners` is the Datamile field on an item. It is the list of Targets whose `location.path` equals `path`, sorted by Target identity. The owner uniqueness rule in `model/locations.md` makes Media type unique inside an owner list. An unindexed path has `owners: []`.
-- A client joins a queue item or the current item to Entity Lock data by its `owners` `(media, id)` pair. Entity tags, objects, images, and nodes come from a View. The MPD song tags stay as the fallback when there is no owner or no tree.
-- `d.mpd.state()` returns one session object.
+| Field | Type | Rule |
+| --- | --- | --- |
+| `state` | `"playing"`, `"paused"`, `"stopped"` | MPD player state. |
+| `volume` | integer 0..100 | MPD volume. |
+| `repeat`, `random`, `consume` | boolean | MPD flags. |
+| `single` | `"disabled"`, `"enabled"`, `"oneshot"` | MPD single mode. |
+| `crossfade` | seconds number | MPD crossfade length. |
+| `elapsed` | seconds number | Computed when the object is built. See "Elapsed time". |
+| `duration` | seconds number or `null` | `null` when MPD reports no total. |
+| `current` | object or `null` | `{ "position": <SongPosition>, "id": <SongId> }`, or `null` when there is no current item. |
+| `items` | array | Queue items in queue order. |
+
+`current.position` and `current.id` name the item in `items` at that position
+with that id. It is the direct projection of `Status.current_song`; no item is
+copied.
+
+An item:
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `id` | integer | MPD `SongId`. Stable while the item stays in the queue. |
+| `position` | integer | 0-based queue position. |
+| `path` | string | Absolute path after `music_directory` translation, or a remote URL. |
+| `duration` | seconds number or `null` | `null` when MPD reports no song duration. |
+| `tags` | object | MPD song tags: tag name to a list of string values. |
+| `owners` | array | Owner targets for `path` from the current Entity index. |
+
+Owner rules:
+
+- `owners` is the list of Targets whose `location.path` equals `path`, sorted
+  by Target identity. The owner uniqueness rule in `model/locations.md` makes
+  the Media type unique inside one owner list.
+- An unindexed path and a remote URL have `owners: []`.
+- A client joins a queue item or the current item to Entity data by its
+  `owners` `(media, id)` pair. The Entity tags, objects, images, and nodes come
+  from a View. The item `tags` stay as the fallback when there is no owner or
+  no tree.
+
+The object is a direct projection of `mpd_client`'s `Status` and `Queue`
+types; `playback/mpd.md` owns the source table.
 
 ## Elapsed time
 
-The server stores the last raw MPD sample with its monotonic sample time. When
-it answers `GET /api/sessions` or `d.mpd.state()`, it computes elapsed for a
-playing session:
+The server stores the last raw MPD sample with its monotonic sample time. It
+computes `elapsed` when it builds a session object:
 
-```
-elapsed = min(sample.elapsed + now - sample.sampled_at, duration)
-```
+- `state == "playing"`: sampled elapsed (or `0.0` when MPD reports none), plus
+  the time since the sample. Cap at `duration` when `duration` is a number
+  greater than `0`.
+- `state == "paused"`: the sampled elapsed.
+- `state == "stopped"`: `0.0`.
 
-It caps at `duration` only when `duration > 0`. For `pause`, it keeps the sampled elapsed. For `stop`, it uses zero. The value is fresh at read time, including after an index change.
+`elapsed` is seconds as a number. It is fresh when the server builds the
+frame and when an Action calls `d.mpd.state()`.
 
-Elapsed time is computed at read time. A client ticks elapsed locally between frames from its receipt time. The server owns the sampled truth; the client owns the animation between samples.
+A client ticks `elapsed` locally between `SESSIONS` frames while `state` is
+`"playing"`, capped at `duration`. Every `SESSIONS` frame resets its local
+base. The server sends no timer frames.
 
 ## One state pipeline
 
-All playback state changes go through one builder. It takes the last raw MPD sample and the current Entity index and builds the session state.
+All playback state goes through one builder. It takes the last raw MPD sample
+and the current Entity index and builds the session object.
 
-- An MPD subsystem event or a completed `d.mpd` command produces a new raw sample. The builder sends `SESSIONS_UPDATE`.
-- An index change from Reload, Reset, or an Update pass changes owner results. The builder rebuilds from the last raw sample and sends `SESSIONS_UPDATE`, so owners update without waiting for MPD.
-- A new socket subscribes first, receives `INIT`, and asks MPD for a refresh. The client calls `GET /api/sessions` after `INIT`. Subscribing before the refresh prevents a missed state. A completed refresh sends `SESSIONS_UPDATE`.
-- An Action changes MPD through `d.mpd`. The MPD actor reads the new status and the builder sends `SESSIONS_UPDATE`.
-- The builder derives owners at build time from the current Entity index.
+- A new MPD sample arrives on a `Player`, `Queue`, or `Options` subsystem change
+  or after a successful `d.mpd` command. The builder publishes one `SESSIONS`
+  frame.
+- A publish that changes the Entity index (an Update pass, a Reload, or a
+  Reset) rebuilds the owners from the last raw sample. The same publish carries
+  one `SESSIONS` frame after the update and View frames, with the same
+  `revision`.
+- A new socket gets `INIT` then one `SESSIONS` frame built from the current
+  state, both at the current revision. A connect requests no MPD sample: the
+  MPD actor keeps the last sample current.
+- With `mpd.enabled` false, no MPD actor runs and the `SESSIONS` frame carries
+  `"mpd": null`.
+- A failed `d.mpd` call raises an error and publishes nothing.
+- One publish carries at most one `SESSIONS` frame. `wire/ws.md` owns the frame
+  envelope, revision, and order.
 
-## Playback Actions and wire
+## Playback Actions
 
-Playback changes are ordinary Actions under `config/actions.md`. `POST /api/x` is the one action call shape. The client call shape is a client convention.
+Playback changes are ordinary Actions (`config/actions.md`). `POST /api/x` is
+the one call shape; there is no fixed playback route.
 
-- A playback Action receives file Node Targets. Each target's `value` has a `location`; the action checks `location.kind == "file"` and raises an error for any other value.
-- The action reads `target.value.location.path` and passes the paths to `d.mpd.replace`, `d.mpd.add`, or another command.
-- Duplicate targets keep their order, so a queue action can enqueue the same file twice.
-- `execute: false` returns Locks and target coordinates. A CLI action runs the same Lua with the same `d.mpd` namespace and configuration.
+- A queue-changing Action receives ordered track Node Targets. Each target's
+  `value.location.kind` is `"file"` and `value.location.path` is the file path
+  to pass to `d.mpd`. Any other target shape fails the Action.
+- An Action that does not change the queue receives no targets. It works
+  against `d.mpd.state()`; `jump` takes the queue item id in an option.
+- No playback Action receives an album or whole-Entity Target.
+- Targets keep written order and duplicates. The same file may enter the queue
+  twice.
+- `execute: false` returns Locks and target coordinates. A CLI Action runs the
+  same Lua with the same `d.mpd` namespace and configuration.
 
-Example playback action:
+Example Actions:
 
 ```lua
+local function track_paths(ctx)
+  local paths = {}
+  for _, target in ipairs(ctx.targets) do
+    local location = target.value and target.value.location
+    if not location or location.kind ~= "file" then
+      error("expected file track targets")
+    end
+    paths[#paths + 1] = location.path
+  end
+  return paths
+end
+
 datamile.action("play", {
   run = function(ctx)
-    local paths = {}
-    for _, target in ipairs(ctx.targets) do
-      local location = target.value and target.value.location
-      if not location or location.kind ~= "file" then
-        error("play expects file nodes")
-      end
-      paths[#paths + 1] = location.path
-    end
+    local paths = track_paths(ctx)
+    if #paths == 0 then return end
     d.mpd.replace(paths, { start = 0 })
+  end,
+})
+
+datamile.action("queue", {
+  run = function(ctx)
+    local paths = track_paths(ctx)
+    if #paths == 0 then return end
+    d.mpd.add(paths)
+  end,
+})
+
+datamile.action("toggle_pause", {
+  run = function(ctx)
+    local state = d.mpd.state().state
+    if state == "playing" then
+      d.mpd.pause()
+    elseif state == "paused" then
+      d.mpd.resume()
+    else
+      d.mpd.play()
+    end
+  end,
+})
+
+datamile.action("jump", {
+  run = function(ctx)
+    local id = tonumber(ctx.options[1])
+    if not id then error("jump expects a queue item id") end
+    d.mpd.jump(id)
   end,
 })
 ```
 
-## Playback reads and wire
-
-Playback changes use configuration Actions under `config/actions.md` through `POST /api/x`. Playback state is read through `GET /api/sessions`.
-
-The socket carries the push-only `SESSIONS_UPDATE` frame. Clients read playback state from `GET /api/sessions`. The actor accepts the primitives that `d.mpd` maps to, and clients pick an owner by Media type.
+The web app's fixed control names and target building are in
+`clients/web-app/view.md`.
 
 ## Boundaries
 
-- MPD is the player in this model. The `sessions` list carries one entry per player.
-- The client ranks owners. The server returns every owner for a path. The web
-  client builds its `"queue"` View from album owner ids as defined in
-  `clients/web-app/view.md`.
-- The playback Action checks its own target shapes and fails loudly.
-- A client records the queue source when it issues the queue action. Path owners map playing files to work owners.
-- Locations use absolute paths (`model/locations.md`).
+- `playback/mpd.md` owns the MPD connection, the observed subsystems, the raw
+  sample, and the direct projection table from `mpd_client` types.
+- `wire/ws.md` owns the `SESSIONS` frame, its revision, and frame order.
+- `wire/http.md` owns the HTTP route table. It has no playback read route.
+- `config/config.md` owns the `mpd` configuration keys and defaults.
+- `config/actions.md` owns Action declaration, `/api/x`, targets, and options.
+- `engine/update.md` owns the Update pass publish.
+- `model/locations.md` owns owner uniqueness and owner sorting.
+- `clients/web-app/view.md` owns the web app control names, target building,
+  and queue View updates.

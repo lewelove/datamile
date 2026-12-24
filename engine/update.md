@@ -53,9 +53,10 @@ Lock bytes are unchanged counts as unchanged and is not a changed id. The pass
 also reports whether any Facet ordered value list changed. The server uses the
 result to send `CONFIG_UPDATE` when a Facet ordered value list changed and
 `MEDIA_UPDATE` for each Media type with a changed or removed id. The server
-also sends `SESSIONS_UPDATE` when the Entity index changed, because session
-owners derive from the index. A pass with no changed or removed id and no
-Facet change publishes nothing and advances no revision.
+also sends a `SESSIONS` frame in the same publish when the Entity index
+changed, because session item owners derive from the index. A pass with no
+changed or removed id and no Facet change publishes nothing and advances no
+revision.
 
 ## Boundaries
 

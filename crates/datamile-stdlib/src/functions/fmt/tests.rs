@@ -69,6 +69,23 @@ fn bytes_formats_each_unit() {
     }
 }
 
+/// Fractional byte counts below one kilobyte round to the nearest byte.
+///
+/// This catches a `%d` format that truncates 1023.6 to 1023 B instead of
+/// rounding it to 1024 B.
+#[test]
+fn bytes_rounds_fractional_values_below_a_kilobyte() {
+    let lua = lua();
+
+    for (input, expected) in [("1023.4", "1023 B"), ("1023.6", "1024 B")] {
+        let got: String = lua
+            .load(format!("return d.fmt.bytes({input})"))
+            .eval()
+            .expect("format the fractional byte count");
+        assert_eq!(got, expected, "input {input}");
+    }
+}
+
 /// Negative, non-finite and non-numeric byte counts fail loudly.
 #[test]
 fn bytes_rejects_invalid_input() {

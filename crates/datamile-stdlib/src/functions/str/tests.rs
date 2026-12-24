@@ -43,8 +43,8 @@ fn starts_and_ends_with_compare_exactly() {
     }
 }
 
-/// `trim` strips both ends, keeps inner runs, and stays linear on a large
-/// whitespace run.
+/// `trim` strips both ends across newlines, keeps inner whitespace, and stays
+/// linear on a large whitespace run.
 #[test]
 fn trim_strips_both_ends() {
     let lua = lua();
@@ -55,6 +55,9 @@ fn trim_strips_both_ends() {
         ("Trailing   ", "Trailing"),
         ("  Multiple   Inner   Spaces  ", "Multiple   Inner   Spaces"),
         ("   \\t\\r\\n  ", ""),
+        ("\\n a b \\r\\n", "a b"),
+        ("a\\nb", "a\nb"),
+        ("  \\n", ""),
         ("", ""),
     ];
 

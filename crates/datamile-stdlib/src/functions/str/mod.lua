@@ -89,11 +89,22 @@ function M.endswith(s, suffix)
     return suffix == "" or s:sub(-#suffix) == suffix
 end
 
--- Strips leading and trailing whitespace and keeps inner runs untouched.
+-- Strips leading and trailing whitespace, including newlines, and keeps inner
+-- runs untouched.
 function M.trim(s)
     H.assert_type(s, "s", "string")
 
-    return s:gsub("^%s+", ""):match("^.*%S") or ""
+    local first = s:find("%S")
+    if not first then
+        return ""
+    end
+
+    local last = #s
+    while last > first and s:sub(last, last):match("%s") do
+        last = last - 1
+    end
+
+    return s:sub(first, last)
 end
 
 -- Escapes every Lua pattern special character with `%`.

@@ -45,7 +45,7 @@ function M.bytes(n)
     end
 
     if unit == 1 then
-        return string.format("%d %s", value, UNITS[unit])
+        return string.format("%d %s", math.floor(value + 0.5), UNITS[unit])
     end
 
     return string.format("%.1f %s", value, UNITS[unit])

@@ -53,7 +53,7 @@ state.
 | `GET /api/images/{file}` | `library/images.md` | Image derivative read. |
 | `POST /api/state` | `wire/system.md` | Saves the UI state. |
 | `POST /api/update` | `wire/system.md` | Runs an update pass and streams its events. |
-| `POST /api/media/{media_type}/update/{id}` | `wire/system.md` | Forced compile of one Entity. |
+| `POST /api/update/{media_type}/{id}` | `wire/system.md` | Forced compile of one Entity. |
 | `POST /api/reload` | `wire/system.md` | Reloads the configuration. |
 | `POST /api/reset` | `wire/system.md` | Rebuilds the Entity index from disk Locks. |
 | `GET /api/identity` | `wire/system.md` | Server identity for client checks. |

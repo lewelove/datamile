@@ -132,9 +132,10 @@ The handler answers 200 with `Content-Type:
 application/x-ndjson; charset=utf-8` and streams one JSON event per line
 for the pass. The body is the update event stream described below.
 
-### `POST /api/media/{media_type}/update/{id}`
+### `POST /api/update/{media_type}/{id}`
 
-Looks up the Entity by Media type and id in the current index.
+`POST /api/update/{media_type}/{id}` looks up the Entity by Media type and id
+in the current index.
 
 - An unknown Media type or id answers 404 with an empty body.
 - Otherwise it forces one pass for that Entity key (`force: true`,

@@ -22,7 +22,7 @@ through a Rust API. Each program is its own process with its own CLI.
 ## Updating one album after a program changes files
 
 `lyrics` and `rename` trigger one forced update pass for the album through
-`POST /api/media/album/update/{id}` (see `wire/system.md`). A missing id
+`POST /api/update/album/{id}` (see `wire/system.md`). A missing id
 or a stopped server is not fatal to the program; the change is picked up
 by the watcher instead.
 
@@ -223,7 +223,7 @@ Modules:
 - `model/locator.md` owns locator syntax.
 - `library/images.md` owns the Image address and master pipeline; programs
   read the stored Lock image path, not the master.
-- `wire/system.md` owns `POST /api/media/{media_type}/update/{id}`.
+- `wire/system.md` owns `POST /api/update/{media_type}/{id}`.
 - `config/actions.md` owns configuration Actions; a program started through
   `d.system` uses that connection.
 - `config/stdlib.md` owns `d.system`, which launches a program.

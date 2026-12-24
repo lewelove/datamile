@@ -102,8 +102,8 @@ fields below saves the object again:
       "filter": "key",
       "order": "key",
       "reverse": false,
-      "facet": "key",
-      "group": { "key": "groupName", "val": "bucketValue" }
+      "group": "key",
+      "bucket": { "group": "key", "value": "bucketValue" }
     }
   },
   "isShaderEnabled": true,
@@ -117,7 +117,7 @@ fields below saves the object again:
 | `homeSubView` | `libraries` | `cabinets` or `libraries` sidebar mode. |
 | `activeCabinet`, `activeLibrary` | absent | Active `[role, name]` Preset references. |
 | `activePreset` | absent | Active screen Preset `[role, name]`. |
-| `presetStates` | `{}` | Per-Preset selected filter, order, reverse, split Facet, and bucket group. |
+| `presetStates` | `{}` | Per-Preset selected filter, order, reverse, group option, and applied bucket. `group` names the selected group option Preset; `bucket` holds that option's key and the chosen bucket value. |
 | `isShaderEnabled` | `true` | Queue shader toggle. |
 | `sidebarWidth` | `280` | Sidebar width in pixels. |
 

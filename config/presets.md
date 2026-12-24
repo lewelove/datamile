@@ -1,6 +1,6 @@
 # Presets
 
-Owns: Preset identity, fields, references, View composition from Preset values, and wire emission.
+Owns: Preset identity, fields, references, client role conventions, and wire emission.
 Code homes: crates/datamile-logic, crates/datamile-server
 
 A Preset is a named record in the interface layer. It carries ready-made View request values, interface text, and references to other Presets. It owns labels, descriptions, menus, action offerings, and ready-made View values for interfaces that want configured options. The engine validates Presets at configuration load. Presets serve as interface data for clients.
@@ -68,92 +68,17 @@ A `presets` entry is `[role, name]`.
 
 Validation runs at configuration evaluation time. The declaration layer checks the declaration shape, identity pair, field whitelist, duplicate identities, and reference list shape. The logic layer then validates the text fields as non-empty, the declared Action, the predicate, sequence, and split against declared primitives, reference existence, and acyclic references. Errors name the Preset and field. The engine validates predicate, sequence, action, and references as data. The client interprets `role` and sends the selected predicate and sequence in a View request.
 
-## Interface pattern
+## Client conventions
 
-Option Presets are the interface layer's named choices. The role names are a client convention. Four roles are conventional:
+Role names are a client convention. One configuration serves several
+interfaces. Preset data is engine data: identity, fields, references, and
+validation. What a role means, how a client builds menus from role references,
+and how it composes a View request from Preset values belong to the client.
+The web app's roles and composition rules are in `clients/web-app/view.md`.
 
-| Option role | Ready-made value | Meaning for an interface |
-| --- | --- | --- |
-| `filter` | `predicate` | A selectable refinement of the screen's base predicate |
-| `order` | `sequence` | A selectable ordering of the targets |
-| `group` | `split` | A selectable bucket split |
-| `action` | `action` | A button that calls a declared Action |
-
-Screen and container roles are also client-defined. Conventional examples are `library`, `cabinet`, and `shelf`. A screen Preset carries its base `predicate`, `sequence`, and optional `split`, and lists its options and children in `presets`. A client filters the references by role to build each menu and keeps reference order as menu order.
-
-Action Presets use role `action` by convention. They carry `label`, optional `description`, and `action` naming the declared Action. A screen lists action Presets in `presets` like other options. The client shows the Preset text and calls the Action by the `action` field value with the client's chosen targets.
-
-Example option Presets:
-
-```lua
-datamile.preset({ "filter", "main_library" }, {
-  label = "Main Library",
-  predicate = { filter = "main_library" },
-})
-
-datamile.preset({ "order", "az" }, {
-  label = "Alphabetical",
-  sequence = { order = "az" },
-})
-
-datamile.preset({ "group", "genre" }, {
-  label = "Genre",
-  split = { { facet = "genre" } },
-})
-
-datamile.preset({ "group", "artist_year" }, {
-  label = "Artist / Year",
-  split = {
-    { facet = "artist_tree" },
-    { facet = "year" },
-  },
-})
-```
-
-Example action Preset:
-
-```lua
-datamile.preset({ "action", "play" }, {
-  label = "Play",
-  description = "Replace the queue with the chosen tracks",
-  action = "play",
-})
-```
-
-Example screen Preset:
-
-```lua
-datamile.preset({ "library", "all_albums" }, {
-  label = "All Albums",
-  predicate = { media = "album" },
-  sequence = { order = "default" },
-  presets = {
-    { "filter", "main_library" },
-    { "order", "default" },
-    { "order", "az" },
-    { "group", "genre" },
-    { "group", "artist_year" },
-    { "action", "play" },
-  },
-})
-```
-
-### View composition in the client
-
-View composition builds one View request. The client owns selection state and
-builds that request from the screen Preset and the chosen option Presets:
-
-- Base values come from the screen Preset: declared `predicate`, `sequence`, and optional `split`. A declared value carries into the View request. An undeclared `predicate` or `sequence` stays absent from the request, and the server applies the View default at call time.
-- A chosen `filter` option contributes its `predicate`. When the screen Preset declares a base predicate, the request predicate is `{ "and": [ base.predicate, option.predicate ] }`. A screen without a base predicate uses the option predicate directly.
-- A chosen `order` option replaces `sequence` with its own value.
-- A chosen `group` option replaces `split` with its own value.
-- An `action` Preset exposes a declared Action. The client shows its label and description and calls the Action by its `action` field value with the client's chosen targets.
-- The client sets `branches` for its own rendering in the request.
-- The selected option is kept as a Preset reference while the screen is open, so its label and description are available without another lookup.
-
-An option Preset exists where an interface exposes it. A screen may use a primitive directly in its base predicate or sequence. One primitive may back several Presets, including a chain of Facets with its own label.
-
-Interface text lives on Presets. This lets one engine configuration serve several interfaces with different wording, different offered options, or an interface with zero Presets.
+Interface text lives on Presets. This lets one engine configuration serve
+several interfaces with different wording, different offered options, or an
+interface with zero Presets.
 
 ## Wire
 

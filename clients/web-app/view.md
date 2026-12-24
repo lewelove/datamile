@@ -6,9 +6,110 @@ Code homes: interfaces/web-app
 The web app reads configuration and saved UI state from `GET /api/init` and
 the socket `INIT` frame. It reads Entity data from live View subscriptions on
 `/ws`. The View request and response shapes are in `engine/view.md`. The socket
-frames, ordering, and reconnect rules are in `wire/ws.md`. The rules for
-composing a View request from Preset values are in `config/presets.md`. Playback
+frames, ordering, and reconnect rules are in `wire/ws.md`. The Preset data
+model and validation are in `config/presets.md`. Playback
 session state is in `playback/playback.md`.
+
+## Preset roles and View composition
+
+The role names are a web app convention; the Preset data model itself lives in
+`config/presets.md`. Four option roles drive the menus:
+
+| Option role | Ready-made value | Meaning in the app |
+| --- | --- | --- |
+| `filter` | `predicate` | A selectable refinement of the screen's base predicate |
+| `order` | `sequence` | A selectable ordering of the targets |
+| `group` | `split` | A selectable bucket split for the sidebar |
+| `action` | `action` | A button that calls a declared Action |
+
+Screen and container roles are also app conventions: `library`, `cabinet`, and
+`shelf`. A screen Preset carries its base `predicate`, `sequence`, and optional
+`split`, and lists its options and children in `presets`. The app filters the
+references by role to build each menu and keeps reference order as menu order.
+
+Action Presets use role `action`. They carry `label`, optional `description`,
+and `action` naming the declared Action. A screen lists action Presets in
+`presets` like other options. The app shows the Preset text and calls the
+Action by the `action` field value with its chosen targets.
+
+Example option Presets:
+
+```lua
+datamile.preset({ "filter", "main_library" }, {
+  label = "Main Library",
+  predicate = { filter = "main_library" },
+})
+
+datamile.preset({ "order", "az" }, {
+  label = "Alphabetical",
+  sequence = { order = "az" },
+})
+
+datamile.preset({ "group", "genre" }, {
+  label = "Genre",
+  split = { { facet = "genre" } },
+})
+
+datamile.preset({ "group", "artist_year" }, {
+  label = "Artist / Year",
+  split = {
+    { facet = "artist_tree" },
+    { facet = "year" },
+  },
+})
+```
+
+Example action Preset:
+
+```lua
+datamile.preset({ "action", "play" }, {
+  label = "Play",
+  description = "Replace the queue with the chosen tracks",
+  action = "play",
+})
+```
+
+Example screen Preset:
+
+```lua
+datamile.preset({ "library", "all_albums" }, {
+  label = "All Albums",
+  predicate = { media = "album" },
+  sequence = { order = "default" },
+  presets = {
+    { "filter", "main_library" },
+    { "order", "default" },
+    { "order", "az" },
+    { "group", "genre" },
+    { "group", "artist_year" },
+    { "action", "play" },
+  },
+})
+```
+
+View composition builds one View request from the screen Preset and the chosen
+option Presets:
+
+- Base values come from the screen Preset: declared `predicate`, `sequence`,
+  and optional `split`. A declared value carries into the View request. An
+  undeclared `predicate` or `sequence` stays absent, and the server applies
+  the View default at call time.
+- A chosen `filter` option contributes its `predicate`. When the screen Preset
+  declares a base predicate, the request predicate is `{ "and": [
+  base.predicate, option.predicate ] }`. Otherwise the option predicate is
+  used directly.
+- A chosen `order` option replaces `sequence` with its own value.
+- A chosen `group` option replaces `split` with its own value.
+- An `action` Preset exposes a declared Action. The app shows its label and
+  description and calls the Action by its `action` field value with its chosen
+  targets.
+- The app sets `branches` for its rendering in the request.
+- The selected option is kept as a Preset reference while the screen is open,
+  so its label and description are available without another lookup.
+
+An option Preset exists where the app exposes it. A screen may use a primitive
+directly in its base predicate or sequence. One primitive may back several
+Presets, for example a chain of Facets each with its own label.
 
 ## The View set
 
@@ -91,8 +192,10 @@ updates the set of valid cover addresses and drops stale covers.
   server View state.
 - `engine/view.md` owns the View request and response shapes, projection, and
   single-entity read.
-- `config/presets.md` owns Preset values and the rules for composing a View
-  request from them.
+- `config/presets.md` owns the Preset data model, validation, and wire
+  shape.
+- This document owns the web app Preset roles, menu building, and the rules
+  for composing a View request from Preset values.
 - `playback/playback.md` owns playback session state and owner derivation.
 - `wire/http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline

@@ -7,11 +7,13 @@ script, or the CLI talks to it.
 | --- | --- | --- |
 | Init | `/api/init` | [view.md](view.md) and [ws.md](ws.md) |
 | View | `/api/view` | [view.md](view.md) |
-| Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |
-| Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
-| System | `/api/state`, `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | Actions | `/api/x` | [x.md](x.md) |
+| Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
+| System | `/api/state`, `/api/update`, `/api/media/{type}/update/{id}`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |
+
+Playback state arrives in the WebSocket `SESSIONS` frame, and playback changes
+go through Actions at `POST /api/x`. See [playback.md](playback.md).
 
 The address is `server.host:server.port` from the configuration. The resolved
 port is the one the Daemon binds, so a configured `0` means `8000`.

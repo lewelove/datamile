@@ -95,6 +95,20 @@ d.preset({ "action", "play" }, {
 The client shows the Preset label and description and calls the Action by its
 `action` field value.
 
+## Playback Actions
+
+Playback changes are ordinary Actions. They call `d.mpd` from the Action VM. The
+full function set is in [mpd.md](mpd.md).
+
+The web app calls nine Action names when the snapshot declares them:
+`play_album`, `play_disc`, `play_track`, `queue_album`, `queue_disc`,
+`toggle_pause`, `next`, `previous`, and `jump`. Album and disc Actions receive
+one whole album target. The `play_track` Action receives one clicked track
+target from a drawer row double-click. Disc Actions receive the disc number in
+`options[0]`. The other Actions receive no targets, and `jump` receives the
+queue item id in `options[0]`. The web playback contract is in
+[../web/playback.md](../web/playback.md).
+
 ## Validation
 
 | Check | When |

@@ -1,11 +1,11 @@
 # `datamile-mpd`
 
-The MPD actor: one background task that keeps a connection open, runs commands,
-and publishes a raw status snapshot. The crate depends on nothing else in the
-workspace.
+The MPD actor. One background task keeps one connection to MPD, runs commands,
+and publishes raw samples. The crate depends on nothing else in the workspace.
 
-It is async and it reconnects on its own. It knows no media type: the payload it
-publishes is raw MPD data, and a caller enriches it with its own lookups.
+It knows no Media type and no Entity index. It publishes raw MPD data. The
+server builds the session object from a sample and the Entity index. The
+`d.mpd` Lua functions are documented in [../config/mpd.md](../config/mpd.md).
 
 ## `MpdConfig`
 
@@ -18,76 +18,98 @@ pub struct MpdConfig {
 }
 ```
 
-The `d.config({ mpd = { ... } })` block. The type is `Default`, `Serialize`, and
-`Deserialize`, and it rejects an unknown key.
+The `d.config({ mpd = { ... } })` block. The type is `Default`, `Serialize`,
+and `Deserialize`, and it rejects an unknown key.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Whether the daemon starts the actor. |
+| `enabled` | `true` | Start the actor with the daemon. |
 | `host` | `"127.0.0.1"` | The MPD host. |
 | `port` | `6600` | The MPD port. |
 | `music_directory` | `None` | MPD's own music directory. |
 
-`music_directory` must match MPD's setting. A playable URI is a lock path with
-this base subtracted, so a mismatch makes MPD refuse every file.
+When `enabled` is `true`, `music_directory` is required and must be an absolute
+path. `validate` returns an error that names `mpd.music_directory` for a missing
+or relative value.
 
 ```rust
 pub fn addr(&self) -> String;
 pub fn with_env_overrides(self) -> Self;
+pub fn validate(&self) -> Result<(), String>;
+pub fn music_directory_path(&self) -> Result<PathBuf, String>;
 ```
 
-- `addr` returns `host:port`, the address the actor and one-shot queries use.
+- `addr` returns `host:port`.
 - `with_env_overrides` applies `MPD_HOST` and `MPD_PORT` on top of the config.
-  An empty host is ignored. A port that does not parse is ignored.
+  An empty host and a port that does not parse are ignored.
+- `validate` checks the `music_directory` rule when MPD is enabled.
+- `music_directory_path` returns the absolute path. It canonicalizes the path
+  when the directory exists.
 
 ## `MpdCommand`
 
 ```rust
 pub enum MpdCommand {
-    Play { tracks: Vec<String>, offset: usize },
-    Queue { tracks: Vec<String> },
-    Jump { index: usize },
+    Replace { uris: Vec<String>, start: usize },
+    Add { uris: Vec<String>, at: Option<usize> },
+    Remove { id: u64 },
+    Move { id: u64, position: usize },
     Clear,
+    Shuffle,
+    Play,
+    Jump { id: u64 },
+    Pause,
+    Resume,
     Stop,
     Next,
-    Prev,
-    TogglePause,
-    Refresh,
+    Previous,
+    Seek { absolute: Duration },
+    SeekBy { direction: SeekDirection, amount: Duration },
+    SeekId { id: u64, absolute: Duration },
+    SetVolume { percent: u8 },
+    SetRepeat { on: bool },
+    SetRandom { on: bool },
+    SetSingle { mode: SingleMode },
+    SetConsume { on: bool },
+    SetCrossfade { duration: Duration },
+    SetReplayGain { mode: ReplayGainMode },
 }
 ```
 
-One command for the actor.
+Each variant maps to one `mpd_client 1.4.1` command or command list. `Replace`
+is one command list with `ClearQueue`, one `Add::uri` per URI, and
+`Play::song(Song::Position)`. `Add` is one command list that inserts at
+`at + i` or appends. The other variants map to one command.
 
-| Command | Effect |
-| --- | --- |
-| `Play` | Clears the queue, adds every track, and starts at `offset`. One atomic command list. |
-| `Queue` | Appends every track to the queue. An empty list does nothing. |
-| `Jump` | Plays the song at `index` in the current queue. |
-| `Clear` | Clears the queue. |
-| `Stop` | Stops playback. |
-| `Next`, `Prev` | Moves one song. |
-| `TogglePause` | Pauses a playing song, resumes a paused one, and plays the current song when stopped. |
-| `Refresh` | Publishes a fresh status snapshot and changes nothing else. |
+`operation` returns the name used in error messages, such as `replace`, `add`,
+`jump`, or `set_volume`.
 
-Every command publishes a status snapshot when it finishes, even when it failed.
-The failure goes to the log, not to the caller.
+`SingleMode` serializes as `"disabled"`, `"enabled"`, or `"oneshot"`.
+`SeekDirection` is `Forward` or `Backward`. `ReplayGainMode` is `Off`, `Track`,
+`Album`, or `Auto`.
 
 ## `MpdEngine`
 
 ```rust
-pub struct MpdEngine { /* command channel */ }
+#[derive(Clone)]
+pub struct MpdEngine { /* command channel and last sample */ }
 
-pub const fn new(tx: tokio::sync::mpsc::Sender<MpdCommand>) -> Self;
-pub async fn send(&self, command: MpdCommand);
+impl MpdEngine {
+    pub fn unavailable() -> Self;
+    pub fn execute(&self, command: MpdCommand) -> Result<(), String>;
+    pub fn latest_sample(&self) -> Option<MpdSample>;
+}
 ```
 
-The handle a caller keeps. `new` wraps a command channel, for a caller that owns
-the actor loop itself, such as a disabled MPD where the receiver is dropped.
+The handle a caller keeps. Any number of tasks can share a clone.
 
-`send` queues one command and waits for room in the channel. A send to a closed
-channel is ignored, so a stopped actor never turns a user action into an error.
-
-The handle is `Clone`, so any number of tasks can share it.
+- `unavailable` builds an engine with no actor. It is used when MPD is
+  disabled. Each `execute` call fails with a message that names the operation.
+- `execute` queues one command and waits for its answer. Call it from a
+  blocking thread, never directly from an async task. A failed connection or
+  command returns a message that names the operation, and the actor publishes
+  no sample.
+- `latest_sample` returns the last raw sample the actor received.
 
 ## `start_actor`
 
@@ -95,64 +117,75 @@ The handle is `Clone`, so any number of tasks can share it.
 pub fn start_actor(
     addr: String,
     shutdown: tokio::sync::watch::Receiver<bool>,
-) -> (MpdEngine, tokio::sync::broadcast::Sender<RawMpdStatus>);
+) -> (MpdEngine, tokio::sync::broadcast::Sender<MpdSample>);
 ```
 
-Starts the reconnecting actor and returns the command handle plus the status
+Starts the reconnecting actor and returns the command handle and the sample
 feed.
 
-- The status feed is a broadcast channel, so any number of consumers can read
-  the same snapshot. A consumer that falls behind misses old frames, not new
-  ones.
-- The command channel holds 32 pending commands. The status channel holds 64
-  frames.
+- The command channel holds 32 pending commands.
+- The sample broadcast channel holds 64 samples. Sending never blocks. A
+  receiver that falls behind misses old samples.
 - The function spawns the task and returns at once.
 
-The loop behaves like this:
+The actor runs this loop:
 
-1. Connect to `addr`.
-2. On a connection, raise MPD's binary limit so large artwork can be read, and
-   publish one status snapshot.
+1. Connect to `addr` with `mpd_client::Client::connect`.
+2. Set the binary limit to 131072 and publish one sample.
 3. Wait for a subsystem change, a command, or a shutdown.
-4. On a `Player`, `Queue`, or `Options` change, publish a snapshot.
-5. On any other command, run it, then publish a snapshot.
-6. On a closed connection, log it and retry after 2 seconds.
+4. On a `Player`, `Queue`, or `Options` subsystem change, publish one sample.
+5. On a command, run it. A successful command publishes one sample. A failed
+   command returns the error and publishes no sample.
+6. On a closed connection or a failed connect, log it and retry after 2
+   seconds.
 
-`shutdown` stops the loop, including the 2-second retry wait. A stopped daemon
-therefore leaves no actor task behind.
+The shutdown signal ends the wait and the actor.
 
-## The status payload
+## Raw sample
 
 ```rust
-pub enum MpdPlayState {
-    Play,
-    Pause,
-    Stop,
+pub enum PlayerState {
+    Playing,
+    Paused,
+    Stopped,
 }
 
-pub struct RawQueueSong {
-    pub id: usize,
-    pub file: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
+pub struct MpdCurrent {
+    pub position: usize,
+    pub id: u64,
 }
 
-pub struct RawMpdStatus {
-    pub state: MpdPlayState,
+pub struct MpdItem {
+    pub id: u64,
+    pub position: usize,
     pub file: String,
-    pub elapsed: f64,
-    pub duration: f64,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub queue: Vec<RawQueueSong>,
+    pub duration: Option<f64>,
+    pub tags: BTreeMap<String, Vec<String>>,
+}
+
+pub struct MpdSample {
+    pub state: PlayerState,
+    pub volume: u8,
+    pub repeat: bool,
+    pub random: bool,
+    pub single: SingleMode,
+    pub consume: bool,
+    pub crossfade: f64,
+    pub elapsed: Option<f64>,
+    pub duration: Option<f64>,
+    pub current: Option<MpdCurrent>,
+    pub items: Vec<MpdItem>,
+    pub sampled_at: Instant,
 }
 ```
 
-One snapshot of the player, the current song, and the queue.
+One sample is one `(Status, Queue)` command list plus the monotonic time the
+answer arrived. `Status.current_song` names the current queue item by position
+and id.
 
-- `MpdPlayState` serializes as `"play"`, `"pause"`, or `"stop"`.
-- `file` is the current song URI, or `""` when nothing is playing.
-- `elapsed` and `duration` are seconds. A missing value becomes `0.0`.
-- `title` and `artist` are `None` when the song has no such tag. `artist` is the
-  first artist only.
-- `queue` holds every song with its position as `id`.
+- `PlayerState` serializes as `"playing"`, `"paused"`, or `"stopped"`.
+- `MpdItem.file` is the MPD `file` value. It is an MPD URI or a remote URL.
+  The server translates it to an absolute path and derives owners.
+- `tags` keeps the MPD protocol tag names and every value.
+- `elapsed` and `duration` are seconds, or `None` when MPD reports no value.
+- `crossfade` is seconds.

@@ -1,96 +1,148 @@
-# Playback routes
+# Playback
 
-| Method | Path | Effect |
-| --- | --- | --- |
-| `POST` | `/api/media/{media_type}/play/{id}` | replace the queue and play a slice |
-| `POST` | `/api/media/{media_type}/queue/{id}` | append a slice to the queue |
-| `GET` | `/api/playback/current` | the file MPD reported last |
-| `POST` | `/api/playback/jump/{index}` | play the song at one queue position |
-| `POST` | `/api/playback/next` | move one song forward |
-| `POST` | `/api/playback/prev` | move one song back |
-| `POST` | `/api/playback/stop` | stop playback |
-| `POST` | `/api/playback/clear` | clear the queue |
-| `POST` | `/api/playback/toggle-pause` | pause, resume, or start the current song |
+The socket carries playback state in session frames. A full `SESSIONS` frame
+carries the complete session object in `mpd`. A `SESSIONS_DELTA` frame carries
+changed session fields against the previous session frame. The frame shapes
+and order are in [ws.md](ws.md). When MPD is disabled, `mpd` is `null`.
 
-Every `POST` route answers `{ "status": "ok" }` with `200`. The route answers
-once the command is queued, not after MPD runs it. A command that MPD refuses
-goes to the Daemon log, not to the caller.
+## Playback Actions
 
-A `POST` under `/api/` also passes the `Host` and `Origin` guard, so a refused
-request answers `403`.
+The web app calls nine fixed Action names when the snapshot `actions` list
+declares them. An undeclared Action hides its own control.
 
-`index` is the position in the MPD queue, which is the `id` field of a
-`MPD_STATUS` queue entry. A value that is not a whole number answers `400`.
+| Control | Action name | Targets | Options |
+| --- | --- | --- | --- |
+| Play album | `play_album` | One whole album target | none |
+| Play disc | `play_disc` | One whole album target | `["<discnumber>"]` |
+| Play track (drawer row double-click) | `play_track` | One clicked track target | none |
+| Queue album | `queue_album` | One whole album target | none |
+| Queue disc | `queue_disc` | One whole album target | `["<discnumber>"]` |
+| Play or pause | `toggle_pause` | none | none |
+| Next track | `next` | none | none |
+| Previous track | `previous` | none | none |
+| Activate a queue row | `jump` | none | `["<queue item id>"]` |
 
-`toggle-pause` pauses a playing song, resumes a paused one, and starts the
-current song when MPD is stopped.
-
-## Playable URIs
-
-A playable URI is the path of one file-backed Node, relative to
-`mpd.music_directory`. The server derives the list from the entity's file
-Locations at request time, so the index stores no playable URI list. The routes
-send those URIs to MPD, so the order is the Node order the Compile decided.
-
-An Entity with no playable Node has no URIs. Both routes still answer `200`. A
-play request clears the queue and plays nothing. A queue request sends no
-command at all.
-
-## `POST /api/media/{media_type}/play/{id}`
-
-| Query | Default | Meaning |
-| --- | --- | --- |
-| `start` | `0` | The first URI to send. Clamped to the list length. |
-| `count` | the rest of the list | How many URIs to send. |
-| `offset` | `0` | The queue position to start playback at. |
-
-The command clears the queue, adds the slice, and starts at `offset`. The whole
-step is one MPD command list, so a client never sees a half-built queue.
-
-A parameter that is not a whole number answers `400` before any command runs.
-The same rule stops a mistyped `start` from playing the whole album.
-
-## `POST /api/media/{media_type}/queue/{id}`
-
-| Query | Default | Meaning |
-| --- | --- | --- |
-| `start` | `0` | The first URI to send. Clamped to the list length. |
-| `count` | the rest of the list | How many URIs to send. |
-
-The command appends the slice to the existing queue. An `offset` parameter is
-accepted and ignored, because appending has no start position.
-
-A bad `start`, `count`, or `offset` answers `400`.
-
-## `GET /api/playback/current`
+A whole album target is:
 
 ```json
-{ "file": "SAW 85-92/01 Xtal.flac" }
+{ "media": "album", "id": "<album id>", "steps": [] }
 ```
 
-The file MPD reported last. The field is `""` before the first report, and it
-keeps the last file when MPD stops.
+A clicked track target is:
 
-## Status codes
+```json
+{ "media": "album", "id": "<album id>", "steps": ["nodes", "track", 1] }
+```
 
-| Code | When |
-| --- | --- |
-| `200` | The command was queued. |
-| `400` | A query parameter is not a whole number. |
-| `403` | The `Host` or `Origin` guard refused the request. |
+The `track` index is 1-based in the album track node list. Album and disc
+controls send one whole album target. Disc controls send the disc number as a
+string in `options[0]`. Double-clicking a drawer track row sends one clicked
+track target. The config Action decides the queue paths and the start position
+from the target, the album Lock, and the track tags. Each control is visible
+only when its own Action is declared. Drawer track rows and queue rows take no
+keyboard focus. Queue rows jump on click.
 
-## Examples
+The Actions call `d.mpd`. The function set is in
+[../config/mpd.md](../config/mpd.md). `toggle_pause`, `next`, `previous`, and
+`jump` read `d.mpd.state()`.
+
+Example calls:
 
 ```sh
-# Play the first five tracks, starting at queue position 0.
-curl -s -X POST "http://127.0.0.1:8000/api/media/album/play/SAW%2085-92?start=0&count=5"
+# Play every track of one album.
+curl -s -X POST http://127.0.0.1:8000/api/x \
+  -H 'content-type: application/json' \
+  -d '{"name":"play_album","targets":[{"media":"album","id":"SAW 85-92","steps":[]}]}'
 
-# Append the rest of the album.
-curl -s -X POST "http://127.0.0.1:8000/api/media/album/queue/SAW%2085-92?start=5"
+# Play one track's disc from the clicked track.
+curl -s -X POST http://127.0.0.1:8000/api/x \
+  -H 'content-type: application/json' \
+  -d '{"name":"play_track","targets":[{"media":"album","id":"SAW 85-92","steps":["nodes","track",1]}]}'
 
-# What is MPD playing?
-curl -s http://127.0.0.1:8000/api/playback/current
+# Jump to queue item 7.
+curl -s -X POST http://127.0.0.1:8000/api/x \
+  -H 'content-type: application/json' \
+  -d '{"name":"jump","options":["7"]}'
 
-# Pause or resume.
-curl -s -X POST http://127.0.0.1:8000/api/playback/toggle-pause
+# Toggle pause.
+curl -s -X POST http://127.0.0.1:8000/api/x \
+  -H 'content-type: application/json' \
+  -d '{"name":"toggle_pause"}'
 ```
+
+A failed `d.mpd` call raises a Lua error and fails the Action request.
+
+## Session object
+
+```json
+{
+  "state": "playing",
+  "volume": 80,
+  "repeat": false,
+  "random": false,
+  "single": "disabled",
+  "consume": false,
+  "crossfade": 0,
+  "elapsed": 12.5,
+  "duration": 294.0,
+  "current": { "position": 0, "id": 7 },
+  "items": [
+    {
+      "id": 7,
+      "position": 0,
+      "path": "/music/SAW 85-92/01 Xtal.flac",
+      "duration": 294.0,
+      "tags": {
+        "Title": ["Xtal"],
+        "Artist": ["Aphex Twin"],
+        "Album": ["Selected Ambient Works 85-92"]
+      },
+      "owners": [
+        { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `state` | `"playing"`, `"paused"`, or `"stopped"` | MPD player state. |
+| `volume` | integer 0..100 | MPD volume. |
+| `repeat`, `random`, `consume` | boolean | MPD flags. |
+| `single` | `"disabled"`, `"enabled"`, or `"oneshot"` | MPD single mode. |
+| `crossfade` | seconds | MPD crossfade length. |
+| `elapsed` | seconds | Computed when the object is built. |
+| `duration` | seconds or `null` | `null` when MPD reports no total. |
+| `current` | `{ "position", "id" }` or `null` | The current queue item pointer. |
+| `items` | array | Queue items in queue order. |
+
+Each item carries its MPD `id`, 0-based `position`, absolute `path`, `duration`
+or `null`, full MPD `tags` map, and `owners`.
+
+The `owners` list holds every Target whose `location.path` equals the item
+path, sorted by Target identity. An unindexed path and a remote URL have an
+empty `owners` list. A client joins an item to Entity data by its owner
+`(media, id)` pair. The item `tags` stay as the fallback.
+
+`elapsed` is fresh when the server builds the frame. A `playing` session adds
+the time since the last MPD sample to the sampled elapsed, capped at a positive
+`duration`. A `paused` session uses the sampled elapsed. A `stopped` session
+uses `0.0`. The client ticks `elapsed` locally between frames while the state
+is `"playing"`. A session frame that carries `elapsed` resets the local base.
+A `SESSIONS_DELTA` without `elapsed` keeps the local base.
+
+## When a frame is sent
+
+A new MPD sample from a `Player`, `Queue`, or `Options` change sends one
+session frame. A successful `d.mpd` command sends one session frame. An index
+change sends one session frame after the View frames with the same revision,
+so new item owners appear. A new socket receives `INIT` and then one full
+`SESSIONS` frame with the current state. Later session changes use
+`SESSIONS_DELTA` when that frame is smaller than `SESSIONS`.
+
+`SESSIONS_DELTA` carries `base`, the revision of the previous session frame on
+that socket, and `revision`, the new revision. Present fields replace, absent
+fields stay, and `items` replaces the whole array. The client applies a delta
+only when `base` matches its stored revision. A mismatch closes the socket so
+reconnect gives a fresh full frame.

@@ -53,8 +53,22 @@ _Avoid_: hash, key
 A copy of an **Image master** that the **Daemon** renders for one request size. It is served to the client and never written to a **Lock**.
 _Avoid_: thumbnail, resize
 
-**Playable URI**:
-The player-facing path of a file-backed **Node**, resolved from its **Location** relative to the player's media directory.
+## Playback
+
+**Owner**:
+The identity of an **Entity** or **Node** that holds a **Location** path: its **Media type**, Entity id, and optional steps. A path has at most one **Owner** per **Media type**, and an owner list is sorted by **Media type**, Entity id, and steps.
+
+**Session**:
+The MPD playback state object built from the last raw MPD sample and the **Entity index**. It carries the player fields, the current item pointer, queue items, and elapsed time. `d.mpd.state()` returns it, and the `SESSIONS` frame carries it in `mpd`.
+
+**SESSIONS frame**:
+The `/ws` frame that carries the complete **Session** in its `mpd` field, with `type` `SESSIONS` and the current `revision`. `mpd` is `null` when MPD is disabled. It is sent after `INIT`, when the encoded delta is equal to or larger than the full frame, and on a reconnect.
+
+**SESSIONS_DELTA frame**:
+The `/ws` frame that carries a partial **Session** against the previous session frame on the socket. It carries `base`, the revision of that previous session frame, and `revision`, the new revision. Present fields replace, absent fields stay, and `items` replaces the whole array.
+
+**Playback Action**:
+An **Action** that reads or changes the **Session** through `d.mpd`. The web app calls the fixed names `play_album`, `play_disc`, `play_track`, `queue_album`, `queue_disc`, `toggle_pause`, `next`, `previous`, and `jump`.
 
 ## Compilation & State
 
@@ -182,6 +196,8 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - A **Logic manifest** defines **Filters**, **Facets**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
+- The **Daemon** builds a **Session** from the last MPD sample and the **Entity index**, and sends it in a `SESSIONS` or `SESSIONS_DELTA` frame
+- A **Playback Action** reads or changes the **Session** through `d.mpd`
 - An **Action** receives an **Action context** whose **Action targets** are resolved from the **Entity index**
 - The **Action list** names declared **Actions** for clients, and action **Presets** carry their labels and descriptions
 

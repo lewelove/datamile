@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | `POST` | `/api/state` | merge one object into the saved UI state |
 | `POST` | `/api/update` | run an Update pass and stream its events |
+| `POST` | `/api/media/{media_type}/update/{id}` | force one Entity to compile |
 | `GET` | `/api/identity` | what the Daemon serves |
 | `POST` | `/api/reload` | reload the configuration and Logic manifest |
 | `POST` | `/api/reset` | rebuild the Entity index from the Lock files |
@@ -83,6 +84,15 @@ A `path` that matches no Entity fails the pass the same way.
 | `415` | The body arrived without a JSON content type. |
 | `422` | A field of the body has the wrong type. |
 
+## `POST /api/media/{media_type}/update/{id}`
+
+Looks up the Entity by Media type and id in the current index.
+
+- An unknown Media type or id answers `404` with an empty body.
+- Otherwise the Daemon starts one forced pass for that Entity and answers `200`
+  with `{ "status": "ok" }`. The response does not wait for the pass, and the
+  pass sends its result on `/ws`.
+
 ## `GET /api/identity`
 
 ```json
@@ -116,7 +126,8 @@ debounce delay.
 2. Re-evaluates every Logic manifest hook over the stored Locks.
 3. Rebuilds the Entity index caches and swaps the config and the
    `Host`/`Origin` allowlist.
-4. Broadcasts `CONFIG_UPDATE` over `/ws` with the new revision.
+4. Broadcasts `CONFIG_UPDATE` over `/ws` with the new revision. The same publish
+   sends one `SESSIONS` frame after the View frames when item owners changed.
 
 The body is empty. The response is `{ "status": "ok" }`.
 
@@ -137,7 +148,8 @@ The body is empty. The response is `{ "status": "ok" }`.
 Rebuilds the Entity index from every Lock file on disk.
 
 - The response is `{ "status": "ok" }`.
-- The Daemon broadcasts `CONFIG_UPDATE` with the new revision.
+- The Daemon broadcasts `CONFIG_UPDATE` with the new revision. The same publish
+  sends one `SESSIONS` frame after the View frames when item owners changed.
 - A rebuild that fails answers `500` with `{ "error": "<message>" }`.
 
 The route does not compile anything. It reads the Locks the last pass wrote.

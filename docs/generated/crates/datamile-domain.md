@@ -250,7 +250,12 @@ pub struct MediaVm { /* the Lua VM is private */ }
 
 impl MediaVm {
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> anyhow::Result<()>;
-    pub fn execute_action(&self, name: &str, input: &ActionInput) -> anyhow::Result<()>;
+    pub fn execute_action_with_host(
+        &self,
+        name: &str,
+        input: &ActionInput,
+        host: Option<&Arc<dyn MpdActionHost>>,
+    ) -> anyhow::Result<()>;
     pub fn evaluate_logic_chunks(
         &self,
         media_type: &str,
@@ -276,12 +281,14 @@ A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
 `MediaEngine::load` return one.
 
 - `execute_interface` runs one registered interface by name.
-- `execute_action` runs one action once over every target in `input`. It builds
-  `ctx = { targets, options, isatty }`, turns each lock source into one Lua table
-  per distinct Entity, shares that table across its targets, and sets `value` to
-  `d.get(lock[media], steps)`. A bytecode lock is loaded and called fresh for
-  each run. An unknown name or a missing `run` function is an error that names
-  the entry.
+- `execute_action_with_host` runs one action once over every target in `input`.
+  It builds `ctx = { targets, options, isatty }`, turns each lock source into
+  one Lua table per distinct Entity, shares that table across its targets, and
+  sets `value` to `d.get(lock[media], steps)`. A bytecode lock is loaded and
+  called fresh for each run. It installs the `d.mpd` table around the call and
+  removes the table before it returns. The table exists only during the Action
+  call. An unknown name or a missing `run` function is an error that names the
+  entry.
 - `evaluate_logic_chunks` loads the Entity's read chunks, calls them per read,
   and returns the typed result. A malformed chunk fails that Entity.
 - `evaluate_facet_values` runs each Facet `values` hook once over the observed
@@ -290,6 +297,76 @@ A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
   Lock text.
 
 One VM belongs to one thread. It is not `Send`.
+
+## Playback and `d.mpd`
+
+```rust
+pub trait MpdActionHost: Send + Sync {
+    fn session(&self) -> Result<SessionObject, String>;
+    fn execute(&self, command: MpdCommand) -> Result<(), String>;
+}
+```
+
+The seam behind `d.mpd` during one Action call. The server supplies the daemon
+MPD actor. The CLI supplies a host for its own local actor.
+
+- `session` builds the current session object for `d.mpd.state()`. It reads no
+  MPD connection.
+- `execute` runs one command and waits for the result. A failed command returns
+  a message that names the operation.
+
+The crate installs the `d.mpd` table only while one Action runs. The function
+set and argument rules are in [../config/mpd.md](../config/mpd.md).
+
+```rust
+pub struct SessionObject {
+    pub state: PlayerState,
+    pub volume: u8,
+    pub repeat: bool,
+    pub random: bool,
+    pub single: SingleMode,
+    pub consume: bool,
+    pub crossfade: f64,
+    pub elapsed: f64,
+    pub duration: Option<f64>,
+    pub current: Option<SessionCurrent>,
+    pub items: Vec<SessionItem>,
+}
+
+pub struct SessionCurrent {
+    pub position: usize,
+    pub id: u64,
+}
+
+pub struct SessionItem {
+    pub id: u64,
+    pub position: usize,
+    pub path: String,
+    pub duration: Option<f64>,
+    pub tags: BTreeMap<String, Vec<String>>,
+    pub owners: Vec<OwnerTarget>,
+}
+```
+
+The session object is the `mpd` field of a full `SESSIONS` socket frame and
+the value of `d.mpd.state()`. `SESSIONS_DELTA` carries a partial session object
+against the previous session frame on the socket. `SessionObject::empty()` is
+the stopped empty object used before MPD reports its first sample.
+
+```rust
+pub fn build_session(
+    sample: &MpdSample,
+    music_directory: &Path,
+    now: Instant,
+    path_owners: &HashMap<PathBuf, Vec<OwnerTarget>>,
+) -> anyhow::Result<SessionObject>;
+```
+
+`build_session` projects one raw MPD sample into one session object. It
+computes `elapsed` at `now`, translates each local MPD URI with
+`music_directory`, and looks up each path in `path_owners`. A remote URL stays
+as MPD reports it and has an empty owner list. The session shape is in
+[../web/playback.md](../web/playback.md).
 
 ## `MediaEngine`
 

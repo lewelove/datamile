@@ -14,7 +14,8 @@ Runs the Daemon in the foreground. The command takes no arguments.
 3. Creates the cache and state directories.
 4. Reads every Lock on disk into the Entity index.
 5. Reads the saved UI state from `<state_root>/state.json`.
-6. Starts the MPD actor, or a no-op sink when `mpd.enabled` is `false`.
+6. Starts the MPD actor, or uses `MpdEngine::unavailable()` when
+   `mpd.enabled` is `false`.
 7. Runs the first Update pass over everything, keeping existing state.
 8. Starts the watcher.
 9. Binds `server.host:server.port` and serves.
@@ -52,10 +53,13 @@ discovery failure, and a bind failure.
 
 ## What it serves
 
-The HTTP and WebSocket routes are documented in `../web/`. In short:
+Which routes and frames the WebSocket serves are documented in `../web/`. In
+short:
 
-- `/api/*` answers media, playback, images, state, and the update stream.
-- `/ws` pushes the snapshot, state updates, View frames, and MPD status.
+- `/api/*` answers init, view, action, image, state, identity, reload, reset,
+  and update routes.
+- `/ws` pushes the `INIT` snapshot, the `SESSIONS` or `SESSIONS_DELTA` playback
+  frame, config and media updates, View frames, and errors.
 - `/api/identity` reports the configuration path, the version, and the last
   reload error. Every delegating command compares it before it sends work.
 

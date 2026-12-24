@@ -32,7 +32,8 @@ pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
 2. Create the cache and state directories.
 3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
 4. Read the saved UI state from `<state_root>/state.json`.
-5. Start the MPD actor, or a no-op sink when `mpd.enabled` is `false`.
+5. Start the MPD actor, or use `MpdEngine::unavailable()` when `mpd.enabled`
+   is `false`.
 6. Run the first update pass over everything. Existing state is kept.
 7. Start the watcher.
 
@@ -44,6 +45,33 @@ the caller drop the instance lock and exit.
 
 `shutdown` returns a clone of the stop signal. A caller can request a stop and
 await it.
+
+## Playback session pipeline
+
+When MPD is enabled, the server starts one session bridge beside the MPD actor.
+The bridge reads each raw `MpdSample` and builds one `SessionObject` with
+`build_session`. The build takes the current `mpd.music_directory` and the
+Entity index `path_owners` map.
+
+The pipeline publishes one session frame in three cases:
+
+- An MPD sample arrives from a `Player`, `Queue`, or `Options` change or from a
+  successful `d.mpd` command.
+- An index publish changes item owners. The session frame follows the View
+  frames and carries the same revision.
+- A new socket connects. The socket gets `INIT` and then a full `SESSIONS`
+  frame at the current revision.
+
+Each socket keeps the revision of its last session frame as a base. On a later
+session change the server builds `SESSIONS_DELTA` from the old session to the
+new session. It sends the delta only when the encoded delta is smaller than the
+encoded full `SESSIONS` frame. A missing base sends a full frame. A delta
+carries present fields, keeps absent fields, writes explicit nulls, and
+replaces the whole `items` array when present.
+
+The MPD actor keeps the last raw sample, and the Entity index keeps the owners.
+The full `SESSIONS` frame and `d.mpd.state()` return the same session object.
+See [../web/playback.md](../web/playback.md).
 
 ### `client_authority`
 

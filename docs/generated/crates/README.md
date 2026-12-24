@@ -97,8 +97,8 @@ or a panic, not a compile error.
 - `datamile-server` owns the daemon's Tokio runtime. It starts the MPD actor, the
   watcher, and the HTTP listener. It calls the engine through `spawn_blocking`.
   The CLI and some action binaries also use Tokio for their own async work.
-- `datamile-mpd` is async and reconnects on its own. Its status feed is a
-  broadcast channel, so any number of consumers can read the same snapshot.
+- `datamile-mpd` is async and reconnects on its own. Its sample feed is a
+  broadcast channel, so any number of consumers can read the same sample.
 
 ## Reading order
 

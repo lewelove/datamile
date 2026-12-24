@@ -132,6 +132,7 @@ The next start binds the new address. A reload never moves a live socket.
 | [media.md](media.md) | `d.media` and `d.node`: the schema and its hooks. |
 | [logic.md](logic.md) | `d.filter`, `d.facet`, `d.order`, and `d.preset`. |
 | [actions.md](actions.md) | `d.action`: named operations that clients and the CLI run. |
+| [mpd.md](mpd.md) | `d.mpd`: playback primitives in the Action VM. |
 | [interfaces.md](interfaces.md) | `d.interface`: named client launchers. |
 
 ## Terms

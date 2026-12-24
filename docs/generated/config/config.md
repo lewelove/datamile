@@ -87,17 +87,22 @@ request.
 | `enabled` | `true` | Start the MPD actor. |
 | `host` | `127.0.0.1` | The MPD host. |
 | `port` | `6600` | The MPD port. |
-| `music_directory` | none | MPD's own music directory. |
+| `music_directory` | none | MPD's own music directory. Required and absolute when `enabled` is `true`. |
 
-`music_directory` must match MPD's setting. A playable URI is a lock path with
-this base subtracted, so a mismatch makes MPD refuse every file. A relative
-value resolves against the configuration directory.
+When `enabled` is `true`, `music_directory` is required and must be an absolute
+directory path. A missing or relative value fails the configuration load and
+names `mpd.music_directory`.
+
+Rust subtracts `music_directory` from an absolute Location path before it sends
+an MPD URI. On read, Rust joins an MPD URI with `music_directory` to build an
+absolute path. See [mpd.md](mpd.md).
 
 `MPD_HOST` and `MPD_PORT` override the configuration at load time. An empty
 host and a port that does not parse are ignored.
 
-With `enabled = false`, the daemon starts no MPD actor. Playback commands
-become no-ops and no status is broadcast.
+With `enabled = false`, the daemon starts no MPD actor. Every `d.mpd` call fails
+with an error that names MPD as disabled, and the `SESSIONS` frame carries
+`"mpd": null`.
 
 ## `compiler`
 
@@ -130,11 +135,11 @@ configuration running.
 d.config({
     storage = { cache = "../cache", state = "../state" },
     server = { host = "127.0.0.1", port = 8000 },
-    mpd = { enabled = true, music_directory = "../library" },
+    mpd = { enabled = true, music_directory = "/music" },
     compiler = { jobs = 4 },
 })
 ```
 
-A path in `storage` and in `mpd.music_directory` resolves against the directory
-that holds `init.lua`. A configuration can therefore travel with its own cache
-and library.
+A path in `storage` resolves against the directory that holds `init.lua`. A
+configuration can therefore travel with its own cache and state.
+`mpd.music_directory` is an absolute path to the directory that MPD serves.

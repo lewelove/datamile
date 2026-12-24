@@ -1,17 +1,20 @@
 # `/ws`
 
 One WebSocket endpoint. Every frame is JSON text. One connection carries the
-bootstrap snapshot, push-only update notifications, and named View
-subscriptions. The View request shapes and response sections are defined in
-[view.md](view.md). The snapshot shape is defined in
-[../config/logic.md](../config/logic.md#snapshot-sections).
+bootstrap snapshot, push-only update notifications, named View subscriptions,
+and the playback session object. The View request shapes and response sections
+are defined in [view.md](view.md). The snapshot shape is defined in
+[../config/logic.md](../config/logic.md#snapshot-sections). The session object
+is defined in [playback.md](playback.md).
 
 ## The connection
 
 1. The client upgrades `GET /ws`.
-2. The Daemon subscribes the socket to the broadcast channel and asks MPD for
-   a fresh status, so an `MPD_STATUS` frame can follow `INIT` at once.
-3. The Daemon sends `INIT` first, before any other frame.
+2. The Daemon subscribes the socket to the broadcast channel before it sends
+   `INIT`. This makes sure that later state changes reach the socket.
+3. The Daemon sends `INIT` first. It then sends one full `SESSIONS` frame
+   built from the current state, with the same revision. The socket stores that
+   revision as its session base.
 4. After `INIT`, the client can call HTTP read routes and send `VIEW_REQUEST`
    or `VIEW_CLOSE` frames.
 
@@ -26,16 +29,21 @@ Views it needs.
 
 ## Shared revision
 
-The Daemon keeps one monotonic state revision. Every committed state publish
-increases it. Update notification frames from one publish carry the same
-revision, and `INIT` carries the current revision. `VIEW`, `VIEW_DELTA`, and
-`VIEW_ERROR` carry no revision field.
+The Daemon keeps one monotonic state revision. Every committed state change
+increases it. `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and
+`SESSIONS_DELTA` carry the revision. All frames from one state publish carry
+the same revision. A `SESSIONS_DELTA` also carries `base`, the revision of the
+previous session frame on that socket. `base` can be less than `revision - 1`
+because a saved UI state increases the revision and sends no frame. `VIEW`,
+`VIEW_DELTA`, and `VIEW_ERROR` carry no revision field. A session change
+advances the revision and sends one session frame. An index publish sends one
+session frame after the View frames with the same revision.
 
 ## Server frames
 
 Every server frame is a JSON object with a `type` string. Server frame types
-are `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS_UPDATE`, `VIEW`,
-`VIEW_DELTA`, `VIEW_ERROR`, `ERROR`, and `MPD_STATUS`.
+are `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, `SESSIONS_DELTA`,
+`VIEW`, `VIEW_DELTA`, `VIEW_ERROR`, and `ERROR`.
 
 ### `INIT`
 
@@ -106,15 +114,48 @@ appears only when `changed` or `removed` holds at least one id. Frames for one
 publish use Media type natural order. The client calls `POST /api/view` for
 its current View or for the changed Entities.
 
-### `SESSIONS_UPDATE`
+### `SESSIONS`
 
 ```json
-{ "type": "SESSIONS_UPDATE", "revision": 43 }
+{ "type": "SESSIONS", "revision": 43, "mpd": { "state": "playing", "items": [] } }
 ```
 
-The frame is reserved in the publish order for playback session changes. No
-current state publish emits it. When playback sessions land, the client calls
-`GET /api/sessions`.
+Playback session state. The full frame carries the complete session object as
+the `mpd` field. The object and its fields are in [playback.md](playback.md).
+`mpd` is `null` when MPD is disabled.
+
+The client replaces its session state with this frame and stores `revision`.
+A socket gets a full `SESSIONS` frame after `INIT`, and the server sends a full
+frame on a later session change when the encoded delta is equal to or larger
+than the encoded full frame.
+
+### `SESSIONS_DELTA`
+
+```json
+{
+  "type": "SESSIONS_DELTA",
+  "base": 42,
+  "revision": 43,
+  "mpd": { "state": "paused", "elapsed": 13.0 }
+}
+```
+
+One playback session change against the previous session frame on this socket.
+The `mpd` field is an object.
+
+- `base` is the revision of the previous session frame sent on this socket.
+- `revision` is the new revision after the client applies this frame.
+- A field present in `mpd` replaces the session field with that name.
+- A field absent from `mpd` stays unchanged.
+- `null` is a real value. `"duration": null` sets duration to null and
+  `"current": null` clears the current item.
+- `items`, when present, replaces the whole `items` array. A present `items`
+  field replaces every item and its `tags` map as one value.
+- The server sends a delta only when its encoded frame is smaller than the
+  encoded full `SESSIONS` frame.
+- The client applies a delta only when `base` matches its stored revision.
+  On a mismatch it drops the delta and closes the socket for a fresh `INIT`
+  and full `SESSIONS` frame.
 
 ### `VIEW`
 
@@ -206,50 +247,6 @@ successful recompute sends `VIEW` or `VIEW_DELTA` from that kept document.
 JSON, JSON that is not an object, a missing or non-string `type`, or a `type`
 string outside `VIEW_REQUEST` and `VIEW_CLOSE`. It keeps the socket open.
 
-### `MPD_STATUS`
-
-Sent when MPD reports a new state, after every command, and once on connect
-after the refresh request. `MPD_STATUS` has no revision field.
-
-```json
-{
-  "type": "MPD_STATUS",
-  "state": "play",
-  "owners": [
-    { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
-  ],
-  "file": "SAW 85-92/01 Xtal.flac",
-  "elapsed": 12.5,
-  "duration": 294.0,
-  "title": "Xtal",
-  "artist": "Aphex Twin",
-  "queue": [
-    {
-      "id": 0,
-      "file": "SAW 85-92/01 Xtal.flac",
-      "title": "Xtal",
-      "artist": "Aphex Twin",
-      "owners": [
-        { "media": "album", "id": "SAW 85-92", "steps": ["nodes", "track", 1] }
-      ]
-    }
-  ]
-}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `state` | `play`, `pause`, or `stop`. |
-| `owners` | Every Target that owns the playing file, sorted by media type, id and steps. |
-| `file` | The playing URI, or `""` when nothing plays. |
-| `elapsed`, `duration` | Seconds. A missing value is `0.0`. |
-| `title`, `artist` | The MPD tags, or `null`. |
-| `queue` | One entry per song in the queue, each with its own `owners`. |
-
-A queue entry whose file matches no indexed Node keeps its MPD fields and sets
-`owners` to an empty list. The server does not pick one owner; the client picks
-the one for its media type.
-
 ## Client frames
 
 The server dispatches on exact `type` values. The client frame types are
@@ -300,8 +297,9 @@ state publish sends frames in this order:
 
 1. `CONFIG_UPDATE` when the snapshot sections changed.
 2. `MEDIA_UPDATE` for each changed Media type in Media type natural order.
-3. `SESSIONS_UPDATE` when session state changes.
-4. `VIEW` or `VIEW_DELTA` for each open View in open-view order.
+3. `VIEW` or `VIEW_DELTA` for each open View in open-view order.
+4. `SESSIONS` or `SESSIONS_DELTA` when the publish changes session state or
+   item owners.
 
 A valid `VIEW_REQUEST` answer is one `VIEW` frame and can follow any earlier
 frame.

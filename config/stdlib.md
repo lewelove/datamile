@@ -110,7 +110,7 @@ array`.
 | Call | Argument | Result |
 | --- | --- | --- |
 | `d.fmt.duration(ms)` | finite non-negative number of milliseconds | `M:SS` or `H:MM:SS` when hours > 0; sub-second part truncates |
-| `d.fmt.bytes(n)` | finite non-negative number of bytes | `N B` below 1024, else one decimal with `KB`, `MB`, `GB`, or `TB` |
+| `d.fmt.bytes(n)` | finite non-negative number of bytes | `N B` below 1024 with `N` rounded to the nearest whole number, else one decimal with `KB`, `MB`, `GB`, or `TB` |
 
 A wrong type, negative input, or non-finite input fails.
 

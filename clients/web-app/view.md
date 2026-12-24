@@ -3,8 +3,9 @@
 Owns: Web client data sources, the open View set, request updates, playback control conventions, offline behavior, the summary map, and prewarmer order.
 Code homes: interfaces/web-app
 
-The web app reads configuration and saved UI state from `GET /api/init` and
-the socket `INIT` frame. It reads Entity data from live View subscriptions on
+The web app reads configuration from `GET /api/init` and the socket `INIT`
+frame, and applies saved UI state from the socket `INIT` frame. It reads
+Entity data from live View subscriptions on
 `/ws`. The View request and response shapes are in `engine/view.md`. The socket
 frames, ordering, and reconnect rules are in `wire/ws.md`. The Preset data
 model and validation are in `config/presets.md`. Playback state arrives in the

@@ -18,8 +18,8 @@ Two operations serve every caller:
 - `resolve_path(text, config_dir)`: expands `~` first. An absolute result
   is returned as is. A relative result is tried as `config_dir/<text>`; if
   that does not exist, each immediate subdirectory of `config_dir` is
-  tried in sorted name order as `<subdir>/<text>`, and the first existing
-  match is returned. With no match, `config_dir/<text>` is returned.
+  tried in natural string order of directory name as `<subdir>/<text>`,
+  and the first existing match is returned. With no match, `config_dir/<text>` is returned.
 
 A configuration value resolved with `resolve_path` therefore resolves
 relative to the configuration directory, or to a sibling directory beside

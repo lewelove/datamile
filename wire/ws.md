@@ -47,14 +47,15 @@ current `revision`. It replaces all earlier server state for the client.
 
 ## Revision
 
-Every committed server state change increases the monotonic `revision`. All
-frames from one state publish carry the same `revision`. `INIT` carries the
-revision at send time. A session change, including a new MPD sample or an
-index change that changes item owners, advances the revision and sends a
-`SESSIONS` frame. A successful `POST /api/state` save also increases the
-revision and sends no frame. A pass that changes nothing advances no revision
-and sends no frame. `VIEW` and `VIEW_DELTA` carry no revision field; their
-content reflects the state at send time. `SESSIONS` carries the revision.
+Every committed server state change increases the monotonic `revision`.
+`INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, and `SESSIONS` carry the revision; all
+frames from one state publish that carry a revision carry the same value.
+`INIT` carries the revision at send time. A session change, including a new MPD
+sample or an index change that changes item owners, advances the revision and
+sends a `SESSIONS` frame. A successful `POST /api/state` save also increases
+the revision and sends no frame. A pass that changes nothing advances no
+revision and sends no frame. `VIEW` and `VIEW_DELTA` carry no revision field;
+their content reflects the state at send time.
 
 ## Update frames
 

@@ -84,9 +84,6 @@ The configuration declares these units:
 | `d.order(name, def)` | `reads`, `sort` | `engine/logic.md` |
 | `d.preset({role, name}, def)` | Seven fields | `config/presets.md` |
 
-`d.grouper(name)` always fails: `d.grouper '<name>' is not supported;
-declare d.facet with reads and select`.
-
 ### Interface declaration
 
 `d.interface(name, def)` declares a named interface program:

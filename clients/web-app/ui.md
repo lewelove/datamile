@@ -102,7 +102,7 @@ fields below saves the object again:
       "filter": "key",
       "order": "key",
       "reverse": false,
-      "grouper": "key",
+      "facet": "key",
       "group": { "key": "groupName", "val": "bucketValue" }
     }
   },

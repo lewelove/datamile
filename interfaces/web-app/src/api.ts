@@ -89,9 +89,3 @@ export async function executeAction(
   });
   return await responseJson(response, "Action request failed");
 }
-
-export async function updateMedia(type: string, id: string): Promise<unknown> {
-  const encodedId = encodeURIComponent(id);
-  const response = await fetch(`/api/media/${type}/update/${encodedId}`, { method: "POST" });
-  return await responseJson(response, "Media update failed");
-}

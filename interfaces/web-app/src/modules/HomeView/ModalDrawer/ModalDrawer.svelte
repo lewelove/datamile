@@ -4,7 +4,7 @@ import { cubicOut } from "svelte/easing";
 import { view } from "../../../library/view.svelte.ts";
 import { collection } from "../../../library/collection.svelte.ts";
 import { tracksOf } from "../../../library/tracks.ts";
-import { imageUrl, executeAction, updateMedia } from "../../../api.ts";
+import { imageUrl, executeAction } from "../../../api.ts";
 import {
   PLAYBACK_ACTIONS,
   entityTargets,
@@ -126,14 +126,6 @@ async function runTrackAction(name: TrackPlaybackAction, index: number) {
   }
 }
 
-async function handleUpdate() {
-  try {
-    await updateMedia(media, albumId);
-  } catch (error) {
-    console.error(error);
-  }
-}
-
 function handleBackdropClick(e: MouseEvent) {
   if (e.target === e.currentTarget) {
     onclose();
@@ -185,14 +177,6 @@ function handleBackdropClick(e: MouseEvent) {
         <div class="column-right">
           <div class="button-bar">
             <div class="bar-group">
-              <button
-                type="button"
-                class="v-btn-icon icon-btn"
-                onclick={handleUpdate}
-                title="Update Album"
-              >
-                <span class="icon">refresh</span>
-              </button>
               {#each ACTION_BUTTONS as action (action.name)}
                 {#if albumId && collection.hasAction(action.name)}
                   <button

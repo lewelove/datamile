@@ -59,7 +59,7 @@ state.
 
 `CONFIG_UPDATE` on `/ws` tells a client to call `GET /api/init`. `MEDIA_UPDATE`
 tells a client to call `POST /api/view`. Playback state has no HTTP read route:
-the socket `SESSIONS` frame carries it (`playback/playback.md`).
+the socket session frames carry it (`playback/playback.md`).
 
 The route table above names every route the server registers. `GET` routes
 skip the request guard; mutating routes pass it. Either rule belongs to

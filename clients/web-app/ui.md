@@ -36,7 +36,7 @@ The state modules under `src/library/`:
 | `actions.ts`, `tracks.ts`, `init.ts` | Album target builder, track list reader, and the app start call. |
 
 Modules under `modules/`: `player.svelte.ts` (the `mpd` session object from
-the last `SESSIONS` frame and the local elapsed tick), `HomeView/` (grid,
+the last session frame and the local elapsed tick), `HomeView/` (grid,
 sidebar, drawer), `QueueView/` (shader background, track panel, queue panel,
 player controls), `NavigationBar.svelte`, and `ClearCover.svelte`.
 

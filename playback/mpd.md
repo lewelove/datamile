@@ -98,7 +98,8 @@ These `SongInQueue` and `Song` fields are not projected: `range`, `priority`,
   and playback Actions.
 - `config/config.md` owns the `mpd` configuration keys and environment
   overrides.
-- `wire/ws.md` owns the `SESSIONS` frame envelope, revision, and order.
+- `wire/ws.md` owns the session frames, `base`, merge rules, revision, and
+  order.
 - `model/locations.md` owns owner uniqueness and owner sorting.
 - `wire/system.md` owns the server startup and shutdown that start and stop the
   actor.

@@ -6,7 +6,7 @@ Code homes: crates/datamile-mpd, crates/datamile-domain, crates/datamile-server
 Playback changes are configuration Actions. They call the `d.mpd` primitives to
 read and change an MPD session. One state pipeline builds one session object
 from the last raw MPD sample and the current Entity index. The socket carries
-that object in its `SESSIONS` frame. There is no playback read route.
+that object in its session frames. There is no playback read route.
 
 ## `d.mpd` namespace
 
@@ -77,8 +77,8 @@ Rules:
   as one MPD unit.
 - `seek_by` uses the `Forward` variant for a positive value and `Backward` for
   a negative value.
-- `state()` returns the same object as the `SESSIONS` frame `mpd` field, built
-  at call time from the last raw sample and the current Entity index.
+- `state()` returns the same object as the full `SESSIONS` frame `mpd` field,
+  built at call time from the last raw sample and the current Entity index.
 
 ## Paths and `music_directory`
 
@@ -97,8 +97,8 @@ absolute path.
 
 ## Session object
 
-One session object is the `mpd` field of a `SESSIONS` frame and the value of
-`d.mpd.state()`:
+One session object is the `mpd` field of a full `SESSIONS` frame and the value
+of `d.mpd.state()`:
 
 ```json
 {
@@ -186,9 +186,11 @@ computes `elapsed` when it builds a session object:
 `elapsed` is seconds as a number. It is fresh when the server builds the
 frame and when an Action calls `d.mpd.state()`.
 
-A client ticks `elapsed` locally between `SESSIONS` frames while `state` is
-`"playing"`, capped at `duration`. Every `SESSIONS` frame resets its local
-base. The server sends no timer frames.
+A client ticks `elapsed` locally between session frames while `state` is
+`"playing"`, capped at `duration`. When a session frame carries `elapsed`, the
+client resets its local base to that value. When a `SESSIONS_DELTA` omits
+`elapsed`, the client keeps its local elapsed base. The server sends no timer
+frames.
 
 ## One state pipeline
 
@@ -196,20 +198,19 @@ All playback state goes through one builder. It takes the last raw MPD sample
 and the current Entity index and builds the session object.
 
 - A new MPD sample arrives on a `Player`, `Queue`, or `Options` subsystem change
-  or after a successful `d.mpd` command. The builder publishes one `SESSIONS`
-  frame.
+  or after a successful `d.mpd` command. The builder publishes one session
+  frame. `wire/ws.md` owns the choice between `SESSIONS` and `SESSIONS_DELTA`.
 - A publish that changes the Entity index (an Update pass, a Reload, or a
   Reset) rebuilds the owners from the last raw sample. The same publish carries
-  one `SESSIONS` frame after the update and View frames, with the same
-  `revision`.
-- A new socket gets `INIT` then one `SESSIONS` frame built from the current
+  one session frame after the update and View frames, with the same `revision`.
+- A new socket gets `INIT` then one full `SESSIONS` frame built from the current
   state, both at the current revision. A connect requests no MPD sample: the
   MPD actor keeps the last sample current.
-- With `mpd.enabled` false, no MPD actor runs and the `SESSIONS` frame carries
-  `"mpd": null`.
+- With `mpd.enabled` false, no MPD actor runs and the full `SESSIONS` frame
+  carries `"mpd": null`.
 - A failed `d.mpd` call raises an error and publishes nothing.
-- One publish carries at most one `SESSIONS` frame. `wire/ws.md` owns the frame
-  envelope, revision, and order.
+- One publish carries at most one session frame. `wire/ws.md` owns the frame
+  envelope, `base`, merge rules, revision, and order.
 
 ## Playback Actions
 
@@ -330,7 +331,8 @@ The web app's fixed control names, target payloads, and option values are in
 
 - `playback/mpd.md` owns the MPD connection, the observed subsystems, the raw
   sample, and the direct projection table from `mpd_client` types.
-- `wire/ws.md` owns the `SESSIONS` frame, its revision, and frame order.
+- `wire/ws.md` owns the session frames, `base`, merge rules, revision, and frame
+  order.
 - `wire/http.md` owns the HTTP route table. It has no playback read route.
 - `config/config.md` owns the `mpd` configuration keys and defaults.
 - `config/actions.md` owns Action declaration, `/api/x`, targets, and options.

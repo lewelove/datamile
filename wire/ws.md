@@ -22,6 +22,7 @@ Server to client:
 - `CONFIG_UPDATE`
 - `MEDIA_UPDATE`
 - `SESSIONS`
+- `SESSIONS_DELTA`
 - `VIEW`
 - `VIEW_DELTA`
 - `VIEW_ERROR`
@@ -29,8 +30,9 @@ Server to client:
 
 Every frame is a JSON text object with a `type` string. Update frames are
 push-only server-to-client notifications. A client acts on one by calling the
-HTTP read route named by the frame. `SESSIONS` is the complete playback state
-pushed by the server; it names no HTTP read route.
+HTTP read route named by the frame. `SESSIONS` carries the complete playback
+state and `SESSIONS_DELTA` carries a change against the last session frame on
+the socket. Playback frames name no HTTP read route.
 
 ## Connection lifecycle
 
@@ -38,7 +40,8 @@ pushed by the server; it names no HTTP read route.
 2. The server subscribes the socket before it sends `INIT`. This makes sure that
    later state changes reach the socket.
 3. The server sends `INIT` first, before any other frame. It then sends one
-   `SESSIONS` frame built from the current state, with the same revision.
+   full `SESSIONS` frame built from the current state, with the same revision.
+   The socket stores that revision as its session base.
 4. After `INIT`, the client can call HTTP read routes and send `VIEW_REQUEST`
    frames.
 
@@ -48,14 +51,17 @@ current `revision`. It replaces all earlier server state for the client.
 ## Revision
 
 Every committed server state change increases the monotonic `revision`.
-`INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, and `SESSIONS` carry the revision; all
-frames from one state publish that carry a revision carry the same value.
-`INIT` carries the revision at send time. A session change, including a new MPD
-sample or an index change that changes item owners, advances the revision and
-sends a `SESSIONS` frame. A successful `POST /api/state` save also increases
-the revision and sends no frame. A pass that changes nothing advances no
-revision and sends no frame. `VIEW` and `VIEW_DELTA` carry no revision field;
-their content reflects the state at send time.
+`INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and `SESSIONS_DELTA`
+carry the revision; all frames from one state publish that carry a revision
+carry the same value. `INIT` carries the revision at send time. A session
+change, including a new MPD sample or an index change that changes item owners,
+advances the revision and sends one session frame. A `SESSIONS_DELTA` also
+carries `base`, the revision of the previous session frame sent on that
+socket. `base` can be less than `revision - 1` because a successful
+`POST /api/state` save increases the revision and sends no frame. A pass that
+changes nothing advances no revision and sends no frame. `VIEW` and
+`VIEW_DELTA` carry no revision field; their content reflects the state at send
+time.
 
 ## Update frames
 
@@ -95,13 +101,44 @@ Entities.
 { "type": "SESSIONS", "revision": 43, "mpd": { "state": "playing", "items": [] } }
 ```
 
-Playback session state. It is push-only and always carries the complete session
-object as the `mpd` field; the object and its fields are defined in
+Playback session state. The full frame carries the complete session object as
+the `mpd` field. The object and its fields are defined in
 `playback/playback.md`. `mpd` is `null` when MPD is disabled.
 
-The client replaces its session state with each frame. No request is sent and
-no close frame exists; `playback/playback.md` owns when a frame is sent. A
-socket gets one after `INIT`.
+The client replaces its session state with this frame and stores `revision`.
+A socket gets a full `SESSIONS` frame after `INIT`, and the server sends a full
+frame on a later session change when it cannot send a smaller
+`SESSIONS_DELTA`. No request is sent and no close frame exists;
+`playback/playback.md` owns when a session frame is sent.
+
+### `SESSIONS_DELTA`
+
+```json
+{
+  "type": "SESSIONS_DELTA",
+  "base": 42,
+  "revision": 43,
+  "mpd": { "state": "paused", "elapsed": 13.0 }
+}
+```
+
+One playback session change against the previous session frame on this socket.
+The `mpd` field is an object.
+
+- `base` is the revision of the previous session frame sent on this socket.
+- `revision` is the new revision after the client applies this frame.
+- A field present in `mpd` replaces the session field with that name.
+- A field absent from `mpd` stays unchanged.
+- `null` is a real value. `"duration": null` sets duration to null and
+  `"current": null` clears the current item.
+- `items`, when present, replaces the whole `items` array. The server sends no
+  nested merge inside an item or its `tags` map.
+
+The server sends `SESSIONS_DELTA` only when its encoded frame is smaller than
+the encoded full `SESSIONS` frame. The client applies a delta only when `base`
+equals its stored session revision, then it stores `revision`. On a mismatch,
+the client drops the delta and closes the socket to reconnect for a fresh
+`INIT` and full `SESSIONS` frame.
 
 ## Frame order
 
@@ -112,7 +149,8 @@ One state publish sends frames in this order:
 1. `CONFIG_UPDATE` when the snapshot sections changed.
 2. `MEDIA_UPDATE` for each changed Media type.
 3. `VIEW` or `VIEW_DELTA` for each open View, in open-view order.
-4. `SESSIONS` when the publish changes session state or item owners.
+4. `SESSIONS` or `SESSIONS_DELTA` when the publish changes session state or
+   item owners.
 
 A valid `VIEW_REQUEST` answer is one `VIEW` frame. The client can send
 `VIEW_REQUEST` at any time after `INIT`.
@@ -296,8 +334,8 @@ Both `VIEW_ERROR` and `ERROR` keep the socket open.
 The server broadcasts state events through one channel with room for 1024
 frames. If a socket falls behind and the channel reports lagged frames, the
 server closes that socket with a clear close reason. The client reconnects,
-receives a fresh `INIT` and `SESSIONS`, fetches the HTTP read routes it needs,
-and sends `VIEW_REQUEST` again for its open Views.
+receives a fresh `INIT` and full `SESSIONS`, fetches the HTTP read routes it
+needs, and sends `VIEW_REQUEST` again for its open Views.
 
 ## Boundaries
 
@@ -305,12 +343,13 @@ and sends `VIEW_REQUEST` again for its open Views.
   frames, ordering, and View subscription lifecycle.
 - `wire/http.md` owns the `INIT` snapshot shape and HTTP read routes.
 - `engine/view.md` owns the View request and response sections shared with HTTP.
-- `playback/playback.md` owns the session object and when a `SESSIONS` frame
-  is sent.
+- `playback/playback.md` owns the session object and when a session frame is
+  sent. This document owns the session frame shapes, `base`, merge rules,
+  revision, and order.
 - `config/presets.md`, `engine/logic.md`, `config/actions.md`, and `playback/playback.md` own the shapes
   of the snapshot sections and the state behind update frames.
 - `clients/web-app/view.md` owns the web client View set, request updates, offline
   behavior, and data use.
 - Update frames are notifications. Resource data comes from HTTP read routes or
-  open View subscriptions. `SESSIONS` is the exception: it carries the session
-  object itself.
+  open View subscriptions. Session frames are the exception: they carry the
+  session object itself.

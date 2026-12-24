@@ -9,7 +9,7 @@ Entity data from live View subscriptions on
 `/ws`. The View request and response shapes are in `engine/view.md`. The socket
 frames, ordering, and reconnect rules are in `wire/ws.md`. The Preset data
 model and validation are in `config/presets.md`. Playback state arrives in the
-socket `SESSIONS` frame; its shape is in `playback/playback.md`. Playback
+socket session frames; its shape is in `playback/playback.md`. Playback
 changes go through configuration Actions.
 
 ## Preset roles and View composition
@@ -162,9 +162,15 @@ publish.
 
 ## Playback controls
 
-The app's playback state is the `mpd` field of the last `SESSIONS` frame. Its
+The app's playback state is the `mpd` field of the last session frame. Its
 fields are in `playback/playback.md`. A `null` `mpd` means MPD is disabled: the
 app shows no playback controls. The app ticks `elapsed` locally between frames.
+A `SESSIONS` frame replaces the whole session and stores its revision as the
+base. A `SESSIONS_DELTA` applies when its `base` matches the stored revision,
+and the app then stores the new revision. On a mismatch the app drops the
+delta and closes the socket so reconnect gives a fresh `INIT` and full
+`SESSIONS` frame. A session frame that carries `elapsed` resets the local
+elapsed base.
 
 The app changes playback only through configured Actions, called with
 `POST /api/x` (`config/actions.md`). It calls an Action by a fixed name only
@@ -206,9 +212,9 @@ hides its control.
 
 ## Queue Entity data
 
-Playback session state is the `mpd` object of the last `SESSIONS` frame. It
-owns queue membership, item order, item ids and positions, the current item
-pointer, player fields, elapsed, duration, path, tags, and owners.
+Playback session state is the `mpd` object of the last session frame. It owns
+queue membership, item order, item ids and positions, the current item pointer,
+player fields, elapsed, duration, path, tags, and owners.
 `playback/playback.md` defines that object.
 
 The app joins each queue item and the current item to the `"queue"` trees by

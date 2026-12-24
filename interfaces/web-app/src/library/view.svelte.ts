@@ -1,7 +1,7 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { sync } from "./sync.svelte.ts";
 import { collection } from "./collection.svelte.ts";
-import { player, updatePlayerState } from "../modules/player.svelte.ts";
+import { player, applySession, applySessionDelta } from "../modules/player.svelte.ts";
 import { applyPersistedState, persistState } from "./persistence.svelte.ts";
 import {
   bucketIndices,
@@ -186,7 +186,7 @@ export class ViewState {
   }
 
   get isShaderActive() {
-    return this.isShaderEnabled && player.state !== "stop";
+    return this.isShaderEnabled && player.hasMpd && !player.isStopped;
   }
 
   /** The best accepted tree for one Entity across the open Views. */
@@ -224,8 +224,13 @@ export class ViewState {
       this.handleViewDelta(json);
     } else if (json.type === "VIEW_ERROR") {
       console.error(json.error);
-    } else if (json.type === "MPD_STATUS") {
-      updatePlayerState(json);
+    } else if (json.type === "SESSIONS" || json.type === "SESSIONS_DELTA") {
+      if (json.type === "SESSIONS") {
+        applySession(json.mpd, json.revision);
+      } else if (!applySessionDelta(json.base, json.revision, json.mpd)) {
+        sync.close();
+        return;
+      }
       this.sendQueueRequest(RequestMode.IfChanged);
     }
   }

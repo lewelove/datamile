@@ -1,4 +1,4 @@
-import type { MappedQueueTrack, OwnerTarget, QueueItem, ViewTree } from "../types.ts";
+import type { MappedQueueTrack, MpdSessionItem, OwnerTarget, ViewTree } from "../types.ts";
 import { tracksOf } from "./tracks.ts";
 
 export interface PlayerSnapshot {
@@ -7,11 +7,12 @@ export interface PlayerSnapshot {
   currentFile: string | null;
   title: string;
   artist: string;
-  duration: number;
-  queue: QueueItem[];
+  duration: number | null;
+  queue: MpdSessionItem[];
 }
 
 export interface DisplayedItem {
+  id: number | null;
   mediaId: string | null;
   nodeIndex: number | null;
   file: string;
@@ -48,72 +49,68 @@ export function albumTarget(owners?: OwnerTarget[]): {
   return { mediaId: owner?.id ?? null, nodeIndex: nodeIndex(owner) };
 }
 
-/**
- * The track the queue view shows.
- *
- * MPD clears its current song when the queue ends. A stopped player then shows
- * the first queue entry, which is the track that `play` starts. A playing track
- * with no album stays the displayed track, so the queue cannot hide a missing
- * album.
- */
+/** The track the queue view shows from the current session item. */
 export function displayedItem(player: PlayerSnapshot): DisplayedItem | null {
-  if (player.state !== "stop") {
-    if (!player.currentFile) {
-      return null;
-    }
-
-    const { mediaId, nodeIndex: index } = albumTarget(player.currentOwners);
-    return {
-      mediaId,
-      nodeIndex: index,
-      file: player.currentFile,
-      title: player.title,
-      artist: player.artist,
-      durationSeconds: player.duration
-    };
-  }
-
-  const first = player.queue[0];
-  if (!first) {
+  if (!player.currentFile) {
     return null;
   }
 
-  const { mediaId, nodeIndex: index } = albumTarget(first.owners);
+  const { mediaId, nodeIndex: index } = albumTarget(player.currentOwners);
   return {
+    id: null,
     mediaId,
     nodeIndex: index,
-    file: first.file,
-    title: first.title ?? "",
-    artist: first.artist ?? "",
-    durationSeconds: 0
+    file: player.currentFile,
+    title: player.title,
+    artist: player.artist,
+    durationSeconds: player.duration ?? 0
   };
+}
+
+/** The first value of one MPD tag, or an empty string when absent. */
+export function firstTag(tags: Record<string, string[]> | undefined, name: string): string {
+  return tags?.[name]?.[0] ?? "";
+}
+
+function formatSeconds(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) {
+    return "";
+  }
+  const total = Math.floor(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 /**
  * Maps one queue item to its track row.
  *
  * The album owner's tree supplies track tags and duration. An item without an
- * album owner or without a matching tree keeps its playback fields.
+ * album owner or without a matching tree keeps its session tags and duration.
  */
 export function queueTrack(
-  item: QueueItem,
-  currentFile: string | null,
+  item: MpdSessionItem,
+  currentId: number | null,
   treeOf: (media: string, id: string) => ViewTree | null
 ): MappedQueueTrack {
   const { mediaId, nodeIndex: index } = albumTarget(item.owners);
   const tree = mediaId ? treeOf("album", mediaId) : null;
   const meta = tree && index !== null ? (tracksOf(tree)[index] ?? null) : null;
+  const fallbackTitle = firstTag(item.tags, "Title") || item.path;
+  const fallbackArtist = firstTag(item.tags, "Artist");
 
   return {
     id: item.id,
-    file: item.file,
-    isActive: item.file === currentFile,
+    file: item.path,
+    isActive: currentId !== null && item.id === currentId,
     trackNo: meta ? (meta.tags?.tracknumber ?? "#") : "#",
     discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
-    duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : "",
-    durationMs: meta ? Number(meta.objects?.info?.duration_milliseconds ?? 0) : 0,
-    title: meta ? (meta.tags?.title ?? "") : item.title || item.file,
-    artist: meta ? (meta.tags?.artist ?? "") : item.artist || "",
+    duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : formatSeconds(item.duration),
+    durationMs: meta
+      ? Number(meta.objects?.info?.duration_milliseconds ?? 0)
+      : Math.round((item.duration ?? 0) * 1000),
+    title: meta ? (meta.tags?.title ?? "") : fallbackTitle,
+    artist: meta ? (meta.tags?.artist ?? "") : fallbackArtist,
     albumId: mediaId
   };
 }

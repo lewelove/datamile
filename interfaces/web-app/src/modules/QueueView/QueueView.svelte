@@ -37,7 +37,7 @@ let queueContainerStyle = $derived(
     : ""
 );
 let isViewVisible = $derived(nav.activeTab === "queue");
-let isPlaying = $derived(player.state === "play");
+let isPlaying = $derived(player.isPlaying);
 
 let moduleWidth = $state(0);
 </script>

@@ -68,6 +68,11 @@ class SyncEngine extends EventTarget {
       this._ws.send(JSON.stringify(payload));
     }
   }
+
+  /** Closes the socket so the reconnect timer starts a fresh session. */
+  close() {
+    this._ws?.close();
+  }
 }
 
 export const sync = new SyncEngine();

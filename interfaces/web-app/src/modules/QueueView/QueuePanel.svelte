@@ -1,7 +1,6 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
-import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { queueTrack } from "../../library/nowPlaying.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
@@ -10,7 +9,7 @@ import type { AlbumObjects, QueueGroup } from "../../types.ts";
 
 let mappedTracks = $derived(
   player.queue.map((item) =>
-    queueTrack(item, nowPlaying.item?.file ?? null, (media, id) => view.entityTree(media, id))
+    queueTrack(item, player.currentItem?.id ?? null, (media, id) => view.entityTree(media, id))
   )
 );
 

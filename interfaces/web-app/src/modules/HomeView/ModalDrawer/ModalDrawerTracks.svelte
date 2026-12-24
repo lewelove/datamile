@@ -6,13 +6,15 @@ let {
   totalDiscs = 1,
   albumArtist = "",
   onplay,
-  onplaydisc
+  onplaydisc,
+  onqueuedisc
 }: {
   tracks?: TrackNode[];
   totalDiscs?: string | number;
   albumArtist?: string;
   onplay?: (index: number) => void;
   onplaydisc?: (disc: number) => void;
+  onqueuedisc?: (disc: number) => void;
 } = $props();
 
 let multiDisc = $derived(Number(totalDiscs) > 1);
@@ -63,21 +65,8 @@ function getDiscDuration(discNumber: number) {
   return formatMs(totalMs);
 }
 
-function handlePlay(index: number) {
-  if (onplay) {
-    onplay(index);
-  }
-}
-
-function handlePlayDisc(discNumber: number) {
-  if (onplaydisc) {
-    onplaydisc(discNumber);
-  } else {
-    const firstIndex = tracks.findIndex((t) => discNo(t) === discNumber);
-    if (firstIndex !== -1 && onplay) {
-      onplay(firstIndex);
-    }
-  }
+function stop(event: Event) {
+  event.stopPropagation();
 }
 </script>
 
@@ -92,31 +81,37 @@ function handlePlayDisc(discNumber: number) {
 
         <div class="disc-header-right">
           <span class="v-mono disc-duration-label">{getDiscDuration(discNo(track))}</span>
-          <button
-            type="button"
-            class="v-btn-icon disc-play-btn"
-            onclick={() => handlePlayDisc(discNo(track))}
-            title="Play Disc {discNo(track)}"
-          >
-            <span class="icon filled disc-play-icon">play_arrow</span>
-          </button>
+          {#if onqueuedisc}
+            <button
+              type="button"
+              class="v-btn-icon disc-play-btn"
+              onclick={(event) => {
+                stop(event);
+                onqueuedisc?.(discNo(track));
+              }}
+              title="Queue Disc {discNo(track)}"
+            >
+              <span class="icon disc-play-icon">playlist_add</span>
+            </button>
+          {/if}
+          {#if onplaydisc}
+            <button
+              type="button"
+              class="v-btn-icon disc-play-btn"
+              onclick={(event) => {
+                stop(event);
+                onplaydisc?.(discNo(track));
+              }}
+              title="Play Disc {discNo(track)}"
+            >
+              <span class="icon filled disc-play-icon">play_arrow</span>
+            </button>
+          {/if}
         </div>
       </div>
     {/if}
 
-    <div
-      class="v-track-row track-row"
-      ondblclick={() => handlePlay(i)}
-      onkeydown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          handlePlay(i);
-        }
-      }}
-      role="button"
-      tabindex="0"
-      aria-label="Track {track.tags?.tracknumber}: {track.tags?.title}"
-    >
+    <div class="v-track-row track-row" role="presentation" ondblclick={() => onplay?.(i)}>
       <span class="v-mono v-track-index track-index">{track.tags?.tracknumber}</span>
       <div class="v-track-body track-body">
         <span class="v-truncate v-track-title track-title">{track.tags?.title}</span>

@@ -72,62 +72,6 @@ export async function fetchInit(): Promise<SnapshotWire> {
 }
 
 /**
- * Sends one playback request and returns the daemon answer.
- *
- * A rejected request throws, so the caller never renders a stale screen as if
- * it were the new answer.
- */
-export async function playMedia(
-  type: string,
-  id: string,
-  opts: { start?: number; count?: number; offset?: number } = {}
-): Promise<unknown> {
-  const encodedId = encodeURIComponent(id);
-  const params = new URLSearchParams();
-  if (opts.start !== undefined) {
-    params.set("start", String(opts.start));
-  }
-  if (opts.count !== undefined) {
-    params.set("count", String(opts.count));
-  }
-  if (opts.offset !== undefined) {
-    params.set("offset", String(opts.offset));
-  }
-  const query = params.toString();
-  const suffix = query ? `?${query}` : "";
-  const response = await fetch(`/api/media/${type}/play/${encodedId}${suffix}`, {
-    method: "POST"
-  });
-  return await responseJson(response, "Playback request failed");
-}
-
-export async function queueMedia(
-  type: string,
-  id: string,
-  opts: { start?: number; count?: number } = {}
-): Promise<unknown> {
-  const encodedId = encodeURIComponent(id);
-  const params = new URLSearchParams();
-  if (opts.start !== undefined) {
-    params.set("start", String(opts.start));
-  }
-  if (opts.count !== undefined) {
-    params.set("count", String(opts.count));
-  }
-  const query = params.toString();
-  const suffix = query ? `?${query}` : "";
-  const response = await fetch(`/api/media/${type}/queue/${encodedId}${suffix}`, {
-    method: "POST"
-  });
-  return await responseJson(response, "Queue request failed");
-}
-
-export async function jumpToQueueIndex(index: string | number): Promise<unknown> {
-  const response = await fetch(`/api/playback/jump/${index}`, { method: "POST" });
-  return await responseJson(response, "Playback request failed");
-}
-
-/**
  * Runs one action in the daemon against every target.
  *
  * An empty target list runs the action once with no target. `options` is

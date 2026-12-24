@@ -1,5 +1,7 @@
 <script lang="ts">
-import { jumpToQueueIndex } from "../../api.ts";
+import { collection } from "../../library/collection.svelte.ts";
+import { player } from "../player.svelte.ts";
+import { runQueueRowJump } from "../../library/actions.ts";
 import type { AlbumObjects, MappedQueueTrack, ViewTree } from "../../types.ts";
 
 let {
@@ -48,8 +50,10 @@ function getDiscDuration(discTracks: MappedQueueTrack[], discNumber: number) {
 
 async function handleJump(id: string | number) {
   try {
-    await jumpToQueueIndex(id);
-  } catch {}
+    await runQueueRowJump(id, collection.actions, player.hasMpd);
+  } catch (error) {
+    console.error(error);
+  }
 }
 
 let isMultiDiscAlbum = $derived(
@@ -73,15 +77,13 @@ let isMultiDiscAlbum = $derived(
     <div
       class="v-track-row track-row"
       class:active={track.isActive}
-      ondblclick={() => handleJump(track.id)}
-      onkeydown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          handleJump(track.id);
+      role="presentation"
+      onclick={(e) => {
+        if (e.detail > 1) {
+          return;
         }
+        void handleJump(track.id);
       }}
-      role="button"
-      tabindex="0"
     >
       <div class="v-track-body">
         <span class="v-truncate v-track-title track-title">{track.title}</span>

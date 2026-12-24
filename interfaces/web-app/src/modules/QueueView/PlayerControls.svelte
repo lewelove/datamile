@@ -1,11 +1,19 @@
 <script lang="ts">
 import { player } from "../player.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
+import { collection } from "../../library/collection.svelte.ts";
+import {
+  PLAYBACK_ACTIONS,
+  playbackControlsAvailable,
+  runTransportAction,
+  type TransportAction
+} from "../../library/actions.ts";
 
-let isPlaying = $derived(player.state === "play");
+let isPlaying = $derived(player.isPlaying);
 let tickingElapsed = $state(0);
 let duration = $derived(nowPlaying.item?.durationSeconds || player.duration || 0);
 let progress = $derived(duration > 0 ? (tickingElapsed / duration) * 100 : 0);
+let available = $derived(playbackControlsAvailable(collection.actions, player.hasMpd));
 
 function formatTime(totalSeconds: number) {
   const s = Math.floor(totalSeconds || 0);
@@ -17,57 +25,66 @@ function formatTime(totalSeconds: number) {
 
 $effect(() => {
   tickingElapsed = player.elapsed || 0;
-  if (player.state !== "play") return;
-  const startUpdated = player.lastUpdated;
-  const startElapsed = player.elapsed;
-  const currentDuration = player.duration || 0;
+  if (!player.isPlaying) return;
   const interval = setInterval(() => {
-    const delta = (performance.now() - startUpdated) / 1000;
-    tickingElapsed = Math.min(startElapsed + delta, currentDuration);
-  }, 1000);
+    tickingElapsed = player.elapsed;
+  }, 250);
   return () => clearInterval(interval);
 });
 
-async function togglePlay() {
+async function runControl(name: TransportAction) {
   try {
-    await fetch("/api/playback/toggle-pause", { method: "POST" });
-  } catch {}
-}
-
-async function next() {
-  try {
-    await fetch("/api/playback/next", { method: "POST" });
-  } catch {}
-}
-
-async function prev() {
-  try {
-    await fetch("/api/playback/prev", { method: "POST" });
-  } catch {}
+    await runTransportAction(name);
+  } catch (error) {
+    console.error(error);
+  }
 }
 </script>
 
-<footer class="player-controls">
-  <div class="progress-container">
-    <span class="time-display v-mono">{formatTime(tickingElapsed)}</span>
-    <div class="progress-track">
-      <div class="progress-fill" style:width="{progress}%"></div>
+{#if player.hasMpd}
+  <footer class="player-controls">
+    <div class="progress-container">
+      <span class="time-display v-mono">{formatTime(tickingElapsed)}</span>
+      <div class="progress-track">
+        <div class="progress-fill" style:width="{progress}%"></div>
+      </div>
+      <span class="time-display v-mono">{formatTime(duration)}</span>
     </div>
-    <span class="time-display v-mono">{formatTime(duration)}</span>
-  </div>
 
-  <div class="controls-container">
-    <button type="button" class="v-btn-icon control-btn-lesser" onclick={prev} title="Previous">
-      <span class="icon filled">skip_previous</span>
-    </button>
-    <button type="button" class="v-btn-icon control-btn" onclick={togglePlay} title="Toggle Play">
-      <span class="icon filled control">{isPlaying ? "pause" : "play_arrow"}</span>
-    </button>
-    <button type="button" class="v-btn-icon control-btn-lesser" onclick={next} title="Next">
-      <span class="icon filled">skip_next</span>
-    </button>
-  </div>
-</footer>
+    <div class="controls-container">
+      {#if available.previous}
+        <button
+          type="button"
+          class="v-btn-icon control-btn-lesser"
+          onclick={() => void runControl(PLAYBACK_ACTIONS.previous)}
+          title="Previous"
+        >
+          <span class="icon filled">skip_previous</span>
+        </button>
+      {/if}
+      {#if available.togglePause}
+        <button
+          type="button"
+          class="v-btn-icon control-btn"
+          onclick={() => void runControl(PLAYBACK_ACTIONS.togglePause)}
+          title="Toggle Play"
+        >
+          <span class="icon filled control">{isPlaying ? "pause" : "play_arrow"}</span>
+        </button>
+      {/if}
+      {#if available.next}
+        <button
+          type="button"
+          class="v-btn-icon control-btn-lesser"
+          onclick={() => void runControl(PLAYBACK_ACTIONS.next)}
+          title="Next"
+        >
+          <span class="icon filled">skip_next</span>
+        </button>
+      {/if}
+    </div>
+  </footer>
+{/if}
 
 <style>
 .player-controls {

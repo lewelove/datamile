@@ -3,10 +3,7 @@ import { view } from "./view.svelte.ts";
 import { displayedItem } from "./nowPlaying.ts";
 import type { AlbumObjects } from "../types.ts";
 
-/**
- * The album and track the queue view shows. It follows MPD while a track plays
- * and falls back to the first queue entry when MPD stops.
- */
+/** The album and track the queue view shows from the current session item. */
 class NowPlaying {
   item = $derived(displayedItem(player));
   mediaId = $derived(this.item?.mediaId ?? null);

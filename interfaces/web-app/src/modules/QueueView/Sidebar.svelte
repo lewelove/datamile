@@ -9,7 +9,7 @@ let { hasPalette = false }: { hasPalette?: boolean } = $props();
 
 let activeId = $derived(nowPlaying.mediaId);
 let isRegistered = $derived(nowPlaying.album !== null);
-let isStopped = $derived(player.state === "stop");
+let isStopped = $derived(player.isStopped || !player.hasMpd);
 
 async function handleFocus() {
   if (activeId && isRegistered) {

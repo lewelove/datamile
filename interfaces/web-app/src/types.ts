@@ -169,12 +169,50 @@ export interface BucketTreeNode {
   children?: BucketTreeNode[];
 }
 
-export interface QueueItem {
-  id: number | string;
-  file: string;
-  title?: string | null;
-  artist?: string | null;
-  owners?: OwnerTarget[];
+export interface MpdSessionItem {
+  id: number;
+  position: number;
+  path: string;
+  duration: number | null;
+  tags: Record<string, string[]>;
+  owners: OwnerTarget[];
+}
+
+export interface MpdCurrentItem {
+  position: number;
+  id: number;
+}
+
+export type MpdPlayerState = "playing" | "paused" | "stopped";
+export type MpdSingleMode = "disabled" | "enabled" | "oneshot";
+
+export interface MpdSession {
+  state: MpdPlayerState;
+  volume: number;
+  repeat: boolean;
+  random: boolean;
+  single: MpdSingleMode;
+  consume: boolean;
+  crossfade: number;
+  elapsed: number;
+  duration: number | null;
+  current: MpdCurrentItem | null;
+  items: MpdSessionItem[];
+}
+
+/** One partial session object in a `SESSIONS_DELTA` frame. */
+export interface MpdSessionDelta {
+  state?: MpdPlayerState;
+  volume?: number;
+  repeat?: boolean;
+  random?: boolean;
+  single?: MpdSingleMode;
+  consume?: boolean;
+  crossfade?: number;
+  elapsed?: number;
+  duration?: number | null;
+  current?: MpdCurrentItem | null;
+  items?: MpdSessionItem[];
 }
 
 export interface MappedQueueTrack {
@@ -332,17 +370,6 @@ export interface OwnerTarget {
   steps?: PathStep[];
 }
 
-export interface MpdStatusPayload {
-  state: string;
-  owners?: OwnerTarget[];
-  file?: string | null;
-  title?: string | null;
-  artist?: string | null;
-  elapsed?: number | string | null;
-  duration?: number | string | null;
-  queue?: QueueItem[];
-}
-
 export type WsMessage =
   | ({ type: "INIT" } & SnapshotWire)
   | { type: "CONFIG_UPDATE"; revision: number }
@@ -353,7 +380,13 @@ export type WsMessage =
       changed: string[];
       removed: string[];
     }
-  | { type: "SESSIONS_UPDATE"; revision: number }
+  | { type: "SESSIONS"; revision: number; mpd: MpdSession | null }
+  | {
+      type: "SESSIONS_DELTA";
+      base: number;
+      revision: number;
+      mpd: MpdSessionDelta;
+    }
   | ({ type: "VIEW" } & ViewResponse & { view: string })
   | {
       type: "VIEW_DELTA";
@@ -363,5 +396,4 @@ export type WsMessage =
       buckets?: ViewBucket[];
     }
   | { type: "VIEW_ERROR"; view?: string; error: string }
-  | { type: "ERROR"; error: string }
-  | (MpdStatusPayload & { type: "MPD_STATUS" });
+  | { type: "ERROR"; error: string };

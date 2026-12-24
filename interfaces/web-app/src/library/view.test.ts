@@ -4,7 +4,15 @@ import { queueTrack } from "./nowPlaying.ts";
 import { ROW_BRANCHES, viewRequest } from "./presets.ts";
 import { sync } from "./sync.svelte.ts";
 import { ViewState } from "./view.svelte.ts";
-import type { PresetMap, SnapshotWire, ViewTree, WsMessage } from "../types.ts";
+import { applySession } from "../modules/player.svelte.ts";
+import type {
+  MpdSession,
+  MpdSessionItem,
+  PresetMap,
+  SnapshotWire,
+  ViewTree,
+  WsMessage
+} from "../types.ts";
 
 type ViewFrame = Extract<WsMessage, { type: "VIEW" }>;
 
@@ -19,7 +27,8 @@ function fakeSocket() {
     readyState: WebSocket.OPEN,
     send: (text: string) => {
       sent.push(JSON.parse(text) as Record<string, unknown>);
-    }
+    },
+    close: () => {}
   } as unknown as WebSocket;
 }
 
@@ -60,8 +69,42 @@ function viewMessage(message: Omit<ViewFrame, "type">): WsMessage {
   return { type: "VIEW", ...message };
 }
 
+function sessionItem(overrides: Partial<MpdSessionItem> = {}): MpdSessionItem {
+  return {
+    id: 1,
+    position: 0,
+    path: "a/01.flac",
+    duration: 60,
+    tags: {},
+    owners: [],
+    ...overrides
+  };
+}
+
+function session(overrides: Partial<MpdSession> = {}): MpdSession {
+  return {
+    state: "playing",
+    volume: 80,
+    repeat: false,
+    random: false,
+    single: "disabled",
+    consume: false,
+    crossfade: 0,
+    elapsed: 0,
+    duration: 60,
+    current: null,
+    items: [],
+    ...overrides
+  };
+}
+
+function sessions(mpd: MpdSession | null): WsMessage {
+  return { type: "SESSIONS", revision: 2, mpd };
+}
+
 beforeEach(() => {
   sent = [];
+  applySession(null, 0, 0);
   sync.isReady = false;
   sync._ws = fakeSocket();
   sync.send = originalSend;
@@ -408,31 +451,33 @@ describe("focus and queue Views", () => {
       { type: "VIEW_REQUEST", view: "queue", predicate: false, branches: [[]] }
     ]);
 
-    const itemA = {
+    const ownerA = [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }];
+    const ownerB = [{ media: "album", id: "album-b", steps: ["nodes", "track", 1] }];
+    const itemA = sessionItem({
       id: 1,
-      file: "a/01.flac",
-      title: "Playback A",
-      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
-    };
-    const itemB = {
-      id: 2,
-      file: "b/01.flac",
-      title: "Playback B",
-      owners: [{ media: "album", id: "album-b", steps: ["nodes", "track", 1] }]
-    };
-    const current = [{ media: "album", id: "album-b", steps: ["nodes", "track", 1] }];
-
-    await view.handleMessage({
-      type: "MPD_STATUS",
-      state: "play",
-      owners: current,
-      file: "b/01.flac",
-      title: "Playback B",
-      artist: "Artist",
-      elapsed: 0,
-      duration: 1,
-      queue: [itemA, itemB]
+      position: 0,
+      path: "a/01.flac",
+      tags: { Title: ["Playback A"] },
+      owners: ownerA
     });
+    const itemB = sessionItem({
+      id: 2,
+      position: 1,
+      path: "b/01.flac",
+      tags: { Title: ["Playback B"] },
+      owners: ownerB
+    });
+
+    await view.handleMessage(
+      sessions(
+        session({
+          elapsed: 0,
+          duration: 1,
+          current: { position: 1, id: 2 },
+          items: [itemA, itemB]
+        })
+      )
+    );
     expect(queueRequests().at(-1)).toEqual({
       type: "VIEW_REQUEST",
       view: "queue",
@@ -446,43 +491,35 @@ describe("focus and queue Views", () => {
     });
     const count = queueRequests().length;
 
-    await view.handleMessage({
-      type: "MPD_STATUS",
-      state: "play",
-      owners: current,
-      file: "b/01.flac",
-      title: "Playback B",
-      artist: "Artist",
-      elapsed: 0,
-      duration: 1,
-      queue: [itemB, itemA]
-    });
+    await view.handleMessage(
+      sessions(
+        session({
+          current: { position: 0, id: 2 },
+          items: [
+            { ...itemB, position: 0 },
+            { ...itemA, position: 1 }
+          ]
+        })
+      )
+    );
     expect(queueRequests().length).toBe(count);
 
-    await view.handleMessage({
-      type: "MPD_STATUS",
-      state: "play",
-      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 2] }],
-      file: "a/02.flac",
-      title: "Other track",
-      artist: "Artist",
-      elapsed: 0,
-      duration: 1,
-      queue: [itemA, itemB]
-    });
+    await view.handleMessage(
+      sessions(
+        session({
+          current: { position: 0, id: 1 },
+          items: [
+            itemA,
+            { ...itemB, owners: [{ media: "album", id: "album-b", steps: ["nodes", "track", 2] }] }
+          ]
+        })
+      )
+    );
     expect(queueRequests().length).toBe(count);
 
-    await view.handleMessage({
-      type: "MPD_STATUS",
-      state: "stop",
-      owners: [],
-      file: null,
-      title: null,
-      artist: null,
-      elapsed: 0,
-      duration: 0,
-      queue: []
-    });
+    await view.handleMessage(
+      sessions(session({ state: "stopped", elapsed: 0, duration: null, items: [] }))
+    );
     expect(queueRequests().at(-1)).toEqual({
       type: "VIEW_REQUEST",
       view: "queue",
@@ -518,30 +555,34 @@ describe("focus and queue Views", () => {
       })
     );
 
-    const owned = {
+    const owned = sessionItem({
       id: 1,
-      file: "a/01.flac",
-      title: "Playback A",
-      artist: "Playback Artist",
+      position: 0,
+      path: "a/01.flac",
+      duration: 60,
+      tags: { Title: ["Playback A"], Artist: ["Playback Artist"] },
       owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
-    };
-    const unowned = {
+    });
+    const unowned = sessionItem({
       id: 2,
-      file: "remote.mp3",
-      title: "Remote title",
-      artist: "Remote artist"
-    };
+      position: 1,
+      path: "remote.mp3",
+      duration: 61,
+      tags: { Title: ["Remote title"], Artist: ["Remote artist"] }
+    });
     const treeOf = (media: string, id: string) => view.entityTree(media, id);
 
-    const joined = queueTrack(owned, "a/01.flac", treeOf);
+    const joined = queueTrack(owned, 1, treeOf);
     expect(joined.title).toBe("Real A1");
     expect(joined.trackNo).toBe(1);
     expect(joined.albumId).toBe("album-a");
     expect(joined.duration).toBe("1:00");
+    expect(joined.isActive).toBe(true);
 
     const fallback = queueTrack(unowned, null, treeOf);
     expect(fallback.title).toBe("Remote title");
     expect(fallback.artist).toBe("Remote artist");
+    expect(fallback.duration).toBe("1:01");
     expect(fallback.albumId).toBeNull();
 
     await view.handleMessage({
@@ -549,9 +590,10 @@ describe("focus and queue Views", () => {
       view: "queue",
       trees: { album: { "album-a": null } }
     });
-    const removed = queueTrack(owned, "a/01.flac", treeOf);
+    const removed = queueTrack(owned, 1, treeOf);
     expect(removed.title).toBe("Playback A");
     expect(removed.artist).toBe("Playback Artist");
+    expect(removed.duration).toBe("1:00");
 
     await view.handleMessage({
       type: "VIEW_DELTA",
@@ -684,23 +726,23 @@ describe("covers View and summary map", () => {
     sync.isReady = true;
     await view.handleMessage(initMessage({ media: ["album", "book"] }));
     await view.setFocus({ media: "album", id: "A" });
-    await view.handleMessage({
-      type: "MPD_STATUS",
-      state: "play",
-      owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }],
-      file: "a/01.flac",
-      title: "A",
-      artist: "Artist",
-      elapsed: 0,
-      duration: 1,
-      queue: [
-        {
-          id: 1,
-          file: "a/01.flac",
-          owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
-        }
-      ]
-    });
+    await view.handleMessage(
+      sessions(
+        session({
+          elapsed: 0,
+          duration: 1,
+          current: { position: 0, id: 1 },
+          items: [
+            sessionItem({
+              id: 1,
+              path: "a/01.flac",
+              tags: { Title: ["A"], Artist: ["Artist"] },
+              owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
+            })
+          ]
+        })
+      )
+    );
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify(snapshot({ revision: 2, media: ["book"] })), {
@@ -718,4 +760,29 @@ describe("covers View and summary map", () => {
       branches: [["images", "main", 1, "address"]]
     });
   });
+});
+
+// A session delta with a wrong base closes the socket so reconnect gets a
+// fresh INIT and full SESSIONS frame.
+test("closes the socket on a session delta with the wrong base", async () => {
+  const view = new ViewState();
+  let closed = false;
+  sync._ws = {
+    readyState: WebSocket.OPEN,
+    send: () => {},
+    close: () => {
+      closed = true;
+    }
+  } as unknown as WebSocket;
+  sync.isReady = true;
+
+  await view.handleMessage({ type: "SESSIONS", revision: 1, mpd: session() });
+  await view.handleMessage({
+    type: "SESSIONS_DELTA",
+    base: 2,
+    revision: 3,
+    mpd: { volume: 50 }
+  });
+
+  expect(closed).toBe(true);
 });

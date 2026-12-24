@@ -4,11 +4,22 @@ import { cubicOut } from "svelte/easing";
 import { view } from "../../../library/view.svelte.ts";
 import { collection } from "../../../library/collection.svelte.ts";
 import { tracksOf } from "../../../library/tracks.ts";
-import { imageUrl, playMedia, executeAction, updateMedia } from "../../../api.ts";
-import { entityTargets } from "../../../library/actions.ts";
+import { imageUrl, executeAction, updateMedia } from "../../../api.ts";
+import {
+  PLAYBACK_ACTIONS,
+  entityTargets,
+  playbackControlsAvailable,
+  runAlbumPlaybackAction,
+  runDiscPlaybackAction,
+  runTrackPlaybackAction,
+  type AlbumPlaybackAction,
+  type DiscPlaybackAction,
+  type TrackPlaybackAction
+} from "../../../library/actions.ts";
 import { entityArtist, entityTitle } from "../../../library/presets.ts";
 import ClearCover from "../../ClearCover.svelte";
 import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
+import { player } from "../../player.svelte.ts";
 import type { FullAlbum } from "../../../types.ts";
 
 let {
@@ -42,6 +53,7 @@ let dateString = $derived(String(albumData.tags?.date || ""));
 let discCount = $derived(Number(infoData.total_discs) || 1);
 let trackCount = $derived(Number(infoData.total_tracks) || 0);
 let durationStr = $derived(infoData.duration_formatted || "--:--");
+let available = $derived(playbackControlsAvailable(collection.actions, player.hasMpd));
 
 let coverSize = $derived(leftColumnWidth - 64);
 
@@ -81,56 +93,45 @@ function fadeIf(node: Element, params: FadeParams) {
   return fade(node, params);
 }
 
-function discIndices(discNumber: number): number[] {
-  const indices: number[] = [];
-  albumTracks.forEach((track, index) => {
-    if (Number(track.tags?.discnumber ?? 1) === discNumber) {
-      indices.push(index);
-    }
-  });
-  return indices;
+async function runAlbumAction(name: AlbumPlaybackAction) {
+  if (!albumId) {
+    return;
+  }
+  try {
+    await runAlbumPlaybackAction(name, albumId);
+  } catch (error) {
+    console.error(error);
+  }
 }
 
-async function handlePlay() {
+async function runDiscAction(name: DiscPlaybackAction, disc: number) {
+  if (!albumId) {
+    return;
+  }
   try {
-    await playMedia(media, albumId);
-  } catch {}
+    await runDiscPlaybackAction(name, albumId, disc);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+async function runTrackAction(name: TrackPlaybackAction, index: number) {
+  if (!albumId) {
+    return;
+  }
+  try {
+    await runTrackPlaybackAction(name, albumId, albumData, index);
+  } catch (error) {
+    console.error(error);
+  }
 }
 
 async function handleUpdate() {
   try {
     await updateMedia(media, albumId);
-  } catch {}
-}
-
-async function handlePlayTrack(index: number) {
-  try {
-    const track = albumTracks[index];
-    if (!track) {
-      return;
-    }
-
-    const indices = discIndices(Number(track.tags?.discnumber ?? 1));
-    if (indices.length === 0) {
-      return;
-    }
-
-    await playMedia(media, albumId, {
-      start: indices[0],
-      count: indices.length,
-      offset: indices.indexOf(index)
-    });
-  } catch {}
-}
-
-async function handlePlayDisc(discNumber: number) {
-  try {
-    const indices = discIndices(discNumber);
-    if (indices.length === 0) {
-      return;
-    }
-    await playMedia(media, albumId, { start: indices[0], count: indices.length });
-  } catch {}
+  } catch (error) {
+    console.error(error);
+  }
 }
 
 function handleBackdropClick(e: MouseEvent) {
@@ -208,14 +209,26 @@ function handleBackdropClick(e: MouseEvent) {
             </div>
 
             <div class="bar-group right">
-              <button
-                type="button"
-                class="v-btn-icon icon-btn"
-                onclick={handlePlay}
-                title="Play Album"
-              >
-                <span class="icon filled">play_arrow</span>
-              </button>
+              {#if available.queueAlbum}
+                <button
+                  type="button"
+                  class="v-btn-icon icon-btn"
+                  onclick={() => void runAlbumAction(PLAYBACK_ACTIONS.queueAlbum)}
+                  title="Queue Album"
+                >
+                  <span class="icon">playlist_add</span>
+                </button>
+              {/if}
+              {#if available.playAlbum}
+                <button
+                  type="button"
+                  class="v-btn-icon icon-btn"
+                  onclick={() => void runAlbumAction(PLAYBACK_ACTIONS.playAlbum)}
+                  title="Play Album"
+                >
+                  <span class="icon filled">play_arrow</span>
+                </button>
+              {/if}
             </div>
           </div>
           <div class="tracks-scroll-area">
@@ -223,8 +236,15 @@ function handleBackdropClick(e: MouseEvent) {
               tracks={albumTracks}
               totalDiscs={infoData.total_discs}
               albumArtist={artist}
-              onplay={handlePlayTrack}
-              onplaydisc={handlePlayDisc}
+              onplay={available.playTrack
+                ? (index) => void runTrackAction(PLAYBACK_ACTIONS.playTrack, index)
+                : undefined}
+              onplaydisc={available.playDisc
+                ? (disc) => void runDiscAction(PLAYBACK_ACTIONS.playDisc, disc)
+                : undefined}
+              onqueuedisc={available.queueDisc
+                ? (disc) => void runDiscAction(PLAYBACK_ACTIONS.queueDisc, disc)
+                : undefined}
             />
           </div>
         </div>

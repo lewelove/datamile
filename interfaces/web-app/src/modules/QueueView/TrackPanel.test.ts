@@ -2,16 +2,37 @@ import { expect, test } from "bun:test";
 import { render } from "svelte/server";
 import TrackPanel from "./TrackPanel.svelte";
 import { view } from "../../library/view.svelte.ts";
-import { player } from "../player.svelte.ts";
+import { applySession, player } from "../player.svelte.ts";
 import type { ViewTree } from "../../types.ts";
 
 test("the queue track panel shows the full album track", async () => {
-  player.state = "play";
-  player.currentFile = "/music/A/01.flac";
-  player.currentOwners = [{ media: "album", id: "A", steps: ["nodes", "track", 1] }];
-  player.title = "Fallback title";
-  player.artist = "Fallback artist";
-  player.duration = 12;
+  applySession(
+    {
+      state: "playing",
+      volume: 80,
+      repeat: false,
+      random: false,
+      single: "disabled",
+      consume: false,
+      crossfade: 0,
+      elapsed: 0,
+      duration: 12,
+      current: { position: 0, id: 1 },
+      items: [
+        {
+          id: 1,
+          position: 0,
+          path: "/music/A/01.flac",
+          duration: 12,
+          tags: { Title: ["Fallback title"], Artist: ["Fallback artist"] },
+          owners: [{ media: "album", id: "A", steps: ["nodes", "track", 1] }]
+        }
+      ]
+    },
+    0,
+    0
+  );
+  expect(player.currentFile).toBe("/music/A/01.flac");
 
   const albumTree: ViewTree = {
     id: "A",

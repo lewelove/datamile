@@ -5,8 +5,9 @@ import { collection } from "./library/collection.svelte.ts";
 import { initApp } from "./library/init.ts";
 import { nav, setTab } from "./navigation.svelte.ts";
 import { executeAction } from "./api.ts";
-import { albumTargets } from "./library/actions.ts";
+import { albumTargets, runPlaybackShortcut } from "./library/actions.ts";
 import { nowPlaying } from "./library/nowPlaying.svelte.ts";
+import { player } from "./modules/player.svelte.ts";
 
 import HomeView from "./modules/HomeView/HomeView.svelte";
 import QueueView from "./modules/QueueView/QueueView.svelte";
@@ -110,15 +111,10 @@ function handleKeydown(e: KeyboardEvent) {
   }
 
   if (code === "Space") {
-    e.preventDefault();
-    e.stopPropagation();
-    fetch("/api/playback/toggle-pause", { method: "POST" }).catch(() => {});
-    return;
-  }
-
-  if (key === "Enter" || code === "NumpadEnter") {
-    e.preventDefault();
-    e.stopPropagation();
+    if (runPlaybackShortcut(code, collection.actions, player.hasMpd)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     return;
   }
 
@@ -145,13 +141,15 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 function handleFocusIn(e: FocusEvent) {
-  if (!e.target) return;
-  const tag = (e.target as HTMLElement).tagName;
-  if (tag !== "INPUT" && tag !== "TEXTAREA") {
-    if (e.target !== document.body) {
-      document.body.focus({ preventScroll: true });
-    }
+  if (!e.target) {
+    return;
   }
+  const target = e.target as HTMLElement;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || target === document.body) {
+    return;
+  }
+  document.body.focus({ preventScroll: true });
 }
 
 onMount(() => {

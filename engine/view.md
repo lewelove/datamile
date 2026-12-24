@@ -167,7 +167,7 @@ Bucket rules:
 - A target appears at most once in one bucket.
 - A multi-valued Facet places the target in each of its value buckets at that level. Nesting can place the same target under several bucket paths.
 - A target with an absent value for a Facet appears only in its parent bucket's `targets` at that level.
-- `facet` and `value` form the bucket identity and equal the predicate leaf `{ "facet": "...", "value": "..." }`. A bucket can be sent back as a predicate leaf to select its members.
+- `facet` and `value` form the bucket identity and equal the predicate leaf `{ "facet": "...", "value": "..." }`. A bucket can be sent back as a predicate leaf. At the top split level the leaf selects the bucket's members; at a deeper level the leaf selects every Entity that carries the value.
 
 ### Single-entity read
 
@@ -194,8 +194,8 @@ Data absence is valid. A missing branch value stays absent. A missing array posi
 
 - The predicate evaluates one bitmap over `U` from precomputed Filter, Facet, and Order bitmaps, with bitmap `and`, `or`, and `not`.
 - The sequence walks one cached Order sequence or the builtin identity sequence, then filters it by the predicate bitmap.
-- The split walks the selected targets once per split level.
-- The tree projection walks the selected branches for each target with a projection. A projection cache keyed by target identity and the requested branch list avoids re-reading an unchanged Lock object. A complete tree is cached with the target record and invalidated when the Lock changes.
+- The split walks the selected targets once at each split level. Each level evaluates one predicate leaf per Facet value and intersects it with the targets that reach that level.
+- The tree projection walks the selected branches for each target with a projection. A projection cache keyed by target identity and the requested branch list holds the projected value across queries. A complete tree is cached with the target record and invalidated when the Lock changes.
 - A View request reads precomputed bitmaps and cached Order sequences.
 
 ## Boundaries

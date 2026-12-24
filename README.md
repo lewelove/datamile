@@ -111,18 +111,18 @@ yet. `none` marks a code home with no behavior of its own.
 
 | Code home | Owner documents |
 | --- | --- |
-| `crates/datamile` | gap |
-| `crates/datamile-cache` | gap |
-| `crates/datamile-domain` | `model/locator.md`, `model/locations.md`, `engine/logic.md`, `engine/runtime.md`, `engine/update.md` |
-| `crates/datamile-fs` | gap |
-| `crates/datamile-images` | gap |
-| `crates/datamile-lock` | `model/locator.md` |
-| `crates/datamile-logic` | `engine/logic.md`, `engine/runtime.md`, `engine/view.md`, `config/presets.md` |
-| `crates/datamile-mpd` | `playback/playback.md` |
-| `crates/datamile-server` | `wire/http.md`, `wire/ws.md`, `model/locations.md`, `engine/update.md`, `engine/view.md`, `config/actions.md`, `playback/playback.md` |
-| `crates/datamile-stdlib` | gap |
+| `crates/datamile` | `clients/cli.md`, `clients/interfaces.md` |
+| `crates/datamile-cache` | `library/storage.md`, `config/stdlib.md` |
+| `crates/datamile-domain` | `model/locator.md`, `model/locations.md`, `library/discovery.md`, `library/compile.md`, `library/images.md`, `library/storage.md`, `engine/logic.md`, `engine/runtime.md`, `engine/update.md`, `config/config.md`, `config/stdlib.md`, `playback/playback.md`, `playback/mpd.md` |
+| `crates/datamile-fs` | `library/storage.md` |
+| `crates/datamile-images` | `library/images.md` |
+| `crates/datamile-lock` | `model/lock.md`, `model/locator.md`, `model/locations.md`, `library/compile.md` |
+| `crates/datamile-logic` | `engine/logic.md`, `engine/runtime.md`, `engine/view.md`, `engine/update.md`, `model/locations.md`, `library/images.md`, `config/presets.md` |
+| `crates/datamile-mpd` | `playback/playback.md`, `playback/mpd.md` |
+| `crates/datamile-server` | `wire/http.md`, `wire/ws.md`, `wire/system.md`, `engine/view.md`, `engine/update.md`, `engine/runtime.md`, `model/locations.md`, `library/images.md`, `config/actions.md`, `config/presets.md`, `playback/playback.md`, `playback/mpd.md` |
+| `crates/datamile-stdlib` | `config/stdlib.md`, `model/locator.md`, `library/images.md` |
 | `crates/datamile-tests` | none |
-| `interfaces/web-app` | `clients/web-app/view.md` |
-| `actions/python` | gap |
-| `actions/rust` | gap |
-| `actions/rust/libactions` | gap |
+| `interfaces/web-app` | `clients/web-app/view.md`, `clients/web-app/ui.md`, `clients/interfaces.md` |
+| `actions/python` | `actions/programs.md` |
+| `actions/rust` | `actions/programs.md` |
+| `actions/rust/libactions` | `actions/programs.md` |

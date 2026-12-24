@@ -13,7 +13,7 @@ datamile.action(name, {
 })
 ```
 
-- `name` is a unique identifier matching `[a-z0-9_]+` with at least one non-digit. It is matched exactly as written.
+- `name` is a unique identifier matching `[a-z0-9_]+` with at least one non-digit. Lookup is exact. The CLI normalizes every `-` in the requested name to `_` before the request; the server does no normalization.
 - The definition accepts only `run`. Any unknown field fails the configuration load.
 - `run` is required and must be a function.
 
@@ -92,7 +92,7 @@ Resolution runs against the in-memory Entity index.
 7. Each request target produces one context target in order. Duplicate targets each produce an entry.
 8. When the request executes, the full-Lock bytecode chunk is loaded and called once per distinct `(media, id)`. Every target of that Entity shares the resulting table. See `engine/runtime.md`.
 
-Action names are exact. A near-miss name fails as unknown instead of matching another action.
+Action names are exact in the request. A near-miss name fails as unknown instead of matching another action. The CLI accepts the hyphen spelling and normalizes it to `_` before sending; see "CLI caller".
 
 ## `POST /api/x`
 
@@ -148,10 +148,11 @@ datamile x NAME [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 
 - `NAME` comes first, so `-l`'s optional value is unambiguous.
 - `-t LOCATOR ID` names a target. The locator is lock-rooted; `expand_locator` gives `media` and `steps`. `-t album <id>` omits `steps`; `-t album.tags.genre <id>` gives that path.
-- `-l FILE [LOCATOR]` reads a Lock file. The Media type comes from the envelope and the id from the Lock. Without a locator it omits `steps`; with a locator it gives that path. A locator whose Media type differs from the envelope fails in the CLI before the request.
+- `-l FILE [LOCATOR]` reads a Lock file. The Media type comes from the envelope and the id from the Lock. Without a locator it omits `steps`. A locator whose steps are empty omits `steps`; a locator with steps gives that path. A locator whose Media type differs from the envelope fails in the CLI before the request.
 - With neither flag, one `*.lock.json` in the working directory becomes the target. None means an empty target list. Several are ambiguous and fail.
 - Repeated `-t` and `-l` keep their written order and duplicates.
 - The CLI sends `execute: false`, receives the resolved Locks and target coordinates, and runs the action once in its own process. The action keeps the caller's terminal and working directory. A failure exits non-zero.
+- The CLI requires a running daemon and checks its identity before the request; see `clients/cli.md`.
 - The CLI builds each context target as `lock = locks[lock_index - 1]`, `value = d.get(lock[media], steps)`, and passes through `media`, `id`, and `steps`.
 
 ## Cost

@@ -47,7 +47,10 @@ current `revision`. It replaces all earlier server state for the client.
 
 Every committed server state change increases the monotonic `revision`. All
 frames from one state publish carry the same `revision`. `INIT` carries the
-revision at send time.
+revision at send time. A successful `POST /api/state` save also increases the
+revision and sends no frame. A pass that changes nothing advances no revision
+and sends no frame. `VIEW` and `VIEW_DELTA` carry no revision field; their
+content reflects the state at send time.
 
 ## Update frames
 

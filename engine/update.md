@@ -9,8 +9,10 @@ publishes one new Entity index. Only one Update pass runs at a time.
 ## Scope and evaluation
 
 A pass runs Discovery and Compile for its requested scope. The pass evaluates
-Logic only for Entities whose Lock changed or that are new. Entities that stay
-clean keep their stored Logic results.
+Logic for every Entity root it compiled, that is, every dirty or new root.
+A dirty root whose Lock bytes did not change is still evaluated and upserted;
+only its broadcast is suppressed. Entities that stay clean keep their stored
+Logic results.
 
 For a removed Entity, the pass drops its stored Logic results.
 
@@ -26,29 +28,34 @@ evaluation path in `engine/runtime.md`.
 The pass builds the next Entity index on a copy of the current index. It
 publishes the copy only when every step succeeds:
 
-- The Entity ownership check in `model/locations.md`.
-- Entity Logic evaluation and upsert.
+- Entity Logic evaluation, then the Entity upsert with the ownership check
+  in `model/locations.md`.
 - The Facet `values` hook result.
 - The sequence and bitmap rebuild.
 
-A path conflict, a failed Facet `values` result, or any other failure that
-prevents building the complete index keeps the previous Entity index active.
-The pass reports the failure.
+A path conflict aborts the whole pass and keeps the previous Entity index
+active. An upsert that fails for another reason refuses that Entity: the pass
+drops its state entry and continues with the rest.
 
 A hook error or a wrong hook return shape for one Entity fails only that
 Entity's evaluation. The engine logs it, and that Entity contributes nothing to
 Filter, Facet, or Order results. The rest of the pass continues.
 
-A clean pass keeps the current index and returns an empty result.
+A pass with no compiled or removed Entity still runs the Facet `values` hooks,
+rebuilds the caches, and swaps in the new index. It publishes no update frame
+when nothing changed; see "Result".
 
 ## Result
 
-The pass returns the changed and removed Entity ids grouped by Media type. It
+The pass returns the added and updated Entity ids grouped by Media type, the
+removed ids, and the discovered and unchanged counts. A dirty recompile whose
+Lock bytes are unchanged counts as unchanged and is not a changed id. The pass
 also reports whether any Facet ordered value list changed. The server uses the
 result to send `CONFIG_UPDATE` when a Facet ordered value list changed and
-`MEDIA_UPDATE` for each changed Media type. The server also sends
-`SESSIONS_UPDATE` when the Entity index changed, because session owners derive
-from the index.
+`MEDIA_UPDATE` for each Media type with a changed or removed id. The server
+also sends `SESSIONS_UPDATE` when the Entity index changed, because session
+owners derive from the index. A pass with no changed or removed id and no
+Facet change publishes nothing and advances no revision.
 
 ## Boundaries
 

@@ -1,0 +1,162 @@
+# Storage
+
+Shared low-level file services: path expansion and resolution, file
+stamps, atomic writes with self-write tracking, and the on-disk object
+cache. Every crate that touches the filesystem for path resolution,
+stamps, or cached reader results uses these contracts.
+
+Owns: path expansion and resolution, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
+Code homes: crates/datamile-fs, crates/datamile-cache
+
+## Paths
+
+Two operations serve every caller:
+
+- `expand_path(text)`: expands a leading `~` or `~/...` into the home
+  directory. Every other string returns unchanged. With no home directory,
+  the text returns unchanged.
+- `resolve_path(text, config_dir)`: expands `~` first. An absolute result
+  is returned as is. A relative result is tried as `config_dir/<text>`; if
+  that does not exist, each immediate subdirectory of `config_dir` is
+  tried in sorted name order as `<subdir>/<text>`, and the first existing
+  match is returned. With no match, `config_dir/<text>` is returned.
+
+A configuration value resolved with `resolve_path` therefore resolves
+relative to the configuration directory, or to a sibling directory beside
+it.
+
+Node select paths use `expand_path` only. A relative select result joins
+the Entity root, never the configuration directory; see
+`library/compile.md`.
+
+The configuration path resolution order lives in `config/config.md`.
+
+## File stamps
+
+Two stamp shapes are contracts:
+
+| Type | Fields | Rule |
+| --- | --- | --- |
+| `FileMeta` | `mtime: u64`, `byte_size: u64` | `mtime` is whole seconds since the Unix epoch. |
+| `FileStamp` | `mtime_ns: u128`, `byte_size: u64` | `mtime_ns` is nanoseconds since the Unix epoch. |
+
+A missing modification time or a time before the Unix epoch is an error.
+A stamp is never zero-filled for an error.
+
+`FileStamp` is the identity of a file for the object cache. `FileMeta` is
+stored in Lock image source entries. The index root state uses the
+nanosecond stamp.
+
+## Atomic write
+
+A write replaces a file so a reader sees either the old bytes or the new
+bytes, never a partial file:
+
+- The write targets the path's parent directory. A path with no parent
+  fails with an invalid-input error.
+- Missing parent directories are created.
+- A temp file is created in the same directory with `create_new` and
+  owner-only permissions. Its name is `.datamile-tmp-<pid>-<counter>`.
+  If the chosen temp name already exists, one retry uses a fresh counter.
+- All bytes are written, then the temp file renames over the target.
+- On a write error or a panic, the temp file is removed. No temp file
+  survives a failed write.
+
+`write_atomic_declared` takes a self-write set. It records the temp path
+and the target path before creating either file, and forgets them when the
+write fails or the temp is removed.
+
+### Self-writes
+
+A self-write set is a process-local set of paths behind a lock. The
+daemon records every path it writes on its own behalf, so the watcher
+ignores its own writes:
+
+- atomic writes of Locks and state files,
+- image masters and derivatives,
+- any other file the daemon writes.
+
+The watcher drops paths found in the set before classifying a filesystem
+event. See `wire/system.md`.
+
+## Object cache
+
+Readers that parse a file once per file content store their result under
+the cache root:
+
+```
+<cache_root>/objects/<digest>.json
+```
+
+The digest is the lowercase hex blake3 hash of:
+
+```
+<reader key bytes> || 0x00 || byte_size (u64, little-endian)
+    || mtime_ns (u128, little-endian) || <canonical path bytes>
+```
+
+Reader keys: `read_json`, `read_toml`, and `read_image`. Distinct keys,
+paths, sizes, or mtimes produce distinct files. Entries from older stamps
+are not removed.
+
+The cached compute contract:
+
+1. Canonicalize the path; on failure use the path as given.
+2. Stat the path for its `FileStamp`. A missing file fails the read.
+3. If the cache file exists and holds the value, return the cached value.
+4. Otherwise compute the value. A compute error returns the error and
+   writes no cache file.
+5. Serialize the value as JSON and write the cache file atomically. A
+   cache write failure is ignored and the computed value still returns.
+
+A cache file that does not parse is treated as a miss and is removed. A
+cache read failure is a miss.
+
+### Object documents
+
+The object reader returns a JSON value for a JSON, TOML, or other
+document:
+
+- The format comes from the path extension, or is passed explicitly by
+  the caller. The explicit format wins.
+- Empty or whitespace-only text reads as JSON `null`.
+- A JSON parse failure reports the path and the parser message. A TOML
+  parse failure reports the path and the parser message after converting
+  TOML to JSON.
+- An unsupported extension reports the path and the expected extensions
+  `json` and `toml`.
+
+TOML conversion to JSON: a TOML datetime becomes a string; arrays and
+tables convert recursively.
+
+### Probe results
+
+An image source probe stores `{ width, height, format, mtime, byte_size }`
+under the `read_image` key with the same digest rule. A source that is
+not an image fails the probe and stores nothing. The probe result shares
+the cache layout with object documents and is invalidated by the same
+stamp rule.
+
+## Error identifiers
+
+| Error | Message shape |
+| --- | --- |
+| Invalid extension | `Invalid file extension: Expected '<expected>' in <path>` |
+| IO | the OS error text |
+| JSON parse | `Parse Error: Failed to parse JSON in <path>: <parser message>` |
+| TOML parse | `Parse Error: Failed to parse TOML in <path>: <parser message>` |
+| JSON serialize | the serializer message |
+
+The read-only and write error mapping of Locks is in `model/lock.md`.
+
+## Boundaries
+
+- `model/lock.md` owns Lock fields that carry `FileMeta` values and the
+  Lock write outcome.
+- `library/compile.md` owns the state file layout and the dirty rule that
+  compares `FileStamp` values.
+- `library/images.md` owns image master and derivative paths under the
+  cache root.
+- `config/config.md` owns the `storage.cache` and `storage.state` keys
+  and their default expansion.
+- `config/stdlib.md` owns the `d.fs` functions that call these services.

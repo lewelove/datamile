@@ -1,9 +1,13 @@
 # Locations and owner uniqueness
 
 Owns: Absolute Location paths, path owner uniqueness, and derived owner lookup.
-Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-server
+Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-logic, crates/datamile-server
 
-A Location is the path from the Lock to the outside world. Every non-virtual Location stores a canonical absolute path. Within one Media type, one canonical path has at most one non-virtual owner Target. Across Media types, the same path may have one owner in each type.
+A Location is the path from the Lock to the outside world. Every non-virtual
+Location stores a canonical absolute path. The Lock parser checks that a path
+is absolute; the compiler and index ingest canonicalize it. Within one Media
+type, one canonical path has at most one non-virtual owner Target. Across
+Media types, the same path may have one owner in each type.
 
 ## Absolute paths
 
@@ -39,7 +43,10 @@ A Node path equal to another Media type's Entity root is valid. A duplicate acro
 
 ## Check at index ingest
 
-The uniqueness check runs where Locks enter the Entity index. Discovery, Compile ingest, an Update pass, Reset, and Reload all call the same validation.
+The uniqueness check runs where Locks enter the Entity index. The index
+upsert runs the check for every Entity that an Update pass ingest or a
+Lock scan rebuild upserts. Discovery and Reload run no separate location
+check; a Reload reuses the current index.
 
 The affected Media types are built into the complete new index view before it is published. If a duplicate exists, the pass fails as a whole with one error that names the Media type, the canonical path, and both Targets. The previous Entity index stays active.
 
@@ -50,7 +57,8 @@ The server derives a lookup from canonical path to owner Targets from the curren
 - An Entity root owner omits `steps`.
 - A Node owner carries the steps from the Entity root to the Node, for example `["nodes", "track", 1]`.
 
-An owner list is sorted by Target identity: Media type, then id, then steps, with natural string order. The Media type is unique inside one owner list.
+An owner list is sorted by Target identity: Media type, then id, then steps,
+all in byte string order. The Media type is unique inside one owner list.
 
 Consumers that need owners derive them from the current index and include them in the state they send. A Reload or Update pass that changes a Location changes the next lookup result.
 

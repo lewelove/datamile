@@ -30,7 +30,7 @@ datamile.facet(name, {
 })
 ```
 
-- `name` is unique within its kind and is the name used by predicates, sequences, splits, and the snapshot sections.
+- `name` is unique within its kind, matches the shared declaration name rule in `config/config.md`, and is the name used by predicates, sequences, splits, and the snapshot sections.
 - `reads` is one lock-rooted locator string or a non-empty list of locator strings. See `model/locator.md`.
 - `match`, `sort`, and `select` are required Lua functions.
 - Every Logic unit declares a read. A unit with an empty read list fails configuration load.
@@ -144,7 +144,7 @@ Presets carry the interface layer and are defined in `config/presets.md`. Interf
 
 ## Load-time rules
 
-- Every unit has a unique non-empty name within its kind.
+- Every unit has a unique name within its kind that matches the shared declaration name rule in `config/config.md`.
 - Every unit has at least one read, and at least one hook function.
 - Every read parses as a lock-rooted locator, and its first step is a declared Media type.
 - Duplicate reads inside one unit fail the load.

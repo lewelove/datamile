@@ -16,7 +16,7 @@ Locator = string | Steps
 - `Step` is one step into a table. `Key` reads a string key. `Index` reads a 1-based array index.
 - `Steps` is a list of steps. It is a Rust vector, so its first element is position 0. The index inside an `Index` step is 1-based. Every layer uses these two rules directly.
 - `Steps` may be empty. An empty `Steps` is the identity path and returns the root table unchanged.
-- `Locator` is a non-empty chain of steps called a locator. The string form is dot-separated keys and numeric segments. The `Steps` form is the canonical structured shape.
+- `Locator` is `string | Steps`: either the dot-separated text form or the structured `Steps` form. The string form is a non-empty chain of steps. The `Steps` form is the canonical structured shape and may be empty.
 - Every key step is non-empty.
 - Every index step is between 1 and `2^53 - 1`, the largest integer a Lua number holds exactly.
 

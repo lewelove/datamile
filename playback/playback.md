@@ -10,13 +10,14 @@ Playback changes are configuration Actions. They call the `d.mpd` primitives to 
 `d.mpd` exists in the Action VM only.
 
 - `d.mpd.state()` returns the current session object.
-- Every command returns nothing on success and raises a Lua error on failure.
+- Every other function returns nothing on success and raises a Lua error on
+  failure.
 - When MPD is disabled, every `d.mpd` call fails with an error that names MPD as disabled.
 - When the MPD connection is down, a call fails with an error that names the operation.
 
 ### Function set
 
-The function set maps to MPD protocol primitives. `replace` and multi-path `add` send one MPD command list. Other functions map one to one.
+The function set maps to MPD protocol primitives. `replace` and multi-path `add` send one MPD command list. `state()` reads the sampled state. `seek_by` picks one signed `seekcur` form. Every other function maps to one MPD command.
 
 | Function | Effect | MPD primitive |
 | --- | --- | --- |
@@ -173,7 +174,7 @@ datamile.action("play", {
 })
 ```
 
-## Fixed playback routes
+## Playback reads and wire
 
 Playback changes use configuration Actions under `config/actions.md` through `POST /api/x`. Playback state is read through `GET /api/sessions`.
 

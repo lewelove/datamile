@@ -27,7 +27,11 @@ The Media VM evaluates one Entity from its read bytecode chunks. For each read, 
 Applying results:
 
 - A Filter result contributes to its bitmap.
-- A Facet result contributes the Entity to zero or more facet value bitmaps. After all Entity results are collected, the actor VM runs each Facet `values` hook once over the observed facet values in natural string order. The hook returns the ordered facet value list, which must contain each observed facet value exactly once. A bad result fails the whole pass and keeps the previous state. Applying results stores the ordered facet value list and rebuilds Facet value bitmaps. When a Facet's ordered facet value list changes, the hook runs again and the server sends `CONFIG_UPDATE` so clients fetch the current snapshot.
+- A Facet result contributes the Entity to zero or more facet value bitmaps. After all Entity results are collected, the actor VM runs each Facet `values` hook once over the observed facet values in natural string order. The hook returns the ordered facet value list, which must contain each observed facet value exactly once. A bad result fails the whole pass and keeps the previous state. Applying results stores
+the ordered facet value list and rebuilds Facet value bitmaps. The `values`
+hook runs once per pass that applies results, including a pass that compiles
+nothing. A changed ordered list sends `CONFIG_UPDATE` so clients fetch the
+current snapshot.
 - A Filter or Facet whose hook raises, or returns a wrong shape, fails only that Entity's evaluation. The rest of the pass continues.
 - An Order result records the hook tuple for every covered Entity. The tuple keeps its exact return length, including trailing `nil` slots. A keyed tuple has at least one non-null slot. Zero values or an all-`nil` tuple is keyless. An empty string is a valid string slot. Applying results rebuilds the Order sequence and the Order keyed bitmap together from the tuples.
 - The builtin identity sequence over `(media_type, id)` is owned by Rust.
@@ -76,13 +80,18 @@ Worker VMs evaluate Logic only. The Lua actor owns action and interface state.
 The memo lives in the `d.get` module, keyed by path text. It keeps one Lua table from path text to parsed Steps.
 
 - A string path returns remembered steps when present; otherwise it parses, stores, and returns them.
-- The memo is a module-level local created with the VM and dies with it. Each VM owns its memo.
-- String paths are memoized. A list path arrives already parsed and walks as it is.
+- The memo is a module-level local created with the VM and dies with it. Each VM owns its memo. It holds every string path passed to `d.get` in that VM, from configuration, Actions, and the CLI alike.
+- String paths are memoized. A list path validates and copies every step on each call and is not memoized.
 - Validation happens on the first use of a text and only there. A malformed text fails on every call.
 - The memo keeps its parsed list private. Each caller receives a value from its own walk.
-- The memo size is the number of distinct path texts in the configuration.
+- The memo size is the number of distinct string path texts used in the VM.
 
-The `d.get` contract covers the argument count check, nil and empty path behavior, literal key reads, numeric segment rules, and `nil` for a missing step. The same function runs during Compile, Logic evaluation, and Actions, so the memo benefits every caller.
+The `d.get` contract covers the argument count check, nil and empty path
+behavior, literal key reads, numeric segment rules, and `nil` for a missing
+step. `d.get` steps index values directly, so a metatable lookup applies.
+The same function runs during Compile, Logic evaluation, and Actions, so the
+memo benefits every caller. A separate per-Entity object-read memo lives in the
+standard library and is described in `config/stdlib.md`.
 
 ## Boundaries
 

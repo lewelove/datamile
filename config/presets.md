@@ -66,7 +66,7 @@ A `presets` entry is `[role, name]`.
 - A reference stays the two-element pair `[role, name]`. Several Presets may reference the same Preset.
 - Reference list order is preserved. A client uses the order of all references when building ordered choices.
 
-Validation runs in `datamile-logic` at configuration evaluation time. Errors name the Preset and field. The engine validates predicate, sequence, action, and references as data. The client interprets `role` and sends the selected predicate and sequence in a View request.
+Validation runs at configuration evaluation time. The declaration layer checks the declaration shape, identity pair, field whitelist, duplicate identities, and reference list shape. The logic layer then validates the text fields as non-empty, the declared Action, the predicate, sequence, and split against declared primitives, reference existence, and acyclic references. Errors name the Preset and field. The engine validates predicate, sequence, action, and references as data. The client interprets `role` and sends the selected predicate and sequence in a View request.
 
 ## Interface pattern
 

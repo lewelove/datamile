@@ -140,11 +140,12 @@ atomic, and one write covers all entries of a Media type.
 
 ## Self-writes
 
-A Lock write the daemon performs for itself records the target path and
-its temp path in a process-local self-write set. The watcher drops these
-paths so an own Lock write does not start another pass. State files, image
-masters, and derivatives use plain atomic writes and are not recorded. The
-full write contract is in `library/storage.md`.
+Every Lock write uses the declared write path in `library/storage.md`. A
+daemon Lock write records the target path and its temp path in the process
+self-write set, so the watcher drops those paths and the Lock write does
+not start another pass. Cache and state files live under the cache and
+state roots that the watcher ignores by path ownership. The full write
+contract is in `library/storage.md`.
 
 ## Ingest
 

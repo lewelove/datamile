@@ -70,15 +70,13 @@ write fails or the temp is removed.
 ### Self-writes
 
 A self-write set is a process-local set of paths behind a lock. The
-daemon records every path it writes on its own behalf, so the watcher
-ignores its own writes:
-
-- atomic writes of Locks and state files,
-- image masters and derivatives,
-- any other file the daemon writes.
-
-The watcher drops paths found in the set before classifying a filesystem
-event. See `wire/system.md`.
+watcher ignores every path under the configured `storage.cache` and
+`storage.state` roots by path ownership. The daemon records every write
+outside those roots in the self-write set. Each such write uses
+`write_atomic_declared`, which records the temp path and the target path
+before creating either file and forgets them when the write fails or the
+temp is removed. The watcher drops paths found in the set before
+classifying a filesystem event. See `wire/system.md`.
 
 ## Object cache
 

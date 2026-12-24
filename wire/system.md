@@ -250,6 +250,8 @@ reload or an update pass.
 - On an event the watcher waits 100 ms, drains the queued paths, sorts and
   deduplicates them, and classifies the batch. It then refreshes the
   watch set.
+- A path under the configured `storage.cache` or `storage.state` root is
+  ignored before classification.
 - A path in the self-write set is dropped before classification.
 - A batch that still holds no path is ignored.
 

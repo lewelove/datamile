@@ -6,7 +6,6 @@ script, or the CLI talks to it.
 | Area | Path | Page |
 | --- | --- | --- |
 | Init | `/api/init` | [view.md](view.md) and [ws.md](ws.md) |
-| Media | `/api/media`, `/api/media/{type}`, `/api/media/{type}/{id}` | [media.md](media.md) |
 | View | `/api/view` | [view.md](view.md) |
 | Playback | `/api/media/{type}/play/{id}`, `/api/playback/*` | [playback.md](playback.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
@@ -79,7 +78,6 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 ## Payload conventions
 
 - A JSON response uses the field names in these pages.
-- The Entity surface is `{ id, path, tags, objects, images }`.
 - A full Lock is the file text, so a client reads the same shape the Compile
   wrote.
 - A time is seconds as a number.
@@ -89,10 +87,9 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 
 ## The Entity index
 
-The Daemon holds every compiled Entity in one Entity index. A route reads that
-Entity index, never a Lock file on disk, with one exception: the full Lock
-route serves the stored Lock text. `POST /api/reset` scans the Lock files on
-disk to rebuild the index.
+The Daemon holds every compiled Entity in one Entity index. A route reads from
+that Entity index. A View with `branches: []` reads the stored Lock text from
+the index. `POST /api/reset` scans the Lock files on disk to rebuild the index.
 
 The Entity index changes on three events:
 

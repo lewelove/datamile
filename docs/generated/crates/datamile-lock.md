@@ -83,8 +83,6 @@ pub fn write_if_changed(
     dir: &Path,
     active_writes: Option<&datamile_fs::SelfWrites>,
 ) -> Result<WriteOutcome, LockError>;
-pub fn truncate(&mut self, depth: usize);
-pub fn truncated(&self, depth: usize) -> Self;
 ```
 
 - `read` reads `<dir>/<media_type>.lock.json` and checks that the envelope names
@@ -98,10 +96,6 @@ pub fn truncated(&self, depth: usize) -> Self;
   returns `WriteOutcome { modified: false }` when the file already matches. When
   `active_writes` is `Some`, the temp path and the target are recorded for the
   watcher.
-- `truncate` drops child nodes below `depth` levels. `0` drops the root's nodes,
-  `1` keeps the children and drops theirs.
-- `truncated` does the same on a copy, for a response body that must not change
-  the stored lock.
 
 ### `WriteOutcome`
 
@@ -211,7 +205,6 @@ list of scalars.
 ```rust
 impl Tags {
     pub fn text(&self, name: &str) -> Option<String>;
-    pub fn text_values(&self) -> Vec<String>;
     pub fn number(&self, name: &str) -> Option<u64>;
 }
 ```
@@ -219,8 +212,6 @@ impl Tags {
 - `text` returns the tag as text only when it is a string or a number. A list
   and a boolean have no single text, so the call returns `None` instead of a
   guess. `7` becomes `"7"` and `2.5` stays `"2.5"`.
-- `text_values` returns every tag as display text, in tag-name order. A list
-  joins with `", "`, so `{"Jazz", "Modal"}` becomes `"Jazz, Modal"`.
 - `number` returns the tag as a whole number. A numeric string counts, so a
   hand-written lock still reads. A float, a boolean, and a list do not, because
   rounding one changes the track number a client sees.

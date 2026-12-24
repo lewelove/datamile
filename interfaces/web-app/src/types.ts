@@ -136,7 +136,7 @@ export interface TrackNode {
   nodes?: { [key: string]: TrackNode[] | undefined };
 }
 
-/** The literal lock JSON returned by `/api/media/album/{id}`. */
+/** One album's Lock envelope carried by a View tree. */
 export type FullAlbum = LockFile<AlbumLock>;
 
 export interface AlbumCardItem {

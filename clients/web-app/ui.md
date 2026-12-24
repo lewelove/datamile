@@ -54,12 +54,11 @@ active:
 Playback controls call the Actions listed in `clients/web-app/view.md` when
 declared. Play album and queue album send one whole album target. Play disc and
 queue disc send one whole album target plus the disc number in `options[0]`.
-Double-clicking a drawer track row, pressing Enter on it, or clicking its Track
-Play button sends one clicked track target to `play_track`. The Track Queue
-button sends one clicked track target to `queue_track`. The config Actions
-decide the queue contents and start position. Each undeclared Action hides its
-own control. The player controls call `toggle_pause`, `next`, and `previous`.
-Activating a queue row calls `jump` with the item id in `options[0]`.
+Double-clicking a drawer track row sends one clicked track target to
+`play_track`. The config Actions decide the queue contents and start position.
+Each undeclared Action hides its own control. The player controls call
+`toggle_pause`, `next`, and `previous`. Clicking a queue row calls `jump` with
+the item id in `options[0]`. Track rows take no keyboard focus.
 
 The grid is a Canvas-drawn virtual grid with wheel scrolling, hover, and
 click hit testing. Layout comes from `config.json`:
@@ -92,8 +91,7 @@ Window-level shortcuts are skipped when focus is in an input.
 An Action shortcut runs only when the Action is declared. Album-targeted
 shortcuts use the focused album, or the now-playing album when the drawer
 is closed. On an already-active Home tab, `1` and `h` refresh the grid and
-save the UI state. Enter on a queue row calls `jump` with the queue item id
-in `options[0]`.
+save the UI state.
 
 ## Saved UI state
 

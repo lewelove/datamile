@@ -181,13 +181,12 @@ hides its control.
 | --- | --- | --- | --- |
 | Play album | `play_album` | One whole album target | none |
 | Play disc | `play_disc` | One whole album target | `["<discnumber>"]` |
-| Play track | `play_track` | One clicked track target | none |
+| Play track (drawer row double-click) | `play_track` | One clicked track target | none |
 | Queue album | `queue_album` | One whole album target | none |
 | Queue disc | `queue_disc` | One whole album target | `["<discnumber>"]` |
-| Queue track | `queue_track` | One clicked track target | none |
 | Play or pause | `toggle_pause` | none | none |
 | Next track, previous track | `next`, `previous` | none | none |
-| Activate a queue row | `jump` | none | `["<queue item id>"]` |
+| Activate a queue row (click) | `jump` | none | `["<queue item id>"]` |
 
 - A whole album target is `{ "media": "album", "id": "<album id>", "steps": [] }`.
   Its value is the whole album Entity object, and its Lock is the full Lock
@@ -199,6 +198,8 @@ hides its control.
 - The app sends one target per control. The config Action decides the queue
   paths and the start position from that target, the album Lock, and the
   track tags. The app sends no prebuilt track list.
+- Drawer track rows play on double-click only. Queue rows jump on click only.
+  Track rows take no keyboard focus and no Enter activation.
 - `play_disc` and `queue_disc` send the track's `discnumber` value as a string
   in `options[0]`. Album and track actions send no options.
 - Each Action name is independent. An undeclared Action hides its own control

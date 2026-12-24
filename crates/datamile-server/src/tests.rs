@@ -4,7 +4,7 @@
 //! daemon lives in `crates/datamile-tests/`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -848,6 +848,34 @@ fn session_frame_without_mpd_is_full_with_null_mpd() {
     let frame: Value = serde_json::from_str(&text).expect("full json");
     assert_eq!(frame["type"], json!("SESSIONS"));
     assert_eq!(frame["mpd"], Value::Null);
+}
+
+/// Cache and state roots own paths at or below them, and prefix-sharing
+/// siblings stay outside. This catches a string-prefix check that ignores
+/// `/tmp/cache2` for the root `/tmp/cache` or drops an outside media path.
+#[test]
+fn watched_paths_drop_storage_roots_and_keep_outside_paths() {
+    let cache = Path::new("/tmp/cache");
+    let state_root = Path::new("/tmp/state");
+    let paths = [
+        PathBuf::from("/tmp/cache"),
+        PathBuf::from("/tmp/cache/objects/item.json"),
+        PathBuf::from("/tmp/state/state.json"),
+        PathBuf::from("/tmp/cache2/objects/item.json"),
+        PathBuf::from("/tmp/state2/state.json"),
+        PathBuf::from("/tmp/library/A/album.toml"),
+    ];
+
+    let kept = crate::watcher::paths_outside_storage_roots(&paths, cache, state_root);
+
+    assert_eq!(
+        kept,
+        vec![
+            PathBuf::from("/tmp/cache2/objects/item.json"),
+            PathBuf::from("/tmp/state2/state.json"),
+            PathBuf::from("/tmp/library/A/album.toml"),
+        ]
+    );
 }
 
 /// A directory that leaves the needed set is unwatched, and a directory that

@@ -1,10 +1,34 @@
 //! Hot reload against a real daemon: edits inside a root, external
 //! dependencies, a config reload, removals and the refused-entity retry.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer, WAIT, action_status};
+use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT, action_status};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+
+const NO_EVENT_WAIT: Duration = Duration::from_millis(500);
+
+/// Adds a compile marker hook that appends the album directory name.
+fn append_compile_probe(config: &mut String) {
+    config.push_str(
+        r#"
+album.tag("compile_probe", function(ctx)
+    local file = assert(io.open(
+        d.fs.joinpath(REGISTRY.config_dir, "../state/compile_probe.txt"), "a"))
+    file:write(d.fs.basename(ctx.path) .. "\n")
+    file:close()
+    return "ok"
+end)
+"#,
+    );
+}
+
+fn compile_probe_marker(env: &TestEnv) -> PathBuf {
+    env.path("state/compile_probe.txt")
+}
 
 /// The album count the daemon reports.
 async fn album_count(server: &TestServer) -> Result<u64> {
@@ -50,6 +74,101 @@ async fn track_edit_recompiles_the_ancestor_root() -> Result<()> {
                 .as_u64()
                 .unwrap_or(0)
                 > before_size
+        })
+        .await?;
+
+    server.shutdown().await
+}
+
+/// Adding a non-lock file under a known album root makes the watcher
+/// recompile that album. This catches a watcher that ignores new files such
+/// as lyric files written after the first pass.
+#[tokio::test]
+async fn added_non_lock_file_recompiles_the_album() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    let mut config = std::fs::read_to_string(env.config_path())?;
+    append_compile_probe(&mut config);
+    env.write_config(&config)?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+
+    let marker = compile_probe_marker(&env);
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        "A\n",
+        "the startup pass compiles album A"
+    );
+    std::fs::write(&marker, "")?;
+    env.write("library/A/Lyrics/01 - Song.txt", "words")?;
+
+    server
+        .wait_until(WAIT, || async {
+            std::fs::read_to_string(&marker).is_ok_and(|text| text == "A\n")
+        })
+        .await?;
+
+    server.shutdown().await
+}
+
+/// Writes under configured cache and state roots cause no reload, update,
+/// revision change, or socket frame, while outside config and media edits
+/// keep working. This catches a watcher that classifies daemon-owned files as
+/// edits.
+#[tokio::test]
+async fn cache_and_state_root_writes_are_ignored() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    let mut config = std::fs::read_to_string(env.config_path())?;
+    config = config.replace(
+        r#"storage = { cache = "../cache", state = "../state" },"#,
+        r#"storage = { cache = "cache", state = "../library/A/state" },"#,
+    );
+    append_compile_probe(&mut config);
+    env.write_config(&config)?;
+    env.add_album("A", &["01.flac"])?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 1).await?;
+    let mut socket = TestSocket::connect(&server).await?;
+    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    let revision = init["revision"].as_u64().expect("revision");
+
+    let marker = compile_probe_marker(&env);
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        "A\n",
+        "the startup pass compiles album A"
+    );
+    std::fs::write(&marker, "")?;
+
+    env.write("config/cache/objects/item.json", "{}")?;
+    env.write("library/A/state/state.json", "{}")?;
+    let next = tokio::time::timeout(NO_EVENT_WAIT, socket.next_text()).await;
+    assert!(next.is_err(), "storage-root writes sent a frame: {next:?}");
+    assert_eq!(std::fs::read_to_string(&marker)?, "");
+    let after: Value = server.get("/api/init").await?.json().await?;
+    assert_eq!(after["revision"].as_u64(), Some(revision));
+
+    env.write("library/A/01.flac", "a much longer audio payload")?;
+    server
+        .wait_until(WAIT, || async {
+            std::fs::read_to_string(&marker).is_ok_and(|text| text == "A\n")
+        })
+        .await?;
+
+    let mut init = std::fs::read_to_string(env.config_path())?;
+    init.push_str(
+        "\nd.action(\"reload_probe\", { run = function(_ctx) return true end })\n",
+    );
+    env.write("config/init.lua", &init)?;
+    server
+        .wait_until(WAIT, || async {
+            action_status(&server, "reload_probe")
+                .await
+                .unwrap_or(StatusCode::NOT_FOUND)
+                != StatusCode::NOT_FOUND
         })
         .await?;
 

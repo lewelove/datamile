@@ -52,6 +52,28 @@ fn resolve_path_prefers_existing_candidates() {
     );
 }
 
+/// Sibling configuration subdirectories resolve in natural name order.
+///
+/// This catches a resolver that picks the first directory from filesystem
+/// order when `dir10` exists before `dir2`.
+#[test]
+fn resolve_path_tries_sibling_directories_in_natural_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path();
+
+    let later = config_dir.join("dir10");
+    let earlier = config_dir.join("dir2");
+    fs::create_dir(&later).unwrap();
+    fs::create_dir(&earlier).unwrap();
+    fs::write(later.join("shared.toml"), "later").unwrap();
+    fs::write(earlier.join("shared.toml"), "earlier").unwrap();
+
+    assert_eq!(
+        resolve_path("shared.toml", config_dir),
+        earlier.join("shared.toml")
+    );
+}
+
 /// Missing parents are created and an existing file is replaced without
 /// leaving stale bytes behind.
 #[test]

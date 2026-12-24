@@ -757,6 +757,7 @@ dependencies = [
 name = "datamile-fs"
 version = "0.1.0"
 dependencies = [
+ "alphanumeric-sort",
  "dirs",
  "serde_json",
  "tempfile",

@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use alphanumeric_sort::compare_path;
+
 #[must_use]
 pub fn expand_path(path_str: &str) -> PathBuf {
     if path_str.starts_with('~')
@@ -27,16 +29,25 @@ pub fn resolve_path(path_str: &str, config_dir: &Path) -> PathBuf {
         return direct;
     }
 
-    if let Ok(entries) = std::fs::read_dir(config_dir) {
-        for entry in entries.flatten() {
-            if let Ok(file_type) = entry.file_type()
-                && file_type.is_dir()
-            {
-                let sub_candidate = entry.path().join(&expanded);
-                if sub_candidate.exists() {
-                    return sub_candidate;
-                }
-            }
+    let Ok(entries) = std::fs::read_dir(config_dir) else {
+        return direct;
+    };
+
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            subdirs.push(entry.path());
+        }
+    }
+
+    subdirs.sort_by(|left, right| compare_path(left, right));
+    for subdir in subdirs {
+        let candidate = subdir.join(&expanded);
+        if candidate.exists() {
+            return candidate;
         }
     }
 

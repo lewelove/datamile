@@ -9,6 +9,7 @@ license = "AGPL-3.0-only"
 workspace = true
 
 [dependencies]
+alphanumeric-sort = { workspace = true }
 dirs = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

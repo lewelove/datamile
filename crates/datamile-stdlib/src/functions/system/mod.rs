@@ -540,7 +540,12 @@ fn execute_sync(
     lua: &Lua,
 ) -> mlua::Result<Value> {
     apply_stdio(&mut command, &opts);
-    command.process_group(0);
+    // Only a timed child gets its own process group so the timeout can kill
+    // its descendants. An untimed child stays in the caller group and keeps
+    // the terminal foreground.
+    if opts.timeout.is_some() {
+        command.process_group(0);
+    }
 
     let mut child = command.spawn().map_err(mlua::Error::external)?;
     let pid = child.id();

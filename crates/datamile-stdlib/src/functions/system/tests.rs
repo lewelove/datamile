@@ -362,6 +362,59 @@ fn a_timeout_kills_the_child() {
     );
 }
 
+fn system_child_ids(opts: &str) -> (i64, i64) {
+    let lua = lua();
+
+    let code = format!(
+        r#"
+        local result = d.system(
+            {{
+                "sh", "-c",
+                "read -r pid comm state ppid pgrp rest < /proc/$$/stat; echo $$ $pgrp",
+            }},
+            {opts}
+        )
+        if not result.ok then error(result.stderr) end
+        return result.stdout
+        "#
+    );
+
+    let printed: String = lua.load(code).eval().expect("read the child process ids");
+
+    let mut parts = printed.split_whitespace();
+    let pid: i64 = parts
+        .next()
+        .expect("child pid")
+        .parse()
+        .expect("parse child pid");
+    let pgrp: i64 = parts
+        .next()
+        .expect("child process group")
+        .parse()
+        .expect("parse child process group id");
+    (pid, pgrp)
+}
+
+/// A synchronous child without `timeout` stays in the caller's process
+/// group. Catches a regression that would make terminal actions run in a
+/// background group and stop on a terminal read.
+#[test]
+fn a_sync_child_without_timeout_keeps_the_caller_process_group() {
+    let (_, child_pgrp) = system_child_ids("{}");
+    // SAFETY: `getpgrp` has no preconditions and reads only the process group id.
+    let caller_pgrp = i64::from(unsafe { libc::getpgrp() });
+    assert_eq!(child_pgrp, caller_pgrp);
+}
+
+/// A synchronous child with `timeout` starts in its own process group.
+/// Catches a regression that would lose the group before a timeout can kill
+/// descendants.
+#[test]
+fn a_sync_child_with_timeout_starts_its_own_process_group() {
+    let (child_pid, child_pgrp) = system_child_ids("{ timeout = 5000 }");
+    assert_eq!(child_pgrp, child_pid);
+}
+
 /// A timeout kills background children in the same process group.
 /// This catches a timeout that returns only after a background child exits.
 #[test]

@@ -10,26 +10,28 @@ copies of a master per request.
 
 ## Declaration
 
-A Media root or Node declares an Image with the `image` method on its
-definition table:
+A Media root or Node declares an Image with the `image(name, fn)` method
+on the definition object returned by `d.media` or `d.node`:
 
 ```lua
-d.media("album", {
+local album = d.media("album", {
   init = "../library",
   select = function(dir) return d.fs.roots(dir, "album.toml") end,
   id = function(ctx) return ctx.tags.album end,
-  image = function(ctx)
-    return {
-      sources = "cover.png",
-      edit = { fit = { "crop", 500, 500 } },
-    }
-  end,
 })
+
+album.image("main", function(ctx)
+  return {
+    sources = "cover.png",
+    edit = { fit = { "crop", 500, 500 } },
+  }
+end)
 ```
 
 The namespace name is a non-empty string. The hook is called with `ctx`
 during compile. A `nil` result omits the namespace. A result is one spec
-table or a list of spec tables. A namespace with no entries is dropped.
+table or a list of spec tables for that namespace. A namespace with no
+entries is dropped.
 
 ## Image spec
 

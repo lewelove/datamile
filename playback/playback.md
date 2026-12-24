@@ -218,7 +218,9 @@ the one call shape; there is no fixed playback route.
 
 - A queue-changing Action receives ordered track Node Targets. Each target's
   `value.location.kind` is `"file"` and `value.location.path` is the file path
-  to pass to `d.mpd`. Any other target shape fails the Action.
+  to pass to `d.mpd`. Any other target shape fails the Action. The web app
+  `play` Action reads the 0-based start position from `options[0]` and uses `0`
+  when the option is absent.
 - An Action that does not change the queue receives no targets. It works
   against `d.mpd.state()`; `jump` takes the queue item id in an option.
 - No playback Action receives an album or whole-Entity Target.
@@ -246,7 +248,9 @@ datamile.action("play", {
   run = function(ctx)
     local paths = track_paths(ctx)
     if #paths == 0 then return end
-    d.mpd.replace(paths, { start = 0 })
+    local start = tonumber(ctx.options[1] or "0")
+    if not start then error("play expects a start position") end
+    d.mpd.replace(paths, { start = start })
   end,
 })
 

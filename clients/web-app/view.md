@@ -173,8 +173,10 @@ hides its control.
 
 | Control | Action name | Targets | Options |
 | --- | --- | --- | --- |
-| Play album, disc, or track | `play` | Ordered track node targets | none |
-| Add album, disc, or track to the queue | `queue` | Ordered track node targets | none |
+| Play album | `play` | Every album track target in track order | `["0"]` |
+| Play disc | `play` | Every track target of that disc in track order | `["0"]` |
+| Play track | `play` | Every track target of the track's disc in track order | `["<tracknumber - 1>"]` |
+| Queue album, disc, or track | `queue` | Ordered track node targets | none |
 | Play or pause | `toggle_pause` | none | none |
 | Next track, previous track | `next`, `previous` | none | none |
 | Activate a queue row | `jump` | none | `["<queue item id>"]` |
@@ -183,11 +185,18 @@ hides its control.
   only. One target is `{ "media": "album", "id": "<album id>", "steps":
   ["nodes", "track", N] }`, where `track` is the album's track node list and
   `N` is the 1-based index in that list.
-- The UI builds the target list for its entry point. Playing or queueing an
-  album sends every track target in track order. A disc sends only the tracks
-  whose `discnumber` equals that disc. A track sends that one target. One
+- The UI builds the target list for its entry point. Play album sends every
+  album track. Play disc sends only the tracks whose `discnumber` equals that
+  disc. Play track and the track Play button send only the tracks of the disc
+  that holds the activated track. Queue album sends every album track, queue
+  disc sends the tracks of that disc, and queue track sends that one track. One
   `play` Action serves every play control and one `queue` Action serves every
   queue control.
+- `play` takes the 0-based start position as a string in `options[0]`.
+  Play album and play disc send `["0"]`. Play track sends
+  `["<tracknumber - 1>"]`, which is the 0-based position of that track inside
+  its disc track list. On a single-disc album, play track sends every album
+  track. `queue` sends no options.
 - No Action receives an album or whole-Entity target.
 - Actions that do not change the queue (`toggle_pause`, `next`, `previous`,
   `jump`) receive no targets and read `d.mpd.state()`. `jump` takes the queue
@@ -237,7 +246,7 @@ updates the set of valid cover addresses and drops stale covers.
   for composing a View request from Preset values.
 - `playback/playback.md` owns the session object and owner derivation.
 - This document owns the web app playback control names, the target list
-  building, and the queue View updates.
+  building, start options, and the queue View updates.
 - `wire/http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline
   behavior, summary map, and prewarmer order.

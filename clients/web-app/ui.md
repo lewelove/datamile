@@ -52,9 +52,12 @@ active:
   panel, and playback controls.
 
 Playback controls call the Actions listed in `clients/web-app/view.md` when
-declared. The drawer, grid, and track play controls send track targets to
-`play` or `queue`: the album control sends every track of the album and a disc
-control sends only the tracks of that disc. The player controls call
+declared. Play album sends every track of the album with start `0`. Play disc
+sends only the tracks of that disc with start `0`. Double-clicking a drawer
+track row, pressing Enter on it, or clicking its Track Play button sends only
+the tracks of the disc that holds that track, with `options[0]` equal to
+`tracknumber - 1`. On a single-disc album this sends every album track. Queue
+controls send track targets without options. The player controls call
 `toggle_pause`, `next`, and `previous`. Activating a queue row calls `jump`
 with the item id in `options[0]`.
 

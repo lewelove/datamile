@@ -77,8 +77,13 @@ async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
     env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
 
-    let before: Value = server.get("/api/media").await?.json().await?;
-    assert_eq!(before["types"]["album"], json!(1));
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        1
+    );
     assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
 
     env.write_config("d.config({")?;
@@ -101,8 +106,13 @@ async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
         "{identity}"
     );
 
-    let after: Value = server.get("/api/media").await?.json().await?;
-    assert_eq!(after["types"]["album"], json!(1));
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        1
+    );
     assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
 
     server.shutdown().await

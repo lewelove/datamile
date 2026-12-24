@@ -298,6 +298,26 @@ impl TestServer {
             .with_context(|| format!("POST {path}"))
     }
 
+    /// Sends one View request and returns its response body.
+    pub async fn post_view(&self, body: &Value) -> Result<Value> {
+        let response = self.post_json("/api/view", body).await?;
+        let status = response.status();
+        anyhow::ensure!(status.is_success(), "POST /api/view answered {status}");
+        response.json().await.context("View body")
+    }
+
+    /// Sends one View request and returns its targets.
+    pub async fn view_targets(&self, predicate: &Value) -> Result<Vec<Value>> {
+        let body = self
+            .post_view(&serde_json::json!({ "predicate": predicate }))
+            .await?;
+        let targets = body["targets"]
+            .as_array()
+            .cloned()
+            .context("View response has no targets array")?;
+        Ok(targets)
+    }
+
     /// Posts an update request and collects its NDJSON events.
     pub async fn post_ndjson(&self, path: &str, body: &Value) -> Result<Vec<Value>> {
         let response = self.post_json(path, body).await?;

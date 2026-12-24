@@ -1,79 +1,59 @@
-//! HTTP routes against a real daemon: media listing, lock depth, identity,
-//! reset, the NDJSON update stream, and the `Host`/`Origin`/CORS guard.
+//! HTTP routes against a real daemon: the init snapshot, the forced Compile
+//! command, identity, reset, the NDJSON update stream, and the
+//! `Host`/`Origin`/CORS guard.
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer, TestSocket};
+use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT};
 use serde_json::{Value, json};
 
-/// `GET /api/media` counts each indexed type, and `GET /api/media/{type}`
-/// filters by id.
+/// `POST /api/media/{type}/update/{id}` still forces one Entity to compile.
+/// This catches a route change that drops the action command or compiles a
+/// sibling Entity.
 #[tokio::test]
-async fn lists_media_types_and_items() -> Result<()> {
+async fn forced_compile_route_recompiles_one_entity() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
+    let mut config = std::fs::read_to_string(env.config_path())?;
+    config.push_str(
+        r#"
+album.tag("compile_probe", function(ctx)
+    local file = assert(io.open(
+        d.fs.joinpath(REGISTRY.config_dir, "../state/compile_probe.txt"), "a"))
+    file:write(d.fs.basename(ctx.path) .. "\n")
+    file:close()
+    return "ok"
+end)
+"#,
+    );
+    env.write_config(&config)?;
     env.add_album("A", &["01.flac"])?;
+    env.add_album("B", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
 
-    let types: Value = server.get("/api/media").await?.json().await?;
-    assert_eq!(types["types"]["album"], json!(1));
-
-    let items: Value = server
-        .get("/api/media/album?q=Artist")
-        .await?
-        .json()
-        .await?;
-    assert_eq!(items[0]["id"], json!("Artist - A"));
-
-    server.shutdown().await
-}
-
-/// `depth=0` drops the root's nodes, `depth=1` keeps track nodes, and `depth=2`
-/// keeps their chapter children.
-#[tokio::test]
-async fn media_by_id_truncates_to_the_requested_depth() -> Result<()> {
-    let env = TestEnv::new("nested_nodes")?;
-    env.write("library/A/album.toml", "album = \"A\"\n")?;
-    env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
-    env.copy_image("rgb_8x8.png", "library/A/disc1/cover.png")?;
-    env.copy_image("rgb_8x8.png", "library/A/disc1/chapter1/art.png")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let full: Value = server.get("/api/media/album/A").await?.json().await?;
-    assert_eq!(
-        full["album"]["nodes"]["track"][0]["nodes"]["chapter"][0]["tags"]["title"],
-        json!("chapter1")
-    );
-
-    let depth_zero: Value = server
-        .get("/api/media/album/A?depth=0")
-        .await?
-        .json()
-        .await?;
-    assert!(depth_zero["album"].get("nodes").is_none());
-
-    let depth_one: Value = server
-        .get("/api/media/album/A?depth=1")
-        .await?
-        .json()
-        .await?;
-    assert_eq!(
-        depth_one["album"]["nodes"]["track"][0]["tags"]["title"],
-        json!("disc1")
-    );
+    let marker = env.path("state/compile_probe.txt");
     assert!(
-        depth_one["album"]["nodes"]["track"][0]
-            .get("nodes")
-            .is_none()
+        std::fs::read_to_string(&marker).is_ok_and(|text| text.lines().count() == 2),
+        "the initial pass compiles both albums"
     );
 
-    let depth_two: Value = server
-        .get("/api/media/album/A?depth=2")
-        .await?
-        .json()
+    std::fs::write(&marker, "")?;
+    let response = server
+        .post_json("/api/media/album/update/Artist%20-%20A", &json!({}))
         .await?;
-    assert_eq!(
-        depth_two["album"]["nodes"]["track"][0]["nodes"]["chapter"][0]["tags"]["title"],
-        json!("chapter1")
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["status"], json!("ok"));
+
+    server
+        .wait_until(WAIT, || async {
+            std::fs::read_to_string(&marker).is_ok_and(|text| !text.is_empty())
+        })
+        .await?;
+    assert_eq!(std::fs::read_to_string(&marker)?, "A\n");
+
+    let missing = server
+        .post_json("/api/media/album/update/missing", &json!({}))
+        .await?;
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
 
     server.shutdown().await
 }
@@ -138,8 +118,13 @@ async fn reset_rebuilds_the_index() -> Result<()> {
     let response = server.post_json("/api/reset", &json!({})).await?;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 
-    let types: Value = server.get("/api/media").await?.json().await?;
-    assert_eq!(types["types"]["album"], json!(1));
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        1
+    );
 
     server.shutdown().await
 }
@@ -363,11 +348,24 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
     env.write("library/B/book.toml", "title = \"Dune\"\n")?;
     let mut server = TestServer::start(&env).await?;
 
-    let album: Value = server.get("/api/media/album/Dune").await?.json().await?;
-    assert_eq!(album["album"]["id"], json!("Dune"));
+    let album = server
+        .post_view(&json!({
+            "predicate": { "media": "album", "id": "Dune" },
+            "branches": []
+        }))
+        .await?;
+    assert_eq!(
+        album["trees"]["album"]["Dune"]["album"]["id"],
+        json!("Dune")
+    );
 
-    let book: Value = server.get("/api/media/book/Dune").await?.json().await?;
-    assert_eq!(book["book"]["id"], json!("Dune"));
+    let book = server
+        .post_view(&json!({
+            "predicate": { "media": "book", "id": "Dune" },
+            "branches": []
+        }))
+        .await?;
+    assert_eq!(book["trees"]["book"]["Dune"]["book"]["id"], json!("Dune"));
 
     server.shutdown().await
 }

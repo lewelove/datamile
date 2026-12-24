@@ -140,14 +140,10 @@ impl Fixture {
 
     async fn wait_until_indexed(&self) {
         let client = local_client();
-        let url = format!("http://127.0.0.1:{}/api/media", self.port);
         let deadline = std::time::Instant::now() + READY_TIMEOUT;
 
         while std::time::Instant::now() < deadline {
-            if let Ok(response) = client.get(&url).send().await
-                && let Ok(body) = response.json::<Value>().await
-                && has_media_types(&body, self.types)
-            {
+            if all_media_types_indexed(&client, self.port, self.types).await {
                 return;
             }
 
@@ -161,12 +157,32 @@ impl Fixture {
     }
 }
 
-fn has_media_types(body: &Value, types: &[&str]) -> bool {
-    let counts = &body["types"];
+async fn all_media_types_indexed(
+    client: &reqwest::Client,
+    port: u16,
+    types: &[&str],
+) -> bool {
+    for media_type in types {
+        let Ok(response) = client
+            .post(format!("http://127.0.0.1:{port}/api/view"))
+            .json(&json!({ "predicate": { "media": media_type } }))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let Ok(body) = response.json::<Value>().await else {
+            return false;
+        };
+        let Some(targets) = body["targets"].as_array() else {
+            return false;
+        };
+        if targets.len() != ALBUMS_ON_DISK {
+            return false;
+        }
+    }
 
-    types
-        .iter()
-        .all(|media_type| counts[*media_type] == json!(ALBUMS_ON_DISK))
+    true
 }
 
 fn write_album(lib: &Path, name: &str) {

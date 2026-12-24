@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 
 /// The album count the daemon reports.
 async fn album_count(server: &TestServer) -> Result<u64> {
-    let types: Value = server.get("/api/media").await?.json().await?;
-    Ok(types["types"]["album"].as_u64().unwrap_or(0))
+    Ok(server
+        .view_targets(&json!({ "media": "album" }))
+        .await?
+        .len() as u64)
 }
 
 async fn wait_for_albums(server: &TestServer, expected: u64) -> Result<()> {

@@ -167,8 +167,13 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
         "{events:?}"
     );
 
-    let types: Value = server.get("/api/media").await?.json().await?;
-    assert_eq!(types["types"]["album"], json!(1));
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        1
+    );
 
     let mut fresh = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&fresh.next_text().await?)?;

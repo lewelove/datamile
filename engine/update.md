@@ -1,5 +1,8 @@
 # Update pass
 
+Owns: Update pass scope, changed-only Logic evaluation, facet value hook pass, and atomic publish.
+Code homes: crates/datamile-domain, crates/datamile-server
+
 An Update pass compiles dirty and new Entities, evaluates Logic for them, and
 publishes one new Entity index. Only one Update pass runs at a time.
 
@@ -16,14 +19,14 @@ observed facet values. It rebuilds Filter bitmaps, Facet value bitmaps, Order
 sequences, and Order keyed bitmaps. The pass reuses stored Filter, Facet, and
 Order results for clean Entities because their Lock bytes and hook code stay the
 same. A configuration Reload replaces hook code and uses the full batch
-evaluation path in `logic-runtime.md`.
+evaluation path in `engine/runtime.md`.
 
 ## Atomic publish
 
 The pass builds the next Entity index on a copy of the current index. It
 publishes the copy only when every step succeeds:
 
-- The Entity ownership check in `locations.md`.
+- The Entity ownership check in `model/locations.md`.
 - Entity Logic evaluation and upsert.
 - The Facet `values` hook result.
 - The sequence and bitmap rebuild.

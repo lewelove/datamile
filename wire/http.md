@@ -1,5 +1,8 @@
 # HTTP API
 
+Owns: HTTP read routes and the /api/init snapshot shared with the socket INIT frame.
+Code homes: crates/datamile-server
+
 This document owns the `/api/init` snapshot and its use by HTTP clients. Domain
 documents own the sections inside the snapshot and the routes that belong to
 their domain.
@@ -28,14 +31,14 @@ their domain.
 | --- | --- |
 | `revision` | Monotonic number for the committed server state. Each state publish increases it. |
 | `media` | Declared Media type names in natural name order. |
-| `filters` | Filter names in natural name order. `logic-model.md` owns their meaning. |
-| `orders` | Order names in natural name order. `logic-model.md` owns their meaning. |
-| `facets` | Facet names in natural name order, each mapped to its ordered facet value list. `logic-model.md` owns this shape. |
-| `presets` | Every Preset nested by role and name. `presets.md` owns this shape. |
-| `actions` | Declared Action names in natural name order. `actions.md` owns this shape. |
+| `filters` | Filter names in natural name order. `engine/logic.md` owns their meaning. |
+| `orders` | Order names in natural name order. `engine/logic.md` owns their meaning. |
+| `facets` | Facet names in natural name order, each mapped to its ordered facet value list. `engine/logic.md` owns this shape. |
+| `presets` | Every Preset nested by role and name. `config/presets.md` owns this shape. |
+| `actions` | Declared Action names in natural name order. `config/actions.md` owns this shape. |
 | `ui_state` | The saved UI state object. |
 
-The WebSocket `INIT` frame in `ws.md` carries the same snapshot with a `type`
+The WebSocket `INIT` frame in `wire/ws.md` carries the same snapshot with a `type`
 field set to `"INIT"`. Both transports build the snapshot from the same server
 state.
 
@@ -44,9 +47,9 @@ state.
 | Method and path | Document | Meaning |
 | --- | --- | --- |
 | `GET /api/init` | This document | The snapshot above. |
-| `POST /api/view` | `view.md` | View query and Entity data read. |
-| `POST /api/x` | `actions.md` | Action resolution and execution. |
-| `GET /api/sessions` | `playback.md` | Current playback sessions. |
+| `POST /api/view` | `engine/view.md` | View query and Entity data read. |
+| `POST /api/x` | `config/actions.md` | Action resolution and execution. |
+| `GET /api/sessions` | `playback/playback.md` | Current playback sessions. |
 
 `CONFIG_UPDATE` on `/ws` tells a client to call `GET /api/init`. `MEDIA_UPDATE`
 tells a client to call `POST /api/view`. `SESSIONS_UPDATE` tells a client to
@@ -57,7 +60,7 @@ call `GET /api/sessions`.
 - `/api/init` carries configuration-derived data, the declared Media type list,
   the saved UI state, and the revision.
 - Every HTTP Entity data read uses `POST /api/view`. A live client reads Entity
-  data through open Views on `/ws` as defined in `ws.md` and
-  `web-app/view.md`.
+  data through open Views on `/ws` as defined in `wire/ws.md` and
+  `clients/web-app/view.md`.
 - `POST /api/state` saves UI state. The saved value appears in the next
   `GET /api/init` response or `INIT` frame.

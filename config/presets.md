@@ -1,5 +1,8 @@
 # Presets
 
+Owns: Preset identity, fields, references, View composition from Preset values, and wire emission.
+Code homes: crates/datamile-logic, crates/datamile-server
+
 A Preset is a named record in the interface layer. It carries ready-made View request values, interface text, and references to other Presets. It owns labels, descriptions, menus, action offerings, and ready-made View values for interfaces that want configured options. The engine validates Presets at configuration load. Presets serve as interface data for clients.
 
 Presets are optional for interfaces. An interface may ignore Presets entirely, read the snapshot sections, build its own menus, and send View requests directly. An interface that uses Presets reads them from `GET /api/init` and the socket `INIT` frame.
@@ -44,7 +47,7 @@ The definition accepts only these fields: `label`, `description`, `action`, `pre
 | `split` | absent | A ready-made View `split` list |
 | `presets` | empty | Ordered references to other Presets |
 
-`predicate`, `sequence`, and `split` use the exact shapes from `view.md` and the predicate and sequence grammar from `logic-model.md`.
+`predicate`, `sequence`, and `split` use the exact shapes from `engine/view.md` and the predicate and sequence grammar from `engine/logic.md`.
 
 - `predicate` is validated as a `PredicateExpr` against the declared primitives.
 - `sequence` is validated as a `Sequence` against the declared Orders.

@@ -1,6 +1,9 @@
 # View API
 
-The View query is one request object that selects targets, orders them, splits them into buckets, and projects row trees. `POST /api/view` returns the complete response document. The live `/ws` socket in `ws.md` uses the same request fields and the same response sections. This document owns their definitions.
+Owns: View request and response contracts, tree projection, buckets, validation, and cost.
+Code homes: crates/datamile-logic, crates/datamile-server
+
+The View query is one request object that selects targets, orders them, splits them into buckets, and projects row trees. `POST /api/view` returns the complete response document. The live `/ws` socket in `wire/ws.md` uses the same request fields and the same response sections. This document owns their definitions.
 
 ## Request
 
@@ -25,7 +28,7 @@ The request has exactly these top-level keys: `predicate`, `sequence`, `split`, 
 
 ### `predicate`
 
-The predicate grammar and evaluation are defined in `logic-model.md`. It is `true`, `false`, or one object from: media, media with id, filter, facet with optional value, order, `and`, `or`, `not`.
+The predicate grammar and evaluation are defined in `engine/logic.md`. It is `true`, `false`, or one object from: media, media with id, filter, facet with optional value, order, `and`, `or`, `not`.
 
 - An omitted predicate means `true`, the full universe `U`.
 - Unknown names, unknown fields, and wrong value types are errors that name the field path.
@@ -33,7 +36,7 @@ The predicate grammar and evaluation are defined in `logic-model.md`. It is `tru
 
 ### `sequence`
 
-The sequence shape and order rules are defined in `logic-model.md`. It is `{ "order"?: "name", "reverse"?: bool }` with at least one key.
+The sequence shape and order rules are defined in `engine/logic.md`. It is `{ "order"?: "name", "reverse"?: bool }` with at least one key.
 
 - An omitted sequence is `{ "reverse": false }`, the builtin identity sequence over `(media_type, id)` in natural order.
 - The sequence walks the Order's sequence form, which is the full universe `U` including the keyless tail.
@@ -62,7 +65,7 @@ The targets are the Entities in the sequence order that satisfy the predicate. E
 - A list of `Steps` paths applying to every target.
 - A map from Media type to a list of `Steps` paths. Each key must be a declared Media type. The map includes the Media types that receive trees.
 
-A branch is an entity-rooted `Steps` path as defined in `locator.md`. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock.
+A branch is an entity-rooted `Steps` path as defined in `model/locator.md`. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock.
 
 Tree rules:
 
@@ -199,8 +202,8 @@ Data absence is valid. A missing branch value stays absent. A missing array posi
 
 - The forms listed above are the complete predicate grammar. New predicates come from named primitives.
 - The response carries every matching target. The client slices the target list.
-- The response document is shared with `ws.md`; HTTP always returns the complete document. The live socket adds the `type`, `view`, and frame rules defined there.
-- View composition from Preset values is defined in `presets.md`. Presets carry
+- The response document is shared with `wire/ws.md`; HTTP always returns the complete document. The live socket adds the `type`, `view`, and frame rules defined there.
+- View composition from Preset values is defined in `config/presets.md`. Presets carry
   ready-made `predicate`, `sequence`, and `split` values that fit this request
   unchanged.
-- Action invocation over selected targets is defined in `actions.md`. View targets are already the target shape actions accept, except optional `steps`.
+- Action invocation over selected targets is defined in `config/actions.md`. View targets are already the target shape actions accept, except optional `steps`.

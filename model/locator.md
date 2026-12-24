@@ -1,5 +1,8 @@
 # Locator
 
+Owns: Locator and Steps syntax, empty paths, and the lock-rooted locator split.
+Code homes: crates/datamile-lock, crates/datamile-domain
+
 A locator is the path vocabulary shared by configuration, the Lua API, and the wire paths. It names one chain of steps into a table or a compiled Lock. Callers supply the Media type and schema.
 
 ## Types
@@ -47,8 +50,8 @@ An empty `Steps` is the identity path and returns its root unchanged.
 
 - `d.get(table)`, `d.get(table, nil)`, and `d.get(table, [])` all return the table itself.
 - A configuration read is lock-rooted, so an empty locator is invalid because the Media type is absent.
-- The View request `branches` has two distinct empty spellings. `branches: []` returns the full Lock envelope as the tree root. `branches: [[]]` is one branch with zero steps and returns the whole entity object as the tree root. See `view.md`.
-- An action target `steps` may be omitted or be `[]`. Both select the whole entity object. A non-empty `steps` selects the value at that path inside the entity. See `actions.md`.
+- The View request `branches` has two distinct empty spellings. `branches: []` returns the full Lock envelope as the tree root. `branches: [[]]` is one branch with zero steps and returns the whole entity object as the tree root. See `engine/view.md`.
+- An action target `steps` may be omitted or be `[]`. Both select the whole entity object. A non-empty `steps` selects the value at that path inside the entity. See `config/actions.md`.
 - An empty step list inside a walk returns the current value without further steps.
 
 ## Configuration reads
@@ -57,14 +60,14 @@ A Logic unit declares its reads as lock-rooted locators under `reads`: one strin
 
 A well-formed read that lands nowhere gives `nil` at runtime. For example, `album.tags.genre` gives `nil` when the `genre` tag is absent. The hook must tolerate the shape the Lock actually holds: a tag may be a scalar on one entity and a list on another.
 
-`d.get` accepts a locator on any table. Its per-VM path memo parses string paths once and walks a fresh path. See `logic-model.md` for read coverage and `logic-runtime.md` for chunks and the memo.
+`d.get` accepts a locator on any table. Its per-VM path memo parses string paths once and walks a fresh path. See `engine/logic.md` for read coverage and `engine/runtime.md` for chunks and the memo.
 
 ## Boundaries
 
 - The Locator owns locator and step syntax and the pure `expand_locator` split.
-- `view.md` owns the `branches` projection and the `tree` value.
-- `actions.md` owns the action target `{ media, id, steps? }` and the action context.
-- `locations.md` owns Location paths, canonicalization, and owner uniqueness.
+- `engine/view.md` owns the `branches` projection and the `tree` value.
+- `config/actions.md` owns the action target `{ media, id, steps? }` and the action context.
+- `model/locations.md` owns Location paths, canonicalization, and owner uniqueness.
 - A locator names one exact path. To apply a rule to every element of a list, name the list itself.
 - Steps are syntax-checked. Values are read from the Lock shape. A missing value stays absent or `nil`.
 - An index of `0` or above `2^53 - 1` is always an error. A leading zero in an index is an error.

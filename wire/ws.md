@@ -1,9 +1,12 @@
 # `/ws` socket
 
+Owns: The single /ws socket: connection lifecycle, update frames, View subscriptions, errors, and ordering.
+Code homes: crates/datamile-server
+
 One WebSocket endpoint carries the live push protocol. A connection holds the
 bootstrap snapshot, push-only update notifications, and named View
 subscriptions. The request fields and response sections for a View are defined
-in `view.md`. The snapshot shape is defined in `http.md`.
+in `engine/view.md`. The snapshot shape is defined in `wire/http.md`.
 
 ## Frames and directions
 
@@ -37,7 +40,7 @@ HTTP read route named by the frame.
 4. After `INIT`, the client can call HTTP read routes and send `VIEW_REQUEST`
    frames.
 
-`INIT` carries the snapshot from `http.md` with `"type": "INIT"` and the
+`INIT` carries the snapshot from `wire/http.md` with `"type": "INIT"` and the
 current `revision`. It replaces all earlier server state for the client.
 
 ## Revision
@@ -124,7 +127,7 @@ connection. A client can use names such as `"grid"`, `"focus"`, or `"queue"`.
 
 - `view` is required and must be a non-empty string.
 - `predicate`, `sequence`, `split`, and `branches` have the exact shapes and
-  defaults in `view.md`.
+  defaults in `engine/view.md`.
 - Unknown request fields fail with `VIEW_ERROR`.
 - If `view` is not open, this opens it.
 - If `view` is open, this replaces its request and its last-sent state.
@@ -149,7 +152,7 @@ connection. A client can use names such as `"grid"`, `"focus"`, or `"queue"`.
 
 ### `INIT`
 
-The current snapshot from `http.md` with `"type": "INIT"`.
+The current snapshot from `wire/http.md` with `"type": "INIT"`.
 
 ### `VIEW`
 
@@ -286,11 +289,11 @@ receives a fresh `INIT`, fetches the HTTP read routes it needs, and sends
 
 - `/ws` is the only WebSocket endpoint. This document owns its connection,
   frames, ordering, and View subscription lifecycle.
-- `http.md` owns the `INIT` snapshot shape and HTTP read routes.
-- `view.md` owns the View request and response sections shared with HTTP.
-- `presets.md`, `logic-model.md`, `actions.md`, and `playback.md` own the shapes
+- `wire/http.md` owns the `INIT` snapshot shape and HTTP read routes.
+- `engine/view.md` owns the View request and response sections shared with HTTP.
+- `config/presets.md`, `engine/logic.md`, `config/actions.md`, and `playback/playback.md` own the shapes
   of the snapshot sections and the state behind update frames.
-- `web-app/view.md` owns the web client View set, request updates, offline
+- `clients/web-app/view.md` owns the web client View set, request updates, offline
   behavior, and data use.
 - Update frames are notifications. Resource data comes from HTTP read routes or
   open View subscriptions.

@@ -1,41 +1,128 @@
 # Design
 
-This folder holds the target model of the whole codebase. Documents are
-grouped by area, for example `web-app/view.md`. Each document owns one part
-and describes the target state. The model covers the crates, `interfaces/`,
-and `actions/`.
+This folder states the technical requirements for the whole codebase: the
+crates, `interfaces/`, and `actions/`. A design document is a build target. An
+implementer builds its part from the document alone and makes no product
+decision of its own. A reviewer reads the code and the document and says
+"matches" or "does not match".
 
-## Documents
+Design states the target system in the present tense. Code that differs from a
+design document is unfinished relative to the target.
 
-| Document | Owns |
+## How design relates to the other documents
+
+| Location | Holds | Answers |
+| --- | --- | --- |
+| `design/` | The target system | What must be true |
+| `docs/generated/` | Reading material for a user | How to use it |
+| `docs/adr/` | Numbered decisions | Why we chose this |
+| `specs/` | One change from today's code to design | What moves now |
+| `notes/`, `exp/` | Dated findings and measurements | What we measured |
+
+A design document never mentions a build status, a plan, a retired name, or a
+former shape. A target the code lacks reads exactly like any other requirement.
+A spec names the movement from today's code to the design.
+
+## Document shape
+
+Every design document has this shape:
+
+```
+# Title
+
+Owns: one line naming the subject of this document.
+Code homes: <path>, <path>
+
+<body>
+
+## Boundaries
+```
+
+- The header block comes first, directly under the title.
+- `Owns:` is one line. It names what this document owns.
+- `Code homes:` lists the paths this document targets. One path, or more on
+  one line separated by commas.
+- The body holds sections in any order.
+- `## Boundaries` is the last section. It names the documents that own the
+  adjacent parts, and what this document owns.
+- Every path inside a design document is relative to `design/`, for example
+  `engine/view.md`.
+
+## Rules
+
+1. **One owner per fact.** The document that defines a shape owns it. Every
+   other document names the path and links to the owner.
+2. **Present tense, target state.** Write "the server sends", not "the server
+   will send". Write the target as a fact. A requirement holds for the target
+   system whether or not the code has it yet.
+3. **Positive statements.** State what the thing is: purpose, shape, inputs,
+   outputs, invariants, and behavior. A prohibition is allowed where it
+   constrains behavior at a boundary, for example "a hook cannot change the
+   value another run receives". State the positive rule next to it wherever one
+   exists. Never name a retired route, a former field, or a build status.
+4. **Exact contracts.** Pin these byte for byte: wire frames and messages, route
+   paths, status codes and error body keys, snapshot keys, file formats on disk
+   (Lock, instance file, cache layout), configuration DSL names and fields, CLI
+   commands and flags, Lua API names with argument and return shapes.
+5. **Exact rules.** Pin these exactly, independent of code shape: order, dedup,
+   tie-breaks, validation conditions, which error fires first, failure
+   behavior, atomicity, state ownership, precedence, and missing-data rules.
+6. **Implementation shape is a requirement.** Design names the module layout
+   inside a crate (which module owns what), the names of types and functions
+   that cross a module seam or that a lint or DAG guard sees, the dependency
+   direction between crates and modules, and any data structure choice that
+   determines observable behavior. Field names of a record that crosses a
+   boundary belong to its contract. Private helper names, local loop and
+   algorithm structure, and line-level code stay in code.
+7. **Measured numbers go elsewhere.** A constant that a caller observes or
+   that guards behavior is a requirement, such as the 16 open View cap or the
+   `2^53 - 1` index limit. A measured cost (timing, size, gate constant from a
+   run) lives in `exp/` or `notes/` with a date. Design states the rule that
+   consumes the measurement.
+8. **Errors.** Fix the status, the JSON keys of the body, and which identifier
+   the message names, such as the field path, the Media type, or both Targets.
+   The message prose is free. Tests assert the status and the named
+   identifiers.
+9. **Examples are required.** Every abstract rule carries a concrete example.
+   JSON wire bodies and Lua declaration or configuration snippets show the
+   contract shape. Rust appears as type and function signatures only, never as
+   function bodies.
+10. **Rationale stays small.** One short "because" sentence is allowed inline
+    where a rule would otherwise look arbitrary. A trade-off study goes to an
+    ADR, and the document names it. A document does not argue its rules at
+    length.
+
+## Changing design
+
+- Only a design change edits `design/`. The change is a commit on the `design`
+  branch.
+- When implementation shows that the design is unclear, contradictory, or
+  impractical, stop and discuss the conflict with the user. Do not edit design
+  to match the implementation.
+- A gap row in the map below names a code home with no owner document yet. A gap
+  is closed by writing the document. A topic whose target is not decided does
+  not belong here and gets no row.
+
+## Code-home map
+
+Every code home in the repository has one row. The owner column names the
+design documents that cover it. `gap` marks a code home with no owner document
+yet. `none` marks a code home with no behavior of its own.
+
+| Code home | Owner documents |
 | --- | --- |
-| `locator.md` | Locator and Steps syntax, empty paths, and lock-rooted locator split. |
-| `locations.md` | Absolute Location paths, owner uniqueness, and derived owner lookup. |
-| `logic-model.md` | Filter, Order, and Facet primitives, predicate and sequence grammar, facet value order, and snapshot sections. |
-| `logic-runtime.md` | Bytecode chunks, worker pool, measured gate, `d.get` path memo, and configuration swap. |
-| `update.md` | Update pass scope, changed-only Logic evaluation, facet value hook pass, and atomic publish. |
-| `view.md` | View request and response contract shared by HTTP and the live socket. |
-| `presets.md` | Preset identity, fields, action Presets, references, View composition from Preset values, and wire emission. |
-| `actions.md` | Action declaration, targets, context, resolution, `/api/x`, and the CLI caller. |
-| `playback.md` | `d.mpd`, `music_directory`, session state, elapsed time, state pipeline, and playback Actions. |
-| `http.md` | HTTP read routes and the `/api/init` snapshot shared with the socket `INIT` frame. |
-| `ws.md` | The single `/ws` socket: connection lifecycle, update frames, view subscriptions, errors, and ordering. |
-| `web-app/view.md` | Web client data sources, the open View set, request updates, offline behavior, summary map, and prewarmer order. |
-
-## Coverage gaps
-
-These areas are not modeled in this folder yet:
-
-- Lock schema, Compile, and Discovery.
-- Images, image masters, and image routes.
-- Configuration DSL and its Lua helper surface.
-- General CLI. The Action caller is in `actions.md`.
-- HTTP security, system control routes, and UI state persistence and sync.
-- Search and pagination.
-- Interface declarations beyond Presets.
-- Literal target lists and playlist compositions.
-- MPD playlists, outputs, stickers, range delete, and database update.
-- Persistent worker VMs across passes and a content-addressed Logic result cache.
-- Per-target Action runs and batched streaming.
-- Lua calls into Actions.
-- Portable Locks with relative roots.
+| `crates/datamile` | gap |
+| `crates/datamile-cache` | gap |
+| `crates/datamile-domain` | `model/locator.md`, `model/locations.md`, `engine/logic.md`, `engine/runtime.md`, `engine/update.md` |
+| `crates/datamile-fs` | gap |
+| `crates/datamile-images` | gap |
+| `crates/datamile-lock` | `model/locator.md` |
+| `crates/datamile-logic` | `engine/logic.md`, `engine/runtime.md`, `engine/view.md`, `config/presets.md` |
+| `crates/datamile-mpd` | `playback/playback.md` |
+| `crates/datamile-server` | `wire/http.md`, `wire/ws.md`, `model/locations.md`, `engine/update.md`, `engine/view.md`, `config/actions.md`, `playback/playback.md` |
+| `crates/datamile-stdlib` | gap |
+| `crates/datamile-tests` | none |
+| `interfaces/web-app` | `clients/web-app/view.md` |
+| `actions/python` | gap |
+| `actions/rust` | gap |
+| `actions/rust/libactions` | gap |

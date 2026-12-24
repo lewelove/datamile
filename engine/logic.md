@@ -1,8 +1,11 @@
 # Logic model
 
-Logic units are the engine primitives over compiled Entities. There are three kinds: Filter, Order, and Facet. Each declares what parts of a Lock it reads and one pure hook. The engine runs each unit once per Entity per covering read during configuration load, Reload, Reset, and Update pass, then keeps the evaluated result in the Entity index. An Update pass evaluates changed and new Entities as defined in `update.md`. A View query reads precomputed bitmaps and cached sequences.
+Owns: Filter, Order, and Facet primitives, predicate and sequence grammar, facet value order, and snapshot sections.
+Code homes: crates/datamile-logic, crates/datamile-domain
 
-Logic units carry engine data: name, reads, hooks, and the Facet value order. Interface data lives in Presets (`presets.md`).
+Logic units are the engine primitives over compiled Entities. There are three kinds: Filter, Order, and Facet. Each declares what parts of a Lock it reads and one pure hook. The engine runs each unit once per Entity per covering read during configuration load, Reload, Reset, and Update pass, then keeps the evaluated result in the Entity index. An Update pass evaluates changed and new Entities as defined in `engine/update.md`. A View query reads precomputed bitmaps and cached sequences.
+
+Logic units carry engine data: name, reads, hooks, and the Facet value order. Interface data lives in Presets (`config/presets.md`).
 
 ## One universe
 
@@ -28,7 +31,7 @@ datamile.facet(name, {
 ```
 
 - `name` is unique within its kind and is the name used by predicates, sequences, splits, and the snapshot sections.
-- `reads` is one lock-rooted locator string or a non-empty list of locator strings. See `locator.md`.
+- `reads` is one lock-rooted locator string or a non-empty list of locator strings. See `model/locator.md`.
 - `match`, `sort`, and `select` are required Lua functions.
 - Every Logic unit declares a read. A unit with an empty read list fails configuration load.
 
@@ -137,7 +140,7 @@ top-level keys `filters`, `orders`, and `facets`:
 - `facets` is an object keyed by Facet name in natural name order. Each value is that Facet's ordered facet value array from the `values` order after evaluation, or an empty array before an evaluation pass.
 - `CONFIG_UPDATE` tells a client that the snapshot changed. A pass that changes a Facet's ordered facet values sends `CONFIG_UPDATE`. The client calls `GET /api/init` for the current snapshot.
 
-Presets carry the interface layer and are defined in `presets.md`. Interfaces that ignore presets may still read the snapshot sections to discover primitive names and facet value order.
+Presets carry the interface layer and are defined in `config/presets.md`. Interfaces that ignore presets may still read the snapshot sections to discover primitive names and facet value order.
 
 ## Load-time rules
 
@@ -204,5 +207,5 @@ datamile.order("title", {
 - The forms listed above are the complete predicate grammar. New predicates come from named primitives.
 - The Media type scopes reads and read chunks. Every bitmap is over `U`.
 - Facet `values` orders facet values. It is engine data used in buckets and the snapshot. Interface labels live in Presets.
-- The bytecode runtime, chunk storage, worker pool, and `d.get` path memo belong to `logic-runtime.md`.
-- The View request and response, including `split` and `buckets`, belong to `view.md`. The live socket belongs to `ws.md`.
+- The bytecode runtime, chunk storage, worker pool, and `d.get` path memo belong to `engine/runtime.md`.
+- The View request and response, including `split` and `buckets`, belong to `engine/view.md`. The live socket belongs to `wire/ws.md`.

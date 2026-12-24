@@ -1,5 +1,8 @@
 # Locations and owner uniqueness
 
+Owns: Absolute Location paths, path owner uniqueness, and derived owner lookup.
+Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-server
+
 A Location is the path from the Lock to the outside world. Every non-virtual Location stores a canonical absolute path. Within one Media type, one canonical path has at most one non-virtual owner Target. Across Media types, the same path may have one owner in each type.
 
 ## Absolute paths

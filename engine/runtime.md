@@ -1,5 +1,8 @@
 # Logic runtime
 
+Owns: Bytecode chunks, the worker pool, the measured gate, the d.get path memo, and configuration swap.
+Code homes: crates/datamile-logic, crates/datamile-domain, crates/datamile-server
+
 The runtime evaluates Logic primitives from precompiled bytecode chunks. It stores chunks in RAM, runs them on a shared worker pool or a warm actor VM, applies results atomically to the Entity index, and memoizes `d.get` path parsing per VM.
 
 ## Bytecode chunks
@@ -48,7 +51,7 @@ A shared cursor finishes work out of order. Each worker returns its item index w
 
 ## Batch evaluation and the measured gate
 
-Configuration reload, index reset, and startup index build share one batch evaluation path in the server layer. The Update pass evaluates only changed and new Entities as defined in `update.md`.
+Configuration reload, index reset, and startup index build share one batch evaluation path in the server layer. The Update pass evaluates only changed and new Entities as defined in `engine/update.md`.
 
 The choice between the shared pool and the warm actor VM follows measured costs:
 
@@ -87,4 +90,4 @@ The `d.get` contract covers the argument count check, nil and empty path behavio
 - The pool decision uses measured costs. Each pass measures again.
 - The memo caches path parsing.
 - This runtime uses the same evaluation path for every Media type and works from chunk handles.
-- The predicate grammar, sequence rules, and primitive semantics belong to `logic-model.md`. The View query belongs to `view.md`. Update pass scope belongs to `update.md`. Chunk handle extraction is an internal contract between the domain VM and `LogicEngine`.
+- The predicate grammar, sequence rules, and primitive semantics belong to `engine/logic.md`. The View query belongs to `engine/view.md`. Update pass scope belongs to `engine/update.md`. Chunk handle extraction is an internal contract between the domain VM and `LogicEngine`.

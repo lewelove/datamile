@@ -1,5 +1,8 @@
 # Playback and MPD
 
+Owns: d.mpd, music_directory, session state, elapsed time, the state pipeline, and playback Actions.
+Code homes: crates/datamile-mpd, crates/datamile-domain, crates/datamile-server
+
 Playback changes are configuration Actions. They call the `d.mpd` primitives to read and change an MPD session. One live state pipeline builds the session state returned by `GET /api/sessions` and `d.mpd.state()` from the same raw MPD sample and the current Entity index.
 
 ## `d.mpd` namespace
@@ -115,7 +118,7 @@ object:
 - `items` comes from MPD `playlistinfo`. Each item has its MPD `id`, 0-based `position`, absolute `path`, MPD song tags `title`, `artist`, `album`, `duration`, and `owners`.
 - `title`, `artist`, `album`, and `duration` come from MPD song tags. A missing tag is `null`. Entity tags come from the Lock through Views and Actions.
 - `path` is the absolute form of MPD `file`. A remote URL stays as MPD reports it.
-- `owners` is the Datamile field on an item. It is the list of Targets whose `location.path` equals `path`, sorted by Target identity. The owner uniqueness rule in `locations.md` makes Media type unique inside an owner list. An unindexed path has `owners: []`.
+- `owners` is the Datamile field on an item. It is the list of Targets whose `location.path` equals `path`, sorted by Target identity. The owner uniqueness rule in `model/locations.md` makes Media type unique inside an owner list. An unindexed path has `owners: []`.
 - A client joins a queue item or the current item to Entity Lock data by its `owners` `(media, id)` pair. Entity tags, objects, images, and nodes come from a View. The MPD song tags stay as the fallback when there is no owner or no tree.
 - `d.mpd.state()` returns one session object.
 
@@ -145,7 +148,7 @@ All playback state changes go through one builder. It takes the last raw MPD sam
 
 ## Playback Actions and wire
 
-Playback changes are ordinary Actions under `actions.md`. `POST /api/x` is the one action call shape. The client call shape is a client convention.
+Playback changes are ordinary Actions under `config/actions.md`. `POST /api/x` is the one action call shape. The client call shape is a client convention.
 
 - A playback Action receives file Node Targets. Each target's `value` has a `location`; the action checks `location.kind == "file"` and raises an error for any other value.
 - The action reads `target.value.location.path` and passes the paths to `d.mpd.replace`, `d.mpd.add`, or another command.
@@ -172,7 +175,7 @@ datamile.action("play", {
 
 ## Fixed playback routes
 
-Playback changes use configuration Actions under `actions.md` through `POST /api/x`. Playback state is read through `GET /api/sessions`.
+Playback changes use configuration Actions under `config/actions.md` through `POST /api/x`. Playback state is read through `GET /api/sessions`.
 
 The socket carries the push-only `SESSIONS_UPDATE` frame. Clients read playback state from `GET /api/sessions`. The actor accepts the primitives that `d.mpd` maps to, and clients pick an owner by Media type.
 
@@ -181,7 +184,7 @@ The socket carries the push-only `SESSIONS_UPDATE` frame. Clients read playback 
 - MPD is the player in this model. The `sessions` list carries one entry per player.
 - The client ranks owners. The server returns every owner for a path. The web
   client builds its `"queue"` View from album owner ids as defined in
-  `web-app/view.md`.
+  `clients/web-app/view.md`.
 - The playback Action checks its own target shapes and fails loudly.
 - A client records the queue source when it issues the queue action. Path owners map playing files to work owners.
-- Locations use absolute paths (`locations.md`).
+- Locations use absolute paths (`model/locations.md`).

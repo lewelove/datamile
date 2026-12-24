@@ -1,5 +1,8 @@
 # Actions
 
+Owns: Action declaration, targets, context, resolution, /api/x, and the CLI caller.
+Code homes: crates/datamile-domain, crates/datamile-server, crates/datamile
+
 An Action is a configured side-effecting command over an ordered list of Targets. The resolver maps request targets against the in-memory Entity index, then `run(ctx)` is called once with every Target in `ctx.targets`. Actions are the only way a configuration performs side effects such as playback changes.
 
 ## Declaration
@@ -23,7 +26,7 @@ declared names in natural name order:
 }
 ```
 
-An Action carries a name and a `run` function. Presets carry Action labels, descriptions, and offerings (`presets.md`). `CONFIG_UPDATE` tells a client to call
+An Action carries a name and a `run` function. Presets carry Action labels, descriptions, and offerings (`config/presets.md`). `CONFIG_UPDATE` tells a client to call
 `GET /api/init` for the current snapshot.
 
 ## Target
@@ -34,7 +37,7 @@ An Action carries a name and a `run` function. Presets carry Action labels, desc
 
 - `media` is required, non-empty, and a declared Media type.
 - `id` is required, non-empty, and a non-null string.
-- `steps` is optional. Present `steps` is a `Steps` list from `locator.md`, inside the Entity, and may be empty. Omitted is valid. `steps: null` fails validation.
+- `steps` is optional. Present `steps` is a `Steps` list from `model/locator.md`, inside the Entity, and may be empty. Omitted is valid. `steps: null` fails validation.
 - Unknown keys are errors.
 
 `steps` value modes:
@@ -87,7 +90,7 @@ Resolution runs against the in-memory Entity index.
 5. An unknown Entity id fails the whole request with `404`.
 6. A well-formed `steps` path that lands nowhere gives `value = nil`. The target stays in the request.
 7. Each request target produces one context target in order. Duplicate targets each produce an entry.
-8. When the request executes, the full-Lock bytecode chunk is loaded and called once per distinct `(media, id)`. Every target of that Entity shares the resulting table. See `logic-runtime.md`.
+8. When the request executes, the full-Lock bytecode chunk is loaded and called once per distinct `(media, id)`. Every target of that Entity shares the resulting table. See `engine/runtime.md`.
 
 Action names are exact. A near-miss name fails as unknown instead of matching another action.
 
@@ -166,4 +169,4 @@ datamile x NAME [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 - Steps are syntax-checked only.
 - A View produces the ordered target list first. The client sends that list to `/api/x`.
 - `targets` entries name one Entity and optional steps inside it. A target needs `media` and `id`.
-- Actions, their names, and their side effects belong to configuration. Playback actions are declared configuration that calls `d.mpd` (see `playback.md`).
+- Actions, their names, and their side effects belong to configuration. Playback actions are declared configuration that calls `d.mpd` (see `playback/playback.md`).

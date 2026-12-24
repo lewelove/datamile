@@ -99,14 +99,6 @@ impl MediaState {
         inits.dedup();
         inits
     }
-
-    /// The canonical MPD music directory, resolved against the config dir.
-    #[must_use]
-    pub fn mpd_base(&self) -> Option<PathBuf> {
-        let raw = self.mpd.music_directory.as_deref()?;
-        let path = datamile_fs::resolve_path(raw, &self.config_dir);
-        Some(path.canonicalize().unwrap_or(path))
-    }
 }
 
 /// Opens a Lua VM with the whole DSL installed and `init.lua` evaluated.

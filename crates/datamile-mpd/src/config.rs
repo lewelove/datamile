@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -5,7 +7,7 @@ const DEFAULT_PORT: u16 = 6600;
 
 /// MPD transport settings declared under `d.config({ mpd = { ... } })`.
 ///
-/// `music_directory` must match MPD's own setting: playable URIs are the locks'
+/// `music_directory` must match MPD's own setting: MPD URIs are the locks'
 /// absolute paths with this base subtracted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -48,5 +50,53 @@ impl MpdConfig {
             self.port = port;
         }
         self
+    }
+
+    /// Checks the `mpd` block before a configuration load can finish.
+    ///
+    /// When MPD is enabled, `music_directory` is required and must be an
+    /// absolute path. When MPD is disabled, the value is optional and any
+    /// value is accepted.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+
+        let Some(raw) = self.music_directory.as_deref() else {
+            return Err(
+                "mpd.music_directory is required when mpd.enabled is true".to_string()
+            );
+        };
+
+        if !Path::new(raw).is_absolute() {
+            return Err(format!(
+                "mpd.music_directory must be an absolute path, got '{raw}'"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// The configured music directory as an absolute path.
+    ///
+    /// A canonical path is returned when the directory already exists, so a
+    /// configured path with `..` or a symlink compares equal to the canonical
+    /// Location paths the index stores. A missing directory keeps the
+    /// configured absolute path.
+    pub fn music_directory_path(&self) -> Result<PathBuf, String> {
+        let raw = self
+            .music_directory
+            .as_deref()
+            .ok_or_else(|| "mpd.music_directory is not configured".to_string())?;
+        let path = PathBuf::from(raw);
+
+        match path.canonicalize() {
+            Ok(canonical) => Ok(canonical),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(error) => Err(format!(
+                "cannot resolve mpd.music_directory '{}': {error}",
+                path.display()
+            )),
+        }
     }
 }

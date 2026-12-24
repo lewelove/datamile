@@ -1,51 +1,8 @@
 use serde_json::json;
 
+use crate::actor::MpdEngine;
+use crate::commands::MpdCommand;
 use crate::config::MpdConfig;
-use crate::status::{MpdPlayState, RawMpdStatus, RawQueueSong};
-
-/// The wire state is lowercase so the WebSocket payload can be forwarded as is.
-#[test]
-fn play_state_serializes_lowercase() {
-    assert_eq!(
-        serde_json::to_value(MpdPlayState::Play).unwrap(),
-        json!("play")
-    );
-    assert_eq!(
-        serde_json::to_value(MpdPlayState::Pause).unwrap(),
-        json!("pause")
-    );
-    assert_eq!(
-        serde_json::to_value(MpdPlayState::Stop).unwrap(),
-        json!("stop")
-    );
-}
-
-/// A raw snapshot carries no Datamile identifiers; callers add them.
-#[test]
-fn raw_status_serializes_queue_without_media_fields() {
-    let status = RawMpdStatus {
-        state: MpdPlayState::Pause,
-        file: "Artist/Album/01.flac".to_string(),
-        elapsed: 12.5,
-        duration: 240.0,
-        title: Some("Track".to_string()),
-        artist: Some("Artist".to_string()),
-        queue: vec![RawQueueSong {
-            id: 0,
-            file: "Artist/Album/01.flac".to_string(),
-            title: Some("Track".to_string()),
-            artist: Some("Artist".to_string()),
-        }],
-    };
-
-    let value = serde_json::to_value(&status).unwrap();
-
-    assert_eq!(value["state"], json!("pause"));
-    assert_eq!(value["queue"][0]["id"], json!(0));
-    assert_eq!(value["queue"][0]["file"], json!("Artist/Album/01.flac"));
-    assert!(value["queue"][0].get("media_id").is_none());
-    assert!(value["queue"][0].get("node_index").is_none());
-}
 
 /// Every field has a sane default so an empty `mpd` table still connects.
 #[test]
@@ -83,4 +40,81 @@ fn mpd_config_round_trips() {
     let back: MpdConfig = serde_json::from_value(json).expect("deserialize");
 
     assert_eq!(config, back);
+}
+
+/// Enabled MPD requires an absolute music directory and the error names the key.
+#[test]
+fn mpd_music_directory_validation_names_the_key() {
+    let missing = MpdConfig::default();
+    let error = missing.validate().expect_err("missing directory must fail");
+    assert!(error.contains("mpd.music_directory"), "{error}");
+
+    let relative = MpdConfig {
+        music_directory: Some("../library".to_string()),
+        ..MpdConfig::default()
+    };
+    let error = relative
+        .validate()
+        .expect_err("relative directory must fail");
+    assert!(error.contains("mpd.music_directory"), "{error}");
+    assert!(error.contains("../library"), "{error}");
+
+    let absolute = MpdConfig {
+        music_directory: Some("/music".to_string()),
+        ..MpdConfig::default()
+    };
+    absolute.validate().expect("absolute directory must load");
+
+    let disabled = MpdConfig {
+        enabled: false,
+        music_directory: Some("../library".to_string()),
+        ..MpdConfig::default()
+    };
+    disabled
+        .validate()
+        .expect("disabled MPD ignores the directory rule");
+}
+
+/// A detached engine fails each command with the operation name.
+#[test]
+fn unavailable_engine_errors_name_the_operation() {
+    let engine = MpdEngine::unavailable();
+
+    let error = engine
+        .execute(MpdCommand::Clear)
+        .expect_err("a detached engine has no connection");
+    assert!(error.contains("clear"), "{error}");
+
+    let error = engine
+        .execute(MpdCommand::Remove { id: 7 })
+        .expect_err("a detached engine has no connection");
+    assert!(error.contains("remove"), "{error}");
+}
+
+/// Each `d.mpd` command names its operation for connection-down errors.
+#[test]
+fn command_operations_are_stable() {
+    let cases = [
+        (MpdCommand::Clear, "clear"),
+        (MpdCommand::Shuffle, "shuffle"),
+        (MpdCommand::Remove { id: 7 }, "remove"),
+        (MpdCommand::Move { id: 7, position: 2 }, "move"),
+    ];
+
+    for (command, name) in cases {
+        assert_eq!(command.operation(), name);
+    }
+}
+
+/// The `single` mode serialization stays lowercase for the session object.
+#[test]
+fn single_mode_serializes_lowercase() {
+    assert_eq!(
+        serde_json::to_value(crate::SingleMode::Disabled).expect("serialize"),
+        json!("disabled")
+    );
+    assert_eq!(
+        serde_json::to_value(crate::SingleMode::Oneshot).expect("serialize"),
+        json!("oneshot")
+    );
 }

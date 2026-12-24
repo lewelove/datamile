@@ -28,7 +28,7 @@ fn node_sort_run(decl: &str) -> Result<TestEnv> {
     env.add_album("A", &[])?;
     env.write_config(&format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         {decl}
         local album = d.media("album", {{
             init = "{lib}",
@@ -203,6 +203,7 @@ fn ctx_hooks_populate_the_compilation_context() -> Result<()> {
     env.write("library/A/01.flac", "audio")?;
     env.write_config(&format!(
         r#"
+        d.config({{ mpd = {{ enabled = false }} }})
         local track = d.node("track", {{
             ctx = function(ctx)
                 ctx.marker = ctx.parent.marker .. "-track"
@@ -245,6 +246,7 @@ fn cyclic_objects_fail_the_compile() -> Result<()> {
     env.write("library/A/album.toml", "album = \"A\"\n")?;
     env.write_config(&format!(
         r#"
+        d.config({{ mpd = {{ enabled = false }} }})
         local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
@@ -271,6 +273,7 @@ fn compile_refuses_to_read_a_lock_file() -> Result<()> {
     env.write("library/A/album.lock.json", "{}")?;
     env.write_config(&format!(
         r#"
+        d.config({{ mpd = {{ enabled = false }} }})
         local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
@@ -302,6 +305,7 @@ fn multi_level_tree_nests_seasons_and_episodes() -> Result<()> {
     env.write("library/Show/Season 1/E01.mkv", "video")?;
     env.write_config(&format!(
         r#"
+        d.config({{ mpd = {{ enabled = false }} }})
         local episode = d.node("episode", {{
             select = function(ctx)
                 return d.fs.files(ctx.path, {{ ext = "mkv", paths_only = true }})
@@ -355,7 +359,7 @@ fn compile_stores_absolute_paths_for_outside_and_symlinked_nodes() -> Result<()>
     let env = TestEnv::blank()?;
     env.write_config(&format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local item = d.node("item", {{
             select = function(_ctx) return {{ "../shared.flac", "link.flac" }} end,
         }})

@@ -27,7 +27,7 @@ pub fn object_count(cache: &Path) -> Result<usize> {
 pub fn album_schema(env: &TestEnv, decls: &str) -> String {
     format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,

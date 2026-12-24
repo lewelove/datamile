@@ -257,7 +257,7 @@ async fn a_duplicate_path_fails_the_pass_and_keeps_the_previous_index() -> Resul
     let shared = env.library().join("shared.flac");
     env.write_config(&format!(
         r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
 
 local item = d.node("item", {{
     select = function(_ctx) return {{ "{shared}" }} end,

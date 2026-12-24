@@ -21,6 +21,7 @@ datamile-fs = { workspace = true }
 datamile-lock = { workspace = true }
 datamile-server = { workspace = true }
 datamile-domain = { workspace = true }
+datamile-mpd = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }

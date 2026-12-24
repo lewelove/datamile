@@ -578,7 +578,8 @@ fn two_type_dsl(albums: &Path, shows: &Path, cache: &Path) -> String {
     format!(
         r#"
 d.config({{
-    storage = {{ cache = "{cache}" }}
+    storage = {{ cache = "{cache}" }},
+    mpd = {{ enabled = false }},
 }})
 
 local track = d.node("track", {{

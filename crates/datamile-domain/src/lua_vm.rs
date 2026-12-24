@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use datamile_lock::Step;
@@ -13,6 +14,7 @@ use serde::de::DeserializeOwned;
 use crate::action::{ActionInput, ActionLock};
 use crate::config::{ActionNames, DomainConfig, InterfaceDef};
 use crate::lua_state::{CompileGuard, EngineState};
+use crate::mpd_action::{MpdActionHost, build_mpd_table};
 
 const LUA_CORE: &str = include_str!("core.lua");
 const LUA_CONFIG: &str = include_str!("config.lua");
@@ -26,6 +28,7 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 pub struct MediaVm {
     pub(crate) lua: Lua,
     pub(crate) manifest: Option<LogicManifest>,
+    pub(crate) mpd: Option<datamile_mpd::MpdConfig>,
 }
 
 #[derive(Debug)]
@@ -59,6 +62,7 @@ impl MediaVm {
         let vm = Self {
             lua,
             manifest: None,
+            mpd: None,
         };
 
         for (name, script) in [
@@ -98,6 +102,7 @@ impl MediaVm {
         let mut config: DomainConfig = self.call_global("__DATAMILE_GET_CONFIG")?;
         config.mpd = config.mpd.with_env_overrides();
         config.server.validate().map_err(anyhow::Error::msg)?;
+        config.mpd.validate().map_err(anyhow::Error::msg)?;
         config.compiler.validate().map_err(anyhow::Error::msg)?;
 
         let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -124,6 +129,7 @@ impl MediaVm {
         // a global by accident can be told apart from the config's own globals.
         self.config_loaded()?;
         self.manifest = Some(manifest.clone());
+        self.mpd = Some(config.mpd.clone());
 
         Ok(EvaluatedDomainData {
             config,
@@ -168,19 +174,34 @@ impl MediaVm {
         Ok(())
     }
 
-    /// Runs one action once over every target in `input`.
+    /// Runs one action once over every target in `input` with the MPD host the
+    /// caller supplies.
     ///
     /// Each lock becomes one Lua table, and each target keeps a reference to
     /// that table, so two targets in one entity share one table. A bytecode
     /// lock is loaded and called here, once per distinct Entity in the call.
-    pub fn execute_action(&self, name: &str, input: &ActionInput) -> Result<()> {
+    /// The `d.mpd` table is installed only around this call and removed before
+    /// returning, so compile and Logic hooks on the same VM never see it.
+    pub fn execute_action_with_host(
+        &self,
+        name: &str,
+        input: &ActionInput,
+        host: Option<&Arc<dyn MpdActionHost>>,
+    ) -> Result<()> {
         self.clear_entity_env()?;
         let run_fn = self.run_function("actions", "Action", name)?;
         let ctx = self.action_context(input)?;
+        let config = self
+            .mpd
+            .clone()
+            .context("the configuration has no MPD settings")?;
+        let mpd_table = build_mpd_table(&self.lua, &config, host)?;
+        let datamile: Table = self.lua.globals().get("datamile")?;
+        datamile.set("mpd", mpd_table)?;
+        let result = run_fn.call::<()>(ctx);
+        datamile.set("mpd", mlua::Value::Nil)?;
 
-        run_fn
-            .call::<()>(ctx)
-            .with_context(|| format!("Error executing action '{name}'"))?;
+        result.with_context(|| format!("Error executing action '{name}'"))?;
 
         Ok(())
     }

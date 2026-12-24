@@ -221,6 +221,7 @@ d.config({{
         cache = "{cache}",
         state = "{state}",
     }},
+    mpd = {{ enabled = false }},
 }})
 
 local album = d.media("album", {{
@@ -297,7 +298,7 @@ fn compile_writes_absolute_node_paths() {
     write(&fixture.library.join("shared.flac"), "audio");
     let config = format!(
         r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
 
 local item = d.node("item", {{
     select = function(_ctx) return {{ "01.flac", "../shared.flac" }} end,
@@ -512,4 +513,26 @@ fn compile_fails_when_one_entity_fails() {
         !fixture.album_lock("Broken").exists(),
         "a failed compile wrote a lock"
     );
+}
+
+/// A missing or relative `mpd.music_directory` fails the CLI config load and
+/// exits 1 with the normal `Error:` prefix.
+#[test]
+fn compile_reports_a_bad_mpd_music_directory() {
+    for declaration in [
+        "d.config({ mpd = { enabled = true } })",
+        "d.config({ mpd = { enabled = true, music_directory = \"../library\" } })",
+    ] {
+        let fixture = Fixture::new(&["A"]);
+        write(&fixture.config_dir.join("init.lua"), declaration);
+
+        let output = fixture.compile(&fixture.library, &[]);
+        assert!(!output.status.success(), "expected a non-zero exit");
+        let error = stderr(&output);
+        assert!(error.starts_with("Error: "), "unexpected stderr: {error}");
+        assert!(
+            error.contains("mpd.music_directory"),
+            "unexpected stderr: {error}"
+        );
+    }
 }

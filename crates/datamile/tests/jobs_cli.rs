@@ -23,8 +23,11 @@ fn too_many() -> String {
 /// A config directory holding the smallest `init.lua` that resolves.
 fn config_dir() -> TempDir {
     let dir = TempDir::new().expect("temp");
-    std::fs::write(dir.path().join("init.lua"), "d.config({})\n")
-        .expect("write init.lua");
+    std::fs::write(
+        dir.path().join("init.lua"),
+        "d.config({ mpd = { enabled = false } })\n",
+    )
+    .expect("write init.lua");
 
     dir
 }

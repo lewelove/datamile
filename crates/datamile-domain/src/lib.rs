@@ -12,8 +12,10 @@ mod lua_bridge;
 mod lua_sort;
 mod lua_state;
 mod lua_vm;
+mod mpd_action;
 mod resolve;
 mod schema;
+mod session;
 mod stat;
 pub mod state;
 pub mod update;
@@ -41,8 +43,13 @@ pub use evaluate::{
 pub use ingest::ParsedEntity;
 pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
 pub use lua_vm::MediaVm;
+pub use mpd_action::MpdActionHost;
 pub use resolve::resolve_config_path;
 pub use schema::{DiscoveredRoot, Discovery};
+pub use session::{SessionCurrent, SessionItem, SessionObject, build_session};
+
+#[cfg(test)]
+mod session_tests;
 pub use stat::{FileStat, RootState, RootStates, load_state, save_state};
 pub use state::MediaState;
 pub use update::{

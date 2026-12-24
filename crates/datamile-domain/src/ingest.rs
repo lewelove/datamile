@@ -57,14 +57,12 @@ fn walk_nodes(
             ctx.path.push((node_name.clone(), index));
 
             if let Some(location) = &node.location {
-                let (path, is_file) = match location {
-                    Location::Dir { path } => (path, false),
-                    Location::File { path, .. } => (path, true),
+                let path = match location {
+                    Location::Dir { path } | Location::File { path, .. } => path,
                 };
                 ctx.locations.push(LocationOwner {
                     path: canonical_location(path),
                     steps: node_steps(&ctx.path),
-                    is_file,
                 });
             }
 
@@ -135,8 +133,8 @@ pub fn parse_lock(
 
 /// Turns a typed lock into the media-agnostic index records.
 ///
-/// The lock is self-contained: the entity dir is its own `location`, so playable
-/// URIs and image sources never need a path handed in from outside.
+/// The lock is self-contained: the entity dir is its own `location`, so
+/// location paths and image sources never need a path handed in from outside.
 pub fn from_lock(
     lock: &LockFile,
     lock_json: Arc<str>,
@@ -154,7 +152,6 @@ pub fn from_lock(
         locations: vec![LocationOwner {
             path: canonical_location(&root),
             steps: Vec::new(),
-            is_file: false,
         }],
     };
     walk_nodes(&entity.nodes, &schema.nodes, &mut walk);

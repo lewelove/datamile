@@ -183,7 +183,7 @@ fn child_node_images_compile_into_the_node() -> Result<()> {
     env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
     env.write_config(&format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local art = d.node("art", {{
             select = function(ctx)
                 return d.fs.files(ctx.path, {{ ext = "png", paths_only = true }})
@@ -420,7 +420,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
     let probe = env.external().join("size.png");
     env.write_config(&format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,

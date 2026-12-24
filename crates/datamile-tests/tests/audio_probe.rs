@@ -17,7 +17,7 @@ fn audio_run() -> Result<TestEnv> {
     fs::write(env.path("library/A/sample.mp3"), FIXTURE_MP3)?;
     env.write_config(&format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}" }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local album = d.media("album", {{
             init = "{lib}",
             select = function(dir) return d.fs.roots(dir, "album.toml") end,

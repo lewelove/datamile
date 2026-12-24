@@ -231,6 +231,7 @@ d.config({{
         state = "{state}",
     }},
     server = {{ port = {port} }},
+    mpd = {{ enabled = false }},
 }})
 
 local track = d.node("track", {{

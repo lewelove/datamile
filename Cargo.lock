@@ -702,6 +702,7 @@ dependencies = [
  "datamile-domain",
  "datamile-fs",
  "datamile-lock",
+ "datamile-mpd",
  "datamile-server",
  "log",
  "reqwest 0.13.5",

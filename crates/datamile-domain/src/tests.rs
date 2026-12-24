@@ -32,6 +32,12 @@ use crate::state::{MediaState, open_engine, state_path};
 use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_discovered};
 
 fn engine_and_data(config_path: &Path) -> (MediaVm, EvaluatedDomainData) {
+    let content = std::fs::read_to_string(config_path).expect("read config");
+    if !content.contains("config(") {
+        let with_default =
+            format!("d.config({{ mpd = {{ enabled = false }} }})\n{content}");
+        write(config_path, &with_default);
+    }
     let mut engine = MediaVm::new().expect("engine");
     let evaluated = engine
         .evaluate_config(config_path)
@@ -61,7 +67,8 @@ fn album_dsl(lib: &Path, cache: &Path, state_dir: &Path, external: &Path) -> Str
     format!(
         r#"
 d.config({{
-    storage = {{ cache = "{cache}", state = "{state}" }}
+    storage = {{ cache = "{cache}", state = "{state}" }},
+    mpd = {{ enabled = false }},
 }})
 
 local function image_file(dir, name)
@@ -224,7 +231,7 @@ fn compile_records_an_outside_node_as_a_dependency() {
         &f.config,
         &format!(
             r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
 local item = d.node("item", {{
     select = function(_ctx) return {{ "../shared.flac" }} end,
 }})
@@ -503,7 +510,6 @@ fn locations_include_the_root_and_absolute_node_paths() {
             Step::Index(1),
         ]
     );
-    assert!(parsed.entity.locations[1].is_file);
 }
 
 /// A node outside the entity dir keeps its absolute path in the location list,
@@ -566,7 +572,7 @@ fn second_compile_without_changes_does_not_rewrite_the_lock() {
 fn two_album_config(f: &Fixture, body: &str) -> String {
     format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}", state = "{state}" }} }})
+        d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
         -- A config global a hook may overwrite or delete.
         FOO = "config"
         -- A nested config table; a hook that changes it needs a new VM.

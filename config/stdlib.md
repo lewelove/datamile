@@ -282,11 +282,24 @@ program).
   the mode explicitly. Data with a non-pipe mode fails. Combining a
   boolean `stdin` with `stdin_mode` fails `stdin: do not combine a boolean
   with stdin_mode`.
-- `timeout` is milliseconds. On timeout the process group is killed and
-  stderr is prefixed `Process timed out after <ms>ms`.
+- A synchronous child without `timeout` stays in the caller's process
+  group, so it keeps the terminal foreground and can read the terminal.
+- `timeout` is milliseconds. A synchronous child with `timeout` starts in
+  its own process group. On timeout the whole group is killed and stderr
+  is prefixed `Process timed out after <ms>ms`.
+- Configuration must not pass `timeout` to a command that reads the
+  terminal, from inherited stdin or `/dev/tty`. A timed child is in a
+  background process group, so the kernel stops a terminal read with
+  `SIGTTIN` until the deadline kills the group. `d.system` cannot detect
+  whether a command opens `/dev/tty`, so configuration owns this rule.
 - `detach = true` starts the child in its own process group and returns
   immediately with `{ pid, ok = true }`. It cannot combine with `timeout`
   or piped stdout or stderr.
+
+```lua
+d.system({ "embed", "--track", path }, { stdio = "inherit" })
+d.system({ "sleep", "10" }, { timeout = 1000 })
+```
 
 A synchronous result is `{ code, signal, stdout, stderr, ok }`:
 - `code` is the exit code, or `nil` when a signal ended the process.

@@ -195,7 +195,7 @@ Data absence is valid. A missing branch value stays absent. A missing array posi
 - The predicate evaluates one bitmap over `U` from precomputed Filter, Facet, and Order bitmaps, with bitmap `and`, `or`, and `not`.
 - The sequence walks one cached Order sequence or the builtin identity sequence, then filters it by the predicate bitmap.
 - The split walks the selected targets once at each split level. Each level evaluates one predicate leaf per Facet value and intersects it with the targets that reach that level.
-- The tree projection walks the selected branches for each target with a projection. A projection cache keyed by target identity and the requested branch list holds the projected value across queries. A complete tree is cached with the target record and invalidated when the Lock changes.
+- The tree projection walks the selected branches for each target with a projection, parsing that target's stored Lock text.
 - A View request reads precomputed bitmaps and cached Order sequences.
 
 ## Boundaries

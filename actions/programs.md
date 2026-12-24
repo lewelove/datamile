@@ -16,15 +16,16 @@ through a Rust API. Each program is its own process with its own CLI.
   `actions/rename`, and `actions/search_cover` to those wrappers.
 - `actions/rust/libactions` is a workspace library that the Rust programs
   depend on. It depends on `datamile-lock`, never on the engine or server.
-- No action program links a Datamile server crate. Programs that need the
-  daemon call HTTP.
+- No action program links a Datamile server crate. Any HTTP call goes to an
+  external service, not to the locally running daemon.
 
 ## Updating one album after a program changes files
 
-`lyrics` and `rename` trigger one forced update pass for the album through
-`POST /api/update/album/{id}` (see `wire/system.md`). A missing id
-or a stopped server is not fatal to the program; the change is picked up
-by the watcher instead.
+`lyrics` and `rename` write files under the album directory and make no
+server call. The daemon watcher sees the changed files, selects the album
+root, and runs one incremental update pass. When the daemon is stopped, the
+next daemon startup pass finds the same dirty album. A program needs no
+server address.
 
 ## Programs
 
@@ -42,7 +43,7 @@ by the watcher instead.
 ### `lyrics`
 
 ```
-lyrics --path <album dir> [--token <t>] [--playing-file <file>] [--server-url <url>]
+lyrics --path <album dir> [--token <t>] [--playing-file <file>]
 ```
 
 - Reads `<path>/album.lock.json`. Requires `album.tags.albumartist` and
@@ -55,13 +56,12 @@ lyrics --path <album dir> [--token <t>] [--playing-file <file>] [--server-url <u
   existing file is skipped.
 - Searches Genius with the track title and album artist. Cleans section
   headers and trailing numbers. Writes UTF-8 text.
-- With `--playing-file`, the matching track is fetched first, then the
-  album update is requested.
+- With `--playing-file`, the matching track is fetched first.
 
 ### `rename`
 
 ```
-rename --path <album dir> [-y|--auto] [--server-url <url>]
+rename --path <album dir> [-y|--auto]
 ```
 
 - Reads `<path>/album.lock.json` and builds new names from each track's
@@ -74,8 +74,8 @@ rename --path <album dir> [-y|--auto] [--server-url <url>]
 - Prints the plan and asks for confirmation on `/dev/tty` unless `-y`.
 - Applies a two-phase rename: every file to its temp name, then every
   temp name to the final name. A failed move restores completed steps.
-- On success, requests the album update. Nothing to rename or a declined
-  confirmation ends successfully.
+- On success, the watcher picks up the changed paths. Nothing to rename or
+  a declined confirmation ends successfully.
 
 ### `search_cover`
 
@@ -223,7 +223,8 @@ Modules:
 - `model/locator.md` owns locator syntax.
 - `library/images.md` owns the Image address and master pipeline; programs
   read the stored Lock image path, not the master.
-- `wire/system.md` owns `POST /api/update/{media_type}/{id}`.
+- `wire/system.md` owns the watcher and the update pass that picks up
+  changed files.
 - `config/actions.md` owns configuration Actions; a program started through
   `d.system` uses that connection.
 - `config/stdlib.md` owns `d.system`, which launches a program.

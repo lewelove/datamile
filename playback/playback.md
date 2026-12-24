@@ -172,6 +172,32 @@ Owner rules:
 The object is a direct projection of `mpd_client`'s `Status` and `Queue`
 types; `playback/mpd.md` owns the source table.
 
+### Empty session
+
+With `mpd.enabled` true and no raw MPD sample yet, the session object is the
+empty session:
+
+```json
+{
+  "state": "stopped",
+  "volume": 0,
+  "repeat": false,
+  "random": false,
+  "single": "disabled",
+  "consume": false,
+  "crossfade": 0,
+  "elapsed": 0.0,
+  "duration": null,
+  "current": null,
+  "items": []
+}
+```
+
+The server sends this object as the full `SESSIONS` frame after `INIT`, and
+`d.mpd.state()` returns it, until the first sample arrives. With `mpd.enabled`
+false there is no session object: the frame carries `"mpd": null` and every
+`d.mpd` call fails as disabled.
+
 ## Elapsed time
 
 The server stores the last raw MPD sample with its monotonic sample time. It
@@ -201,8 +227,11 @@ and the current Entity index and builds the session object.
   or after a successful `d.mpd` command. The builder publishes one session
   frame. `wire/ws.md` owns the choice between `SESSIONS` and `SESSIONS_DELTA`.
 - A publish that changes the Entity index (an Update pass, a Reload, or a
-  Reset) rebuilds the owners from the last raw sample. The same publish carries
-  one session frame after the update and View frames, with the same `revision`.
+  Reset) rebuilds the item owners from the last raw sample. When the rebuilt
+  owners differ from the owners of the previous session object, the publish
+  carries one session frame. That frame follows the update and View frames and
+  carries the same `revision`. When the owners are equal, the publish carries
+  no session frame.
 - A new socket gets `INIT` then one full `SESSIONS` frame built from the current
   state, both at the current revision. A connect requests no MPD sample: the
   MPD actor keeps the last sample current.

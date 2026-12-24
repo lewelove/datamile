@@ -53,13 +53,17 @@ current `revision`. It replaces all earlier server state for the client.
 Every committed server state change increases the monotonic `revision`.
 `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and `SESSIONS_DELTA`
 carry the revision; all frames from one state publish that carry a revision
-carry the same value. `INIT` carries the revision at send time. A session
-change, including a new MPD sample or an index change that changes item owners,
-advances the revision and sends one session frame. A `SESSIONS_DELTA` also
-carries `base`, the revision of the previous session frame sent on that
-socket. `base` can be less than `revision - 1` because a successful
-`POST /api/state` save increases the revision and sends no frame. A pass that
-changes nothing advances no revision and sends no frame. `VIEW` and
+carry the same value. `INIT` carries the revision at send time.
+
+A session change advances the revision and sends one session frame. A session
+change is a new MPD sample, or a publish whose rebuilt item owners differ from
+the owners of the previous session object (`playback/playback.md`). A publish
+whose item owners stay equal sends its update frames and no session frame. A
+pass that changes nothing advances no revision and sends no frame.
+
+A `SESSIONS_DELTA` also carries `base`, the revision of the previous session
+frame sent on that socket. `base` can be less than `revision - 1` because a
+publish that sends no session frame still advances the revision. `VIEW` and
 `VIEW_DELTA` carry no revision field; their content reflects the state at send
 time.
 

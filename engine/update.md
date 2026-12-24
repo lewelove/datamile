@@ -52,9 +52,7 @@ removed ids, and the discovered and unchanged counts. A dirty recompile whose
 Lock bytes are unchanged counts as unchanged and is not a changed id. The pass
 also reports whether any Facet ordered value list changed. The server uses the
 result to send `CONFIG_UPDATE` when a Facet ordered value list changed and
-`MEDIA_UPDATE` for each Media type with a changed or removed id. The server
-also sends a session frame in the same publish when the Entity index changed,
-because session item owners derive from the index. A pass with no
+`MEDIA_UPDATE` for each Media type with a changed or removed id. A pass with no
 changed or removed id and no Facet change publishes nothing and advances no
 revision.
 
@@ -67,3 +65,4 @@ revision.
   layer sends update frames and recomputes open Views.
 - Update progress and per-Entity compile logs stay on the update request
   stream.
+- `playback/playback.md` owns when a state publish carries a session frame.

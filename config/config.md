@@ -108,7 +108,7 @@ applies. Unknown keys fail at any level: `d.config`, `server`, `storage`,
 d.config({
   storage = { cache = "../cache", state = "../state" },
   server = { host = "127.0.0.1", port = 8000, allowed_origins = { "box.lan" } },
-  mpd = { enabled = true, host = "127.0.0.1", port = 6600, music_directory = "../mpd" },
+  mpd = { enabled = true, host = "127.0.0.1", port = 6600, music_directory = "/music" },
   compiler = { jobs = 4 },
 })
 ```
@@ -149,7 +149,7 @@ Matching and the guard rule are in `wire/system.md`.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | Selects whether the MPD connection runs. |
+| `enabled` | boolean | `false` | Selects whether the MPD connection runs. |
 | `host` | string | `127.0.0.1` | A non-empty `MPD_HOST` environment variable overrides it. |
 | `port` | integer 0..65535 | `6600` | A parseable `MPD_PORT` environment variable overrides it. |
 | `music_directory` | string | absent | Required and absolute when MPD is enabled. See `playback/playback.md`. |
@@ -181,7 +181,7 @@ stops the load.
 3. Decode the `d.config` table into the engine configuration, rejecting
    unknown keys.
 4. Apply the `MPD_HOST` and `MPD_PORT` environment overrides.
-5. Validate `server.host` and `compiler.jobs`.
+5. Validate `server.host`, `mpd.music_directory`, and `compiler.jobs`.
 6. Set the Lua cache root from `storage.cache`.
 7. Read the interface declarations.
 8. Read the Action names.

@@ -644,20 +644,6 @@ impl ServerState {
         });
     }
 
-    /// The index key of one entity.
-    pub(crate) async fn entity_key(
-        &self,
-        media_type: &str,
-        id: &str,
-    ) -> Option<EntityKey> {
-        let logic = self.logic.read().await;
-
-        logic.entity_record(media_type, id).map(|record| EntityKey {
-            media_type: record.media_type.clone(),
-            dir: record.path.clone(),
-        })
-    }
-
     /// The image lookup item one address points at.
     pub(crate) async fn image_lookup(&self, address: &str) -> Option<CachedImageLookup> {
         self.logic.read().await.image_lookup.get(address).cloned()

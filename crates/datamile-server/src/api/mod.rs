@@ -1,5 +1,4 @@
 pub(crate) mod images;
-pub(crate) mod media;
 pub(crate) mod system;
 pub(crate) mod view;
 pub(crate) mod websocket;
@@ -24,10 +23,6 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/ws", get(websocket::ws_handler))
         .route("/api/init", get(system::init))
-        .route(
-            "/api/media/{media_type}/update/{*id}",
-            post(media::update_media),
-        )
         .route("/api/x", post(x::run))
         .route("/api/view", post(view::view))
         // `get` answers `HEAD` too, and the handler keeps the bytes off the

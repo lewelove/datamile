@@ -49,16 +49,6 @@ impl UpdateRequest {
     }
 }
 
-/// Builds a request that forces one entity to recompile.
-#[must_use]
-pub fn force_entity_request(key: EntityKey) -> UpdateRequest {
-    UpdateRequest {
-        entities: vec![key],
-        force: true,
-        ..UpdateRequest::preserve()
-    }
-}
-
 /// The scope a request asks for: explicit entity keys win, then a path, then
 /// everything. Entity dirs are canonicalized so they compare equal to the
 /// index keys.

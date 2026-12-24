@@ -1,62 +1,9 @@
-//! HTTP routes against a real daemon: the init snapshot, the forced Compile
-//! command, identity, reset, the NDJSON update stream, and the
-//! `Host`/`Origin`/CORS guard.
+//! HTTP routes against a real daemon: the init snapshot, identity, reset,
+//! the NDJSON update stream, and the `Host`/`Origin`/CORS guard.
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT};
+use datamile_tests::{TestEnv, TestServer, TestSocket};
 use serde_json::{Value, json};
-
-/// `POST /api/media/{type}/update/{id}` still forces one Entity to compile.
-/// This catches a route change that drops the action command or compiles a
-/// sibling Entity.
-#[tokio::test]
-async fn forced_compile_route_recompiles_one_entity() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    let mut config = std::fs::read_to_string(env.config_path())?;
-    config.push_str(
-        r#"
-album.tag("compile_probe", function(ctx)
-    local file = assert(io.open(
-        d.fs.joinpath(REGISTRY.config_dir, "../state/compile_probe.txt"), "a"))
-    file:write(d.fs.basename(ctx.path) .. "\n")
-    file:close()
-    return "ok"
-end)
-"#,
-    );
-    env.write_config(&config)?;
-    env.add_album("A", &["01.flac"])?;
-    env.add_album("B", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let marker = env.path("state/compile_probe.txt");
-    assert!(
-        std::fs::read_to_string(&marker).is_ok_and(|text| text.lines().count() == 2),
-        "the initial pass compiles both albums"
-    );
-
-    std::fs::write(&marker, "")?;
-    let response = server
-        .post_json("/api/media/album/update/Artist%20-%20A", &json!({}))
-        .await?;
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let body: Value = response.json().await?;
-    assert_eq!(body["status"], json!("ok"));
-
-    server
-        .wait_until(WAIT, || async {
-            std::fs::read_to_string(&marker).is_ok_and(|text| !text.is_empty())
-        })
-        .await?;
-    assert_eq!(std::fs::read_to_string(&marker)?, "A\n");
-
-    let missing = server
-        .post_json("/api/media/album/update/missing", &json!({}))
-        .await?;
-    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
-
-    server.shutdown().await
-}
 
 /// `GET /api/init` returns the same snapshot fields as the socket bootstrap.
 /// This catches missing fields or entity data in the HTTP snapshot.

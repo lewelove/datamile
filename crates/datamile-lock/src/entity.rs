@@ -50,12 +50,6 @@ where
 }
 
 impl EntityLock {
-    /// Drops `nodes` below `depth` levels of children, keeping every other
-    /// field untouched.
-    pub(crate) fn truncate(&mut self, depth: usize) {
-        self.nodes.trim(depth);
-    }
-
     /// The first non-virtual node location path that is not absolute.
     pub(crate) fn relative_node_path(&self) -> Option<&Path> {
         self.nodes.relative_location_path()
@@ -182,23 +176,6 @@ pub(crate) enum TagValue {
 }
 
 impl TagValue {
-    /// A list joins its parts with `", "`, so a reader and a search see the
-    /// same text.
-    fn text(&self) -> Option<String> {
-        match self {
-            Self::Scalar(scalar) => Some(scalar.text()),
-            Self::List(scalars) => {
-                let joined = scalars
-                    .iter()
-                    .map(TagScalar::text)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
-                (!joined.is_empty()).then_some(joined)
-            }
-        }
-    }
-
     /// `None` means the value is empty and must be omitted, not rejected.
     fn try_from_value(value: Value) -> Result<Option<Self>, String> {
         match value {
@@ -361,17 +338,6 @@ impl Tags {
                 Some(scalar.text())
             }
         }
-    }
-
-    /// Every tag value as display text, in tag-name order.
-    ///
-    /// The search index needs the text of all tags at once. A string stays as
-    /// written, a number or boolean is stringified, and a list joins with
-    /// `", "`: `{"Jazz", "Modal"}` becomes `"Jazz, Modal"`. Empty tags are
-    /// dropped when the lock is parsed, so no entry is blank.
-    #[must_use]
-    pub fn text_values(&self) -> Vec<String> {
-        self.0.values().filter_map(TagValue::text).collect()
     }
 
     /// The tag's whole non-negative number, or `None` when it is absent or not
@@ -624,20 +590,6 @@ impl Nodes {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<NodeLock>)> {
         self.0.iter()
-    }
-
-    /// `0` clears this level, `N` keeps it and trims the children's lists.
-    fn trim(&mut self, depth: usize) {
-        if depth == 0 {
-            self.0.clear();
-            return;
-        }
-
-        for entries in self.0.values_mut() {
-            for node in entries {
-                node.nodes.trim(depth - 1);
-            }
-        }
     }
 }
 

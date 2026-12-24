@@ -5,7 +5,6 @@ mod manifest;
 mod order;
 mod predicate;
 mod presets;
-mod query;
 mod sort;
 mod view;
 

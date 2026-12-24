@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use datamile_lock::{EntityKey, Step};
-use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::engine::{
@@ -50,15 +49,12 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
             "location": { "kind": "dir", "path": path },
         }
     });
-    let dict = json!({ "id": id, "tags": {}, "objects": {}, "images": {} });
 
     EntityRecord {
         media_type: media_type.to_string(),
         id: id.to_string(),
         path: PathBuf::from(path),
         raw_json: Arc::from(lock.to_string()),
-        dict_raw: RawValue::from_string(dict.to_string()).expect("raw value"),
-        search_texts: vec![id.to_lowercase()],
         locations: vec![LocationOwner {
             path: PathBuf::from(path),
             steps: Vec::new(),
@@ -837,10 +833,6 @@ fn upsert_entity_registers_lookups() {
             .contains_key(&PathBuf::from("/library/a"))
     );
     assert!(engine.image_lookup.contains_key("a-img"));
-
-    let dict = engine.entity_dict(ALBUM, "a").expect("dict exists");
-    let parsed: Value = serde_json::from_str(dict.get()).expect("dict parses");
-    assert_eq!(parsed["id"], json!("a"));
 }
 
 /// Observed facet values are unique and in natural string order.
@@ -1210,26 +1202,6 @@ fn media_types_are_partitioned() {
     assert!(engine.entity_record(ALBUM, "Dune").is_some());
 }
 
-/// `find_ids` is scoped by media type as well.
-#[test]
-fn find_ids_is_scoped() {
-    let mut engine = engine_with_two_entities();
-    engine
-        .upsert_entity(
-            record(BOOK, "a", "/books/a"),
-            Vec::new(),
-            EvaluatedEntity::default(),
-        )
-        .expect("book ingests");
-
-    assert_eq!(engine.find_ids(ALBUM, "a"), vec!["a".to_string()]);
-    assert_eq!(engine.find_ids(BOOK, "a"), vec!["a".to_string()]);
-    assert_eq!(
-        engine.media_types(),
-        vec![(ALBUM.to_string(), 2), (BOOK.to_string(), 1)]
-    );
-}
-
 /// A logic unit declaration accepts no `media` or `label` fields.
 /// This catches old interface fields that the manifest must refuse.
 #[test]
@@ -1244,20 +1216,6 @@ fn logic_unit_deserialization_rejects_removed_fields() {
             "removed logic fields must fail"
         );
     }
-}
-
-/// Removing the last entity keeps its media type in the type list with a zero
-/// count.
-/// This catches `/api/media` losing a type key when the last entity is removed.
-#[test]
-fn media_types_keeps_a_type_after_its_last_entity_is_removed() {
-    let mut engine = engine_with_two_entities();
-
-    engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/a"));
-    engine.remove_entity_by_type_and_path(ALBUM, &PathBuf::from("/library/b"));
-    engine.build_cache();
-
-    assert_eq!(engine.media_types(), vec![(ALBUM.to_string(), 0)]);
 }
 
 /// An entity with no stored evaluation joins the keyless tail of an Order view.
@@ -1773,15 +1731,12 @@ fn record_from_lock(
     entity: &Value,
 ) -> EntityRecord {
     let lock = json!({ media_type: entity });
-    let dict = json!({ "id": id, "tags": {}, "objects": {}, "images": {} });
 
     EntityRecord {
         media_type: media_type.to_string(),
         id: id.to_string(),
         path: PathBuf::from(path),
         raw_json: Arc::from(lock.to_string()),
-        dict_raw: RawValue::from_string(dict.to_string()).expect("raw value"),
-        search_texts: vec![id.to_lowercase()],
         locations: vec![LocationOwner {
             path: PathBuf::from(path),
             steps: Vec::new(),

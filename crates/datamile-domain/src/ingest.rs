@@ -3,14 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use datamile_lock::{
-    EntityLock, Images, Location, LockFile, Nodes, Objects, Steps, Tags,
-};
+use datamile_lock::{EntityLock, Location, LockFile, Nodes, Steps};
 use datamile_logic::{
     EntityChunks, EntityRecord, ImageEditMeta, ImageSpecMeta, ImageUpsert, LocationOwner,
 };
-use serde::Serialize;
-use serde_json::value::RawValue;
 
 use crate::lua_vm::MediaVm;
 use crate::schema::{MediaNodeSchema, MediaRootSchema};
@@ -21,16 +17,6 @@ type ImageNamespaces = Vec<(String, String)>;
 pub struct ParsedEntity {
     pub entity: EntityRecord,
     pub images: ImageEntries,
-}
-
-/// The compact per-entity payload the WebSocket init and update carry.
-#[derive(Serialize)]
-struct SurfaceEntity<'a> {
-    id: &'a str,
-    path: String,
-    tags: &'a Tags,
-    objects: &'a Objects,
-    images: &'a Images,
 }
 
 /// The walk state that stays the same at every depth of one entity.
@@ -176,32 +162,11 @@ pub fn from_lock(
 
     let (images, image_namespaces) = parse_images(entity, &root);
 
-    // `path` matches the entity dir that `GET /api/media/{type}` reports, so a
-    // client can act on an entity without reading its lock.
-    let surface = SurfaceEntity {
-        id: &id,
-        path: root.to_string_lossy().to_string(),
-        tags: &entity.tags,
-        objects: &entity.objects,
-        images: &entity.images,
-    };
-    let dict_json = serde_json::to_string(&surface)
-        .expect("a surface of strings and parsed tags always serializes");
-    let dict_raw = RawValue::from_string(dict_json)
-        .expect("the surface serializer always writes valid JSON");
-
     let record = EntityRecord {
         media_type,
         id: id.clone(),
         path: root,
         raw_json: lock_json,
-        dict_raw,
-        search_texts: entity
-            .tags
-            .text_values()
-            .into_iter()
-            .map(|text| text.to_lowercase())
-            .collect(),
         locations,
         image_namespaces,
         chunks,

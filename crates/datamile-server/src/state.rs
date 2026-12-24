@@ -7,7 +7,7 @@
 //! way to read the values behind them, so a caller cannot hold two locks in an
 //! order this type does not expect.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,8 +20,8 @@ use datamile_domain::{
 };
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
-    CachedImageLookup, EntityRecord, FacetDef, LogicEngine, LogicManifest, OwnerTarget,
-    PresetDef, ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
+    CachedImageLookup, FacetDef, LogicEngine, LogicManifest, OwnerTarget, PresetDef,
+    ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
 };
 use datamile_mpd::MpdEngine;
 use serde_json::{Map, Value, json};
@@ -552,35 +552,6 @@ impl ServerState {
         }
 
         *self.playing.write().await = file;
-    }
-
-    /// The indexed item count of every media type.
-    pub(crate) async fn media_type_counts(&self) -> BTreeMap<String, usize> {
-        self.logic.read().await.media_types().into_iter().collect()
-    }
-
-    /// The entities of `media_type` whose id or library matches `query`.
-    pub(crate) async fn media_records(
-        &self,
-        media_type: &str,
-        query: &str,
-    ) -> Vec<EntityRecord> {
-        let logic = self.logic.read().await;
-
-        logic
-            .find_ids(media_type, query)
-            .into_iter()
-            .filter_map(|id| logic.entity_record(media_type, &id).cloned())
-            .collect()
-    }
-
-    /// The raw lock JSON stored for one entity, already the response body.
-    pub(crate) async fn entity_json(
-        &self,
-        media_type: &str,
-        id: &str,
-    ) -> Option<Arc<str>> {
-        self.logic.read().await.entity_json(media_type, id)
     }
 
     /// The index key of one entity.

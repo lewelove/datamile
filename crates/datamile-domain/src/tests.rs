@@ -506,34 +506,6 @@ fn locations_include_the_root_and_absolute_node_paths() {
     assert!(parsed.entity.locations[1].is_file);
 }
 
-/// The entity dict is the surface projection: the id, the entity dir, tags,
-/// objects and images, and nothing from the node tree. A client can act on an
-/// entity without parsing its lock, matching `GET /api/media/{type}`.
-#[test]
-fn entity_dict_is_the_surface_projection() {
-    let (f, lock, media) = compiled_album();
-    let vm = engine_for(&f.config);
-    let schema = media.roots.get("album").expect("album schema");
-
-    let parsed =
-        crate::ingest::parse_lock("album", Arc::from(lock.to_string()), schema, &vm)
-            .expect("parse")
-            .expect("entity");
-
-    let dict: Value =
-        serde_json::from_str(parsed.entity.dict_raw.get()).expect("dict json");
-    assert_eq!(dict["path"], json!(parsed.entity.path.to_string_lossy()));
-    assert_eq!(dict["id"], json!(lock["album"]["id"]));
-    for key in ["tags", "objects", "images"] {
-        let expected = lock["album"].get(key).cloned().unwrap_or_else(|| json!({}));
-        assert_eq!(dict[key], expected, "surface '{key}' differs from the lock");
-    }
-    assert!(
-        dict.get("nodes").is_none(),
-        "the surface drops the node tree"
-    );
-}
-
 /// A node outside the entity dir keeps its absolute path in the location list,
 /// so no caller joins it with the entity root.
 #[test]

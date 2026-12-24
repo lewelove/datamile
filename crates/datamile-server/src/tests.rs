@@ -20,7 +20,6 @@ use datamile_logic::{
 };
 use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
 use notify::{RecursiveMode, Watcher};
-use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::state::{ActionMode, ImageClaim, ImageTaskRegistry, ServerState};
@@ -70,11 +69,6 @@ fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
         id: id.to_string(),
         path: PathBuf::from("/library").join(media_type).join(id),
         raw_json: Arc::from(lock.to_string()),
-        dict_raw: RawValue::from_string(
-            json!({ "id": id, "tags": {}, "objects": {}, "images": {} }).to_string(),
-        )
-        .expect("raw dict"),
-        search_texts: vec![id.to_lowercase()],
         locations: vec![LocationOwner {
             path: PathBuf::from("/library").join(media_type).join(id),
             steps: Vec::new(),

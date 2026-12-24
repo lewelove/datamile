@@ -102,22 +102,6 @@ impl LockFile {
 
         Ok(WriteOutcome { modified: true })
     }
-
-    /// Drops `nodes` below `depth` levels of children, mutating in place.
-    ///
-    /// `0` drops the root's nodes, `1` keeps the children but drops theirs.
-    pub fn truncate(&mut self, depth: usize) {
-        self.entity.truncate(depth);
-    }
-
-    /// [`truncate`](Self::truncate) on a copy, for a read-only response body.
-    #[must_use]
-    pub fn truncated(&self, depth: usize) -> Self {
-        let mut lock = self.clone();
-        lock.truncate(depth);
-
-        lock
-    }
 }
 
 fn write_error(path: PathBuf, source: std::io::Error) -> LockError {

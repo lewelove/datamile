@@ -1,5 +1,5 @@
-//! Contract of the canonical lock: key order, strict tags, normalization,
-//! depth truncation and the atomic write path.
+//! Contract of the canonical lock: key order, strict tags, normalization, and
+//! the atomic write path.
 
 use std::path::PathBuf;
 
@@ -212,45 +212,6 @@ fn tags_read_as_text_and_whole_numbers() {
     assert_eq!(tags.number("missing"), None);
 }
 
-/// Every tag renders as text for the search index: strings stay as written,
-/// numbers and booleans read as the wire shows them, and a list joins with
-/// `", "`.
-///
-/// Empty tags are dropped at parse time, so they never reach the index. This
-/// catches a renderer that guesses one value for a list or skips a number.
-#[test]
-fn tags_render_every_value_as_text() {
-    let raw = r#"{"album":{
-        "id":"x",
-        "location":{"kind":"dir","path":"/lib/A"},
-        "tags":{
-            "album":"Kind of Blue",
-            "genre":["Jazz","Modal",""],
-            "live":true,
-            "rating":2.5,
-            "score":2.0,
-            "year":1959,
-            "empty":"",
-            "none":null,
-            "list":[]
-        }
-    }}"#;
-    let tags = parse(raw).expect("valid tags").entity.tags;
-
-    // Tag names sort, so the result order is stable.
-    assert_eq!(
-        tags.text_values(),
-        vec![
-            "Kind of Blue".to_string(),
-            "Jazz, Modal".to_string(),
-            "true".to_string(),
-            "2.5".to_string(),
-            "2.0".to_string(),
-            "1959".to_string(),
-        ]
-    );
-}
-
 /// A tag is a scalar or a homogeneous scalar list; anything else is refused.
 #[test]
 fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {
@@ -329,43 +290,6 @@ fn nested() -> LockFile {
     }}"#;
 
     parse(raw).expect("valid lock")
-}
-
-/// `truncate` drops only `nodes` below the requested depth.
-#[test]
-fn truncate_keeps_depth_levels_of_nodes() {
-    let none = serde_json::to_value(&nested().truncated(0).entity).expect("json");
-    assert!(none.get("nodes").is_none(), "depth 0 drops the root nodes");
-    assert_eq!(
-        none["tags"],
-        json!({"album": "A"}),
-        "unrelated fields survive"
-    );
-
-    let one = serde_json::to_value(&nested().truncated(1).entity).expect("json");
-    let track = &one["nodes"]["track"][0];
-    assert_eq!(
-        track["tags"],
-        json!({"title": "t"}),
-        "the track level stays"
-    );
-    assert!(
-        track.get("nodes").is_none(),
-        "depth 1 drops the track's children"
-    );
-
-    let two = serde_json::to_value(&nested().truncated(2).entity).expect("json");
-    assert_eq!(
-        two["nodes"]["track"][0]["nodes"]["bonus"][0]["tags"],
-        json!({"title": "b"}),
-        "the bonus level stays at depth 2"
-    );
-
-    assert_eq!(
-        nested().truncated(2),
-        nested(),
-        "a deep enough depth changes nothing"
-    );
 }
 
 /// The write path skips identical bytes and records its own writes.

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use datamile_lock::{EntityKey, Step, Steps};
 use roaring::RoaringBitmap;
 use serde::Serialize;
-use serde_json::value::RawValue;
 
 use crate::{BytecodeChunk, EntityChunks, LogicManifest, SortKey};
 
@@ -94,9 +93,6 @@ pub struct EntityRecord {
     pub id: String,
     pub path: PathBuf,
     pub raw_json: Arc<str>,
-    pub dict_raw: Box<RawValue>,
-    /// Lowercased strings the search filter matches against.
-    pub search_texts: Vec<String>,
     pub locations: Vec<LocationOwner>,
     pub image_namespaces: Vec<(String, String)>,
     /// The Lua bytecode chunks this Entity owns in the index.
@@ -400,17 +396,6 @@ impl LogicEngine {
         changed
     }
 
-    #[must_use]
-    pub fn media_types(&self) -> Vec<(String, usize)> {
-        let mut types: Vec<(String, usize)> = self
-            .media_bitmaps
-            .iter()
-            .map(|(media_type, bitmap)| (media_type.clone(), bitmap.len() as usize))
-            .collect();
-        types.sort();
-        types
-    }
-
     /// Every entity across every media type, for whole-library payloads.
     pub fn all_entities(&self) -> impl Iterator<Item = &EntityRecord> {
         self.entities.values()
@@ -682,17 +667,6 @@ impl LogicEngine {
         let key = entity_key(media_type, &canon);
         let uid = *self.path_to_uid.get(&key)?;
         self.entities.get(&uid).map(|r| r.id.as_str())
-    }
-
-    #[must_use]
-    pub fn entity_dict(&self, media_type: &str, id: &str) -> Option<&RawValue> {
-        self.entity_record(media_type, id).map(|r| &*r.dict_raw)
-    }
-
-    #[must_use]
-    pub fn entity_json(&self, media_type: &str, id: &str) -> Option<Arc<str>> {
-        let record = self.entity_record(media_type, id)?;
-        Some(Arc::clone(&record.raw_json))
     }
 }
 

@@ -1,11 +1,11 @@
 # Configuration
 
+Owns: configuration directory resolution, init.lua evaluation and isolation, the shared declaration name rule, the d.config table and its defaults, and the configuration load order.
+Code homes: crates/datamile-domain
+
 A configuration is one directory holding `init.lua`. The file evaluates Lua
 that declares the Media types, Logic units, Presets, Actions, and
 interfaces, and sets the engine configuration table.
-
-Owns: configuration directory resolution, init.lua evaluation and isolation, the shared declaration name rule, the d.config table and its defaults, and the configuration load order.
-Code homes: crates/datamile-domain
 
 ## Configuration directory
 

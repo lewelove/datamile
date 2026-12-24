@@ -1,11 +1,11 @@
 # Standard library
 
+Owns: the d.* function set with argument and return contracts, host install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
+Code homes: crates/datamile-stdlib
+
 The standard library is the `d` table installed into every Lua VM. It
 holds no Datamile knowledge: parsing, formatting, JSON and TOML
 conversion, filesystem reads, and process execution.
-
-Owns: the d.* function set with argument and return contracts, host install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
-Code homes: crates/datamile-stdlib
 
 ## Install seams
 
@@ -226,8 +226,10 @@ Path functions:
 
 Traversal functions share one result shape. `files(dir, [opts])` lists
 files and `dirs(dir, [opts])` lists subdirectories. Options: `recursive`,
-`paths_only`, and for files `ext` (a string or list of extensions). A
-missing directory or a non-directory returns an empty list. Entries sort
+`paths_only`, and for files `ext` (a string or list of extensions).
+Extensions match the file extension case-insensitively without a leading
+dot; an empty list matches every file. A missing directory or a
+non-directory returns an empty list. Entries sort
 in natural string order. Without `paths_only`, a file entry carries
 `path`, `name`, `mtime`, `stem`, `ext`, `byte_size`; a directory entry
 carries `path`, `name`, `mtime`. Traversal calls `allow_entry` on each
@@ -251,13 +253,15 @@ return `nil` for an absent path.
 | `d.fs.read_dotenv(path)` | Parses a `.env` file into a string map. Missing returns `nil`. |
 | `d.fs.read_json(path)` | Memoized JSON object read under kind `json`. |
 | `d.fs.read_toml(path)` | Memoized TOML object read under kind `toml`. |
-| `d.fs.read_audio(path)` | Audio tag probe. It returns a tag map or `nil` for an absent path or a non-audio file; it uses the memo kind `audio`. Keys keep lowercase letters, digits, and underscores with runs collapsed. Repeated values for one key deduplicate: the first stays a scalar and a second distinct value makes a list. |
+| `d.fs.read_audio(path)` | Audio tag probe. It returns `{ path, tags, physics }` or `nil` for an absent path or a non-audio file; it uses the memo kind `audio`. Tag keys keep lowercase letters, digits, and underscores with runs collapsed. Repeated values for one key deduplicate: the first stays a scalar and a second distinct value makes a list. A probe or metadata error propagates. |
 | `d.fs.read_image(path)` | Image probe `{ width, height, format }` or `nil`; see `library/images.md`. |
 
 For the object readers, an absent or blank path returns `nil`. A missing
 file returns `nil`. `on_read` runs first; then the memo; then the host
 `read_object` hook if set; otherwise the file is read and parsed. A parse
-error propagates. A wrong option key or wrong option type fails.
+error propagates. `read_json` and `read_toml` take only a path. A
+function that takes an option table rejects an unknown key or a wrong
+option type.
 
 ## `d.system`
 

@@ -1,11 +1,11 @@
 # Web app screens, modules, and UI state
 
+Owns: the web app module layout, screens, keyboard shortcuts, saved UI state shape, image URL construction, grid and drawer geometry, and the theme rules.
+Code homes: interfaces/web-app
+
 The web app is a Svelte 5 single-page application. It draws two screens,
 a Canvas album grid and a Canvas queue view, over the View data layer
 defined in `clients/web-app/view.md`.
-
-Owns: the web app module layout, screens, keyboard shortcuts, saved UI state shape, image URL construction, grid and drawer geometry, and the theme rules.
-Code homes: interfaces/web-app
 
 ## Module layout
 

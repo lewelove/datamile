@@ -1,11 +1,11 @@
 # Shipped action programs
 
+Owns: the shipped action program set, each program's CLI, behavior, and on-disk formats, the shared libactions crate, and the build layout.
+Code homes: actions/rust, actions/python, actions/rust/libactions
+
 The repository ships eight action programs and one shared library. A
 configuration reaches a program through `d.system` or a shell, not
 through a Rust API. Each program is its own process with its own CLI.
-
-Owns: the shipped action program set, each program's CLI, behavior, and on-disk formats, the shared libactions crate, and the build layout.
-Code homes: actions/rust, actions/python, actions/rust/libactions
 
 ## Build layout
 

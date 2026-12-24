@@ -1,11 +1,11 @@
 # MPD connection
 
+Owns: the MPD connection config, the actor queue and reconnect rules, the sampled MPD fields, and the command protocol mapping.
+Code homes: crates/datamile-mpd, crates/datamile-server
+
 One MPD connection serves the daemon. An actor owns the connection, runs
 MPD commands, and publishes one raw sample after every change. The
 sessions built from that sample are defined in `playback/playback.md`.
-
-Owns: the MPD connection config, the actor queue and reconnect rules, the sampled MPD fields, and the command protocol mapping.
-Code homes: crates/datamile-mpd, crates/datamile-server
 
 ## Configuration
 

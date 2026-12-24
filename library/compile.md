@@ -1,12 +1,12 @@
 # Compile
 
+Owns: Entity compile hook order, node selection and sorting, dependency recording, dirty state and state files, chunk creation request, and compile failure behavior.
+Code homes: crates/datamile-domain
+
 Compile turns one discovered Entity root into a Lock, its bytecode
 chunks, and its external dependency list. A write-mode compile also
 writes the Lock and updates the Entity state entry. A preview compile
 returns the same value and writes nothing.
-
-Owns: Entity compile hook order, node selection and sorting, dependency recording, dirty state and state files, chunk creation request, and compile failure behavior.
-Code homes: crates/datamile-domain
 
 ## Entity compile
 
@@ -21,12 +21,14 @@ Hooks run in this order. A hook that returns `nil` contributes nothing.
    root `ctx` hook, when declared, runs first.
 2. Root tags build from `def.tags`. Each declared tag hook runs once with
    the entity `ctx`. Tag names and values follow `model/lock.md`.
-3. Root objects build lazily. An object hook runs on first read of its
-   name and its result is remembered for the compile. A hook that reads
-   its own or a cyclic object fails `cyclic object dependency on '<name>'`.
-4. The `id` hook runs with `ctx` and must return a non-empty, non-nil
+3. The `id` hook runs with `ctx` and must return a non-empty, non-nil
    value. The result converts with `tostring`. A failure to produce one
    fails `root id function returned an empty or nil value`.
+4. Root objects materialize from `def.objects`. An object hook runs lazily
+   on first read of its name, including a read inside a tag, `id`, or
+   another object hook, and its result is remembered for the compile. A
+   hook that reads itself or a cycle fails `cyclic object dependency on
+   '<name>'`.
 5. Root images run through `def.image(name, fn)` hooks; their specs follow
    `library/images.md`.
 6. Child nodes build from `def.nodes`, in list order.
@@ -41,8 +43,8 @@ written. This keeps tags from silently turning into `null`.
 
 For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 
-- A list result iterates its entries in order. A non-nil single value is
-  one item; `nil` produces no node.
+- A table result is a list: its array entries are the items, in order.
+  A single non-nil non-table value is one item. `nil` produces no node.
 - A string item is a path. It resolves against the Entity root and
   records the canonical location. A path that does not exist fails `node
   select returned a missing path: <raw>`.
@@ -71,9 +73,11 @@ that item.
 - A list whose items lack a sort key keeps select order.
 - Sorting rewrites node list order; it does not renumber anything.
 
-Sort key comparison uses natural string order for strings, numeric order
-for numbers, and number before string before `nil`. A key may be a scalar
-or a list of scalars; a null key sorts last.
+Sort key comparison orders by type first: boolean, then number, then
+string, then tuple, then `null`. Numbers compare numerically across
+integers and floats, strings in natural string order, and tuples slot by
+slot with a shorter prefix first. A key may be a scalar or a list of
+scalars; a null key sorts last.
 
 ## Dependencies
 

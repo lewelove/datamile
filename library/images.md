@@ -1,12 +1,12 @@
 # Images
 
+Owns: the image hook result shape and validation, the Image address rule, master rendering and storage, derivative naming and encoding, and the `/api/images/{file}` route.
+Code homes: crates/datamile-images, crates/datamile-server, crates/datamile-domain
+
 An Image is a named artwork namespace on a Media root or Node. Its hook
 returns source files and an optional edit. Compile renders each source
 into a content-addressed Image master. The server serves derivative
 copies of a master per request.
-
-Owns: the image hook result shape and validation, the Image address rule, master rendering and storage, derivative naming and encoding, and the `/api/images/{file}` route.
-Code homes: crates/datamile-images, crates/datamile-server, crates/datamile-domain
 
 ## Declaration
 

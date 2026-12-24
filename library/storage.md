@@ -1,12 +1,12 @@
 # Storage
 
+Owns: path expansion and resolution, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
+Code homes: crates/datamile-fs, crates/datamile-cache
+
 Shared low-level file services: path expansion and resolution, file
 stamps, atomic writes with self-write tracking, and the on-disk object
 cache. Every crate that touches the filesystem for path resolution,
 stamps, or cached reader results uses these contracts.
-
-Owns: path expansion and resolution, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
-Code homes: crates/datamile-fs, crates/datamile-cache
 
 ## Paths
 

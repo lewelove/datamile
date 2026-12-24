@@ -97,5 +97,6 @@ updates the set of valid cover addresses and drops stale covers.
 - `wire/http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline
   behavior, summary map, and prewarmer order.
-- Image routes and image rendering belong to an unmodeled design area. UI
-  layout, styling, and UI state sync are outside this document.
+- `library/images.md` owns the image routes and image rendering.
+- `clients/web-app/ui.md` owns UI layout, styling, saved UI state, and
+  keyboard shortcuts.

@@ -1,12 +1,12 @@
 # Server process and system routes
 
+Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, saved UI state, and watcher classification.
+Code homes: crates/datamile-server
+
 The daemon loads the configuration, indexes Entities, serves HTTP and the
 socket, and watches the filesystem. This document owns the process
 lifecycle, the mutating HTTP routes, the request guard, update streams,
 the saved UI state, and the watcher.
-
-Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, saved UI state, and watcher classification.
-Code homes: crates/datamile-server
 
 ## Startup
 
@@ -101,7 +101,8 @@ saved UI state, write the result as pretty JSON to
 
 - A body that is not an object fails 400 `state must be a JSON object`.
 - A saved value that is not an object fails 500.
-- A write failure fails 500 and leaves the revision unchanged.
+- A write failure fails 500 and leaves the revision unchanged. The merged
+  value is already in server memory, so a later `GET /api/init` shows it.
 - The revision advance sends no socket publish. The next `GET /api/init`
   or socket `INIT` carries the new value.
 
@@ -187,10 +188,17 @@ cleared by the next successful reload.
 An update pass processes one request at a time in a single task. A
 request that arrives during a pass becomes one pending request:
 
-- Scopes merge: Entity keys union, path scopes widen, an All scope wins.
+- Entity scopes union their keys.
+- Path scopes with the same Media type union their paths.
 - `force` is true when either request forces.
 - A present `jobs` replaces the pending value.
 - Streams attach to the pending pass.
+- Any disagreement on Media type widens the scope to a full pass: `All`
+  with a different or absent Media type, paths with different Media
+  types, or a path or Entities scope combined with an All scope of
+  another Media type. An All scope with a Media type combined with an
+  Entities scope keeps that Media type when every Entity key has it, and
+  otherwise widens to a full pass.
 
 A queued request answers 200 immediately; its stream stays open until it
 runs.

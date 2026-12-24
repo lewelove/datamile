@@ -1,11 +1,11 @@
 # Command line
 
+Owns: the CLI commands, flags, output, exit codes, logging, config path resolution, and the daemon identity check.
+Code homes: crates/datamile
+
 The `datamile` binary is the operator entry point. It runs the daemon,
 compiles Entity roots to stdout, triggers update passes, launches an
 interface, and invokes Actions.
-
-Owns: the CLI commands, flags, output, exit codes, logging, config path resolution, and the daemon identity check.
-Code homes: crates/datamile
 
 ## Global options
 
@@ -48,7 +48,8 @@ datamile compile <PATH> [--type <MEDIA_TYPE>] [-j|--jobs <N>] [-0] [--pretty]
 ```
 
 Compiles the Entity roots selected by `<PATH>` and writes the Lock JSON to
-stdout. It writes no files.
+stdout. It writes no Lock file and no state entry; a preview compile still
+renders images, so a cached image master may be written.
 
 - `--type` keeps only roots of that Media type.
 - `--jobs` overrides `compiler.jobs` for this run; the value validates like

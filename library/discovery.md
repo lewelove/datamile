@@ -1,10 +1,10 @@
 # Discovery
 
-Discovery turns the declared Media roots into the directories that contain
-Entities. Configuration load runs it once; a Reload runs it again.
-
 Owns: Media root and Node schema validation, the `init` directory rule, `select` candidate collection, candidate dedup and nesting rules.
 Code homes: crates/datamile-domain
+
+Discovery turns the declared Media roots into the directories that contain
+Entities. Configuration load runs it once; a Reload runs it again.
 
 ## Media and Node declarations
 
@@ -36,7 +36,7 @@ d.media("album", {
 })
 
 d.node("track", {
-  select = function(ctx) return d.fs.files(ctx.path, { ext = { ".flac" } }) end,
+  select = function(ctx) return d.fs.files(ctx.path, { ext = { "flac" } }) end,
   sort = function(t) return t.number end,
 })
 ```

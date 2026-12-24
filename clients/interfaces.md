@@ -1,12 +1,12 @@
 # Interfaces
 
+Owns: the interface declaration and launch contract, the context fields, the program contract, and the bundled web app as the reference interface.
+Code homes: interfaces/web-app, crates/datamile
+
 An interface is a configured program that presents the library to a
 person. The configuration declares it and `datamile interface NAME` calls
 it with one context. The program owns its own process, window, and user
 interaction.
-
-Owns: the interface declaration and launch contract, the context fields, the program contract, and the bundled web app as the reference interface.
-Code homes: interfaces/web-app, crates/datamile
 
 ## Declaration
 

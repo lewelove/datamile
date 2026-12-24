@@ -9,7 +9,7 @@ and the worktree setup.
 
 - `design/` on the design branch holds the target model of the whole codebase,
   including the crates, `interfaces/`, and `actions/`. Documents are grouped by
-  area, for example `design/web-app/view.md`. It has no status, no ticket
+  area, for example `design/clients/web-app/view.md`. It has no status, no ticket
   links, and no current-code snapshots. Only a design change edits it.
 - Code branches are the present: the codebase, its tests, `GLOSSARY.md`, user
   docs, and ADRs as they exist now.

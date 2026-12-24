@@ -50,10 +50,9 @@ above have meaning.
 
 - Every entry is a non-empty string that names a declared Node. An
   unknown name fails `{owner}: unknown node '{name}'`.
+- A non-string entry fails `{owner}: nodes must list literal node names`.
 - A name may appear once in one list. A repeat fails `{owner}: node '{name}'
   is listed twice`.
-- A non-string entry, or a list given in another shape, fails `{owner}:
-  nodes must list literal node names`.
 - Node references are acyclic. A cycle fails `d.node cycle at '{name}'`.
 - Every declared Node belongs to at least one Media root's node tree. An
   unattached Node fails `d.node '{name}' is not attached to any d.media`.
@@ -65,9 +64,8 @@ above have meaning.
 Configuration evaluation runs a schema check before any directory scan.
 The check fails the load with the field named:
 
-1. Each Media root name matches the shared name rule and is declared once:
-   `d.media '<name>' must match [a-z0-9_]+ and must not be all digits`,
-   `d.media '<name>' is declared twice`.
+1. Each Media root name already passed the shared name rule at
+   declaration, and is declared once: `d.media '<name>' is declared twice`.
 2. `init` is a non-empty string: `d.media '<name>' has an empty or missing
    'init' path`.
 3. `select` and `id` are functions: `d.media '<name>' is missing a select

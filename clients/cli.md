@@ -63,10 +63,12 @@ above `<PATH>`. No matching root fails `no media root matches <path>`.
 
 The command loads configuration, validates the media schema, and runs
 discovery (`config/config.md`, `library/discovery.md`). Output follows
-discovery order. One worker renders when one root matches; more roots use
-one worker per root with a lazily opened configuration-only VM. A broken
-stdout pipe ends the command successfully. A compile failure stops the
-output and exits 1.
+discovery order. The worker count is `--jobs`, else `compiler.jobs`, else
+available parallelism, capped at the root count with a minimum of one. One
+worker renders serially on the VM that loaded the configuration; more
+workers open one configuration-only VM per worker on demand and pull roots
+from a shared cursor. A broken stdout pipe ends the command successfully. A
+compile failure stops the output and exits 1.
 
 `compile` takes no instance lock and needs no daemon.
 
@@ -136,7 +138,8 @@ daemon, or a hung daemon.` A mismatch fails naming the differing field.
 
 ### Targets
 
-Targets come from the flags, in written order within each flag kind:
+Targets come from the flags, in written order. `-t` and `-l` targets keep
+their argv position relative to each other, duplicates included:
 
 - `-t <LOCATOR> <ID>`: `LOCATOR` is a lock-rooted locator. The first
   segment is the Media type, the rest are steps. Empty steps mean the

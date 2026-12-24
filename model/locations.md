@@ -5,7 +5,9 @@ Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-logic,
 
 A Location is the path from the Lock to the outside world. Every non-virtual
 Location stores a canonical absolute path. The Lock parser checks that a path
-is absolute; the compiler and index ingest canonicalize it. Within one Media
+is absolute; the compiler and index ingest canonicalize it. Owner entries
+store the canonical path for lookup; the Entity record keeps the location path
+as the Lock holds it. Within one Media
 type, one canonical path has at most one non-virtual owner Target. Across
 Media types, the same path may have one owner in each type.
 
@@ -15,7 +17,7 @@ An Entity root is an absolute directory. A Node Location of kind `file` or `dir`
 
 A Lock with a relative Node Location path is refused by the lock parser. The error names the Media type, the Entity id, the relative path, and says that the Lock must be recompiled.
 
-A target outside the Entity dir still records an external dependency, so changing that file marks the Entity Dirty. The path stays absolute.
+A file target outside the Entity dir still records an external dependency, so changing that file marks the Entity Dirty. The path stays absolute.
 
 Absolute paths make Lock bytes depend on the host mount path. The Entity root has the same property.
 

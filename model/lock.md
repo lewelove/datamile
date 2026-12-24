@@ -17,9 +17,8 @@ A compiled Entity lives in a directory `dir`. Its Lock file is:
 
 - A file is a Lock file when its name ends with `.lock.json`. The suffix
   check ignores the name before it.
-- The file holds pretty-printed UTF-8 JSON, two-space indented, with a
-  trailing newline.
-- Field order below is the serialized order. A reader ignores unknown fields.
+- The file holds pretty-printed UTF-8 JSON, two-space indented. Field
+  order below is the serialized order. A reader ignores unknown fields.
 
 The envelope is one object with exactly one key, the Media type:
 
@@ -116,7 +115,7 @@ Two readers fetch the common shapes:
 
 | Call | Result |
 | --- | --- |
-| `text(name)` | Scalar string, string list, int, and float text. Absent on a boolean or list of ints. |
+| `text(name)` | Scalar string, int, or float as text. Absent on a boolean or list. |
 | `number(name)` | Non-negative integer, or string of digits. Absent on a float, boolean, or list. |
 
 Examples:

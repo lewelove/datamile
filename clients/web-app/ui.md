@@ -22,7 +22,7 @@ interfaces/web-app/src/
   modules/             screen and component files
 ```
 
-The four library stores:
+The state modules under `src/library/`:
 
 | Module | State it owns |
 | --- | --- |
@@ -33,6 +33,7 @@ The four library stores:
 | `persistence.svelte.ts` | Applies saved UI state on start; saves it on change. |
 | `prewarmer.svelte.ts` | Cover warming order, texture pinning, pruning. |
 | `nowPlaying.ts`, `nowPlaying.svelte.ts` | Maps queue and current items to Entities by owners; derives the now-playing palette. |
+| `actions.ts`, `tracks.ts`, `init.ts` | Album target builder, track list reader, and the app start call. |
 
 Modules under `modules/`: `player.svelte.ts` (the playback state built from
 `GET /api/sessions` and `SESSIONS_UPDATE`), `HomeView/` (grid, sidebar,
@@ -120,9 +121,9 @@ fields below saves the object again:
 | `isShaderEnabled` | `true` | Queue shader toggle. |
 | `sidebarWidth` | `280` | Sidebar width in pixels. |
 
-Fields that are absent take the default. A Preset reference that no
-longer resolves, or a key whose Media type is gone, clears that field on
-validation after `INIT` or `CONFIG_UPDATE`.
+Fields that are absent take the default. After `INIT` or `CONFIG_UPDATE`, a
+Preset reference that no longer resolves is replaced by the first available
+Preset in that role, and a key whose Media type is gone clears that field.
 
 ## Image URLs
 

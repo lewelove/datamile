@@ -46,8 +46,7 @@ A sample is taken with one command list of `status`, `currentsong`, and
 `playlistinfo`. It records:
 
 - Player state: `play`, `pause`, or `stop`, from MPD `state`.
-- Elapsed time and total duration in milliseconds; absent values are
-  `0.0`.
+- Elapsed time and total duration in seconds; absent values are `0.0`.
 - Player flags: `volume`, `repeat`, `random`, `single`, `consume`,
   `crossfade`.
 - The current song: its MPD song id, its file URI, and the first `title`,
@@ -55,8 +54,7 @@ A sample is taken with one command list of `status`, `currentsong`, and
 - Queue items in queue order: each item's MPD song id, its file URI, and
   the first `title`, `artist`, and `album` tags.
 
-A missing tag is absent from the sample. A missing current song gives a
-null current item.
+A missing tag is `null`. A missing current song gives a null current item.
 
 Each sample carries its monotonic sample time. The session read rule that
 computes elapsed from the last sample belongs to `playback/playback.md`.

@@ -78,10 +78,9 @@ application built with Vite. Its data layer and View set are in
 `clients/web-app/view.md`; its module layout, screens, saved UI state,
 and styling are in `clients/web-app/ui.md`.
 
-- The app talks to the daemon at the page origin: `/api/...` URLs and
-  `/ws` on the same host.
-- In dev and preview builds, `VITE_DATAMILE_HOST` sets the socket host when
-  the page host is not the daemon. The default is `127.0.0.1:8000`.
+- The app talks to the daemon at the page origin: `/api/...` URLs are
+  relative. The `/ws` socket host comes from `VITE_DATAMILE_HOST` when set,
+  else `127.0.0.1:8000`.
 - The app ships its own `config.json` with local presentation values; see
   `clients/web-app/ui.md`.
 - The app has no server-side rendering and no URL routes.

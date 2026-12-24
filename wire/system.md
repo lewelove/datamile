@@ -86,10 +86,11 @@ allowed-host rule accepts.
 
 ## System routes
 
-Every route answers errors as JSON `{"error": "<message>"}`. A request body
-extracted as `Json<T>` uses the standard JSON rejection codes: missing or
-non-JSON content type is 415, malformed JSON is 400, a wrong shape or
-missing field is 422.
+Every route answers handler errors as JSON `{"error": "<message>"}`. A
+request body extracted as `Json<T>` uses the standard JSON rejection codes:
+missing or non-JSON content type is 415, malformed JSON is 400, a wrong shape
+or missing field is 422. `POST /api/x` maps its JSON rejections differently;
+see `config/actions.md`.
 
 ### `POST /api/state`
 
@@ -208,7 +209,9 @@ Each event is one JSON line tagged by `event`:
 
 - `finished` closes every pass, including a failure. A failed pass sends
   a `failed` line then a `finished` line with counts and `failed: 1` for
-  every attached stream.
+  every attached stream. A failure that happens before a pass starts sends
+  `{"event":"failed","media_type":"-","dir":null,"error":"<error>"}`
+  then a zero-count `finished` line with `failed: 1`.
 - A stream whose consumer stops reading is detached and ends.
 - A pass whose `jobs` is invalid fails in the spawned task; the stream
   still receives the two failure lines.

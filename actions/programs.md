@@ -106,7 +106,7 @@ calculate_cover_metrics --path <album dir> [--cover <file>] [--output <file>] [-
   - `hash` is `blake3-<standard base64>` of the cover bytes.
   - `chroma` combines mean and spread of the RG and YB differences.
   - `entropy` is the byte length of the grayscale image encoded as PNG.
-- `cover.path` is relative to the output directory when possible.
+- `cover.path` is relative to the `Info` directory when possible.
 
 ### `collect`
 
@@ -187,9 +187,11 @@ theme [--cover <file>] [--path <album dir>] [--output <file>]
 - The output is `--output`, else `<path>/theme.toml`, else `theme.toml`
   beside the cover. An existing output without `--force` returns success.
 - `--args` carries comma-separated `key=value` options. `dim` resizes the
-  image square with nearest-neighbour sampling (`0` keeps the size).
-- Algorithms: default `kmeans`, `kmeansn`, `kmeansnv`, `kmeansnh`,
-  `kmeansnd`, or `msc` for mean-shift in Oklab.
+  image to a `dim × dim` square with nearest-neighbour sampling; the
+  default is 512, and `0` keeps the original size.
+- Algorithms: the default is `kmeansnv`; `kmeans`, `kmeansn`, `kmeansnh`,
+  and `kmeansnd` select the other k-means variants; `msc` selects
+  mean-shift in Oklab.
 - Writes `<album>.colors` with `background = ["#RRGGBB", ...]`, prints
   `Created theme.toml at: <absolute path>`, and with `--open-with` runs
   `sh -c "<program> \"<path>\""` detached with null stdio.

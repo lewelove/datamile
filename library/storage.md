@@ -57,7 +57,8 @@ bytes, never a partial file:
 - Missing parent directories are created.
 - A temp file is created in the same directory with `create_new` and
   owner-only permissions. Its name is `.datamile-tmp-<pid>-<counter>`.
-  If the chosen temp name already exists, one retry uses a fresh counter.
+  If the chosen temp name already exists, the old file is removed and the
+  same name is created once more.
 - All bytes are written, then the temp file renames over the target.
 - On a write error or a panic, the temp file is removed. No temp file
   survives a failed write.
@@ -131,21 +132,22 @@ tables convert recursively.
 
 ### Probe results
 
-An image source probe stores `{ width, height, format, mtime, byte_size }`
-under the `read_image` key with the same digest rule. A source that is
-not an image fails the probe and stores nothing. The probe result shares
-the cache layout with object documents and is invalidated by the same
-stamp rule.
+An image source probe stores `{ width, height, format, mtime, byte_size,
+raw_hash }` under the `read_image` key with the same digest rule. `raw_hash`
+is the blake3 hash of the source bytes and feeds the Image address rule in
+`library/images.md`. A source that is not an image fails the probe and stores
+nothing. The probe result shares the cache layout with object documents and is
+invalidated by the same stamp rule.
 
 ## Error identifiers
 
 | Error | Message shape |
 | --- | --- |
 | Invalid extension | `Invalid file extension: Expected '<expected>' in <path>` |
-| IO | the OS error text |
+| IO | `IO Error: <os error>` |
 | JSON parse | `Parse Error: Failed to parse JSON in <path>: <parser message>` |
 | TOML parse | `Parse Error: Failed to parse TOML in <path>: <parser message>` |
-| JSON serialize | the serializer message |
+| JSON serialize | `Serialization Error: <serializer message>` |
 
 The read-only and write error mapping of Locks is in `model/lock.md`.
 

@@ -48,7 +48,8 @@ record loaded file paths through `on_load`. `require` searches
 
 `enable_memo(lua)` installs a memo on the VM, `clear_memo(lua)` empties
 it. Entries are keyed by `(kind, canonical path)` and hold a copy of the
-Lua value. Kinds used by the library are `json`, `toml`, and `image`.
+Lua value. Kinds used by the library are `json`, `toml`, `audio`, and
+`image`.
 
 `read_memoized(lua, kind, path, compute)` canonicalizes the path after
 expanding `~`, calls `on_read` with the canonical path, returns the memo
@@ -119,7 +120,7 @@ A wrong type, negative input, or non-finite input fails.
 | --- | --- |
 | `d.fn.present(v, [msg])` | Returns `v` unless it is blank: `nil`, whitespace-only string, or empty table. `false` and `0` are not blank. Blank fails with `msg` or `Value must be present and non-empty`. |
 | `d.fn.coalesce(...)` | Returns the first non-blank argument, or `nil` when all are blank. Explicit `nil` arguments count. |
-| `d.fn.check(v, kind)` | `nil` and `""` return `nil`. Otherwise validates `kind` and returns `v`. An unknown kind fails `check: unknown kind ...`; a failed check names the expected kind. |
+| `d.fn.check(v, kind)` | Validates `kind` first, so an unknown kind fails even for `nil` or `""`. `nil` and `""` return `nil`. Otherwise validates `kind` and returns `v`. An unknown kind fails `check: unknown kind ...`; a failed check names the expected kind. |
 
 `kind` values: `string`, `number`, `float`, `integer`, `boolean`, `table`,
 `list`/`array`, `dict`/`object`, `datetime`, `path`, `url`.
@@ -136,8 +137,9 @@ A wrong type, negative input, or non-finite input fails.
 
 ## `d.list`
 
-A list argument is a contiguous 1-based table, else the call fails
-`<call>: expected a contiguous 1-based list`.
+A list argument must be a table, else `<name>: expected table, got
+<type>`, and a contiguous 1-based table, else `<call>: expected a
+contiguous 1-based list`.
 
 | Call | Behavior |
 | --- | --- |
@@ -237,7 +239,9 @@ non-empty flat list; a leading `/` or a `.` or `..` part fails. Results
 sort in natural string order and hold no repeats. `opts.prune = true` does
 not walk below a matched directory. Marker comparison is exact.
 
-Readers:
+The domain adds two readers to the installed `d.fs` table after the
+standard library installs: `d.fs.read_audio` and `d.fs.read_image`. Both
+return `nil` for an absent path.
 
 | Call | Rule |
 | --- | --- |
@@ -247,8 +251,8 @@ Readers:
 | `d.fs.read_dotenv(path)` | Parses a `.env` file into a string map. Missing returns `nil`. |
 | `d.fs.read_json(path)` | Memoized JSON object read under kind `json`. |
 | `d.fs.read_toml(path)` | Memoized TOML object read under kind `toml`. |
-| `d.fs.read_audio(path)` | Audio tag probe. Defined in `playback/mpd.md`. |
-| `d.fs.read_image(path)` | Image probe `{ width, height, format }` or `nil`. Defined in `library/images.md`. |
+| `d.fs.read_audio(path)` | Audio tag probe. It returns a tag map or `nil` for an absent path or a non-audio file; it uses the memo kind `audio`. Keys keep lowercase letters, digits, and underscores with runs collapsed. Repeated values for one key deduplicate: the first stays a scalar and a second distinct value makes a list. |
+| `d.fs.read_image(path)` | Image probe `{ width, height, format }` or `nil`; see `library/images.md`. |
 
 For the object readers, an absent or blank path returns `nil`. A missing
 file returns `nil`. `on_read` runs first; then the memo; then the host
@@ -271,7 +275,9 @@ program).
   stderr pipe, stdin null. `stdio` sets the default for all three.
 - `stdin` is data: a string, or a list of strings joined by newlines.
   `stdin = true` pipes it; `stdin = false` discards it. `stdin_mode` sets
-  the mode explicitly. Data with a non-pipe mode fails.
+  the mode explicitly. Data with a non-pipe mode fails. Combining a
+  boolean `stdin` with `stdin_mode` fails `stdin: do not combine a boolean
+  with stdin_mode`.
 - `timeout` is milliseconds. On timeout the process group is killed and
   stderr is prefixed `Process timed out after <ms>ms`.
 - `detach = true` starts the child in its own process group and returns
@@ -295,7 +301,8 @@ Any other descriptor fails `isatty: unsupported descriptor N`.
 - `config/config.md` owns `d.config` and the declaration functions on `d`.
 - `library/storage.md` owns the disk object cache that sits behind the
   Rust readers.
-- `library/images.md` owns `d.fs.read_image`.
-- `playback/mpd.md` owns `d.fs.read_audio`.
+- `library/images.md` owns `d.fs.read_image` and the image probe.
+- `playback/mpd.md` owns the MPD connection; `d.fs.read_audio` probes
+audio tags locally and needs no MPD connection.
 - `clients/web-app/view.md` shows how the browser consumes `d.*` values
   through the wire.

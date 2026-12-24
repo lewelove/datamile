@@ -19,8 +19,8 @@ Hooks run in this order. A hook that returns `nil` contributes nothing.
 
 1. `ctx` starts as `{ path = <root>, location = <dir location> }`. The
    root `ctx` hook, when declared, runs first.
-2. Root tags build in declaration order. Tag names and values follow
-   `model/lock.md`.
+2. Root tags build from `def.tags`. Each declared tag hook runs once with
+   the entity `ctx`. Tag names and values follow `model/lock.md`.
 3. Root objects build lazily. An object hook runs on first read of its
    name and its result is remembered for the compile. A hook that reads
    its own or a cyclic object fails `cyclic object dependency on '<name>'`.
@@ -66,7 +66,7 @@ that item.
 
 - Each node list that carries sort keys sorts by key, then by location
   tie, then by select index.
-- A location tie orders physical locations by path string order, and a
+- A location tie orders physical locations by natural path order, and a
   physical location sorts before a virtual node.
 - A list whose items lack a sort key keeps select order.
 - Sorting rewrites node list order; it does not renumber anything.
@@ -82,7 +82,8 @@ inside the Entity root is internal and tracked by its directory walk. A
 file outside the Entity root is external:
 
 - `d.fs` reads record the canonical path.
-- Node locations outside the root record their canonical path.
+- Node locations outside the root that are files record their canonical
+  path.
 - Image sources outside the root record their canonical path.
 
 The Entity's dependency list is the sorted set of external canonical
@@ -112,8 +113,8 @@ state file is an empty state. A corrupt state file fails the state load.
 A state entry holds `files` and `lock_stat`:
 
 - `files` maps every path under the Entity root, plus every external
-  dependency path, to `FileStat { mtime_ns, byte_size }`. `mtime_ns` is
-  nanoseconds since the Unix epoch. A path that vanished is absent.
+  dependency path, to `FileStat { mtime, size }`. `mtime` is nanoseconds
+  since the Unix epoch. A path that vanished is absent.
 - `lock_stat` is the `FileStat` of the Entity's Lock file as read after
   the last compile.
 
@@ -135,11 +136,11 @@ atomic, and one write covers all entries of a Media type.
 
 ## Self-writes
 
-File writes the daemon performs for itself record the target path and any
-temp path in a process-local self-write set: atomically written Locks,
-the state files, and image masters and derivatives. The watcher drops
-these paths so an own write does not start another pass. The full write
-contract is in `library/storage.md`.
+A Lock write the daemon performs for itself records the target path and
+its temp path in a process-local self-write set. The watcher drops these
+paths so an own Lock write does not start another pass. State files, image
+masters, and derivatives use plain atomic writes and are not recorded. The
+full write contract is in `library/storage.md`.
 
 ## Ingest
 
@@ -165,8 +166,8 @@ After a compile, the result enters the Entity index:
 - Image sources that are missing or not images are skipped; other image
   failures fail the Entity compile. The exact split is in
   `library/images.md`.
-- Image masters and cached objects may be written before a later hook
-  fails. The Lock itself is not written.
+- A preview compile writes no Lock and no state entry. It still renders
+  images, so a cached master may be written before a later hook fails.
 
 ## Boundaries
 

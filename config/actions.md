@@ -108,8 +108,10 @@ Action names are exact in the request. A near-miss name fails as unknown instead
 
 Responses:
 
-- Unknown action: `404`.
-- `execute: true`: resolve, run `run(ctx)` once with every target, then answer `{ "status": "ok" }`. An action error is `500` with its message.
+- Unknown action: `404` with `{"error": "Action '<name>' is not registered."}`.
+- `execute: true`: resolve, run `run(ctx)` once with every target, then answer `{ "status": "ok" }`. An action error is `500` with `{"error": "<message>"}`.
+- Request JSON errors: a missing or non-JSON content type is 415, a type or missing-field error is 400, and malformed JSON syntax is 422. Every error body is `{"error": "<message>"}`.
+- Target errors: an invalid target or an undeclared Media type is 400 naming the field or Media type; an unindexed Entity is 404; a corrupt stored Lock or a failed resolution task is 500.
 - `execute: false`: resolve and return `ActionTargets` before Lua execution:
 
 ```json

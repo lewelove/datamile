@@ -10,15 +10,14 @@ use std::time::Duration;
 
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
-    ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest, MediaEngine,
+    ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest,
+    MediaEngine, SessionCurrent, SessionItem, SessionObject,
 };
-use datamile_lock::Step;
 use datamile_logic::{
     BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
-    LogicEngine, LogicManifest, OwnerTarget, SortKey, ViewBucket, ViewResponse,
-    ViewTarget, ViewTrees,
+    LogicEngine, LogicManifest, SortKey, ViewBucket, ViewResponse, ViewTarget, ViewTrees,
 };
-use datamile_mpd::{MpdCommand, MpdEngine, RawQueueSong};
+use datamile_mpd::{MpdEngine, PlayerState, SingleMode};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
@@ -72,7 +71,6 @@ fn record(media_type: &str, id: &str, lock: &Value) -> EntityRecord {
         locations: vec![LocationOwner {
             path: PathBuf::from("/library").join(media_type).join(id),
             steps: Vec::new(),
-            is_file: false,
         }],
         image_namespaces: Vec::new(),
         chunks: record_chunks(),
@@ -189,14 +187,6 @@ impl std::ops::Deref for TestState {
 }
 
 fn test_state(logic: LogicEngine) -> TestState {
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    test_state_with_mpd(logic, tx)
-}
-
-fn test_state_with_mpd(
-    logic: LogicEngine,
-    tx: tokio::sync::mpsc::Sender<MpdCommand>,
-) -> TestState {
     let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
     let (root, snapshot) = test_snapshot();
@@ -206,14 +196,17 @@ fn test_state_with_mpd(
         ui_state: json!({}),
     };
 
-    let state = Arc::new(ServerState::new(
-        startup,
-        actor,
-        media,
-        MpdEngine::new(tx),
-        crate::ShutdownSignal::default(),
-        Arc::new(PoolCost::new()),
-    ));
+    let state = Arc::new(
+        ServerState::new(
+            startup,
+            actor,
+            media,
+            MpdEngine::unavailable(),
+            crate::ShutdownSignal::default(),
+            Arc::new(PoolCost::new()),
+        )
+        .expect("server state"),
+    );
 
     TestState { state, root }
 }
@@ -298,50 +291,27 @@ fn action_targets_resolve_from_the_index_only() {
     assert_eq!(chunk.bytes(), b"full-lock");
 }
 
-/// A stop report must not erase the file MPD played last.
+/// One broadcast subscriber receives a publish sent after it subscribes.
 ///
-/// `/api/playback/current` and the `playing` action target read this value. An
-/// empty status file means "stopped", not "forget the track".
+/// This catches a socket writer that misses state changes sent before its
+/// receive loop starts.
 #[tokio::test]
-async fn an_empty_status_file_keeps_the_last_played_file() {
+async fn a_subscriber_receives_a_publish_sent_after_it_subscribes() {
     let state = test_state(engine_with(&[]));
-    state
-        .set_playing_file("Artist/Album/01.flac".to_string())
-        .await;
-    state.set_playing_file(String::new()).await;
-
-    assert_eq!(state.playing_file().await, "Artist/Album/01.flac");
-}
-
-/// A new socket must subscribe before it asks MPD to refresh.
-///
-/// The refresh answer is the only status a fresh client gets. If the answer
-/// arrives between the send and the subscribe, the client misses it and shows
-/// an empty queue until the next MPD event.
-#[tokio::test]
-async fn a_new_socket_subscribes_before_it_refreshes_mpd() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tx.send(MpdCommand::Refresh).await.unwrap();
-    let state = test_state_with_mpd(engine_with(&[]), tx);
-    let status = json!({"type": "MPD_STATUS", "state": "stop"});
-
-    let broadcasting = {
-        let state = Arc::clone(&state.state);
-        tokio::spawn(async move {
-            // Send while the refresh still waits for buffer space, so the
-            // order of the subscribe and the send decides the outcome.
-            state.broadcast(&status);
-            rx.recv().await;
-        })
+    let publish = crate::state::StatePublish {
+        revision: 1,
+        sessions_changed: true,
+        ..crate::state::StatePublish::default()
     };
 
-    let mut events = crate::api::websocket::subscribe_and_refresh(&state).await;
-    broadcasting.await.expect("broadcast task");
+    let mut events = state.events.subscribe();
+    let _ = state.events.send(publish);
 
-    assert!(
-        events.try_recv().is_ok(),
-        "the status sent during the refresh was missed"
-    );
+    let received = events
+        .try_recv()
+        .expect("the publish must reach the subscriber");
+    assert_eq!(received.revision, 1);
+    assert!(received.sessions_changed);
 }
 
 /// One owner renders a path; the next waiter is told when the owner finishes.
@@ -385,38 +355,6 @@ fn client_authority_dials_a_reachable_address() {
     }
 }
 
-/// A queue entry keeps the MPD tags and carries every owner Target inline, so
-/// the client can pick its own media type without a server preference.
-#[test]
-fn mpd_queue_item_carries_the_owners() {
-    let owners = vec![OwnerTarget {
-        media: ALBUM.to_string(),
-        id: "a".to_string(),
-        steps: vec![
-            Step::Key("nodes".to_string()),
-            Step::Key("track".to_string()),
-            Step::Index(3),
-        ],
-    }];
-    let song = RawQueueSong {
-        id: 7,
-        file: "a/03.flac".to_string(),
-        title: Some("Song".to_string()),
-        artist: Some("Band".to_string()),
-    };
-
-    let value = crate::mpd_bridge::queue_item(&song, &owners);
-
-    assert_eq!(value["title"], json!("Song"));
-    assert_eq!(value["artist"], json!("Band"));
-    assert_eq!(value["owners"][0]["media"], json!(ALBUM));
-    assert_eq!(value["owners"][0]["id"], json!("a"));
-    assert_eq!(value["owners"][0]["steps"], json!(["nodes", "track", 3]));
-
-    let unknown = crate::mpd_bridge::queue_item(&song, &[]);
-    assert_eq!(unknown["owners"], json!([]));
-}
-
 /// The path lookup keeps one owner per media type in sorted order, so the
 /// server never ranks them.
 #[test]
@@ -432,7 +370,6 @@ fn path_owners_keeps_both_media_types_without_a_preference() {
     album.locations = vec![LocationOwner {
         path: path.clone(),
         steps: Vec::new(),
-        is_file: true,
     }];
     engine
         .upsert_entity(album, Vec::new(), album_eval())
@@ -446,7 +383,6 @@ fn path_owners_keeps_both_media_types_without_a_preference() {
     vinyl.locations = vec![LocationOwner {
         path: path.clone(),
         steps: Vec::new(),
-        is_file: true,
     }];
     engine
         .upsert_entity(vinyl, Vec::new(), EvaluatedEntity::default())
@@ -544,19 +480,21 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
     );
     logic.set_declared_media(snapshot.state.media_types());
     logic.build_cache();
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let state = Arc::new(ServerState::new(
-        crate::Startup {
-            logic,
-            snapshot,
-            ui_state: json!({}),
-        },
-        actor,
-        media,
-        MpdEngine::new(tx),
-        crate::ShutdownSignal::default(),
-        Arc::new(PoolCost::new()),
-    ));
+    let state = Arc::new(
+        ServerState::new(
+            crate::Startup {
+                logic,
+                snapshot,
+                ui_state: json!({}),
+            },
+            actor,
+            media,
+            MpdEngine::unavailable(),
+            crate::ShutdownSignal::default(),
+            Arc::new(PoolCost::new()),
+        )
+        .expect("server state"),
+    );
 
     std::fs::write(&config_path, NEW_RELOAD_CONFIG).expect("write new config");
     assert!(state.reload_config().await.is_err(), "the reload must fail");
@@ -674,9 +612,7 @@ async fn init_payload_carries_the_snapshot_fields() {
         (BOOK, "Dune", books_eval()),
     ]));
 
-    let payload: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init payload");
+    let payload = state.snapshot_payload(Some("INIT"), state.revision()).await;
 
     assert_eq!(payload["type"], json!("INIT"));
     assert_eq!(payload["revision"], json!(state.revision()));
@@ -713,9 +649,7 @@ async fn init_payload_sorts_names_naturally_and_reports_facets() {
     engine.build_cache();
     let state = test_state(engine);
 
-    let payload: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init json");
+    let payload = state.snapshot_payload(Some("INIT"), state.revision()).await;
     let keys = |value: &Value| -> Vec<String> {
         value.as_object().expect("object").keys().cloned().collect()
     };
@@ -736,9 +670,7 @@ async fn init_payload_sorts_names_naturally_and_reports_facets() {
 async fn init_payload_on_an_empty_manifest_is_an_empty_skeleton() {
     let state = test_state(empty_engine());
 
-    let payload: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init payload");
+    let payload = state.snapshot_payload(Some("INIT"), state.revision()).await;
 
     assert_eq!(payload["type"], json!("INIT"));
     assert_eq!(payload["filters"], json!([]));
@@ -755,9 +687,7 @@ async fn init_payload_on_an_empty_manifest_is_an_empty_skeleton() {
 async fn snapshot_payload_is_shared_with_config_updates() {
     let state = test_state(engine_with(&[]));
 
-    let init: Value =
-        serde_json::from_str(&crate::api::websocket::init_payload(&state).await)
-            .expect("init payload");
+    let init = state.snapshot_payload(Some("INIT"), state.revision()).await;
     let http = state.snapshot_payload(None, 7).await;
 
     assert!(http.get("type").is_none());
@@ -769,36 +699,155 @@ async fn snapshot_payload_is_shared_with_config_updates() {
     }
 }
 
-/// A lagged broadcast receiver maps to the lag-close step, while a normal
-/// event and a closed channel stay distinct.
-/// This catches a lagged socket that keeps serving instead of reconnecting.
+/// One session item with one owner for the delta tests.
+fn delta_item() -> SessionItem {
+    SessionItem {
+        id: 7,
+        position: 0,
+        path: "/music/A/01.flac".to_string(),
+        duration: Some(100.0),
+        tags: BTreeMap::from([("Title".to_string(), vec!["One".to_string()])]),
+        owners: vec![],
+    }
+}
+
+/// A player-only session change sends a small delta with its base and revision
+/// and omits items that did not change. A revision jump after a UI save still
+/// uses the last session frame revision as the base. This catches a base that
+/// follows the global revision instead of the last session frame.
 #[test]
-fn broadcast_step_separates_lag_from_events_and_close() {
-    use tokio::sync::broadcast::error::RecvError;
+fn session_delta_omits_unchanged_items_and_uses_last_session_base() {
+    let old = SessionObject::empty();
+    let new = SessionObject {
+        state: PlayerState::Playing,
+        volume: 70,
+        elapsed: 12.5,
+        duration: Some(100.0),
+        ..SessionObject::empty()
+    };
+    let cursor = crate::api::websocket::SessionCursor {
+        revision: 10,
+        session: Some(old),
+    };
 
-    let event = crate::api::websocket::broadcast_step(Ok(
-        crate::state::SocketEvent::Text("frame".to_string()),
-    ));
-    assert!(matches!(
-        event,
-        crate::api::websocket::BroadcastStep::Event(_)
-    ));
+    let text = crate::api::websocket::session_frame_choice(&cursor, 15, Some(&new));
+    let frame: Value = serde_json::from_str(&text).expect("delta json");
 
-    let lagged = crate::api::websocket::broadcast_step(Err(RecvError::Lagged(7)));
-    assert!(matches!(
-        lagged,
-        crate::api::websocket::BroadcastStep::Lagged(7)
-    ));
-    assert!(
-        crate::api::websocket::LAG_CLOSE_REASON.contains("lagged"),
-        "the close reason must name the lag"
+    assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
+    assert_eq!(frame["base"], json!(10));
+    assert_eq!(frame["revision"], json!(15));
+    assert_eq!(frame["mpd"]["state"], json!("playing"));
+    assert_eq!(frame["mpd"]["volume"], json!(70));
+    assert_eq!(frame["mpd"]["elapsed"], json!(12.5));
+    assert_eq!(frame["mpd"]["duration"], json!(100.0));
+    assert!(frame["mpd"].get("items").is_none(), "{frame}");
+    assert!(frame["mpd"].get("repeat").is_none(), "{frame}");
+}
+
+/// A cleared duration and current item serialize as explicit nulls in a delta.
+/// This catches a missing field that the client would keep instead of clearing.
+#[test]
+fn session_delta_writes_explicit_null_fields() {
+    let old = SessionObject {
+        duration: Some(100.0),
+        current: Some(SessionCurrent { position: 0, id: 7 }),
+        ..SessionObject::empty()
+    };
+    let new = SessionObject::empty();
+    let cursor = crate::api::websocket::SessionCursor {
+        revision: 20,
+        session: Some(old),
+    };
+
+    let text = crate::api::websocket::session_frame_choice(&cursor, 21, Some(&new));
+    let frame: Value = serde_json::from_str(&text).expect("delta json");
+
+    assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
+    assert_eq!(frame["mpd"]["duration"], Value::Null);
+    assert_eq!(frame["mpd"]["current"], Value::Null);
+}
+
+/// A queue change sends the complete item array in the delta, not a partial
+/// item merge. This catches a delta that would keep stale tags or owners.
+#[test]
+fn session_delta_replaces_the_whole_item_array() {
+    let old = SessionObject::empty();
+    let new = SessionObject {
+        items: vec![delta_item()],
+        ..SessionObject::empty()
+    };
+    let cursor = crate::api::websocket::SessionCursor {
+        revision: 30,
+        session: Some(old),
+    };
+
+    let text = crate::api::websocket::session_frame_choice(&cursor, 31, Some(&new));
+    let frame: Value = serde_json::from_str(&text).expect("delta json");
+
+    assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
+    assert_eq!(
+        frame["mpd"]["items"],
+        json!([{
+            "id": 7,
+            "position": 0,
+            "path": "/music/A/01.flac",
+            "duration": 100.0,
+            "tags": { "Title": ["One"] },
+            "owners": [],
+        }])
     );
+    assert!(frame["mpd"].get("state").is_none(), "{frame}");
+}
 
-    let closed = crate::api::websocket::broadcast_step(Err(RecvError::Closed));
-    assert!(matches!(
-        closed,
-        crate::api::websocket::BroadcastStep::Closed
-    ));
+/// A socket with no session base gets a full frame. A delta that is not
+/// smaller than the full frame also falls back to a full frame. This catches a
+/// delta that would enlarge a frame or fail on a new socket.
+#[test]
+fn session_frame_falls_back_to_full_without_a_smaller_delta() {
+    let new = SessionObject {
+        state: PlayerState::Playing,
+        volume: 10,
+        repeat: true,
+        random: true,
+        single: SingleMode::Enabled,
+        consume: true,
+        crossfade: 2.0,
+        elapsed: 3.0,
+        duration: Some(4.0),
+        current: Some(SessionCurrent { position: 0, id: 7 }),
+        items: vec![delta_item()],
+    };
+    let no_base = crate::api::websocket::SessionCursor {
+        revision: 1,
+        session: None,
+    };
+    let text = crate::api::websocket::session_frame_choice(&no_base, 2, Some(&new));
+    let frame: Value = serde_json::from_str(&text).expect("full json");
+    assert_eq!(frame["type"], json!("SESSIONS"));
+    assert_eq!(frame["mpd"]["state"], json!("playing"));
+
+    let empty_old = crate::api::websocket::SessionCursor {
+        revision: 2,
+        session: Some(SessionObject::empty()),
+    };
+    let text = crate::api::websocket::session_frame_choice(&empty_old, 3, Some(&new));
+    let frame: Value = serde_json::from_str(&text).expect("full json");
+    assert_eq!(frame["type"], json!("SESSIONS"));
+    assert_eq!(frame["mpd"]["volume"], json!(10));
+}
+
+/// A disabled MPD session with no base serializes `mpd: null` in a full frame.
+/// This catches a delta built against a missing session.
+#[test]
+fn session_frame_without_mpd_is_full_with_null_mpd() {
+    let cursor = crate::api::websocket::SessionCursor {
+        revision: 1,
+        session: None,
+    };
+    let text = crate::api::websocket::session_frame_choice(&cursor, 2, None);
+    let frame: Value = serde_json::from_str(&text).expect("full json");
+    assert_eq!(frame["type"], json!("SESSIONS"));
+    assert_eq!(frame["mpd"], Value::Null);
 }
 
 /// A directory that leaves the needed set is unwatched, and a directory that

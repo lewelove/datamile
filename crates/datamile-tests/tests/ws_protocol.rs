@@ -54,6 +54,10 @@ async fn connect_with_init(server: &TestServer) -> Result<(TestSocket, Value)> {
     let mut socket = TestSocket::connect(server).await?;
     let init = next_json(&mut socket).await?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions = next_json(&mut socket).await?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["revision"], init["revision"]);
     Ok((socket, init))
 }
 

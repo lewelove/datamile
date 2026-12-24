@@ -8,27 +8,30 @@
 //! order this type does not expect.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
-    ParsedEntity, PassOutcome, ResolvedActionTarget, UpdateScope, UpdateSink,
+    ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, UpdateScope,
+    UpdateSink, build_session,
 };
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
-    CachedImageLookup, FacetDef, LogicEngine, LogicManifest, OwnerTarget, PresetDef,
-    ViewError, ViewRequest as ViewQueryRequest, ViewResponse,
+    CachedImageLookup, FacetDef, LogicEngine, LogicManifest, PresetDef, ViewError,
+    ViewRequest as ViewQueryRequest, ViewResponse,
 };
-use datamile_mpd::MpdEngine;
+use datamile_mpd::{MpdEngine, MpdSample};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
 
 use crate::lua_actor::LuaActor;
+use crate::mpd_bridge::ServerMpdHost;
 use crate::update::{
     IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
     scope_for_request,
@@ -215,24 +218,20 @@ pub(crate) struct MediaUpdateNotice {
 ///
 /// Every frame a socket sends from this publish carries `revision`. Base
 /// update notifications come before the View frames derived from the publish.
+/// Whether one index publish also changed the configuration snapshot.
+#[derive(Clone, Copy)]
+enum ConfigChange {
+    Changed,
+    Unchanged,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StatePublish {
     pub(crate) revision: u64,
     pub(crate) config_changed: bool,
     pub(crate) media_updates: Vec<MediaUpdateNotice>,
     pub(crate) sessions_changed: bool,
-}
-
-/// One message on the shared socket broadcast channel.
-///
-/// A publish is handled by each socket writer so it can send the base update
-/// frames first and then recompute that socket's open Views against its own
-/// last-sent state. Plain text carries frames that need no revision, such as
-/// the fixed `MPD_STATUS` frame.
-#[derive(Clone, Debug)]
-pub(crate) enum SocketEvent {
-    Publish(StatePublish),
-    Text(String),
+    pub(crate) session: Option<SessionObject>,
 }
 
 pub struct ServerState {
@@ -243,17 +242,21 @@ pub struct ServerState {
     ui: RwLock<Value>,
     /// The `Host`/`Origin` allowlist the guard and the CORS policy read.
     allow: std::sync::RwLock<AllowList>,
-    /// Last file reported by MPD, used to resolve `playing` action targets.
-    playing: RwLock<String>,
     /// Why the last config reload failed, if it did. `/api/identity` reports it
     /// so a CLI refuses to delegate to a daemon with a stale config.
     last_reload_error: RwLock<Option<String>>,
     /// One config reload at a time, so a second caller waits for the first.
     reload_lock: tokio::sync::Mutex<()>,
+    /// Serializes revision assignment with session building and publishing.
+    publish_lock: tokio::sync::Mutex<()>,
     /// One broadcast channel for every `/ws` client.
-    pub(crate) events: broadcast::Sender<SocketEvent>,
+    pub(crate) events: broadcast::Sender<StatePublish>,
     /// The MPD command sink. Its actor owns the connection and reconnects.
     pub(crate) mpd: MpdEngine,
+    /// The absolute MPD music directory used for URI translation.
+    mpd_base: Arc<std::sync::RwLock<Option<PathBuf>>>,
+    /// Whether MPD is enabled for this loaded configuration.
+    mpd_enabled: bool,
     /// One in-flight image task per path.
     pub(crate) images: Arc<ImageTaskRegistry>,
     /// Bounds how many derivative renders run at once. A cold burst of image
@@ -285,13 +288,33 @@ impl ServerState {
         mpd: MpdEngine,
         shutdown: ShutdownSignal,
         logic_cost: Arc<PoolCost>,
-    ) -> Self {
+    ) -> Result<Self> {
         let Startup {
             logic,
             snapshot,
             ui_state,
         } = startup;
         let render_jobs = render_slots(&snapshot);
+        let mpd_enabled = snapshot.state.mpd().enabled;
+        let base = if mpd_enabled {
+            Some(
+                snapshot
+                    .state
+                    .mpd()
+                    .music_directory_path()
+                    .map_err(anyhow::Error::msg)?,
+            )
+        } else {
+            None
+        };
+        let mpd_base = Arc::new(std::sync::RwLock::new(base));
+        let logic = Arc::new(RwLock::new(logic));
+        let host = Arc::new(ServerMpdHost::new(
+            Arc::clone(&logic),
+            mpd.clone(),
+            Arc::clone(&mpd_base),
+        ));
+        actor.set_mpd_host(host)?;
         let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
             &config.server.host,
@@ -299,16 +322,18 @@ impl ServerState {
         ));
         let (events, _) = broadcast::channel(1024);
 
-        Self {
-            logic: Arc::new(RwLock::new(logic)),
+        Ok(Self {
+            logic,
             config: RwLock::new(config),
             ui: RwLock::new(ui_state),
             allow,
-            playing: RwLock::new(String::new()),
             last_reload_error: RwLock::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
+            publish_lock: tokio::sync::Mutex::new(()),
             events,
             mpd,
+            mpd_base,
+            mpd_enabled,
             images: Arc::new(ImageTaskRegistry::default()),
             image_renders: Arc::new(Semaphore::new(render_jobs)),
             shutdown,
@@ -317,7 +342,7 @@ impl ServerState {
             update_queue: UpdateQueue::default(),
             logic_cost,
             revision: AtomicU64::new(0),
-        }
+        })
     }
 
     /// The whole config snapshot. A reload swaps it in one step, so a caller
@@ -338,13 +363,9 @@ impl ServerState {
     }
 
     /// Broadcasts one snapshot update with the next revision.
-    pub(crate) fn broadcast_config_update(&self) {
-        let revision = self.advance_revision();
-        self.publish(StatePublish {
-            revision,
-            config_changed: true,
-            ..StatePublish::default()
-        });
+    pub(crate) async fn broadcast_config_update(&self) {
+        self.publish_index_change(ConfigChange::Changed, Vec::new())
+            .await;
     }
 
     /// Builds the one snapshot object shared by `GET /api/init` and `/ws`.
@@ -392,8 +413,8 @@ impl ServerState {
         let _reload = self.reload_lock.lock().await;
         match self.reload_snapshot().await {
             Ok(snapshot) => {
-                self.replace_config(Arc::clone(&snapshot)).await;
-                self.broadcast_config_update();
+                self.replace_config(Arc::clone(&snapshot)).await?;
+                self.broadcast_config_update().await;
 
                 Ok(snapshot)
             }
@@ -462,14 +483,45 @@ impl ServerState {
         .context("config reload task panicked")?
     }
 
+    fn store_mpd_base(&self, base: Option<PathBuf>) -> Result<()> {
+        let mut slot = self
+            .mpd_base
+            .write()
+            .map_err(|_| anyhow!("MPD directory lock poisoned"))?;
+        *slot = base;
+        Ok(())
+    }
+
+    fn base_directory(&self) -> Result<PathBuf> {
+        let slot = self
+            .mpd_base
+            .read()
+            .map_err(|_| anyhow!("MPD directory lock poisoned"))?;
+        slot.clone()
+            .context("mpd.music_directory is not configured")
+    }
+
     /// Swaps the config and rebuilds the allowlist from it.
-    async fn replace_config(&self, snapshot: Arc<ConfigSnapshot>) {
+    async fn replace_config(&self, snapshot: Arc<ConfigSnapshot>) -> Result<()> {
+        let base = if snapshot.state.mpd().enabled {
+            Some(
+                snapshot
+                    .state
+                    .mpd()
+                    .music_directory_path()
+                    .map_err(anyhow::Error::msg)?,
+            )
+        } else {
+            None
+        };
+        self.store_mpd_base(base)?;
         *self.allow.write().expect("allowlist lock poisoned") = AllowList::from_config(
             &snapshot.server.host,
             &snapshot.server.allowed_origins,
         );
         *self.config.write().await = snapshot;
         *self.last_reload_error.write().await = None;
+        Ok(())
     }
 
     /// Why the last config reload failed, as `/api/identity` reports it.
@@ -526,32 +578,70 @@ impl ServerState {
         Ok(())
     }
 
-    /// Sends one frame to every connected `/ws` client.
-    pub(crate) fn broadcast(&self, payload: &Value) {
-        // A JSON value always serializes, and no subscribers is not an error.
-        let _ = self.events.send(SocketEvent::Text(payload.to_string()));
+    /// Builds one session object from `sample` and the current Entity index.
+    pub(crate) async fn session_from_sample(
+        &self,
+        sample: &MpdSample,
+    ) -> Result<SessionObject> {
+        let base = self.base_directory()?;
+        let logic = self.logic.read().await;
+
+        build_session(sample, &base, Instant::now(), &logic.path_owners)
     }
 
-    /// Sends one committed state publish to every connected `/ws` client.
-    pub(crate) fn publish(&self, publish: StatePublish) {
-        let _ = self.events.send(SocketEvent::Publish(publish));
-    }
-
-    /// The file MPD reported last, as `GET /api/playback/current` returns it.
-    pub(crate) async fn playing_file(&self) -> String {
-        self.playing.read().await.clone()
-    }
-
-    /// Remembers the file MPD is playing.
-    ///
-    /// An empty report means MPD stopped, so it keeps the last file instead of
-    /// erasing it.
-    pub(crate) async fn set_playing_file(&self, file: String) {
-        if file.is_empty() {
-            return;
+    /// The current session object, or `None` when MPD is disabled.
+    pub(crate) async fn session_object(&self) -> Option<SessionObject> {
+        if !self.mpd_enabled {
+            return None;
         }
+        let Some(sample) = self.mpd.latest_sample() else {
+            return Some(SessionObject::empty());
+        };
+        match self.session_from_sample(&sample).await {
+            Ok(session) => Some(session),
+            Err(error) => {
+                log::error!("Failed to build MPD session: {error:#}");
+                Some(SessionObject::empty())
+            }
+        }
+    }
 
-        *self.playing.write().await = file;
+    /// Publishes one new raw MPD sample as one `SESSIONS` frame.
+    pub(crate) async fn publish_sample(&self, sample: &MpdSample) {
+        let _publish = self.publish_lock.lock().await;
+        let session = match self.session_from_sample(sample).await {
+            Ok(session) => session,
+            Err(error) => {
+                log::error!("Failed to build MPD session: {error:#}");
+                return;
+            }
+        };
+        let revision = self.advance_revision();
+        let _ = self.events.send(StatePublish {
+            revision,
+            sessions_changed: true,
+            session: Some(session),
+            ..StatePublish::default()
+        });
+    }
+
+    async fn publish_index_change(
+        &self,
+        config_change: ConfigChange,
+        media_updates: Vec<MediaUpdateNotice>,
+    ) {
+        let _publish = self.publish_lock.lock().await;
+        let session = self.session_object().await;
+        let sessions_changed = session.is_some();
+        let revision = self.advance_revision();
+
+        let _ = self.events.send(StatePublish {
+            revision,
+            config_changed: matches!(config_change, ConfigChange::Changed),
+            media_updates,
+            sessions_changed,
+            session,
+        });
     }
 
     /// The index key of one entity.
@@ -568,34 +658,6 @@ impl ServerState {
         })
     }
 
-    /// Every playable URI one entity owns, in node order. Derived from the
-    /// entity's file locations so the index stores no playable URI list.
-    pub(crate) async fn playable_uris(
-        &self,
-        media_type: &str,
-        id: &str,
-    ) -> Result<Vec<String>> {
-        let base = self.media.state()?.mpd_base();
-        let logic = self.logic.read().await;
-
-        let Some(record) = logic.entity_record(media_type, id) else {
-            return Ok(Vec::new());
-        };
-
-        Ok(record
-            .locations
-            .iter()
-            .filter(|location| location.is_file)
-            .map(|location| {
-                base.as_deref()
-                    .and_then(|base| location.path.strip_prefix(base).ok())
-                    .unwrap_or(&location.path)
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .collect())
-    }
-
     /// The image lookup item one address points at.
     pub(crate) async fn image_lookup(&self, address: &str) -> Option<CachedImageLookup> {
         self.logic.read().await.image_lookup.get(address).cloned()
@@ -609,27 +671,6 @@ impl ServerState {
             .acquire_owned()
             .await
             .expect("the image render semaphore is never closed")
-    }
-
-    /// The owner Targets for each MPD URI, in the order the files came in.
-    ///
-    /// The URI is joined with the MPD `music_directory` to get the canonical
-    /// path the index keys on. The caller gets every owner and picks the one
-    /// its protocol understands.
-    pub(crate) async fn owners_for_uris(
-        &self,
-        files: &[&str],
-    ) -> Result<Vec<Vec<OwnerTarget>>> {
-        let base = self.media.state()?.mpd_base();
-        let logic = self.logic.read().await;
-
-        Ok(files
-            .iter()
-            .map(|file| {
-                let path = uri_path(file, base.as_deref());
-                logic.path_owners.get(&path).cloned().unwrap_or_default()
-            })
-            .collect())
     }
 
     /// Evaluates one `POST /api/view` query against the current index.
@@ -802,7 +843,7 @@ impl ServerState {
             let force = ForceMode::from(request.force);
 
             match run_scope_update(&state, scope, force, request.jobs, event_txs).await {
-                Ok(outcome) => state.broadcast_update(outcome),
+                Ok(outcome) => state.broadcast_update(outcome).await,
                 Err(e) => {
                     log::error!("Server update failed: {e}");
                     for tx in stream_txs {
@@ -818,12 +859,11 @@ impl ServerState {
     /// Sends one state publish with the config flag and one `MEDIA_UPDATE`
     /// notice per changed Media type. The engine only returns the data; the
     /// broadcast lives here so the lower layer stays blind to WebSocket frames.
-    pub(crate) fn broadcast_update(&self, outcome: UpdateOutcome) {
+    pub(crate) async fn broadcast_update(&self, outcome: UpdateOutcome) {
         if !outcome.logic_changed && outcome.updates.is_empty() {
             return;
         }
 
-        let revision = self.advance_revision();
         let mut media_updates: Vec<MediaUpdateNotice> = outcome
             .updates
             .into_iter()
@@ -844,12 +884,13 @@ impl ServerState {
             alphanumeric_sort::compare_str(&left.media_type, &right.media_type)
         });
 
-        self.publish(StatePublish {
-            revision,
-            config_changed: outcome.logic_changed,
-            media_updates,
-            sessions_changed: false,
-        });
+        let config_change = if outcome.logic_changed {
+            ConfigChange::Changed
+        } else {
+            ConfigChange::Unchanged
+        };
+        self.publish_index_change(config_change, media_updates)
+            .await;
     }
 }
 
@@ -991,16 +1032,4 @@ fn plan_targets(
         targets: resolved,
         entities,
     })
-}
-
-/// The path an MPD URI names, joined with `music_directory` when it is relative.
-fn uri_path(file: &str, base: Option<&Path>) -> PathBuf {
-    let path = Path::new(file);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Some(base) = base {
-        base.join(path)
-    } else {
-        path.to_path_buf()
-    }
 }

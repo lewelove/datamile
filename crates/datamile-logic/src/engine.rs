@@ -44,12 +44,11 @@ pub struct ImageUpsert {
 
 /// One non-virtual Location inside an entity: its canonical path and the
 /// steps from the entity root to the owning Node. The entity root has no
-/// steps. `is_file` tells the old playback routes which locations are files.
+/// steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocationOwner {
     pub path: PathBuf,
     pub steps: Steps,
-    pub is_file: bool,
 }
 
 /// One owner of a canonical path: the target identity and the steps to the

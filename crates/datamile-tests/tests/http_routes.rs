@@ -173,58 +173,6 @@ async fn update_stream_runs_a_forced_pass() -> Result<()> {
     server.shutdown().await
 }
 
-/// A malformed playback parameter is refused at the HTTP boundary.
-///
-/// Before, a value that did not parse became "no value", so `start=nope`
-/// played the whole album without a word.
-#[tokio::test]
-async fn playback_slice_parameters_are_validated() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    let mut server = TestServer::start(&env).await?;
-
-    for (endpoint, query) in [
-        ("play", "start=nope"),
-        ("play", "count=nope"),
-        ("play", "offset=nope"),
-        ("queue", "start=nope"),
-        ("queue", "count=nope"),
-        ("queue", "offset=nope"),
-    ] {
-        let response = server
-            .client()
-            .post(server.url(&format!("/api/media/album/{endpoint}/a?{query}")))
-            .send()
-            .await?;
-
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::BAD_REQUEST,
-            "{endpoint} with '{query}' must be refused"
-        );
-    }
-
-    let valid = server
-        .client()
-        .post(server.url("/api/media/album/play/a?start=0&count=1&offset=0"))
-        .send()
-        .await?;
-    assert_eq!(valid.status(), reqwest::StatusCode::OK);
-
-    server.shutdown().await
-}
-
-/// `/api/playback/current` is empty before MPD reports a file.
-#[tokio::test]
-async fn current_playback_is_empty_without_mpd() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let body: Value = server.get("/api/playback/current").await?.json().await?;
-    assert_eq!(body["file"], json!(""));
-
-    server.shutdown().await
-}
-
 /// The guard rejects a `Host` that could only come from DNS rebinding.
 #[tokio::test]
 async fn mutating_routes_require_an_allowed_host() -> Result<()> {
@@ -382,6 +330,8 @@ async fn reset_broadcasts_the_snapshot_actions() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
     assert!(
         init["actions"]
             .as_array()

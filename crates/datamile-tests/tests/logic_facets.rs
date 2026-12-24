@@ -117,6 +117,8 @@ async fn a_facet_value_change_broadcasts_a_snapshot_update() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert!(init.get("logic").is_none());
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
     assert_eq!(init["facets"]["genre"], json!(["Rock"]));
 
     let before: Value = server
@@ -159,6 +161,8 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
     let mut socket = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["facets"]["genre"], json!(["Rock"]));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
 
     add_genre_album(&env, "B", "B", "Jazz")?;
     let events = server.post_ndjson("/api/update", &json!({})).await?;
@@ -178,6 +182,8 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
     let mut fresh = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&fresh.next_text().await?)?;
     assert_eq!(init["facets"]["genre"], json!(["Rock"]));
+    let sessions: Value = serde_json::from_str(&fresh.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
 
     drop(fresh);
     drop(socket);

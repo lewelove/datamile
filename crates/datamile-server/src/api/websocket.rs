@@ -7,16 +7,16 @@ use std::sync::Arc;
 use ax_ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
+use datamile_domain::{SessionCurrent, SessionItem, SessionObject};
 use datamile_logic::{
     Branches, PredicateExpr, Sequence, Split, ViewBucket, ViewRequest, ViewResponse,
     ViewTarget, ViewTrees,
 };
-use datamile_mpd::MpdCommand;
+use datamile_mpd::{PlayerState, SingleMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::broadcast;
 
-use crate::state::{ServerState, SocketEvent, StatePublish};
+use crate::state::{ServerState, StatePublish};
 
 /// The maximum number of open Views one socket can hold.
 const MAX_OPEN_VIEWS: usize = 16;
@@ -28,7 +28,8 @@ pub(crate) const LAG_CLOSE_REASON: &str = "broadcast lagged; reconnect to refres
 const FRAME_INIT: &str = "INIT";
 const FRAME_CONFIG_UPDATE: &str = "CONFIG_UPDATE";
 const FRAME_MEDIA_UPDATE: &str = "MEDIA_UPDATE";
-const FRAME_SESSIONS_UPDATE: &str = "SESSIONS_UPDATE";
+const FRAME_SESSIONS: &str = "SESSIONS";
+const FRAME_SESSIONS_DELTA: &str = "SESSIONS_DELTA";
 const FRAME_VIEW: &str = "VIEW";
 const FRAME_VIEW_DELTA: &str = "VIEW_DELTA";
 const FRAME_VIEW_ERROR: &str = "VIEW_ERROR";
@@ -41,27 +42,6 @@ pub(crate) async fn ws_handler(
     State(state): State<Arc<ServerState>>,
 ) -> Response {
     ws.on_upgrade(|socket| handle_socket(socket, state))
-}
-
-pub(crate) async fn init_payload(state: &ServerState) -> String {
-    let revision = state.revision();
-    state
-        .snapshot_payload(Some(FRAME_INIT), revision)
-        .await
-        .to_string()
-}
-
-/// Subscribes a new socket before it asks MPD for a status.
-///
-/// A status that arrives during the refresh must reach the new socket. If the
-/// socket subscribed after the send, it would miss that status and show an
-/// empty queue until the next MPD event.
-pub(crate) async fn subscribe_and_refresh(
-    state: &ServerState,
-) -> broadcast::Receiver<SocketEvent> {
-    let events = state.events.subscribe();
-    state.mpd.send(MpdCommand::Refresh).await;
-    events
 }
 
 /// One open View on one socket: the accepted request and the last complete
@@ -113,6 +93,61 @@ struct NoticeFrame<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
     revision: u64,
+}
+
+#[derive(Serialize)]
+struct SessionsFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    revision: u64,
+    mpd: Option<&'a SessionObject>,
+}
+
+/// A present delta field that carries either a value or an explicit null.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Nullable<T> {
+    Value(T),
+    Null,
+}
+
+/// One partial session object in a `SESSIONS_DELTA` frame.
+///
+/// An absent field keeps the old value. `duration` and `current` carry a nullable
+/// value, so a cleared field writes an explicit `null` instead of omitting it.
+#[derive(Serialize)]
+struct SessionDelta<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<PlayerState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    random: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    single: Option<SingleMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    consume: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossfade: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<Nullable<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<Nullable<SessionCurrent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    items: Option<&'a [SessionItem]>,
+}
+
+#[derive(Serialize)]
+struct SessionsDeltaFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    base: u64,
+    revision: u64,
+    mpd: SessionDelta<'a>,
 }
 
 #[derive(Serialize)]
@@ -489,16 +524,115 @@ async fn send_publish_base(publish: &StatePublish, socket: &mut WebSocket) -> bo
         }
     }
 
-    if publish.sessions_changed {
-        let frame = encode(&NoticeFrame {
-            kind: FRAME_SESSIONS_UPDATE,
-            revision: publish.revision,
+    true
+}
+
+/// The last session frame sent on one socket.
+#[derive(Clone, Debug)]
+pub(crate) struct SessionCursor {
+    pub(crate) revision: u64,
+    pub(crate) session: Option<SessionObject>,
+}
+
+fn nullable_or_null<T>(value: Option<T>) -> Nullable<T> {
+    match value {
+        Some(inner) => Nullable::Value(inner),
+        None => Nullable::Null,
+    }
+}
+
+fn float_changed(old: f64, new: f64) -> bool {
+    old.to_bits() != new.to_bits()
+}
+
+fn optional_float_changed(old: Option<f64>, new: Option<f64>) -> bool {
+    old.map(f64::to_bits) != new.map(f64::to_bits)
+}
+
+fn session_delta<'a>(old: &SessionObject, new: &'a SessionObject) -> SessionDelta<'a> {
+    SessionDelta {
+        state: (old.state != new.state).then_some(new.state),
+        volume: (old.volume != new.volume).then_some(new.volume),
+        repeat: (old.repeat != new.repeat).then_some(new.repeat),
+        random: (old.random != new.random).then_some(new.random),
+        single: (old.single != new.single).then_some(new.single),
+        consume: (old.consume != new.consume).then_some(new.consume),
+        crossfade: float_changed(old.crossfade, new.crossfade).then_some(new.crossfade),
+        elapsed: float_changed(old.elapsed, new.elapsed).then_some(new.elapsed),
+        duration: if optional_float_changed(old.duration, new.duration) {
+            Some(nullable_or_null(new.duration))
+        } else {
+            None
+        },
+        current: if old.current == new.current {
+            None
+        } else {
+            Some(nullable_or_null(new.current))
+        },
+        items: (old.items != new.items).then_some(new.items.as_slice()),
+    }
+}
+
+/// Picks the smaller session frame for one socket.
+///
+/// A missing old session or an old `mpd: null` sends a full `SESSIONS` frame.
+/// With two session objects it sends a `SESSIONS_DELTA` only when that encoded
+/// frame is smaller than the full one.
+pub(crate) fn session_frame_choice(
+    cursor: &SessionCursor,
+    revision: u64,
+    session: Option<&SessionObject>,
+) -> String {
+    if let (Some(old), Some(new)) = (cursor.session.as_ref(), session) {
+        let delta = encode(&SessionsDeltaFrame {
+            kind: FRAME_SESSIONS_DELTA,
+            base: cursor.revision,
+            revision,
+            mpd: session_delta(old, new),
         });
-        if !send_text(socket, frame).await {
-            return false;
+        let full = encode(&SessionsFrame {
+            kind: FRAME_SESSIONS,
+            revision,
+            mpd: Some(new),
+        });
+        if delta.len() < full.len() {
+            return delta;
         }
+        return full;
     }
 
+    encode(&SessionsFrame {
+        kind: FRAME_SESSIONS,
+        revision,
+        mpd: session,
+    })
+}
+
+async fn send_sessions(
+    socket: &mut WebSocket,
+    revision: u64,
+    session: Option<&SessionObject>,
+) -> bool {
+    let frame = encode(&SessionsFrame {
+        kind: FRAME_SESSIONS,
+        revision,
+        mpd: session,
+    });
+    send_text(socket, frame).await
+}
+
+async fn send_session_update(
+    socket: &mut WebSocket,
+    revision: u64,
+    session: Option<&SessionObject>,
+    cursor: &mut SessionCursor,
+) -> bool {
+    let frame = session_frame_choice(cursor, revision, session);
+    if !send_text(socket, frame).await {
+        return false;
+    }
+    cursor.revision = revision;
+    cursor.session = session.cloned();
     true
 }
 
@@ -545,13 +679,28 @@ async fn handle_publish(
     publish: StatePublish,
     state: &Arc<ServerState>,
     views: &mut OpenViews,
+    session: &mut SessionCursor,
     socket: &mut WebSocket,
 ) -> bool {
     if !send_publish_base(&publish, socket).await {
         return false;
     }
 
-    recompute_open_views(state, views, socket).await
+    if !recompute_open_views(state, views, socket).await {
+        return false;
+    }
+
+    if publish.sessions_changed {
+        return send_session_update(
+            socket,
+            publish.revision,
+            publish.session.as_ref(),
+            session,
+        )
+        .await;
+    }
+
+    true
 }
 
 async fn close_for_lag(socket: &mut WebSocket, skipped: u64) {
@@ -562,20 +711,6 @@ async fn close_for_lag(socket: &mut WebSocket, skipped: u64) {
     };
     if let Err(error) = socket.send(Message::Close(Some(frame))).await {
         log::debug!("Lag close failed: {error}");
-    }
-}
-
-async fn handle_event(
-    event: SocketEvent,
-    state: &Arc<ServerState>,
-    views: &mut OpenViews,
-    socket: &mut WebSocket,
-) -> bool {
-    match event {
-        SocketEvent::Publish(publish) => {
-            handle_publish(publish, state, views, socket).await
-        }
-        SocketEvent::Text(text) => send_text(socket, text).await,
     }
 }
 
@@ -597,41 +732,20 @@ async fn handle_socket_message(
     }
 }
 
-/// One outcome of a socket's broadcast receive step.
-#[derive(Debug)]
-pub(crate) enum BroadcastStep {
-    Event(SocketEvent),
-    Lagged(u64),
-    Closed,
-}
-
-/// Classifies one broadcast receive result.
-pub(crate) fn broadcast_step(
-    result: Result<SocketEvent, tokio::sync::broadcast::error::RecvError>,
-) -> BroadcastStep {
-    match result {
-        Ok(event) => BroadcastStep::Event(event),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-            BroadcastStep::Lagged(skipped)
-        }
-        Err(tokio::sync::broadcast::error::RecvError::Closed) => BroadcastStep::Closed,
-    }
-}
-
-async fn handle_broadcast_result(
-    result: Result<SocketEvent, tokio::sync::broadcast::error::RecvError>,
-    state: &Arc<ServerState>,
-    views: &mut OpenViews,
+async fn send_init_and_sessions(
+    state: &ServerState,
     socket: &mut WebSocket,
-) -> bool {
-    match broadcast_step(result) {
-        BroadcastStep::Event(event) => handle_event(event, state, views, socket).await,
-        BroadcastStep::Lagged(skipped) => {
-            close_for_lag(socket, skipped).await;
-            false
-        }
-        BroadcastStep::Closed => false,
+) -> Option<SessionCursor> {
+    let revision = state.revision();
+    let init_payload = state.snapshot_payload(Some(FRAME_INIT), revision).await;
+    let session = state.session_object().await;
+    if !send_text(socket, init_payload.to_string()).await {
+        return None;
     }
+    if !send_sessions(socket, revision, session.as_ref()).await {
+        return None;
+    }
+    Some(SessionCursor { revision, session })
 }
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
@@ -639,12 +753,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
 
     // Subscribe before sending INIT, so a client that has read INIT receives
     // every later broadcast.
-    let mut rx = subscribe_and_refresh(&state).await;
-
-    let init_payload = init_payload(&state).await;
-    if !send_text(&mut socket, init_payload).await {
+    let mut rx = state.events.subscribe();
+    let Some(mut session) = send_init_and_sessions(&state, &mut socket).await else {
         return;
-    }
+    };
 
     let mut views = OpenViews::new();
     loop {
@@ -659,8 +771,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
                 }
             }
             result = rx.recv() => {
-                if !handle_broadcast_result(result, &state, &mut views, &mut socket).await {
-                    break;
+                match result {
+                    Ok(publish) => {
+                        if !handle_publish(publish, &state, &mut views, &mut session, &mut socket).await {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        close_for_lag(&mut socket, skipped).await;
+                        break;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         }

@@ -129,7 +129,7 @@ pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Resp
     log::info!("Updated {count} media items.");
     log::info!("Rebuilt Logic Engine in {elapsed}ms.");
 
-    state.broadcast_config_update();
+    state.broadcast_config_update().await;
 
     Json(json!({"status": "ok"})).into_response()
 }

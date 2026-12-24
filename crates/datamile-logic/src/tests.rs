@@ -58,7 +58,6 @@ fn record(media_type: &str, id: &str, path: &str) -> EntityRecord {
         locations: vec![LocationOwner {
             path: PathBuf::from(path),
             steps: Vec::new(),
-            is_file: false,
         }],
         image_namespaces: vec![("main".to_string(), format!("{id}-img"))],
         chunks: test_chunks(&["album.tags.genre"]),
@@ -998,7 +997,6 @@ fn upsert_rejects_a_duplicate_node_path_in_one_media_type() {
     first.locations = vec![LocationOwner {
         path: shared.clone(),
         steps: steps.clone(),
-        is_file: true,
     }];
     engine
         .upsert_entity(first, Vec::new(), EvaluatedEntity::default())
@@ -1008,7 +1006,6 @@ fn upsert_rejects_a_duplicate_node_path_in_one_media_type() {
     second.locations = vec![LocationOwner {
         path: shared.clone(),
         steps,
-        is_file: true,
     }];
     let error = engine
         .upsert_entity(second, Vec::new(), EvaluatedEntity::default())
@@ -1041,7 +1038,6 @@ fn upsert_rejects_a_node_path_equal_to_an_entity_root() {
     second.locations = vec![LocationOwner {
         path: PathBuf::from("/library/a"),
         steps: Vec::new(),
-        is_file: false,
     }];
     assert!(
         engine
@@ -1740,7 +1736,6 @@ fn record_from_lock(
         locations: vec![LocationOwner {
             path: PathBuf::from(path),
             steps: Vec::new(),
-            is_file: false,
         }],
         image_namespaces: Vec::new(),
         chunks: test_chunks(&["album.tags.genre"]),

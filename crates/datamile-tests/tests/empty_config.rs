@@ -46,6 +46,9 @@ async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
 
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
     assert_eq!(init["media"], json!([]));
     assert_eq!(init["filters"], json!([]));
     assert_eq!(init["orders"], json!([]));
@@ -71,6 +74,9 @@ async fn a_fresh_boot_sends_an_empty_ui_state() -> Result<()> {
 
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["ui_state"], json!({}));
+    let sessions: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
     assert!(
         !boot.env.path("state/state.json").exists(),
         "booting must not write a state file"
@@ -89,6 +95,9 @@ async fn a_fresh_boot_sends_an_empty_ui_state() -> Result<()> {
     let mut socket = TestSocket::connect(&boot.server).await?;
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["ui_state"], json!({ "sidebarWidth": 300 }));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
 
     drop(socket);
     drop(boot.socket);
@@ -118,6 +127,9 @@ async fn view_on_an_empty_config_returns_no_rows() -> Result<()> {
     // The server sends INIT before it answers any request.
     let init: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
 
     let response = boot.server.post_json("/api/view", &json!({})).await?;
     assert_eq!(response.status(), StatusCode::OK);

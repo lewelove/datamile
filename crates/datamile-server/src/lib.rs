@@ -170,30 +170,30 @@ impl Server {
         .context("config load task panicked")??;
         let shutdown = ShutdownSignal::default();
         let mpd_enabled = startup.snapshot.state.mpd().enabled;
-        let (mpd_engine, mpd_status_tx) = if mpd_enabled {
+        let (mpd_engine, mpd_samples) = if mpd_enabled {
             datamile_mpd::start_actor(
                 startup.snapshot.state.mpd().addr(),
                 shutdown.subscribe(),
             )
         } else {
-            // A disabled MPD still needs a command sink; the receiver is
-            // dropped, so every command is a no-op.
-            let (tx, _rx) = tokio::sync::mpsc::channel(1);
-            let (status_tx, _) = broadcast::channel(1);
-            (datamile_mpd::MpdEngine::new(tx), status_tx)
+            let (samples, _) = broadcast::channel(1);
+            (datamile_mpd::MpdEngine::unavailable(), samples)
         };
 
-        let state = Arc::new(ServerState::new(
-            startup,
-            actor,
-            Arc::clone(&media),
-            mpd_engine,
-            shutdown,
-            logic_cost,
-        ));
+        let state = Arc::new(
+            ServerState::new(
+                startup,
+                actor,
+                Arc::clone(&media),
+                mpd_engine,
+                shutdown,
+                logic_cost,
+            )
+            .context("Failed to build the server state")?,
+        );
 
         if mpd_enabled {
-            mpd_bridge::start_status_bridge(&mpd_status_tx, Arc::clone(&state));
+            mpd_bridge::start_session_bridge(&mpd_samples, Arc::clone(&state));
         }
 
         // The first update writes the state files that list external
@@ -209,7 +209,7 @@ impl Server {
         )
         .await
         {
-            Ok(outcome) => state.broadcast_update(outcome),
+            Ok(outcome) => state.broadcast_update(outcome).await,
             Err(e) => log::error!("Startup auto-update error: {e}"),
         }
 

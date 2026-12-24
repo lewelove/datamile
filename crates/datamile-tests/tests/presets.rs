@@ -48,6 +48,8 @@ async fn snapshot_presets_wire_and_reload() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
     assert_eq!(init["media"], json!(["album"]));
     assert_eq!(init["filters"], json!(["owned"]));
     assert_eq!(init["orders"], json!(["alpha"]));
@@ -135,6 +137,8 @@ async fn a_preset_drives_a_view() -> Result<()> {
     let mut server = TestServer::start(&env).await?;
     let mut socket = TestSocket::connect(&server).await?;
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
     let preset = &init["presets"]["shelf"]["owned"];
     assert_eq!(preset["label"], json!("Owned"));
 

@@ -19,6 +19,9 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 
     let init: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(init["type"], json!("INIT"));
+    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+    assert_eq!(sessions["type"], json!("SESSIONS"));
+    assert_eq!(sessions["mpd"], Value::Null);
     assert!(
         !init["filters"]
             .as_array()

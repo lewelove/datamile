@@ -11,12 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use datamile_domain::{
     ActionInput, ConfigSnapshot, Discovery, EvaluationRequest, MediaEngine, MediaState,
-    MediaVm, ParsedEntity, WatchOutcome, evaluate_on_vm,
+    MediaVm, MpdActionHost, ParsedEntity, WatchOutcome, evaluate_on_vm,
 };
 use datamile_lock::EntityKey;
 use datamile_logic::{BytecodeChunk, EvaluatedEntity, LogicEngine, ReadChunkJob};
@@ -96,19 +96,24 @@ enum Command {
 #[derive(Clone)]
 pub struct LuaActor {
     tx: mpsc::Sender<Command>,
+    mpd_host: MpdHostSlot,
 }
+
+type MpdHostSlot = Arc<RwLock<Option<Arc<dyn MpdActionHost>>>>;
 
 impl LuaActor {
     /// Starts the one VM thread for `media`.
     pub fn start(media: Arc<MediaEngine>) -> Result<Self> {
         let (tx, rx) = mpsc::channel(COMMAND_QUEUE);
+        let mpd_host: MpdHostSlot = Arc::new(RwLock::new(None));
+        let thread_host = Arc::clone(&mpd_host);
 
         std::thread::Builder::new()
             .name("datamile-lua".to_string())
-            .spawn(move || run_actor(&media, rx))
+            .spawn(move || run_actor(&media, rx, thread_host))
             .context("the Lua actor thread did not start")?;
 
-        Ok(Self { tx })
+        Ok(Self { tx, mpd_host })
     }
 
     /// Re-reads the config and swaps the VM.
@@ -264,6 +269,16 @@ impl LuaActor {
         })?
     }
 
+    /// Sets the MPD host that `d.mpd` uses on this actor.
+    pub fn set_mpd_host(&self, host: Arc<dyn MpdActionHost>) -> Result<()> {
+        let mut slot = self
+            .mpd_host
+            .write()
+            .map_err(|_| anyhow::anyhow!("the MPD host lock is poisoned"))?;
+        *slot = Some(host);
+        Ok(())
+    }
+
     /// Sends one command and waits for its reply.
     fn call<T>(&self, command: impl FnOnce(oneshot::Sender<T>) -> Command) -> Result<T> {
         let (reply, response) = oneshot::channel();
@@ -290,14 +305,16 @@ struct ActorState {
     vm: Option<MediaVm>,
     pending: Option<PendingReload>,
     next_token: u64,
+    mpd_host: MpdHostSlot,
 }
 
 impl ActorState {
-    fn new() -> Self {
+    fn new(mpd_host: MpdHostSlot) -> Self {
         Self {
             vm: None,
             pending: None,
             next_token: 1,
+            mpd_host,
         }
     }
 
@@ -382,8 +399,12 @@ fn build_chunks(
 }
 
 /// The actor loop: one VM, one command at a time.
-fn run_actor(media: &MediaEngine, mut rx: mpsc::Receiver<Command>) {
-    let mut state = ActorState::new();
+fn run_actor(
+    media: &MediaEngine,
+    mut rx: mpsc::Receiver<Command>,
+    mpd_host: MpdHostSlot,
+) {
+    let mut state = ActorState::new(mpd_host);
 
     while let Some(command) = rx.blocking_recv() {
         match command {
@@ -480,8 +501,14 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
             let _ = reply.send(result);
         }
         Command::ExecuteAction { name, input, reply } => {
+            let host = if let Ok(host) = state.mpd_host.read() {
+                host.clone()
+            } else {
+                let _ = reply.send(Err(anyhow::anyhow!("the MPD host lock is poisoned")));
+                return;
+            };
             let result = require_vm(state.vm.as_ref())
-                .and_then(|vm| vm.execute_action(&name, &input));
+                .and_then(|vm| vm.execute_action_with_host(&name, &input, host.as_ref()));
             let _ = reply.send(result);
         }
         Command::Reload { .. }

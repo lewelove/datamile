@@ -461,8 +461,8 @@ impl LogicEngine {
         for bitmap in self.filters_cache.values_mut() {
             bitmap.remove(uid);
         }
-        for groups in self.facets_cache.values_mut() {
-            for bitmap in groups.values_mut() {
+        for by_value in self.facets_cache.values_mut() {
+            for bitmap in by_value.values_mut() {
                 bitmap.remove(uid);
             }
         }

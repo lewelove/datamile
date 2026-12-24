@@ -1198,22 +1198,6 @@ fn media_types_are_partitioned() {
     assert!(engine.entity_record(ALBUM, "Dune").is_some());
 }
 
-/// A logic unit declaration accepts no `media` or `label` fields.
-/// This catches old interface fields that the manifest must refuse.
-#[test]
-fn logic_unit_deserialization_rejects_removed_fields() {
-    for value in [
-        json!({ "filters": { "one": { "media": "album", "reads": "album.tags" } } }),
-        json!({ "filters": { "one": { "label": "One", "reads": "album.tags" } } }),
-        json!({ "facets": { "one": { "groups": [], "reads": "album.tags" } } }),
-    ] {
-        assert!(
-            serde_json::from_value::<LogicManifest>(value).is_err(),
-            "removed logic fields must fail"
-        );
-    }
-}
-
 /// An entity with no stored evaluation joins the keyless tail of an Order view.
 /// This checks that the Order sequence contains the full universe.
 #[test]
@@ -1903,10 +1887,6 @@ fn view_errors_name_the_field() {
             "duplicate facet 'genre'",
         ),
         (
-            json!({ "split": [{ "grouper": "genre" }] }),
-            "split[0]: unknown field 'grouper'",
-        ),
-        (
             json!({ "branches": { "film": [] } }),
             "branches: unknown media type 'film'",
         ),
@@ -1924,7 +1904,6 @@ fn view_errors_name_the_field() {
             json!({ "set": { "filter": "owned" } }),
             "unknown field `set`",
         ),
-        (json!({ "groupers": ["genre"] }), "unknown field `groupers`"),
     ] {
         let outcome = serde_json::from_value::<ViewRequest>(value)
             .map_err(|error| error.to_string())

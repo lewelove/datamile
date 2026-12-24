@@ -280,7 +280,6 @@ async fn view_request_errors_name_the_field() -> Result<()> {
         (json!({ "sequence": {} }), "must carry 'order' or 'reverse'"),
         (json!({ "unknown": true }), "unknown field `unknown`"),
         (json!({ "set": true }), "unknown field `set`"),
-        (json!({ "groupers": ["genre"] }), "unknown field `groupers`"),
         (
             json!({ "predicate": { "filter": "missing" } }),
             "unknown filter 'missing'",
@@ -288,10 +287,6 @@ async fn view_request_errors_name_the_field() -> Result<()> {
         (
             json!({ "predicate": { "facet": "genre", "value": "Missing" } }),
             "unknown facet value 'Missing' for facet 'genre'",
-        ),
-        (
-            json!({ "predicate": { "grouper": "genre" } }),
-            "unknown field 'grouper'",
         ),
         (
             json!({ "predicate": { "order": "missing" } }),

@@ -626,7 +626,7 @@ async fn init_payload_carries_the_snapshot_fields() {
 }
 
 /// Snapshot names use natural order and each Facet carries its ordered values.
-/// This catches a snapshot that leaks declaration order or Grouper fields.
+/// This catches a snapshot that leaks declaration order or misnames the Facet map.
 #[tokio::test]
 async fn init_payload_sorts_names_naturally_and_reports_facets() {
     let mut custom: LogicManifest = serde_json::from_value(json!({

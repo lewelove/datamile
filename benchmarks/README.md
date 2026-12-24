@@ -28,7 +28,7 @@ bench --help
 | --- | --- |
 | `compile` | `compile -j 1` against the default pool. |
 | `server` | `POST /api/reload` and `POST /api/reset` through `curl`. |
-| `ws` | `INIT`, the query round-trips, and reload/reset to `CONFIG_UPDATE` on one socket. |
+| `ws` | `INIT`, `SESSIONS`, the query round-trips, and reload/reset to `CONFIG_UPDATE` on one socket. |
 
 Name one suite per run. The `compile` suite needs `--path`. `server` and `ws`
 need a running Daemon.
@@ -95,8 +95,9 @@ target/release/datamile --config ~/.config/datamile server
 
 Then run the server and `/ws` suites in a second terminal. The server suite
 checks `/api/identity` before the timed runs. The `/ws` suite holds one socket,
-reads the init snapshot from `INIT`, and sends the first Preset's predicate,
-sequence, and split to `POST /api/view`. It has no library-specific names.
+reads the init snapshot from `INIT` and waits for the matching `SESSIONS` frame,
+then sends the first Preset's predicate, sequence, and split to `POST /api/view`.
+It has no library-specific names.
 
 The `/ws` reload and reset timers stop when `CONFIG_UPDATE` arrives. The server
 timers stop when `curl` exits. The server broadcasts before it sends the HTTP

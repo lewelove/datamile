@@ -22,8 +22,7 @@ their domain.
     "chroma": ["Unsorted", "Monochrome", "Bleak", "Standard", "Vivid", "Saturated"]
   },
   "presets": {},
-  "actions": ["play", "queue"],
-  "ui_state": {}
+  "actions": ["play", "queue"]
 }
 ```
 
@@ -36,7 +35,6 @@ their domain.
 | `facets` | Facet names in natural name order, each mapped to its ordered facet value list. `engine/logic.md` owns this shape. |
 | `presets` | Every Preset nested by role and name. `config/presets.md` owns this shape. |
 | `actions` | Declared Action names in natural name order. `config/actions.md` owns this shape. |
-| `ui_state` | The saved UI state object. |
 
 The WebSocket `INIT` frame in `wire/ws.md` carries the same snapshot with a `type`
 field set to `"INIT"`. Both transports build the snapshot from the same server
@@ -50,7 +48,6 @@ state.
 | `POST /api/view` | `engine/view.md` | View query and Entity data read. |
 | `POST /api/x` | `config/actions.md` | Action resolution and execution. |
 | `GET /api/images/{file}` | `library/images.md` | Image derivative read. |
-| `POST /api/state` | `wire/system.md` | Saves the UI state. |
 | `POST /api/update` | `wire/system.md` | Runs an update pass and streams its events. |
 | `POST /api/reload` | `wire/system.md` | Reloads the configuration. |
 | `POST /api/reset` | `wire/system.md` | Rebuilds the Entity index from disk Locks. |
@@ -67,9 +64,7 @@ skip the request guard; mutating routes pass it. Either rule belongs to
 ## Boundaries
 
 - `/api/init` carries configuration-derived data, the declared Media type list,
-  the saved UI state, and the revision.
+  and the revision.
 - Every HTTP Entity data read uses `POST /api/view`. A live client reads Entity
   data through open Views on `/ws` as defined in `wire/ws.md` and
   `clients/web-app/view.md`.
-- `POST /api/state` saves UI state. The saved value appears in the next
-  `GET /api/init` response or `INIT` frame.

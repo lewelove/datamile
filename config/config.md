@@ -106,7 +106,7 @@ applies. Unknown keys fail at any level: `d.config`, `server`, `storage`,
 
 ```lua
 d.config({
-  storage = { cache = "../cache", state = "../state" },
+  storage = { cache = "../cache" },
   server = { host = "127.0.0.1", port = 8000, allowed_origins = { "box.lan" } },
   mpd = { enabled = true, host = "127.0.0.1", port = 6600, music_directory = "/music" },
   compiler = { jobs = 4 },
@@ -118,11 +118,9 @@ d.config({
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `cache` | string | `~/.cache/datamile` | Empty or absent uses the default. Any other value resolves with `resolve_path`. |
-| `state` | string | `~/.local/share/datamile` | Same rule. |
 
 `cache` is the cache root: object cache, root state files, image masters
-and derivatives. `state` is the UI state root. See `library/storage.md`
-and `wire/system.md`.
+and derivatives. See `library/storage.md`.
 
 ### `server`
 

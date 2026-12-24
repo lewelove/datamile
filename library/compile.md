@@ -143,9 +143,9 @@ atomic, and one write covers all entries of a Media type.
 Every Lock write uses the declared write path in `library/storage.md`. A
 daemon Lock write records the target path and its temp path in the process
 self-write set, so the watcher drops those paths and the Lock write does
-not start another pass. Cache and state files live under the cache and
-state roots that the watcher ignores by path ownership. The full write
-contract is in `library/storage.md`.
+not start another pass. Compile state files live under the cache root that
+the watcher ignores by path ownership. The full write contract is in
+`library/storage.md`.
 
 ## Ingest
 

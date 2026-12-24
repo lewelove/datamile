@@ -1,6 +1,6 @@
 # Web app screens, modules, and UI state
 
-Owns: the web app module layout, screens, keyboard shortcuts, saved UI state shape, image URL construction, grid and drawer geometry, and the theme rules.
+Owns: the web app module layout, screens, keyboard shortcuts, saved UI state shape and its browser storage key, image URL construction, grid and drawer geometry, and the theme rules.
 Code homes: interfaces/web-app
 
 The web app is a Svelte 5 single-page application. It draws two screens,
@@ -30,7 +30,7 @@ The state modules under `src/library/`:
 | `view.svelte.ts` | Four View documents, last-sent request strings, the summary map, grid rows and buckets, selected Preset state, sidebar width, shader toggle, focus target, and all user operations. |
 | `collection.svelte.ts` | Snapshot sections: `revision`, `media`, `filters`, `orders`, `facets`, `actions`, `presets`; Action labels and descriptions. |
 | `presets.ts` | Pure Preset and View helpers: `viewRequest`, `focusViewRequest`, `queueViewRequest`, `coversViewRequest`, `normalizePresetState`, `bucketTree`, `rowsForBucket`, `cardsFromView`, `menuItems`. |
-| `persistence.svelte.ts` | Applies saved UI state on start; saves it on change. |
+| `persistence.svelte.ts` | Applies saved UI state from browser storage on start and saves it on change. |
 | `prewarmer.svelte.ts` | Cover warming order, texture pinning, pruning. |
 | `nowPlaying.ts`, `nowPlaying.svelte.ts` | Maps queue and current items to Entities by owners; derives the now-playing palette. |
 | `actions.ts`, `tracks.ts`, `init.ts` | Album target builder, track list reader, and the app start call. |
@@ -95,9 +95,10 @@ save the UI state.
 
 ## Saved UI state
 
-The app saves one JSON object through `POST /api/state` and applies the
-`ui_state` from the socket `INIT` frame on start. Every user change to the
-fields below saves the object again:
+The app owns the saved UI state in browser storage. It reads the
+`localStorage` key `datamile.ui` once at start, before it connects to the
+daemon. It writes the whole JSON object to that key after every user change
+to a field below:
 
 ```json
 {
@@ -133,6 +134,14 @@ fields below saves the object again:
 Fields that are absent take the default. After `INIT` or `CONFIG_UPDATE`, a
 Preset reference that no longer resolves is replaced by the first available
 Preset in that role, and a key whose Media type is gone clears that field.
+
+Browser storage rules:
+
+- An absent key, unparsable JSON, or a value that is not an object loads as
+  no saved state. Every field takes its default and the app shows no error.
+- A failed write leaves the in-memory state active and the app shows no error.
+- Browser storage belongs to one origin. Two host names or ports for one
+  daemon have separate saved state.
 
 ## Image URLs
 
@@ -183,8 +192,6 @@ from the album `objects.colors`; at most 12 colours reach the shader.
 - `clients/web-app/view.md` owns the View data layer, the four open Views,
   snapshot handling, the summary map, the prewarmer order, and the offline
   behavior.
-- `wire/system.md` owns `POST /api/state`, the state file, and the
-  shallow-merge rule.
 - `library/images.md` owns the `/api/images/{file}` contract that the URL
   builder targets.
 - `playback/playback.md` owns the session object; `playback/mpd.md` owns the

@@ -70,13 +70,13 @@ write fails or the temp is removed.
 ### Self-writes
 
 A self-write set is a process-local set of paths behind a lock. The
-watcher ignores every path under the configured `storage.cache` and
-`storage.state` roots by path ownership. The daemon records every write
-outside those roots in the self-write set. Each such write uses
-`write_atomic_declared`, which records the temp path and the target path
-before creating either file and forgets them when the write fails or the
-temp is removed. The watcher drops paths found in the set before
-classifying a filesystem event. See `wire/system.md`.
+watcher ignores every path under the configured `storage.cache` root by
+path ownership. The daemon records every write outside that root in the
+self-write set. Each such write uses `write_atomic_declared`, which records
+the temp path and the target path before creating either file and forgets
+them when the write fails or the temp is removed. The watcher drops paths
+found in the set before classifying a filesystem event. See
+`wire/system.md`.
 
 ## Object cache
 
@@ -157,6 +157,6 @@ The read-only and write error mapping of Locks is in `model/lock.md`.
   compares `FileStamp` values.
 - `library/images.md` owns image master and derivative paths under the
   cache root.
-- `config/config.md` owns the `storage.cache` and `storage.state` keys
-  and their default expansion.
+- `config/config.md` owns the `storage.cache` key and its default
+  expansion.
 - `config/stdlib.md` owns the `d.fs` functions that call these services.

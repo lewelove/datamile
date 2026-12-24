@@ -1,27 +1,26 @@
 # Server process and system routes
 
-Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, saved UI state, and watcher classification.
+Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, and watcher classification.
 Code homes: crates/datamile-server
 
 The daemon loads the configuration, indexes Entities, serves HTTP and the
 socket, and watches the filesystem. This document owns the process
 lifecycle, the mutating HTTP routes, the request guard, update streams,
-the saved UI state, and the watcher.
+and the watcher.
 
 ## Startup
 
 1. Acquire the instance lock. A busy lock fails the daemon start.
-2. Load the configuration and discovery; create the cache root, the
-   object cache directory, and the state root.
+2. Load the configuration and discovery. Create the cache root and the
+   object cache directory.
 3. Scan Lock files on disk, evaluate Logic for every Entity in one batch,
    and build the Entity index. The first Entity upsert error fails startup.
-4. Read the saved UI state from `<state_root>/state.json`.
-5. Start the MPD actor when `mpd.enabled`; otherwise install a no-op MPD
+4. Start the MPD actor when `mpd.enabled`. Otherwise install a no-op MPD
    engine.
-6. Run one full update pass (`UpdateScope::All`, `ForceMode::Preserve`).
+5. Run one full update pass (`UpdateScope::All`, `ForceMode::Preserve`).
    A pass error logs `Startup auto-update error` and startup continues.
-7. Start the watcher and complete its initial watch sync.
-8. Bind the listener and begin serving.
+6. Start the watcher and complete its initial watch sync.
+7. Bind the listener and begin serving.
 
 The listener accepts only after the index is built, the first update pass
 has run, and the watches are active.
@@ -92,22 +91,6 @@ missing or non-JSON content type is 415, malformed JSON is 400, a wrong shape
 or missing field is 422. `POST /api/x` maps its JSON rejections differently;
 see `config/actions.md`.
 
-### `POST /api/state`
-
-The body is one JSON object. Shallow-merge its top-level keys into the
-saved UI state, write the result as pretty JSON to
-`<state_root>/state.json`, and advance the state revision. The response is
-200 `{"status": "saved"}`.
-
-- A body that is not an object fails 400 `state must be a JSON object`.
-- A saved value that is not an object fails 500.
-- A write failure fails 500 and leaves the revision unchanged. The merged
-  value is already in server memory, so a later `GET /api/init` shows it.
-- The revision advance sends no socket publish. The next `GET /api/init`
-  or socket `INIT` carries the new value.
-
-The saved file and write rules are in "Saved UI state" below.
-
 ### `POST /api/update`
 
 Request body:
@@ -151,7 +134,7 @@ Reloads the configuration. No request body is read.
   with the error text.
 - A changed bind address requests shutdown after the response.
 
-A reload runs no update pass and does not re-read the saved UI state file.
+A reload runs no update pass.
 
 ### `POST /api/reset`
 
@@ -228,23 +211,6 @@ When a pass changes the index or a Facet value list, the server advances
 the revision and publishes the socket update frames; see `wire/ws.md`.
 A pass with no change publishes nothing and advances no revision.
 
-## Saved UI state
-
-The saved UI state is one JSON value in `<state_root>/state.json`:
-
-- A missing file loads as `{}`.
-- An unreadable or unparsable file logs and loads as `{}`.
-- A file holding any JSON type loads as that value.
-
-The state root is `storage.state`; `server.host` and the guard do not
-apply. The value is returned verbatim as `ui_state` in `GET /api/init` and
-the socket `INIT` frame.
-
-`POST /api/state` shallow-merges top-level keys into the saved value and
-writes pretty JSON. Nested values replace as a whole. The server invents
-no defaults and enforces no schema. The web app's saved keys are in
-`clients/web-app/ui.md`.
-
 ## Watcher
 
 The watcher observes filesystem events and turns them into a config
@@ -259,8 +225,8 @@ reload or an update pass.
 - On an event the watcher waits 100 ms, drains the queued paths, sorts and
   deduplicates them, and classifies the batch. It then refreshes the
   watch set.
-- A path under the configured `storage.cache` or `storage.state` root is
-  ignored before classification.
+- A path under the configured `storage.cache` root is ignored before
+  classification.
 - A path in the self-write set is dropped before classification.
 - A batch that still holds no path is ignored.
 

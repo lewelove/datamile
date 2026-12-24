@@ -216,14 +216,15 @@ and the current Entity index and builds the session object.
 Playback changes are ordinary Actions (`config/actions.md`). `POST /api/x` is
 the one call shape; there is no fixed playback route.
 
-- A queue-changing Action receives ordered track Node Targets. Each target's
-  `value.location.kind` is `"file"` and `value.location.path` is the file path
-  to pass to `d.mpd`. Any other target shape fails the Action. The web app
-  `play` Action reads the 0-based start position from `options[0]` and uses `0`
-  when the option is absent.
+- A queue-changing Action reads the target Locks and values, collects the
+  file `location.path` values it wants to queue, and passes those paths to
+  `d.mpd`. Path translation stays in the server. A target shape that the
+  Action does not accept fails the Action.
 - An Action that does not change the queue receives no targets. It works
   against `d.mpd.state()`; `jump` takes the queue item id in an option.
-- No playback Action receives an album or whole-Entity Target.
+- The web app sends whole album Targets to album and disc Actions and one
+  clicked track Target to track Actions. `clients/web-app/view.md` owns the
+  control names, target shapes, and option values.
 - Targets keep written order and duplicates. The same file may enter the queue
   twice.
 - `execute: false` returns Locks and target coordinates. A CLI Action runs the
@@ -232,32 +233,70 @@ the one call shape; there is no fixed playback route.
 Example Actions:
 
 ```lua
-local function track_paths(ctx)
+local function album_paths(album, disc)
   local paths = {}
-  for _, target in ipairs(ctx.targets) do
-    local location = target.value and target.value.location
-    if not location or location.kind ~= "file" then
-      error("expected file track targets")
+  for _, track in ipairs(album.nodes.track) do
+    if disc == nil or tonumber(track.tags.discnumber or 1) == disc then
+      paths[#paths + 1] = track.location.path
     end
-    paths[#paths + 1] = location.path
   end
   return paths
 end
 
-datamile.action("play", {
+local function paths_for(targets, disc)
+  local paths = {}
+  for _, target in ipairs(targets) do
+    for _, path in ipairs(album_paths(target.lock[target.media], disc)) do
+      paths[#paths + 1] = path
+    end
+  end
+  return paths
+end
+
+datamile.action("play_album", {
   run = function(ctx)
-    local paths = track_paths(ctx)
-    if #paths == 0 then return end
-    local start = tonumber(ctx.options[1] or "0")
-    if not start then error("play expects a start position") end
-    d.mpd.replace(paths, { start = start })
+    d.mpd.replace(paths_for(ctx.targets, nil), { start = 0 })
   end,
 })
 
-datamile.action("queue", {
+datamile.action("queue_album", {
   run = function(ctx)
-    local paths = track_paths(ctx)
-    if #paths == 0 then return end
+    d.mpd.add(paths_for(ctx.targets, nil))
+  end,
+})
+
+datamile.action("play_disc", {
+  run = function(ctx)
+    local disc = tonumber(ctx.options[1])
+    d.mpd.replace(paths_for(ctx.targets, disc), { start = 0 })
+  end,
+})
+
+datamile.action("queue_disc", {
+  run = function(ctx)
+    local disc = tonumber(ctx.options[1])
+    d.mpd.add(paths_for(ctx.targets, disc))
+  end,
+})
+
+datamile.action("play_track", {
+  run = function(ctx)
+    for _, target in ipairs(ctx.targets) do
+      local track = target.value
+      local disc = tonumber(track.tags.discnumber or 1)
+      local start = tonumber(track.tags.tracknumber) - 1
+      local album = target.lock[target.media]
+      d.mpd.replace(album_paths(album, disc), { start = start })
+    end
+  end,
+})
+
+datamile.action("queue_track", {
+  run = function(ctx)
+    local paths = {}
+    for _, target in ipairs(ctx.targets) do
+      paths[#paths + 1] = target.value.location.path
+    end
     d.mpd.add(paths)
   end,
 })
@@ -284,7 +323,7 @@ datamile.action("jump", {
 })
 ```
 
-The web app's fixed control names and target building are in
+The web app's fixed control names, target payloads, and option values are in
 `clients/web-app/view.md`.
 
 ## Boundaries

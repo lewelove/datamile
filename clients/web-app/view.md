@@ -173,36 +173,35 @@ hides its control.
 
 | Control | Action name | Targets | Options |
 | --- | --- | --- | --- |
-| Play album | `play` | Every album track target in track order | `["0"]` |
-| Play disc | `play` | Every track target of that disc in track order | `["0"]` |
-| Play track | `play` | Every track target of the track's disc in track order | `["<tracknumber - 1>"]` |
-| Queue album, disc, or track | `queue` | Ordered track node targets | none |
+| Play album | `play_album` | One whole album target | none |
+| Play disc | `play_disc` | One whole album target | `["<discnumber>"]` |
+| Play track | `play_track` | One clicked track target | none |
+| Queue album | `queue_album` | One whole album target | none |
+| Queue disc | `queue_disc` | One whole album target | `["<discnumber>"]` |
+| Queue track | `queue_track` | One clicked track target | none |
 | Play or pause | `toggle_pause` | none | none |
 | Next track, previous track | `next`, `previous` | none | none |
 | Activate a queue row | `jump` | none | `["<queue item id>"]` |
 
-- A queue-changing Action (`play`, `queue`) receives ordered track node targets
-  only. One target is `{ "media": "album", "id": "<album id>", "steps":
-  ["nodes", "track", N] }`, where `track` is the album's track node list and
-  `N` is the 1-based index in that list.
-- The UI builds the target list for its entry point. Play album sends every
-  album track. Play disc sends only the tracks whose `discnumber` equals that
-  disc. Play track and the track Play button send only the tracks of the disc
-  that holds the activated track. Queue album sends every album track, queue
-  disc sends the tracks of that disc, and queue track sends that one track. One
-  `play` Action serves every play control and one `queue` Action serves every
-  queue control.
-- `play` takes the 0-based start position as a string in `options[0]`.
-  Play album and play disc send `["0"]`. Play track sends
-  `["<tracknumber - 1>"]`, which is the 0-based position of that track inside
-  its disc track list. On a single-disc album, play track sends every album
-  track. `queue` sends no options.
-- No Action receives an album or whole-Entity target.
+- A whole album target is `{ "media": "album", "id": "<album id>", "steps": [] }`.
+  Its value is the whole album Entity object, and its Lock is the full Lock
+  envelope.
+- A clicked track target is `{ "media": "album", "id": "<album id>",
+  "steps": ["nodes", "track", N] }`, where `track` is the album's track node
+  list and `N` is the 1-based index in that list. Its value is the clicked
+  track node, and its Lock is the full album Lock envelope.
+- The app sends one target per control. The config Action decides the queue
+  paths and the start position from that target, the album Lock, and the
+  track tags. The app sends no prebuilt track list.
+- `play_disc` and `queue_disc` send the track's `discnumber` value as a string
+  in `options[0]`. Album and track actions send no options.
+- Each Action name is independent. An undeclared Action hides its own control
+  while the other controls stay visible.
 - Actions that do not change the queue (`toggle_pause`, `next`, `previous`,
   `jump`) receive no targets and read `d.mpd.state()`. `jump` takes the queue
   item `id` from the session item in `options[0]`.
-- Target order is the queue order. Duplicates stay, so the same track may enter
-  the queue twice.
+- Config Actions keep duplicate paths and target order when they build a
+  queue. The same file may enter the queue twice.
 - `/api/x` is the only playback call; there is no fixed playback route.
 
 ## Queue Entity data
@@ -245,8 +244,8 @@ updates the set of valid cover addresses and drops stale covers.
 - This document owns the web app Preset roles, menu building, and the rules
   for composing a View request from Preset values.
 - `playback/playback.md` owns the session object and owner derivation.
-- This document owns the web app playback control names, the target list
-  building, start options, and the queue View updates.
+- This document owns the web app playback control names, target payloads,
+  option values, and the queue View updates.
 - `wire/http.md` owns the snapshot and the HTTP read routes.
 - This document owns the web client View set, request updates, offline
   behavior, summary map, and prewarmer order.

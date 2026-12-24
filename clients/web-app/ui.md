@@ -52,14 +52,14 @@ active:
   panel, and playback controls.
 
 Playback controls call the Actions listed in `clients/web-app/view.md` when
-declared. Play album sends every track of the album with start `0`. Play disc
-sends only the tracks of that disc with start `0`. Double-clicking a drawer
-track row, pressing Enter on it, or clicking its Track Play button sends only
-the tracks of the disc that holds that track, with `options[0]` equal to
-`tracknumber - 1`. On a single-disc album this sends every album track. Queue
-controls send track targets without options. The player controls call
-`toggle_pause`, `next`, and `previous`. Activating a queue row calls `jump`
-with the item id in `options[0]`.
+declared. Play album and queue album send one whole album target. Play disc and
+queue disc send one whole album target plus the disc number in `options[0]`.
+Double-clicking a drawer track row, pressing Enter on it, or clicking its Track
+Play button sends one clicked track target to `play_track`. The Track Queue
+button sends one clicked track target to `queue_track`. The config Actions
+decide the queue contents and start position. Each undeclared Action hides its
+own control. The player controls call `toggle_pause`, `next`, and `previous`.
+Activating a queue row calls `jump` with the item id in `options[0]`.
 
 The grid is a Canvas-drawn virtual grid with wheel scrolling, hover, and
 click hit testing. Layout comes from `config.json`:
@@ -193,8 +193,8 @@ from the album `objects.colors`; at most 12 colours reach the shader.
   raw sample it derives from.
 - `config/presets.md` owns the Preset data model; `clients/web-app/view.md`
   owns the web app Preset roles and View composition.
-- `clients/web-app/view.md` owns the playback Action names and track target
-  building; this document owns which buttons call them.
+- `clients/web-app/view.md` owns the playback Action names, target payloads,
+  and option values; this document owns which buttons call them.
 - `clients/interfaces.md` owns the interface launch contract.
 - Generated user docs under `docs/generated/` describe this app for
   readers; they are not the design target.

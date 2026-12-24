@@ -23,7 +23,7 @@ and `Deserialize`, and it rejects an unknown key.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Start the actor with the daemon. |
+| `enabled` | `false` | Start the actor with the daemon. |
 | `host` | `"127.0.0.1"` | The MPD host. |
 | `port` | `6600` | The MPD port. |
 | `music_directory` | `None` | MPD's own music directory. |

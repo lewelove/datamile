@@ -1,6 +1,12 @@
 _G.datamile = _G.datamile or {}
 _G.d = _G.datamile
 
+local function validate_text(owner, field, value, expected)
+    if value ~= nil and type(value) ~= "string" then
+        error(string.format("%s: '%s' must be %s", owner, field, expected))
+    end
+end
+
 _G.datamile.config = function(t)
     REGISTRY.config = t
 end
@@ -14,6 +20,9 @@ _G.datamile.interface = function(name, t)
     if type(run_fn) ~= "function" then
         error(string.format("interface '%s': missing 'run' function", name))
     end
+    local owner = string.format("interface '%s'", name)
+    validate_text(owner, "label", t.label, "a string")
+    validate_text(owner, "description", t.description, "a string")
     REGISTRY.interfaces[name] = {
         run = run_fn,
         label = t.label or name,
@@ -60,12 +69,6 @@ _G.datamile.facet = function(name, t)
     REGISTRY.facets[name] = t
 end
 
-_G.datamile.grouper = function(name)
-    error(string.format(
-        "d.grouper '%s' is not supported; declare d.facet with reads and select",
-        tostring(name)), 0)
-end
-
 _G.datamile.order = function(name, t)
     __DATAMILE_DECLARE("d.order", name, REGISTRY.orders)
     table.insert(REGISTRY.orders_order, name)
@@ -94,12 +97,6 @@ local PRESET_FIELDS = {
     presets = true,
 }
 
-local function validate_preset_text(owner, field, value)
-    if value ~= nil and type(value) ~= "string" then
-        error(string.format("%s: '%s' must be a non-empty string", owner, field))
-    end
-end
-
 _G.datamile.preset = function(identity, t)
     local role, name = preset_identity("d.preset", identity)
     local owner = string.format("d.preset ['%s', '%s']", role, name)
@@ -111,9 +108,9 @@ _G.datamile.preset = function(identity, t)
             error(string.format("%s: unknown field '%s'", owner, tostring(field)))
         end
     end
-    validate_preset_text(owner, "label", t.label)
-    validate_preset_text(owner, "description", t.description)
-    validate_preset_text(owner, "action", t.action)
+    validate_text(owner, "label", t.label, "a non-empty string")
+    validate_text(owner, "description", t.description, "a non-empty string")
+    validate_text(owner, "action", t.action, "a non-empty string")
     if t.presets ~= nil then
         if type(t.presets) ~= "table" or not datamile.tbl.islist(t.presets) then
             error(string.format(

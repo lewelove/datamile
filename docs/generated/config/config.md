@@ -84,7 +84,7 @@ request.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Start the MPD actor. |
+| `enabled` | `false` | Start the MPD actor. |
 | `host` | `127.0.0.1` | The MPD host. |
 | `port` | `6600` | The MPD port. |
 | `music_directory` | none | MPD's own music directory. Required and absolute when `enabled` is `true`. |

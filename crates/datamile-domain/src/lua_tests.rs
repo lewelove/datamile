@@ -92,12 +92,7 @@ fn request(engine: &MediaVm, media_type: &str, raw_json: &str) -> EvaluationRequ
 fn setup(init: &str) -> (TempDir, MediaVm, PathBuf) {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("init.lua");
-    let content = if init.contains("config(") {
-        init.to_string()
-    } else {
-        format!("d.config({{ mpd = {{ enabled = false }} }})\n{init}")
-    };
-    fs::write(&path, content).expect("write init.lua");
+    fs::write(&path, init).expect("write init.lua");
 
     let engine = MediaVm::new().expect("engine");
     (dir, engine, path)
@@ -243,6 +238,7 @@ fn config_defaults_apply_when_nothing_is_declared() {
     assert_eq!(eval.config.server.port, 8000);
     assert_eq!(eval.config.storage.cache, "~/.cache/datamile");
     assert_eq!(eval.config.storage.state, "~/.local/share/datamile");
+    assert!(!eval.config.mpd.enabled);
 }
 
 /// An interface run function receives the context the caller passed.
@@ -266,6 +262,53 @@ fn interface_runs_with_the_given_context() {
 
     let seen: String = env_value(&engine, "PROBE_CTX");
     assert_eq!(seen, "ws://local");
+}
+
+/// Interface text fields must be strings, while absent text keeps its default.
+///
+/// This catches a loader that accepts `false` as the default label or a number
+/// as a description instead of failing with the interface name.
+#[test]
+fn interface_text_fields_require_strings() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        datamile.interface("named", {
+            run = function(_ctx) end
+        })
+        datamile.interface("described", {
+            label = "Described",
+            description = "Probe interface",
+            run = function(_ctx) end
+        })
+        "#,
+    );
+
+    let eval = engine.evaluate_config(&path).expect("evaluate config");
+    assert_eq!(eval.interfaces["named"].label, "named");
+    assert!(eval.interfaces["named"].description.is_none());
+    assert_eq!(eval.interfaces["described"].label, "Described");
+    assert_eq!(
+        eval.interfaces["described"].description.as_deref(),
+        Some("Probe interface")
+    );
+
+    for (name, declaration) in [
+        (
+            "bad_label",
+            r#"datamile.interface("bad_label", { label = false, run = function(_ctx) end })"#,
+        ),
+        (
+            "bad_description",
+            r#"datamile.interface("bad_description", { description = 7, run = function(_ctx) end })"#,
+        ),
+    ] {
+        let (_dir, mut engine, path) = setup(declaration);
+        let err = engine
+            .evaluate_config(&path)
+            .expect_err("non-string interface text must fail");
+        let message = format!("{err:#}");
+        assert!(message.contains(name), "error must name {name}: {message}");
+    }
 }
 
 /// Running an interface the config never declared fails with its name.
@@ -2200,19 +2243,6 @@ const NAME_UNITS: [(&str, &str); 7] = [
     ),
 ];
 
-/// The old Grouper declaration fails the load and names the replacement.
-#[test]
-fn grouper_declaration_fails_the_load() {
-    let message = preset_error(
-        r#"
-        d.media("album", {})
-        datamile.grouper("genre", { reads = "album", select = function(v) return v end })
-        "#,
-    );
-    assert!(message.contains("d.grouper"), "{message}");
-    assert!(message.contains("d.facet"), "{message}");
-}
-
 /// A declaration name is a lowercase identifier, because a dot path splits on
 /// `.` and a numeric segment reads as an array index. An all-digit name would
 /// therefore never resolve.
@@ -2418,19 +2448,7 @@ fn preset_declaration_errors_fail_the_load() {
             "two-element list [role, name]",
         ),
         (
-            "datamile.preset({ \"shelf\", \"a\" }, { media = \"album\" })",
-            "unknown field",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { set = false })",
-            "unknown field",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { filters = { \"owned\" } })",
-            "unknown field",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { groupers = { \"genre\" } })",
+            "datamile.preset({ \"shelf\", \"a\" }, { unknown = true })",
             "unknown field",
         ),
         (
@@ -2490,10 +2508,6 @@ fn preset_reference_and_query_errors_fail_the_load() {
         (
             "datamile.preset({ \"shelf\", \"a\" }, { predicate = { order = \"missing\" } })",
             "unknown order 'missing'",
-        ),
-        (
-            "datamile.preset({ \"shelf\", \"a\" }, { predicate = { grouper = \"genre\" } })",
-            "unknown field 'grouper'",
         ),
         (
             "datamile.preset({ \"shelf\", \"a\" }, { predicate = {} })",

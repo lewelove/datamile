@@ -21,7 +21,7 @@ pub struct MpdConfig {
 impl Default for MpdConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             host: DEFAULT_HOST.to_string(),
             port: DEFAULT_PORT,
             music_directory: None,

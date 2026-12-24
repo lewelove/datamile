@@ -4,19 +4,8 @@ import sys
 import json
 import re
 import argparse
-import urllib.request
-import urllib.parse
 from pathlib import Path
 import lyricsgenius
-
-def trigger_update(server_url, album_id):
-    encoded_id = urllib.parse.quote(album_id, safe='')
-    url = f"{server_url.rstrip('/')}/api/media/album/update/{encoded_id}"
-    req = urllib.request.Request(url, method="POST")
-    try:
-        urllib.request.urlopen(req, timeout=2)
-    except Exception:
-        pass
 
 def clean_genius_lyrics(lyrics, title):
     if not lyrics:
@@ -48,7 +37,7 @@ def clean_genius_lyrics(lyrics, title):
 def sanitize_filename(name):
     return re.sub(r'[<>:"/\\|?*]', '_', name)
 
-def get_album_lyrics(target_dir, access_token, mpd_file, server_url):
+def get_album_lyrics(target_dir, access_token, mpd_file):
     lock_file = target_dir / "album.lock.json"
     if not lock_file.exists():
         print(f"\033[31mError: album.lock.json not found in {target_dir}\033[0m")
@@ -59,7 +48,6 @@ def get_album_lyrics(target_dir, access_token, mpd_file, server_url):
 
     album_meta = album_lock.get("album", {})
     album_tags = album_meta.get("tags", {})
-    album_id = album_meta.get("id", "")
     album_artist = album_tags.get("albumartist")
     total_discs = int(album_meta.get("objects", {}).get("info", {}).get("total_discs", 1))
     tracks = album_meta.get("nodes", {}).get("track", [])
@@ -124,8 +112,6 @@ def get_album_lyrics(target_dir, access_token, mpd_file, server_url):
 
     if playing_idx is not None:
         fetch_for_track(tracks[playing_idx])
-        if album_id and server_url:
-            trigger_update(server_url, album_id)
 
     for i, track in enumerate(tracks):
         if i == playing_idx:
@@ -139,7 +125,6 @@ def main():
     parser.add_argument("--path", required=True, type=Path, help="Target album directory")
     parser.add_argument("--token", type=str, help="Genius access token")
     parser.add_argument("--playing-file", type=str, help="Currently playing track relative path")
-    parser.add_argument("--server-url", type=str, default="http://127.0.0.1:8000", help="Datamile server API URL")
 
     args = parser.parse_args()
     target_dir = args.path.resolve()
@@ -153,7 +138,7 @@ def main():
         print("\033[31mError: Genius Access Token is required via --token or GENIUS_ACCESS_TOKEN env var.\033[0m")
         sys.exit(1)
 
-    success = get_album_lyrics(target_dir, token, args.playing_file, args.server_url)
+    success = get_album_lyrics(target_dir, token, args.playing_file)
     if not success:
         sys.exit(1)
 

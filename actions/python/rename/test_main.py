@@ -38,7 +38,7 @@ def write_album(root: Path, tracks: list[tuple[str, int, str]]) -> None:
 
 
 def run_rename(root: Path) -> subprocess.CompletedProcess[str]:
-    """Run the rename Action on one album directory without a server."""
+    """Run the rename Action on one album directory."""
     return subprocess.run(
         [
             sys.executable,
@@ -46,8 +46,6 @@ def run_rename(root: Path) -> subprocess.CompletedProcess[str]:
             "--path",
             str(root),
             "-y",
-            "--server-url",
-            "",
         ],
         capture_output=True,
         text=True,

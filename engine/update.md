@@ -16,6 +16,10 @@ Logic results.
 
 For a removed Entity, the pass drops its stored Logic results.
 
+The scope narrows compilation only. A pass reports removals for every Media
+type, whatever its scope. A scope that names an undeclared Media type is an
+error and names the Media type.
+
 After all Entity evaluations, the pass runs each Facet `values` hook over the
 observed facet values. It rebuilds Filter bitmaps, Facet value bitmaps, Order
 sequences, and Order keyed bitmaps. The pass reuses stored Filter, Facet, and

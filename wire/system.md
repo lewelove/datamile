@@ -116,17 +116,24 @@ Request body:
 {
   "path": "../library/album",
   "media_type": "album",
-  "entities": [{ "media_type": "album", "dir": "/library/album/x" }],
   "force": false,
   "jobs": 4
 }
 ```
 
-- `entities` non-empty selects exactly those Entity keys and ignores
-  `path` and `media_type`.
 - `path` selects roots equal to, inside, or above that path, narrowed by
   `media_type` when present.
-- Otherwise the pass covers all Media types.
+- `media_type` without `path` selects every root of that Media type.
+- With neither field, the pass covers all Media types.
+- An undeclared Media type fails 400 with `{"error": "<message>"}` naming the
+  Media type.
+- An unknown body field fails 400 with `{"error": "<message>"}` naming the
+  field.
+
+A path alone can match roots of several Media types. One Entity directory can
+hold Locks of two Media types, and a path inside a root selects the root above
+it. A path with a Media type names one Entity root. Both fields exist for this
+reason.
 
 The handler answers 200 with `Content-Type:
 application/x-ndjson; charset=utf-8` and streams one JSON event per line
@@ -176,8 +183,10 @@ cleared by the next successful reload.
 
 ## Update request stream
 
-An update pass processes one request at a time in a single task. A
-request that arrives during a pass becomes one pending request:
+An update pass processes one request at a time in a single task. An HTTP
+request submits a path scope or an all scope. The watcher submits an Entity
+key scope, or a path scope for vanished paths. A request that arrives during
+a pass becomes one pending request:
 
 - Entity scopes union their keys.
 - Path scopes with the same Media type union their paths.

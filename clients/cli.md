@@ -82,6 +82,14 @@ datamile update [PATH] [--type <MEDIA_TYPE>] [--force] [-j|--jobs <N>]
 Runs an update pass. `--jobs` validates first. `PATH` is expanded and
 canonicalized when present.
 
+- `--type` narrows the pass to roots of that Media type.
+- `PATH` with `--type` names one Entity root. `--type` alone selects every
+  root of that Media type.
+- `PATH` alone can select roots of several Media types. One Entity directory
+  can hold Locks of two Media types, and a path inside a root selects the
+  root above it.
+- An undeclared Media type fails the command with or without the daemon, and
+  names the Media type.
 - When the instance lock is free, the command takes it, loads the
   configuration and discovery, and runs the pass in its own process.
 - When the daemon holds the lock, the command loads the configuration

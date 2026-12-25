@@ -17,7 +17,7 @@ fn append_compile_probe(config: &mut String) {
         r#"
 album.tag("compile_probe", function(ctx)
     local file = assert(io.open(
-        d.fs.joinpath(REGISTRY.config_dir, "../state/compile_probe.txt"), "a"))
+        d.fs.joinpath(REGISTRY.config_dir, "../cache/compile_probe.txt"), "a"))
     file:write(d.fs.basename(ctx.path) .. "\n")
     file:close()
     return "ok"
@@ -27,7 +27,7 @@ end)
 }
 
 fn compile_probe_marker(env: &TestEnv) -> PathBuf {
-    env.path("state/compile_probe.txt")
+    env.path("cache/compile_probe.txt")
 }
 
 /// The album count the daemon reports.
@@ -111,17 +111,16 @@ async fn added_non_lock_file_recompiles_the_album() -> Result<()> {
     server.shutdown().await
 }
 
-/// Writes under configured cache and state roots cause no reload, update,
-/// revision change, or socket frame, while outside config and media edits
-/// keep working. This catches a watcher that classifies daemon-owned files as
-/// edits.
+/// Writes under the configured cache root cause no reload, update, revision
+/// change, or socket frame, while outside config and media edits keep working.
+/// This catches a watcher that classifies daemon-owned files as edits.
 #[tokio::test]
-async fn cache_and_state_root_writes_are_ignored() -> Result<()> {
+async fn cache_root_writes_are_ignored() -> Result<()> {
     let env = TestEnv::new("hot_reload")?;
     let mut config = std::fs::read_to_string(env.config_path())?;
     config = config.replace(
-        r#"storage = { cache = "../cache", state = "../state" },"#,
-        r#"storage = { cache = "cache", state = "../library/A/state" },"#,
+        r#"storage = { cache = "../cache" },"#,
+        r#"storage = { cache = "cache" },"#,
     );
     append_compile_probe(&mut config);
     env.write_config(&config)?;
@@ -144,9 +143,8 @@ async fn cache_and_state_root_writes_are_ignored() -> Result<()> {
     std::fs::write(&marker, "")?;
 
     env.write("config/cache/objects/item.json", "{}")?;
-    env.write("library/A/state/state.json", "{}")?;
     let next = tokio::time::timeout(NO_EVENT_WAIT, socket.next_text()).await;
-    assert!(next.is_err(), "storage-root writes sent a frame: {next:?}");
+    assert!(next.is_err(), "cache-root writes sent a frame: {next:?}");
     assert_eq!(std::fs::read_to_string(&marker)?, "");
     let after: Value = server.get("/api/init").await?.json().await?;
     assert_eq!(after["revision"].as_u64(), Some(revision));
@@ -376,7 +374,7 @@ async fn a_duplicate_path_fails_the_pass_and_keeps_the_previous_index() -> Resul
     let shared = env.library().join("shared.flac");
     env.write_config(&format!(
         r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
+d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
 
 local item = d.node("item", {{
     select = function(_ctx) return {{ "{shared}" }} end,
@@ -395,7 +393,6 @@ album.tag("album", function(ctx)
 end)
 "#,
         cache = env.cache().display(),
-        state = env.path("state").display(),
         library = env.library().display(),
         shared = shared.display(),
     ))?;

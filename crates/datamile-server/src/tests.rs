@@ -132,7 +132,7 @@ fn engine_with(entries: &[(&str, &str, EvaluatedEntity)]) -> LogicEngine {
 /// one generic action; each test builds the manifest it needs separately.
 const TEST_CONFIG: &str = "
  d.config({
-     storage = { cache = \"../cache\", state = \"../state\" },
+     storage = { cache = \"../cache\" },
      server = { host = \"127.0.0.1\", port = 0 },
      mpd = { enabled = false },
  })
@@ -155,7 +155,6 @@ fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
     let config_dir = root.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::create_dir_all(root.path().join("cache")).expect("cache dir");
-    std::fs::create_dir_all(root.path().join("state")).expect("state dir");
     std::fs::create_dir_all(root.path().join("library")).expect("library dir");
 
     let config_path = config_dir.join("init.lua");
@@ -530,7 +529,7 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
 /// The old config before a failing reload.
 const OLD_RELOAD_CONFIG: &str = r#"
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
 })
@@ -555,7 +554,7 @@ d.action("open_folder", {
 /// The new config fails while the Facet values hook runs.
 const NEW_RELOAD_CONFIG: &str = r#"
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
 })
@@ -839,29 +838,25 @@ fn session_frame_without_mpd_is_full_with_null_mpd() {
     assert_eq!(frame["mpd"], Value::Null);
 }
 
-/// Cache and state roots own paths at or below them, and prefix-sharing
-/// siblings stay outside. This catches a string-prefix check that ignores
-/// `/tmp/cache2` for the root `/tmp/cache` or drops an outside media path.
+/// The cache root owns paths at or below it, and prefix-sharing siblings
+/// stay outside. This catches a string-prefix check that ignores `/tmp/cache2`
+/// for the root `/tmp/cache` or drops an outside media path.
 #[test]
-fn watched_paths_drop_storage_roots_and_keep_outside_paths() {
+fn watched_paths_drop_the_cache_root_and_keep_outside_paths() {
     let cache = Path::new("/tmp/cache");
-    let state_root = Path::new("/tmp/state");
     let paths = [
         PathBuf::from("/tmp/cache"),
         PathBuf::from("/tmp/cache/objects/item.json"),
-        PathBuf::from("/tmp/state/state.json"),
         PathBuf::from("/tmp/cache2/objects/item.json"),
-        PathBuf::from("/tmp/state2/state.json"),
         PathBuf::from("/tmp/library/A/album.toml"),
     ];
 
-    let kept = crate::watcher::paths_outside_storage_roots(&paths, cache, state_root);
+    let kept = crate::watcher::paths_outside_cache_root(&paths, cache);
 
     assert_eq!(
         kept,
         vec![
             PathBuf::from("/tmp/cache2/objects/item.json"),
-            PathBuf::from("/tmp/state2/state.json"),
             PathBuf::from("/tmp/library/A/album.toml"),
         ]
     );

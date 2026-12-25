@@ -18,7 +18,7 @@ const WAIT: Duration = Duration::from_secs(5);
 /// with the target count.
 const INIT: &str = r#"
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
 })

@@ -8,7 +8,6 @@ use datamile_mpd::MpdConfig;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_CACHE_DIR: &str = "~/.cache/datamile";
-pub(crate) const DEFAULT_STATE_DIR: &str = "~/.local/share/datamile";
 const IPV4_PREFIX_MAX: u8 = 32;
 const IPV6_PREFIX_MAX: u8 = 128;
 const BITS_PER_BYTE: u8 = 8;
@@ -231,18 +230,12 @@ impl fmt::Display for AllowedOrigin {
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub cache: String,
-    pub state: String,
 }
 
 impl StorageConfig {
     /// The cache root, resolved against the config directory.
     pub(crate) fn cache_root(&self, config_dir: &Path) -> PathBuf {
         resolve_dir(&self.cache, DEFAULT_CACHE_DIR, config_dir)
-    }
-
-    /// The state root, resolved against the config directory.
-    pub(crate) fn state_root(&self, config_dir: &Path) -> PathBuf {
-        resolve_dir(&self.state, DEFAULT_STATE_DIR, config_dir)
     }
 }
 
@@ -260,7 +253,6 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             cache: DEFAULT_CACHE_DIR.to_string(),
-            state: DEFAULT_STATE_DIR.to_string(),
         }
     }
 }

@@ -11,16 +11,15 @@ Runs the Daemon in the foreground. The command takes no arguments.
 1. Takes the instance lock at `~/.local/state/datamile/instance.lock`. A busy
    lock is an error that names the holder.
 2. Loads the configuration, the schema, and the discovered root Entities.
-3. Creates the cache and state directories.
+3. Creates the cache directory.
 4. Reads every Lock on disk into the Entity index.
-5. Reads the saved UI state from `<state_root>/state.json`.
-6. Starts the MPD actor, or uses `MpdEngine::unavailable()` when
+5. Starts the MPD actor, or uses `MpdEngine::unavailable()` when
    `mpd.enabled` is `false`.
-7. Runs the first Update pass over everything, keeping existing state.
-8. Starts the watcher.
-9. Binds `server.host:server.port` and serves.
+6. Runs the first Update pass over everything, keeping existing state.
+7. Starts the watcher.
+8. Binds `server.host:server.port` and serves.
 
-Steps 1 to 8 finish before the listener accepts a request.
+Steps 1 to 7 finish before the listener accepts a request.
 
 ## The lock
 
@@ -56,7 +55,7 @@ discovery failure, and a bind failure.
 Which routes and frames the WebSocket serves are documented in `../web/`. In
 short:
 
-- `/api/*` answers init, view, action, image, state, identity, reload, reset,
+- `/api/*` answers init, view, action, image, identity, reload, reset,
   and update routes.
 - `/ws` pushes the `INIT` snapshot, the `SESSIONS` or `SESSIONS_DELTA` playback
   frame, config and media updates, View frames, and errors.
@@ -71,5 +70,4 @@ short:
 | `server.port` | The bind port. `0` means `8000`. |
 | `server.allowed_origins` | Extra hosts and ranges allowed to reach the Daemon. |
 | `storage.cache` | Objects, image masters, and state files. |
-| `storage.state` | The saved UI state. |
 | `mpd` | The MPD connection, or `enabled = false` for no actor. |

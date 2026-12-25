@@ -1,9 +1,9 @@
 //! Fixture and live-server harness for the multi-crate tests.
 //!
 //! [`TestEnv`] copies one checked-in config into a fresh `TempDir` laid out as
-//! sibling directories (`config/`, `library/`, `external/`, `cache/`,
-//! `state/`). Because `config/` is its own directory, a watcher edit under
-//! `library/` or `external/` can never look like a config edit.
+//! sibling directories (`config/`, `library/`, `external/`, `cache/`). Because
+//! `config/` is its own directory, a watcher edit under `library/` or
+//! `external/` can never look like a config edit.
 //!
 //! [`TestServer`] loads the real `datamile-server` on a `127.0.0.1:0` listener
 //! and talks to it over TCP with `reqwest`. It never touches port 8000, so
@@ -29,7 +29,6 @@ pub struct TestEnv {
     root: TempDir,
     config: PathBuf,
     cache: PathBuf,
-    state: PathBuf,
 }
 
 impl TestEnv {
@@ -53,9 +52,8 @@ impl TestEnv {
         let library = root.path().join("library");
         let external = root.path().join("external");
         let cache = root.path().join("cache");
-        let state = root.path().join("state");
 
-        for dir in [&config, &library, &external, &cache, &state] {
+        for dir in [&config, &library, &external, &cache] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("create {}", dir.display()))?;
         }
@@ -70,7 +68,6 @@ impl TestEnv {
             root,
             config,
             cache,
-            state,
         })
     }
 
@@ -196,9 +193,9 @@ impl TestEnv {
         self.read_json(&format!("library/{entity_dir}/{media_type}.lock.json"))
     }
 
-    /// Reads one action marker the fixture wrote under `state/`.
+    /// Reads one action marker the fixture wrote under `cache/`.
     pub fn marker(&self, name: &str) -> Result<String> {
-        let path = self.state.join(format!("{name}.txt"));
+        let path = self.cache.join(format!("{name}.txt"));
         fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
     }
 }

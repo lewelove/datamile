@@ -72,10 +72,6 @@ impl Fixture {
         self.album_dir(name).join("album.lock.json")
     }
 
-    fn state_root(&self) -> PathBuf {
-        self.root.path().join("state")
-    }
-
     /// Runs `datamile compile <path>` with the fixture config and `extra`
     /// arguments.
     fn compile(&self, path: &Path, extra: &[&str]) -> Output {
@@ -219,7 +215,6 @@ fn config(root: &Path, library: &Path) -> String {
 d.config({{
     storage = {{
         cache = "{cache}",
-        state = "{state}",
     }},
     mpd = {{ enabled = false }},
 }})
@@ -244,7 +239,6 @@ album.tag("name", function(ctx)
 end)
 "#,
         cache = root.join("cache").display(),
-        state = root.join("state").display(),
         library = library.display(),
     )
 }
@@ -298,7 +292,7 @@ fn compile_writes_absolute_node_paths() {
     write(&fixture.library.join("shared.flac"), "audio");
     let config = format!(
         r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
+d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
 
 local item = d.node("item", {{
     select = function(_ctx) return {{ "01.flac", "../shared.flac" }} end,
@@ -314,7 +308,6 @@ local album = d.media("album", {{
 }})
 "#,
         cache = fixture.root.path().join("cache").display(),
-        state = fixture.root.path().join("state").display(),
         library = fixture.library.display(),
     );
     write(&fixture.config_dir.join("init.lua"), &config);
@@ -378,10 +371,6 @@ fn compile_prints_identical_locks_for_any_job_count() {
             fixture.album_lock(name).display()
         );
     }
-    assert!(
-        !fixture.state_root().exists(),
-        "compile wrote a state entry"
-    );
 }
 
 /// The help text names the jobs flag, its default order, and the NUL flag.

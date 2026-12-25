@@ -120,25 +120,19 @@ fn normalized_path(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Whether one event path is at or under one storage root.
+/// Whether one event path is at or under the cache root.
 fn path_under_root(path: &Path, root: &Path) -> bool {
     normalized_path(path).starts_with(normalized_path(root))
 }
 
-/// Whether one event path belongs to the daemon-owned cache or state root.
-fn ignored_storage_path(path: &Path, cache_root: &Path, state_root: &Path) -> bool {
-    path_under_root(path, cache_root) || path_under_root(path, state_root)
-}
-
-/// Drops event paths owned by the cache and state roots before resolution.
-pub(crate) fn paths_outside_storage_roots(
+/// Drops event paths owned by the cache root before resolution.
+pub(crate) fn paths_outside_cache_root(
     paths: &[PathBuf],
     cache_root: &Path,
-    state_root: &Path,
 ) -> Vec<PathBuf> {
     paths
         .iter()
-        .filter(|path| !ignored_storage_path(path, cache_root, state_root))
+        .filter(|path| !path_under_root(path, cache_root))
         .cloned()
         .collect()
 }
@@ -148,14 +142,13 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
     let config_dir = config.state.config_dir().to_path_buf();
     let dependencies: HashSet<PathBuf> = config.dependencies.iter().cloned().collect();
     let cache_root = config.state.cache_root.clone();
-    let state_root = config.state_root.clone();
 
     // The resolution reads state files and asks the Lua actor, so it runs off
     // the async executor. The index guard is taken inside that blocking task.
     let state_for_resolve = Arc::clone(state);
     let paths = paths.to_vec();
     let resolved = tokio::task::spawn_blocking(move || {
-        let paths = paths_outside_storage_roots(&paths, &cache_root, &state_root);
+        let paths = paths_outside_cache_root(&paths, &cache_root);
         if paths.is_empty() {
             return Ok(WatchOutcome::Ignore);
         }

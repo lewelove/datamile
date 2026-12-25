@@ -3,7 +3,7 @@
 -- fixture into a TempDir and keep every write inside it.
 
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
 })
@@ -93,8 +93,10 @@ d.order("alpha", {
 })
 -- Actions write a marker instead of launching a program, so a test can see
 -- what ran without a terminal or a browser.
+local marker_dir = d.fs.joinpath(REGISTRY.config_dir, "../cache")
+
 local function mark(name, ctx)
-    local path = d.fs.joinpath(REGISTRY.config_dir, "../state/" .. name .. ".txt")
+    local path = d.fs.joinpath(marker_dir, name .. ".txt")
     local file = assert(io.open(path, "a"))
     local options = ctx.options and table.concat(ctx.options, ",") or ""
     if #ctx.targets == 0 then
@@ -119,7 +121,7 @@ d.action("open_album", {
 })
 d.action("record", {
     run = function(ctx)
-        local path = d.fs.joinpath(REGISTRY.config_dir, "../state/record.txt")
+        local path = d.fs.joinpath(marker_dir, "record.txt")
         local file = assert(io.open(path, "a"))
         for _, target in ipairs(ctx.targets) do
             local steps = target.steps == nil and "nil" or table.concat(target.steps, ".")

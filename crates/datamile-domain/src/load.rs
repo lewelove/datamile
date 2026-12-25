@@ -33,7 +33,6 @@ pub struct DiscoveredStandalone {
     pub vm: MediaVm,
     pub state: MediaState,
     pub(crate) evaluated: EvaluatedDomainData,
-    pub(crate) state_root: PathBuf,
     pub(crate) dependencies: Vec<PathBuf>,
 }
 
@@ -96,7 +95,6 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
     }
 
     let cache_root = evaluated.config.storage.cache_root(&config_dir);
-    let state_root = evaluated.config.storage.state_root(&config_dir);
 
     let mut dependencies = evaluated.dependencies.clone();
     dependencies.push(config_path.canonicalize().with_context(|| {
@@ -117,7 +115,6 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
         vm,
         state,
         evaluated,
-        state_root,
         dependencies,
     })
 }

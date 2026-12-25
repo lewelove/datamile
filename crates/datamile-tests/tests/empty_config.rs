@@ -7,10 +7,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// A config with no media roots that still keeps every write inside the temp
-/// tree, so a test never touches the real cache or state directory.
+/// tree, so a test never touches the real cache directory.
 const EMPTY_CONFIG: &str = "
 d.config({
-    storage = { cache = \"../cache\", state = \"../state\" },
+    storage = { cache = \"../cache\" },
     server = { host = \"127.0.0.1\", port = 0 },
     mpd = { enabled = false },
 })

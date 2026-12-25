@@ -3,7 +3,7 @@
 -- at one image address and the daemon can rebuild a cold master from either.
 
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
     -- No fixed worker count: a count this machine cannot run is a config

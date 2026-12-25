@@ -60,10 +60,19 @@ pub fn client_authority(host: &str, port: u16) -> String {
 use tokio::sync::broadcast;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
-fn create_directories(cache_root: &Path, state_root: &Path) {
-    std::fs::create_dir_all(cache_root).ok();
-    std::fs::create_dir_all(cache_root.join("objects")).ok();
-    std::fs::create_dir_all(state_root).ok();
+fn create_directories(cache_root: &Path) {
+    if let Err(error) = std::fs::create_dir_all(cache_root) {
+        log::error!(
+            "Failed to create cache root {}: {error}",
+            cache_root.display()
+        );
+    }
+    if let Err(error) = std::fs::create_dir_all(cache_root.join("objects")) {
+        log::error!(
+            "Failed to create object cache in {}: {error}",
+            cache_root.display()
+        );
+    }
 }
 
 /// A loaded daemon, ready to serve.
@@ -103,7 +112,7 @@ impl Server {
             let snapshot =
                 crate::evaluate::reload_and_record_boot(&startup_actor, &startup_cost)
                     .context("Failed to load application configuration")?;
-            create_directories(&snapshot.state.cache_root, &snapshot.state_root);
+            create_directories(&snapshot.state.cache_root);
 
             let parsed: Vec<ParsedEntity> = startup_actor.scan_locks()?;
             let requests = crate::evaluate::requests_from_parsed(&parsed);

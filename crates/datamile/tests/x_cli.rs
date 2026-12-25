@@ -216,7 +216,7 @@ fn local_client() -> reqwest::Client {
 }
 
 /// The declared media types over the same dirs and the test actions, all
-/// writing to the temporary cache and state roots.
+/// writing to the temporary cache root.
 fn config(root: &Path, lib: &Path, port: u16, types: &[&str]) -> String {
     let mut declarations = String::new();
     for media_type in types {
@@ -228,7 +228,6 @@ fn config(root: &Path, lib: &Path, port: u16, types: &[&str]) -> String {
 d.config({{
     storage = {{
         cache = "{cache}",
-        state = "{state}",
     }},
     server = {{ port = {port} }},
     mpd = {{ enabled = false }},
@@ -294,7 +293,6 @@ datamile.action("pick", {{
 }})
 "#,
         cache = root.join("cache").display(),
-        state = root.join("state").display(),
         lib = lib.display(),
         port = port,
         declarations = declarations,

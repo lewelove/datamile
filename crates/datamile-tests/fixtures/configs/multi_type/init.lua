@@ -2,7 +2,7 @@
 -- `book.toml`, and a `book` dir may sit inside an `album` dir.
 
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = {
         host = "127.0.0.1",
         port = 0,
@@ -51,7 +51,7 @@ book.tag("title", function(ctx)
 end)
 
 local function mark(name, ctx)
-    local path = d.fs.joinpath(REGISTRY.config_dir, "../state/" .. name .. ".txt")
+    local path = d.fs.joinpath(REGISTRY.config_dir, "../cache/" .. name .. ".txt")
     local file = assert(io.open(path, "a"))
     if #ctx.targets == 0 then
         file:write("-\n")

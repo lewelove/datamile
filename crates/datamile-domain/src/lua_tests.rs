@@ -131,7 +131,7 @@ fn config_reads_every_declared_section() {
     let (_dir, mut engine, path) = setup(
         r#"
         datamile.config({
-            storage = { cache = "/tmp/cache", state = "/tmp/state" },
+            storage = { cache = "/tmp/cache" },
             server = { host = "0.0.0.0", port = 9000 },
             mpd = { enabled = false },
             compiler = { jobs = 1 }
@@ -142,7 +142,6 @@ fn config_reads_every_declared_section() {
     let eval = engine.evaluate_config(&path).expect("evaluate config");
 
     assert_eq!(eval.config.storage.cache, "/tmp/cache");
-    assert_eq!(eval.config.storage.state, "/tmp/state");
     assert_eq!(eval.config.server.host, "0.0.0.0");
     assert_eq!(eval.config.server.port, 9000);
     assert_eq!(eval.config.compiler.jobs, Some(1));
@@ -237,7 +236,6 @@ fn config_defaults_apply_when_nothing_is_declared() {
     assert_eq!(eval.config.server.host, "127.0.0.1");
     assert_eq!(eval.config.server.port, 8000);
     assert_eq!(eval.config.storage.cache, "~/.cache/datamile");
-    assert_eq!(eval.config.storage.state, "~/.local/share/datamile");
     assert!(!eval.config.mpd.enabled);
 }
 

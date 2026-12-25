@@ -63,11 +63,11 @@ fn write(path: &Path, content: &str) {
 
 /// Album DSL used by most tests. `external` is read from outside the root so
 /// the dependency graph has something to trigger on.
-fn album_dsl(lib: &Path, cache: &Path, state_dir: &Path, external: &Path) -> String {
+fn album_dsl(lib: &Path, cache: &Path, external: &Path) -> String {
     format!(
         r#"
 d.config({{
-    storage = {{ cache = "{cache}", state = "{state}" }},
+    storage = {{ cache = "{cache}" }},
     mpd = {{ enabled = false }},
 }})
 
@@ -119,7 +119,6 @@ album.image("main", function(ctx)
 end)
 "#,
         cache = cache.display(),
-        state = state_dir.display(),
         lib = lib.display(),
         external = external.display(),
     )
@@ -141,7 +140,6 @@ struct Fixture {
     config: PathBuf,
     lib: PathBuf,
     cache: PathBuf,
-    state_dir: PathBuf,
 }
 
 fn fixture() -> Fixture {
@@ -149,7 +147,6 @@ fn fixture() -> Fixture {
     let config_dir = root.path().join("config");
     let lib = root.path().join("library");
     let cache = root.path().join("cache");
-    let state_dir = root.path().join("state");
     let external = root.path().join("external");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::create_dir_all(&lib).expect("lib");
@@ -157,14 +154,13 @@ fn fixture() -> Fixture {
     write(&external.join("genre.toml"), "genre = \"Rock\"\n");
 
     let config = config_dir.join("init.lua");
-    write(&config, &album_dsl(&lib, &cache, &state_dir, &external));
+    write(&config, &album_dsl(&lib, &cache, &external));
 
     Fixture {
         _root: root,
         config,
         lib,
         cache,
-        state_dir,
     }
 }
 
@@ -231,7 +227,7 @@ fn compile_records_an_outside_node_as_a_dependency() {
         &f.config,
         &format!(
             r#"
-d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
+d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
 local item = d.node("item", {{
     select = function(_ctx) return {{ "../shared.flac" }} end,
 }})
@@ -243,7 +239,6 @@ local album = d.media("album", {{
 }})
 "#,
             cache = f.cache.display(),
-            state = f.state_dir.display(),
             lib = f.lib.display(),
         ),
     );
@@ -572,7 +567,7 @@ fn second_compile_without_changes_does_not_rewrite_the_lock() {
 fn two_album_config(f: &Fixture, body: &str) -> String {
     format!(
         r#"
-        d.config({{ storage = {{ cache = "{cache}", state = "{state}" }}, mpd = {{ enabled = false }} }})
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         -- A config global a hook may overwrite or delete.
         FOO = "config"
         -- A nested config table; a hook that changes it needs a new VM.
@@ -591,7 +586,6 @@ fn two_album_config(f: &Fixture, body: &str) -> String {
         end)
         "#,
         cache = f.cache.display(),
-        state = f.state_dir.display(),
         lib = f.lib.display(),
     )
 }

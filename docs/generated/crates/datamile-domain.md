@@ -35,14 +35,12 @@ through `DomainConfig::storage`.
 ```rust
 pub struct StorageConfig {
     pub cache: String,
-    pub state: String,
 }
 ```
 
 | Field | Default |
 | --- | --- |
 | `cache` | `~/.cache/datamile` |
-| `state` | `~/.local/share/datamile` |
 
 An empty value takes the default, expanded. Any other value resolves against the
 config directory through `datamile_fs::resolve_path`.
@@ -216,7 +214,7 @@ command that can delegate to a running daemon needs nothing more.
 pub struct DiscoveredStandalone {
     pub vm: MediaVm,
     pub state: MediaState,
-    /* the evaluated config, state root, and dependencies are crate-private */
+    /* the evaluated config and dependencies are crate-private */
 }
 
 pub fn load_discovered(config_path: &Path) -> anyhow::Result<DiscoveredStandalone>;
@@ -445,7 +443,6 @@ evaluation pass.
 ```rust
 pub struct ConfigSnapshot {
     pub server: ServerConfig,
-    pub state_root: PathBuf,
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionNames,

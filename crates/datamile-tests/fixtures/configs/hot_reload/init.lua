@@ -3,7 +3,7 @@
 -- `../external/genre.toml`, an external dependency.
 
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 0 },
     mpd = { enabled = false, music_directory = "../library" },
 })

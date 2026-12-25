@@ -32,7 +32,6 @@ use crate::watcher::{WatchOutcome, resolve_watch};
 pub struct ConfigSnapshot {
     /// The `d.config` server block, with `port` already resolved.
     pub server: ServerConfig,
-    pub state_root: PathBuf,
     /// Every file the config read, plus `init.lua` itself, watched for changes.
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
@@ -88,7 +87,6 @@ impl MediaEngine {
             vm,
             evaluated,
             mut state,
-            state_root,
             dependencies,
         } = load_discovered(&config_path)?;
         let actions = evaluated.actions;
@@ -117,7 +115,6 @@ impl MediaEngine {
                 port,
                 allowed_origins: evaluated.config.server.allowed_origins,
             },
-            state_root,
             dependencies,
             interfaces: evaluated.interfaces,
             actions,

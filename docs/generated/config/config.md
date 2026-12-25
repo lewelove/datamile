@@ -2,7 +2,7 @@
 
 ```lua
 d.config({
-    storage = { cache = "~/.cache/datamile", state = "~/.local/share/datamile" },
+    storage = { cache = "~/.cache/datamile" },
     server = { host = "127.0.0.1", port = 8000, allowed_origins = {} },
     mpd = { enabled = true, host = "127.0.0.1", port = 6600, music_directory = "/music" },
     compiler = { jobs = nil },
@@ -20,9 +20,8 @@ call at all, uses every default.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `cache` | `~/.cache/datamile` | Parsed objects, image masters, and state files. |
-| `state` | `~/.local/share/datamile` | The saved UI state. |
 
-Resolution rules for both paths:
+Resolution rules for the path:
 
 - An empty string takes the default, with `~` expanded.
 - A leading `~` expands to the home directory.
@@ -133,7 +132,7 @@ configuration running.
 
 ```lua
 d.config({
-    storage = { cache = "../cache", state = "../state" },
+    storage = { cache = "../cache" },
     server = { host = "127.0.0.1", port = 8000 },
     mpd = { enabled = true, music_directory = "/music" },
     compiler = { jobs = 4 },
@@ -141,5 +140,5 @@ d.config({
 ```
 
 A path in `storage` resolves against the directory that holds `init.lua`. A
-configuration can therefore travel with its own cache and state.
+configuration can therefore travel with its own cache.
 `mpd.music_directory` is an absolute path to the directory that MPD serves.

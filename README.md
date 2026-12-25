@@ -217,7 +217,6 @@ local repo_dir = "Path/To/Cloned/Repo/"
 datamile.config({ 
   storage = { 
     cache = "~/.cache/datamile",
-    state = "~/.local/share/datamile",
   }
 })
 

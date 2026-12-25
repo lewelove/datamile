@@ -29,7 +29,7 @@ pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
 `load` does every startup step that must finish before the first request:
 
 1. Start the Lua actor thread and load the config on it.
-2. Create the cache and state directories.
+2. Create the cache directory.
 3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
 4. Start the MPD actor, or use `MpdEngine::unavailable()` when `mpd.enabled`
    is `false`.

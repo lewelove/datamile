@@ -55,21 +55,30 @@ Entity index `path_owners` map.
 The pipeline publishes one session frame in three cases:
 
 - An MPD sample arrives from a `Player`, `Queue`, or `Options` change or from a
-  successful `d.mpd` command.
-- An index publish changes item owners. The session frame follows the View
-  frames and carries the same revision.
+  successful `d.mpd` command. The publish stores the new item owners.
+- An index publish (Update pass, Reload, or Reset) rebuilds the item owners
+  from the last raw sample. When any item owner list differs from the owners
+  of the previous session object, the publish sends one session frame after
+  the update and View frames with the same revision and stores the new
+  owners. When all owner lists equal, the publish sends no session frame and
+  still advances the revision. Only item owners take part in the comparison;
+  player fields and elapsed time do not.
 - A new socket connects. The socket gets `INIT` and then a full `SESSIONS`
   frame at the current revision.
 
 Each socket keeps the revision of its last session frame as a base. On a later
 session change the server builds `SESSIONS_DELTA` from the old session to the
 new session. It sends the delta only when the encoded delta is smaller than the
-encoded full `SESSIONS` frame. A missing base sends a full frame. A delta
-carries present fields, keeps absent fields, writes explicit nulls, and
-replaces the whole `items` array when present.
+encoded full `SESSIONS` frame. A missing base sends a full frame. `base` can be
+less than `revision - 1` because a publish with no session frame still advances
+the revision. A delta carries present fields, keeps absent fields, writes
+explicit nulls, and replaces the whole `items` array when present.
 
 The MPD actor keeps the last raw sample, and the Entity index keeps the owners.
 The full `SESSIONS` frame and `d.mpd.state()` return the same session object.
+When MPD is enabled and no raw sample has arrived, both return the empty
+stopped session from `SessionObject::empty()`. With MPD disabled, the full
+frame carries `mpd: null` and `d.mpd.state()` fails with the disabled error.
 See [../web/playback.md](../web/playback.md).
 
 ### `client_authority`

@@ -3,7 +3,8 @@
 `d.mpd` reads and changes the MPD playback session from an Action. The table
 exists only in the Action VM, during one Action call.
 
-- `d.mpd.state()` returns the current session object.
+- `d.mpd.state()` returns the current session object. Before the first MPD
+  sample it returns the empty stopped session.
 - Every other function returns nothing on success and raises a Lua error on
   failure.
 - When MPD is disabled, every `d.mpd` call fails with an error that names MPD as
@@ -82,7 +83,9 @@ absolute path.
 ## Session object
 
 `d.mpd.state()` returns the same object as the `mpd` field of a full `SESSIONS`
-frame.
+frame. With MPD enabled and no raw sample yet, that object is the empty stopped
+session. With MPD disabled, the frame carries `mpd: null` and `d.mpd.state()`
+fails with the disabled error.
 
 ```json
 {

@@ -135,3 +135,54 @@ fn remote_url_check_requires_a_uri_scheme() {
     assert!(!crate::session::is_remote_url("/music/a://b.flac"));
     assert!(!crate::session::is_remote_url("Album/01.flac"));
 }
+
+/// Two sessions with equal item owner lists compare equal even when player
+/// fields and elapsed time differ. This catches an owner comparison that
+/// includes fields an index publish cannot change.
+#[test]
+fn session_owner_comparison_ignores_player_fields_and_elapsed() {
+    let sample = sample(PlayerState::Playing, Some(10.0), Some(294.0));
+    let owners = HashMap::from([(
+        PathBuf::from("/music/Album/01 Xtal.flac"),
+        vec![OwnerTarget {
+            media: "album".to_string(),
+            id: "SAW 85-92".to_string(),
+            steps: vec![Step::Key("nodes".to_string())],
+        }],
+    )]);
+    let first = build_session(&sample, Path::new("/music"), Instant::now(), &owners)
+        .expect("first session");
+    let mut second = first.clone();
+    second.state = PlayerState::Paused;
+    second.volume = 10;
+    second.elapsed = 99.0;
+    second.current = None;
+
+    assert!(first.same_item_owners(&second));
+}
+
+/// A changed owner list on one queue item compares different. This catches a
+/// comparison that looks only at the item count or the first item's owners.
+#[test]
+fn session_owner_comparison_detects_a_changed_owner_list() {
+    let sample = sample(PlayerState::Paused, Some(12.0), Some(294.0));
+    let owners = HashMap::from([(
+        PathBuf::from("/music/Album/01 Xtal.flac"),
+        vec![OwnerTarget {
+            media: "album".to_string(),
+            id: "SAW 85-92".to_string(),
+            steps: Vec::new(),
+        }],
+    )]);
+    let owned = build_session(&sample, Path::new("/music"), Instant::now(), &owners)
+        .expect("owned session");
+    let unowned = build_session(
+        &sample,
+        Path::new("/music"),
+        Instant::now(),
+        &HashMap::new(),
+    )
+    .expect("unowned session");
+
+    assert!(!owned.same_item_owners(&unowned));
+}

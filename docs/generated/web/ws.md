@@ -34,10 +34,12 @@ increases it. `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and
 `SESSIONS_DELTA` carry the revision. All frames from one state publish carry
 the same revision. A `SESSIONS_DELTA` also carries `base`, the revision of the
 previous session frame on that socket. `base` can be less than `revision - 1`
-because a saved UI state increases the revision and sends no frame. `VIEW`,
-`VIEW_DELTA`, and `VIEW_ERROR` carry no revision field. A session change
-advances the revision and sends one session frame. An index publish sends one
-session frame after the View frames with the same revision.
+because a publish that sends no session frame still advances the revision.
+`VIEW`, `VIEW_DELTA`, and `VIEW_ERROR` carry no revision field. A session
+change advances the revision and sends one session frame. A session change is
+a new MPD sample, or an index publish whose rebuilt item owners differ from
+the owners of the previous session object. An index publish whose item owners
+stay equal sends its update frames and no session frame.
 
 ## Server frames
 
@@ -120,7 +122,11 @@ its current View or for the changed Entities.
 
 Playback session state. The full frame carries the complete session object as
 the `mpd` field. The object and its fields are in [playback.md](playback.md).
-`mpd` is `null` when MPD is disabled.
+`mpd` is `null` when MPD is disabled. With MPD enabled and no raw sample yet,
+`mpd` is the empty stopped session described in [playback.md](playback.md):
+state `"stopped"`, volume `0`, `repeat`, `random`, and `consume` false, single
+`"disabled"`, crossfade `0`, elapsed `0.0`, duration and current `null`, and
+`items` empty.
 
 The client replaces its session state with this frame and stores `revision`.
 A socket gets a full `SESSIONS` frame after `INIT`, and the server sends a full
@@ -142,6 +148,8 @@ One playback session change against the previous session frame on this socket.
 The `mpd` field is an object.
 
 - `base` is the revision of the previous session frame sent on this socket.
+  A publish that sends no session frame can leave a gap between `base` and
+  `revision`.
 - `revision` is the new revision after the client applies this frame.
 - A field present in `mpd` replaces the session field with that name.
 - A field absent from `mpd` stays unchanged.

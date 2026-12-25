@@ -59,6 +59,20 @@ impl SessionObject {
             items: Vec::new(),
         }
     }
+
+    /// Whether every queue item has the same `owners` list in both sessions.
+    ///
+    /// Only each item's `owners` list, in queue order, and the item count take
+    /// part in the comparison.
+    #[must_use]
+    pub fn same_item_owners(&self, other: &Self) -> bool {
+        self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(left, right)| left.owners == right.owners)
+    }
 }
 
 /// Builds one session object from the last raw sample and current owners.

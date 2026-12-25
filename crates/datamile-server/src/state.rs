@@ -233,6 +233,34 @@ pub(crate) struct StatePublish {
     pub(crate) session: Option<SessionObject>,
 }
 
+/// Stores the new owners as the last published session object and returns the
+/// session for the publish.
+fn record_published_session(
+    last_published: &mut Option<SessionObject>,
+    session: SessionObject,
+) -> SessionObject {
+    *last_published = Some(session.clone());
+    session
+}
+
+/// Returns the rebuilt session when its item owners differ from the last
+/// published object, and stores the new owners. Equal owners return `None`, so
+/// the publish carries no session frame.
+fn session_for_index_publish(
+    last_published: &mut Option<SessionObject>,
+    rebuilt: Option<SessionObject>,
+) -> Option<SessionObject> {
+    let rebuilt = rebuilt?;
+    let changed = last_published
+        .as_ref()
+        .is_none_or(|previous| !previous.same_item_owners(&rebuilt));
+    if !changed {
+        return None;
+    }
+
+    Some(record_published_session(last_published, rebuilt))
+}
+
 pub struct ServerState {
     logic: Arc<RwLock<LogicEngine>>,
     /// The one config snapshot. A reload replaces the whole value, so a reader
@@ -245,8 +273,9 @@ pub struct ServerState {
     last_reload_error: RwLock<Option<String>>,
     /// One config reload at a time, so a second caller waits for the first.
     reload_lock: tokio::sync::Mutex<()>,
-    /// Serializes revision assignment with session building and publishing.
-    publish_lock: tokio::sync::Mutex<()>,
+    /// The last published session object, and the lock that serializes
+    /// revision assignment with session building and publishing.
+    published_session: tokio::sync::Mutex<Option<SessionObject>>,
     /// One broadcast channel for every `/ws` client.
     pub(crate) events: broadcast::Sender<StatePublish>,
     /// The MPD command sink. Its actor owns the connection and reconnects.
@@ -322,7 +351,9 @@ impl ServerState {
             allow,
             last_reload_error: RwLock::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
-            publish_lock: tokio::sync::Mutex::new(()),
+            published_session: tokio::sync::Mutex::new(
+                mpd_enabled.then(SessionObject::empty),
+            ),
             events,
             mpd,
             mpd_base,
@@ -572,7 +603,7 @@ impl ServerState {
 
     /// Publishes one new raw MPD sample as one `SESSIONS` frame.
     pub(crate) async fn publish_sample(&self, sample: &MpdSample) {
-        let _publish = self.publish_lock.lock().await;
+        let mut last_published = self.published_session.lock().await;
         let session = match self.session_from_sample(sample).await {
             Ok(session) => session,
             Err(error) => {
@@ -580,6 +611,7 @@ impl ServerState {
                 return;
             }
         };
+        let session = record_published_session(&mut last_published, session);
         let revision = self.advance_revision();
         let _ = self.events.send(StatePublish {
             revision,
@@ -594,8 +626,9 @@ impl ServerState {
         config_change: ConfigChange,
         media_updates: Vec<MediaUpdateNotice>,
     ) {
-        let _publish = self.publish_lock.lock().await;
-        let session = self.session_object().await;
+        let mut last_published = self.published_session.lock().await;
+        let rebuilt = self.session_object().await;
+        let session = session_for_index_publish(&mut last_published, rebuilt);
         let sessions_changed = session.is_some();
         let revision = self.advance_revision();
 

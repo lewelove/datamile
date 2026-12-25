@@ -2748,6 +2748,26 @@ fn action_mpd_reports_disabled_and_connection_down() {
     assert!(message.contains("d.mpd.clear"), "{message}");
 }
 
+/// `d.mpd.state()` also fails as disabled when MPD is off. This catches a
+/// state call that reaches a host or reports another error instead.
+#[test]
+fn action_mpd_state_reports_disabled() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.config({ mpd = { enabled = false } })
+        d.action("probe", { run = function(_ctx) d.mpd.state() end })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    let error = engine
+        .execute_action_with_host("probe", &empty_action_input(), None)
+        .expect_err("disabled MPD must fail");
+    let message = format!("{error:#}");
+    assert!(message.contains("MPD is disabled"), "{message}");
+    assert!(message.contains("d.mpd.state"), "{message}");
+}
+
 /// Full player and settings primitives map to the documented commands and
 /// argument types, in call order.
 /// This catches a missing function, a wrong unit, or a swapped mode string.

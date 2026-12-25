@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use datamile_tests::{TestEnv, TestServer, TestSocket};
+use datamile_tests::{TestEnv, TestHandshake, TestServer, TestSocket};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -51,13 +51,12 @@ async fn read_until_quiet(socket: &mut TestSocket) -> Result<Vec<Value>> {
 }
 
 async fn connect_with_init(server: &TestServer) -> Result<(TestSocket, Value)> {
-    let mut socket = TestSocket::connect(server).await?;
-    let init = next_json(&mut socket).await?;
-    assert_eq!(init["type"], json!("INIT"));
-    let sessions = next_json(&mut socket).await?;
-    assert_eq!(sessions["type"], json!("SESSIONS"));
+    let TestHandshake {
+        socket,
+        init,
+        sessions,
+    } = TestSocket::connect_with_frames(server).await?;
     assert_eq!(sessions["mpd"], Value::Null);
-    assert_eq!(sessions["revision"], init["revision"]);
     Ok((socket, init))
 }
 

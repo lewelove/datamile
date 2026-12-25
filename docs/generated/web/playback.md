@@ -132,17 +132,48 @@ uses `0.0`. The client ticks `elapsed` locally between frames while the state
 is `"playing"`. A session frame that carries `elapsed` resets the local base.
 A `SESSIONS_DELTA` without `elapsed` keeps the local base.
 
+## Empty session
+
+With MPD enabled and no raw MPD sample yet, the session object is the empty
+stopped session:
+
+```json
+{
+  "state": "stopped",
+  "volume": 0,
+  "repeat": false,
+  "random": false,
+  "single": "disabled",
+  "consume": false,
+  "crossfade": 0,
+  "elapsed": 0.0,
+  "duration": null,
+  "current": null,
+  "items": []
+}
+```
+
+The full `SESSIONS` frame after `INIT` and `d.mpd.state()` return this object
+until the first sample arrives. With MPD disabled, the frame carries
+`"mpd": null` and `d.mpd.state()` fails with the disabled error.
+
 ## When a frame is sent
 
 A new MPD sample from a `Player`, `Queue`, or `Options` change sends one
 session frame. A successful `d.mpd` command sends one session frame. An index
-change sends one session frame after the View frames with the same revision,
-so new item owners appear. A new socket receives `INIT` and then one full
-`SESSIONS` frame with the current state. Later session changes use
-`SESSIONS_DELTA` when that frame is smaller than `SESSIONS`.
+publish (Update pass, Reload, or Reset) rebuilds the session item owners from
+the last raw sample. When any item owner list differs from the owners of the
+previous session object, the publish sends one session frame after the update
+and View frames with the same revision. When all item owner lists equal, the
+publish sends no session frame and still advances the revision. Only item
+owners take part in this comparison; player fields and elapsed time do not. A
+new socket receives `INIT` and then one full `SESSIONS` frame with the current
+state. Later session changes use `SESSIONS_DELTA` when that frame is smaller
+than `SESSIONS`.
 
 `SESSIONS_DELTA` carries `base`, the revision of the previous session frame on
-that socket, and `revision`, the new revision. Present fields replace, absent
-fields stay, and `items` replaces the whole array. The client applies a delta
-only when `base` matches its stored revision. A mismatch closes the socket so
-reconnect gives a fresh full frame.
+that socket, and `revision`, the new revision. `base` can be less than
+`revision - 1` because a publish that sends no session frame still advances the
+revision. Present fields replace, absent fields stay, and `items` replaces the
+whole array. The client applies a delta only when `base` matches its stored
+revision. A mismatch closes the socket so reconnect gives a fresh full frame.

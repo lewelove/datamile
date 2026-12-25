@@ -11,7 +11,7 @@ use std::time::Duration;
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest,
-    MediaEngine, SessionCurrent, SessionItem, SessionObject,
+    MediaEngine, MpdActionHost, SessionCurrent, SessionItem, SessionObject,
 };
 use datamile_logic::{
     BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
@@ -150,7 +150,7 @@ const TEST_CONFIG: &str = "
 ///
 /// `ConfigSnapshot` is built only by the media engine, so the tests load a
 /// small `init.lua` instead of hand-building the type.
-fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
+fn test_snapshot_with(config: &str) -> (tempfile::TempDir, ConfigSnapshot) {
     let root = tempfile::TempDir::new().expect("temp dir");
     let config_dir = root.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -158,13 +158,17 @@ fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
     std::fs::create_dir_all(root.path().join("library")).expect("library dir");
 
     let config_path = config_dir.join("init.lua");
-    std::fs::write(&config_path, TEST_CONFIG).expect("write test config");
+    std::fs::write(&config_path, config).expect("write test config");
 
     let (snapshot, _vm) = MediaEngine::new(config_path)
         .load()
         .expect("the test config loads");
 
     (root, snapshot)
+}
+
+fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
+    test_snapshot_with(TEST_CONFIG)
 }
 
 /// A test `ServerState` plus the temp dir its config paths point into.
@@ -185,10 +189,10 @@ impl std::ops::Deref for TestState {
     }
 }
 
-fn test_state(logic: LogicEngine) -> TestState {
+fn test_state_with_config(logic: LogicEngine, config: &str) -> TestState {
     let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
-    let (root, snapshot) = test_snapshot();
+    let (root, snapshot) = test_snapshot_with(config);
     let startup = crate::Startup { logic, snapshot };
 
     let state = Arc::new(
@@ -204,6 +208,10 @@ fn test_state(logic: LogicEngine) -> TestState {
     );
 
     TestState { state, root }
+}
+
+fn test_state(logic: LogicEngine) -> TestState {
+    test_state_with_config(logic, TEST_CONFIG)
 }
 
 /// A pass the pool cannot pay for runs on the actor, and a pass it can pay for
@@ -687,6 +695,53 @@ async fn snapshot_payload_is_shared_with_config_updates() {
     }
 }
 
+/// With MPD enabled and no sample yet, the server action host returns the
+/// empty stopped session. This catches a host that fails or invents another
+/// session before the first sample.
+#[test]
+fn mpd_action_host_returns_the_empty_session_before_the_first_sample() {
+    let logic = Arc::new(tokio::sync::RwLock::new(LogicEngine::new(
+        PathBuf::from("/config/init.lua"),
+        LogicManifest::default(),
+    )));
+    let host = crate::mpd_bridge::ServerMpdHost::new(
+        logic,
+        MpdEngine::unavailable(),
+        Arc::new(std::sync::RwLock::new(Some(PathBuf::from("/music")))),
+    );
+
+    let session = host.session().expect("empty session");
+
+    assert_eq!(session, SessionObject::empty());
+}
+
+/// The index publish path sends no session frame when item owners stay equal,
+/// and still advances the revision. Disabled MPD also sends none. This
+/// catches a publish that sends a session frame for unchanged owners.
+#[tokio::test]
+async fn index_publish_sends_no_session_frame_without_owner_change() {
+    let config = TEST_CONFIG.replace(
+        "mpd = { enabled = false }",
+        "mpd = { enabled = true, music_directory = \"/music\" }",
+    );
+    let state = test_state_with_config(engine_with(&[]), &config);
+    let mut events = state.events.subscribe();
+
+    let before = state.revision();
+    state.broadcast_config_update().await;
+    let equal = events.try_recv().expect("equal publish");
+    assert!(!equal.sessions_changed);
+    assert!(equal.session.is_none());
+    assert!(equal.revision > before);
+
+    let disabled = test_state(engine_with(&[]));
+    let mut events = disabled.events.subscribe();
+    disabled.broadcast_config_update().await;
+    let publish = events.try_recv().expect("disabled publish");
+    assert!(!publish.sessions_changed);
+    assert!(publish.session.is_none());
+}
+
 /// One session item with one owner for the delta tests.
 fn delta_item() -> SessionItem {
     SessionItem {
@@ -700,9 +755,10 @@ fn delta_item() -> SessionItem {
 }
 
 /// A player-only session change sends a small delta with its base and revision
-/// and omits items that did not change. A revision jump after a UI save still
-/// uses the last session frame revision as the base. This catches a base that
-/// follows the global revision instead of the last session frame.
+/// and omits items that did not change. A revision gap from a publish with no
+/// session frame still uses the last session frame revision as the base. This
+/// catches a base that follows the global revision instead of the last session
+/// frame.
 #[test]
 fn session_delta_omits_unchanged_items_and_uses_last_session_base() {
     let old = SessionObject::empty();

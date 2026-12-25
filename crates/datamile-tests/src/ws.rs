@@ -5,6 +5,7 @@
 //! server broadcasts.
 
 use anyhow::{Context, Result};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -34,6 +35,13 @@ const CLOSE_CODE_BYTES: usize = 2;
 /// A frame's fixed overhead: two header bytes, an eight-byte length and a
 /// four-byte mask.
 const FRAME_OVERHEAD: usize = 14;
+
+/// One upgraded `/ws` connection plus the first two frames.
+pub struct TestHandshake {
+    pub socket: TestSocket,
+    pub init: Value,
+    pub sessions: Value,
+}
 
 /// One upgraded `/ws` connection.
 pub struct TestSocket {
@@ -84,6 +92,27 @@ impl TestSocket {
         );
 
         Ok(Self { stream })
+    }
+
+    /// Opens `/ws`, reads `INIT`, and then reads the full `SESSIONS` frame.
+    pub async fn connect_with_frames(server: &TestServer) -> Result<TestHandshake> {
+        let mut socket = Self::connect(server).await?;
+        let init: Value = serde_json::from_str(&socket.next_text().await?)?;
+        anyhow::ensure!(init["type"] == json!("INIT"), "first frame: {init}");
+        let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
+        anyhow::ensure!(
+            sessions["type"] == json!("SESSIONS"),
+            "second frame: {sessions}"
+        );
+        anyhow::ensure!(
+            sessions["revision"] == init["revision"],
+            "session revision differs from INIT"
+        );
+        Ok(TestHandshake {
+            socket,
+            init,
+            sessions,
+        })
     }
 
     /// Sends one masked text frame, the way a browser client does.

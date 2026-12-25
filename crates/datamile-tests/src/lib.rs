@@ -22,7 +22,7 @@ use datamile_server::{Server, ShutdownSignal};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
-pub use ws::TestSocket;
+pub use ws::{TestHandshake, TestSocket};
 
 /// One isolated config tree copied from `fixtures/configs/<name>/`.
 pub struct TestEnv {

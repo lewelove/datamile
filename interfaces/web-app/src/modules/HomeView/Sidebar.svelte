@@ -20,13 +20,13 @@ let activeDef = $derived(view.activeDef);
 let cabinetDef = $derived(view.cabinetDef);
 
 let filterItems = $derived(
-  isCabinetsMode ? [] : menuItems(collection.presets, activeDef, "filter")
+  isCabinetsMode ? [] : menuItems(collection.snapshot.presets, activeDef, "filter")
 );
-let groupItems = $derived(isCabinetsMode ? [] : menuItems(collection.presets, activeDef, "group"));
+let groupItems = $derived(isCabinetsMode ? [] : menuItems(collection.snapshot.presets, activeDef, "group"));
 let orderItems = $derived(
   isCabinetsMode
-    ? menuItems(collection.presets, cabinetDef, "order")
-    : menuItems(collection.presets, activeDef, "order")
+    ? menuItems(collection.snapshot.presets, cabinetDef, "order")
+    : menuItems(collection.snapshot.presets, activeDef, "order")
 );
 
 let presetLabel = $derived(view.activePresetLabel);

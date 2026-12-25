@@ -50,7 +50,7 @@ function getDiscDuration(discTracks: MappedQueueTrack[], discNumber: number) {
 
 async function handleJump(id: string | number) {
   try {
-    await runQueueRowJump(id, collection.actions, player.hasMpd);
+    await runQueueRowJump(id, collection.snapshot.actions, player.hasMpd);
   } catch (error) {
     console.error(error);
   }

@@ -14,6 +14,10 @@ export function resetPlayer() {
 }
 
 export function resetCollection() {
+  setCollectionActions([]);
+}
+
+export function setCollectionActions(actions: string[]) {
   collection.applySnapshot({
     revision: 0,
     media: [],
@@ -21,7 +25,7 @@ export function resetCollection() {
     orders: [],
     facets: {},
     presets: {},
-    actions: []
+    actions
   });
 }
 

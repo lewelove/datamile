@@ -53,7 +53,7 @@ let dateString = $derived(String(albumData.tags?.date || ""));
 let discCount = $derived(Number(infoData.total_discs) || 1);
 let trackCount = $derived(Number(infoData.total_tracks) || 0);
 let durationStr = $derived(infoData.duration_formatted || "--:--");
-let available = $derived(playbackControlsAvailable(collection.actions, player.hasMpd));
+let available = $derived(playbackControlsAvailable(collection.snapshot.actions, player.hasMpd));
 
 let coverSize = $derived(leftColumnWidth - 64);
 

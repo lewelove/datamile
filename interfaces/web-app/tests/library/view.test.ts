@@ -716,14 +716,13 @@ describe("covers View and summary map", () => {
     expect(view.entityTree("album", "B")?.tags?.album).toBe("Queue B");
   });
 
-  // The summary keeps one map object across a session frame, a queue View, and
-  // a queue View delta. Replacing the map would leave existing readers tied to
-  // stale trees after a reload.
-  test("updates one summary map in place", async () => {
+  // A session frame, a queue View, and a queue View delta must each change
+  // what the summary lookup returns. A stale lookup would leave the panel and
+  // queue on earlier trees after a reload.
+  test("refreshes summary lookups after each View update", async () => {
     const view = new ViewState();
     sync.isReady = true;
     await view.handleMessage(initMessage());
-    const summary = view.summary;
 
     await view.handleMessage(
       sessions(
@@ -755,8 +754,7 @@ describe("covers View and summary map", () => {
         }
       })
     );
-    expect(view.summary).toBe(summary);
-    expect(summary.get("album:album-a")?.tags?.album).toBe("Album A");
+    expect(view.summary["album:album-a"]?.tags?.album).toBe("Album A");
     expect(view.entityTree("album", "album-a")?.tags?.album).toBe("Album A");
 
     await view.handleMessage({
@@ -768,8 +766,8 @@ describe("covers View and summary map", () => {
         }
       }
     });
-    expect(view.summary).toBe(summary);
-    expect(summary.get("album:album-a")?.tags?.album).toBe("Album B");
+    expect(view.summary["album:album-a"]?.tags?.album).toBe("Album B");
+    expect(view.entityTree("album", "album-a")?.tags?.album).toBe("Album B");
   });
 
   // CONFIG_UPDATE closes a removed focus media and filters queue and covers.

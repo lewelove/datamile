@@ -1,15 +1,7 @@
-import type {
-  MpdPlayerSession,
-  MpdPlayerState,
-  MpdSession,
-  MpdSessionDelta,
-  MpdSessionItem,
-  MpdSingleMode,
-  OwnerTarget
-} from "../types.ts";
+import type { MpdPlayerSession, MpdSession, MpdSessionDelta, MpdSessionItem } from "../types.ts";
 import { isMpdPlayerSession } from "../types.ts";
 
-function currentItem(session: MpdPlayerSession): MpdSessionItem | null {
+function currentItemOf(session: MpdPlayerSession): MpdSessionItem | null {
   const pointer = session.current;
   if (!pointer) {
     return null;
@@ -22,27 +14,29 @@ function currentItem(session: MpdPlayerSession): MpdSessionItem | null {
 }
 
 class PlayerStore {
-  session = $state<MpdSession>({ state: "disabled" });
+  session = $state.raw<MpdSession>({ state: "disabled" });
   hasSessionFrame = $state(false);
-  state = $state<MpdPlayerState>("stopped");
-  volume = $state(0);
-  repeat = $state(false);
-  random = $state(false);
-  single = $state<MpdSingleMode>("disabled");
-  consume = $state(false);
-  crossfade = $state(0);
-  current = $state<{ position: number; id: number } | null>(null);
-  currentItem = $state<MpdSessionItem | null>(null);
-  currentOwners = $state<OwnerTarget[]>([]);
-  currentFile = $state<string | null>(null);
-  duration = $state<number | null>(null);
-  lastUpdated = $state(0);
-  queue = $state<MpdSessionItem[]>([]);
   sampledElapsed = $state(0);
+  lastUpdated = $state(0);
   revision: number | null = null;
 
+  private playerSession = $derived(isMpdPlayerSession(this.session) ? this.session : null);
+  state = $derived(this.playerSession?.state ?? "stopped");
+  volume = $derived(this.playerSession?.volume ?? 0);
+  repeat = $derived(this.playerSession?.repeat ?? false);
+  random = $derived(this.playerSession?.random ?? false);
+  single = $derived(this.playerSession?.single ?? "disabled");
+  consume = $derived(this.playerSession?.consume ?? false);
+  crossfade = $derived(this.playerSession?.crossfade ?? 0);
+  current = $derived(this.playerSession?.current ?? null);
+  queue = $derived(this.playerSession?.items ?? []);
+  currentItem = $derived(this.playerSession ? currentItemOf(this.playerSession) : null);
+  currentOwners = $derived(this.currentItem?.owners ?? []);
+  currentFile = $derived(this.currentItem?.path ?? null);
+  duration = $derived(this.playerSession?.duration ?? null);
+
   get hasMpd(): boolean {
-    return isMpdPlayerSession(this.session);
+    return this.playerSession !== null;
   }
 
   get isPlaying(): boolean {
@@ -57,44 +51,6 @@ class PlayerStore {
     return elapsedAt(performance.now());
   }
 
-  private clearPlayer(session: MpdSession, revision: number) {
-    this.revision = revision;
-    this.session = session;
-    this.state = "stopped";
-    this.volume = 0;
-    this.repeat = false;
-    this.random = false;
-    this.single = "disabled";
-    this.consume = false;
-    this.crossfade = 0;
-    this.current = null;
-    this.currentItem = null;
-    this.currentOwners = [];
-    this.currentFile = null;
-    this.sampledElapsed = 0;
-    this.duration = null;
-    this.lastUpdated = 0;
-    this.queue = [];
-  }
-
-  private applyFields(mpd: MpdPlayerSession) {
-    const current = currentItem(mpd);
-    this.session = mpd;
-    this.state = mpd.state;
-    this.volume = mpd.volume;
-    this.repeat = mpd.repeat;
-    this.random = mpd.random;
-    this.single = mpd.single;
-    this.consume = mpd.consume;
-    this.crossfade = mpd.crossfade;
-    this.current = mpd.current;
-    this.currentItem = current;
-    this.currentOwners = current?.owners ?? [];
-    this.currentFile = current?.path ?? null;
-    this.duration = mpd.duration;
-    this.queue = mpd.items;
-  }
-
   private resetElapsed(mpd: MpdPlayerSession, now: number) {
     this.sampledElapsed = mpd.elapsed;
     this.lastUpdated = now;
@@ -102,13 +58,14 @@ class PlayerStore {
 
   apply(mpd: MpdSession, revision: number, now: number) {
     this.hasSessionFrame = true;
-    if (!isMpdPlayerSession(mpd)) {
-      this.clearPlayer(mpd, revision);
+    this.revision = revision;
+    this.session = mpd;
+    if (isMpdPlayerSession(mpd)) {
+      this.resetElapsed(mpd, now);
       return;
     }
-    this.applyFields(mpd);
-    this.resetElapsed(mpd, now);
-    this.revision = revision;
+    this.sampledElapsed = 0;
+    this.lastUpdated = 0;
   }
 
   applyDelta(base: number, revision: number, delta: MpdSessionDelta, now: number): boolean {
@@ -129,7 +86,7 @@ class PlayerStore {
       current: delta.current === undefined ? current.current : delta.current,
       items: delta.items ?? current.items
     };
-    this.applyFields(merged);
+    this.session = merged;
     if (delta.elapsed !== undefined) {
       this.resetElapsed(merged, now);
     }

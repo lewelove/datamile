@@ -1,10 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import { render } from "svelte/server";
 import PlayerControls from "../../../src/modules/QueueView/PlayerControls.svelte";
-import { collection } from "../../../src/library/collection.svelte.ts";
 import { applySession } from "../../../src/modules/player.svelte.ts";
 import { emptyMpdSession } from "../../support/fixtures.ts";
-import { resetCollection, resetPlayer } from "../../support/app-state.ts";
+import { resetCollection, resetPlayer, setCollectionActions } from "../../support/app-state.ts";
 
 beforeEach(() => {
   resetPlayer();
@@ -15,7 +14,7 @@ beforeEach(() => {
 // an Action against a disabled player. Removing the MPD guard renders dead
 // buttons that post to an Action with no player behind it.
 test("hides the player controls when MPD is off", () => {
-  collection.actions = ["toggle_pause", "next", "previous"];
+  setCollectionActions(["toggle_pause", "next", "previous"]);
   const { body } = render(PlayerControls);
   expect(body).not.toContain("Toggle Play");
   expect(body).not.toContain("Next");
@@ -27,7 +26,7 @@ test("hides the player controls when MPD is off", () => {
 // Action call fails at the daemon.
 test("hides controls whose Action is undeclared", () => {
   applySession(emptyMpdSession(), 1, 0);
-  collection.actions = ["toggle_pause"];
+  setCollectionActions(["toggle_pause"]);
   const { body } = render(PlayerControls);
   expect(body).toContain("Toggle Play");
   expect(body).not.toContain("Next");
@@ -38,7 +37,7 @@ test("hides controls whose Action is undeclared", () => {
 // each transport Control reaches its Action name.
 test("shows declared transport controls with MPD", () => {
   applySession(emptyMpdSession(), 1, 0);
-  collection.actions = ["toggle_pause", "next", "previous"];
+  setCollectionActions(["toggle_pause", "next", "previous"]);
   const { body } = render(PlayerControls);
   expect(body).toContain("Toggle Play");
   expect(body).toContain("Next");

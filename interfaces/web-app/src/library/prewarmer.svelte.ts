@@ -1,18 +1,16 @@
-import { SvelteSet } from "svelte/reactivity";
 import { collection } from "./collection.svelte.ts";
 import { targetKey } from "./presets.ts";
 import { sync } from "./sync.svelte.ts";
 import { view } from "./view.svelte.ts";
 import type { ViewTarget, WsMessage } from "../types.ts";
 
+const CONCURRENCY_LIMIT = 6;
+
 class Prewarmer {
-  pinnedTextures: Map<string, ImageBitmap> = $state(new Map());
+  pinnedTextures: Map<string, ImageBitmap> = new Map();
   private validUrls = new Set<string>();
   private inFlight = new Set<string>();
   private failedUrls = new Set<string>();
-  private pendingUpdates = false;
-  private lastFlush = Date.now();
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     sync.addEventListener("message", (e: Event) => {
@@ -36,13 +34,13 @@ class Prewarmer {
    */
   orderedUrls(): string[] {
     const urls: string[] = [];
-    const seenTargets = new SvelteSet<string>();
+    const seenTargets: string[] = [];
     const addTarget = (target: ViewTarget) => {
       const key = targetKey(target.media, target.id);
-      if (seenTargets.has(key)) {
+      if (seenTargets.includes(key)) {
         return;
       }
-      seenTargets.add(key);
+      seenTargets.push(key);
       const tree = view.entityTree(target.media, target.id);
       const url = tree ? collection.getThumbnailUrl(tree) : "";
       if (url) {
@@ -70,42 +68,14 @@ class Prewarmer {
     // Otherwise it stays blank for the rest of the session.
     this.failedUrls.clear();
 
-    let evicted = false;
     this.pinnedTextures.forEach((bitmap, url) => {
       if (!this.validUrls.has(url)) {
         if (bitmap && typeof bitmap.close === "function") {
           bitmap.close();
         }
         this.pinnedTextures.delete(url);
-        evicted = true;
       }
     });
-
-    if (evicted) {
-      this.scheduleFlush();
-    }
-  }
-
-  flush() {
-    if (!this.pendingUpdates) {
-      return;
-    }
-    this.pinnedTextures = new Map(this.pinnedTextures);
-    this.pendingUpdates = false;
-    this.lastFlush = Date.now();
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
-  }
-
-  scheduleFlush() {
-    this.pendingUpdates = true;
-    if (Date.now() - this.lastFlush > 50) {
-      this.flush();
-    } else if (!this.flushTimer) {
-      this.flushTimer = setTimeout(() => this.flush(), 50);
-    }
   }
 
   async loadNow(url: string) {
@@ -150,41 +120,22 @@ class Prewarmer {
       return;
     }
     this.pinnedTextures.set(url, bitmap);
-    this.scheduleFlush();
   }
 
   async orchestrate() {
-    const concurrencyLimit = 6;
     const queue = this.orderedUrls();
 
     const processor = async () => {
       while (queue.length > 0) {
         const url = queue.shift();
-        if (
-          !url ||
-          this.pinnedTextures.has(url) ||
-          this.inFlight.has(url) ||
-          this.failedUrls.has(url)
-        ) {
-          continue;
+        if (url) {
+          await this.loadNow(url);
         }
-
-        this.inFlight.add(url);
-        try {
-          const bitmap = await this.fetchBitmap(url);
-          if (bitmap) {
-            this.pin(url, bitmap);
-          }
-        } catch {
-          this.failedUrls.add(url);
-        }
-        this.inFlight.delete(url);
       }
     };
 
-    const workers = Array.from({ length: concurrencyLimit }, () => processor());
+    const workers = Array.from({ length: CONCURRENCY_LIMIT }, () => processor());
     await Promise.all(workers);
-    this.flush();
   }
 }
 

@@ -1,10 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import { render } from "svelte/server";
 import TracklistView from "../../../src/modules/QueueView/TracklistView.svelte";
-import { collection } from "../../../src/library/collection.svelte.ts";
 import { applySession } from "../../../src/modules/player.svelte.ts";
 import { emptyMpdSession } from "../../support/fixtures.ts";
-import { resetCollection, resetPlayer } from "../../support/app-state.ts";
+import { resetCollection, resetPlayer, setCollectionActions } from "../../support/app-state.ts";
 import type { MappedQueueTrack } from "../../../src/types.ts";
 
 const track: MappedQueueTrack = {
@@ -29,7 +28,7 @@ beforeEach(() => {
 // checks the declared Action and MPD state before it posts to /api/x.
 test("renders a queue row without keyboard focus", () => {
   applySession(emptyMpdSession(), 1, 0);
-  collection.actions = ["jump"];
+  setCollectionActions(["jump"]);
   const { body } = render(TracklistView, { props: { tracks: [track] } });
   expect(body).toContain('role="presentation"');
   expect(body).toContain("One");
@@ -41,7 +40,7 @@ test("renders a queue row without keyboard focus", () => {
 // A missing placeholder branch would leave an unowned row looking empty.
 test("renders placeholders for an unowned queue row", () => {
   applySession(emptyMpdSession(), 1, 0);
-  collection.actions = ["jump"];
+  setCollectionActions(["jump"]);
   const unowned: MappedQueueTrack = {
     ...track,
     title: "—",
@@ -59,7 +58,7 @@ test("renders placeholders for an unowned queue row", () => {
 // borrow session text.
 test("renders an owned queue row with empty display fields and session duration", () => {
   applySession(emptyMpdSession(), 1, 0);
-  collection.actions = ["jump"];
+  setCollectionActions(["jump"]);
   const ownedWithoutTree: MappedQueueTrack = {
     ...track,
     title: "",

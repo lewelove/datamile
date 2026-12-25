@@ -13,7 +13,7 @@ let isPlaying = $derived(player.isPlaying);
 let tickingElapsed = $state(0);
 let duration = $derived(nowPlaying.item?.durationSeconds || player.duration || 0);
 let progress = $derived(duration > 0 ? (tickingElapsed / duration) * 100 : 0);
-let available = $derived(playbackControlsAvailable(collection.actions, player.hasMpd));
+let available = $derived(playbackControlsAvailable(collection.snapshot.actions, player.hasMpd));
 
 function formatTime(totalSeconds: number) {
   const s = Math.floor(totalSeconds || 0);

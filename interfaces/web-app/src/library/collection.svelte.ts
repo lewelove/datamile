@@ -1,10 +1,19 @@
 import { fetchInit, imageUrl } from "../api.ts";
 import { sync } from "./sync.svelte.ts";
 import { config as globalConfig } from "../config.svelte.ts";
-import type { Images, PresetDef, PresetMap, SnapshotWire, WsMessage } from "../types.ts";
+import type { Images, PresetDef, SnapshotWire, WsMessage } from "../types.ts";
 
 const DEFAULT_THUMBNAIL_SIZE = 200;
 const DEFAULT_THUMBNAIL_FILTER = "lanczos";
+const EMPTY_SNAPSHOT: SnapshotWire = {
+  revision: 0,
+  media: [],
+  filters: [],
+  orders: [],
+  facets: {},
+  presets: {},
+  actions: []
+};
 
 /**
  * The size and filter the album grid asks for.
@@ -25,13 +34,7 @@ function mainImageAddress(album: { images?: Images } | null | undefined): string
 }
 
 class CollectionStore {
-  revision: number = $state(0);
-  media: string[] = $state([]);
-  filters: string[] = $state([]);
-  orders: string[] = $state([]);
-  facets: Record<string, string[]> = $state({});
-  actions: string[] = $state([]);
-  presets: PresetMap = $state({});
+  snapshot = $state.raw<SnapshotWire>(EMPTY_SNAPSHOT);
   private snapshotRefresh: Promise<void> | null = null;
 
   constructor() {
@@ -42,13 +45,7 @@ class CollectionStore {
 
   /** Applies one bootstrap snapshot to the shared collection state. */
   applySnapshot(snapshot: SnapshotWire) {
-    this.revision = snapshot.revision ?? 0;
-    this.media = snapshot.media ?? [];
-    this.filters = snapshot.filters ?? [];
-    this.orders = snapshot.orders ?? [];
-    this.facets = snapshot.facets ?? {};
-    this.actions = snapshot.actions ?? [];
-    this.presets = snapshot.presets ?? {};
+    this.snapshot = snapshot;
   }
 
   /**
@@ -91,11 +88,11 @@ class CollectionStore {
 
   /** Interfaces render a control only when the config declares its Action. */
   hasAction(name: string): boolean {
-    return this.actions.includes(name);
+    return this.snapshot.actions.includes(name);
   }
 
   private actionPreset(name: string): PresetDef | null {
-    for (const def of Object.values(this.presets.action ?? {})) {
+    for (const def of Object.values(this.snapshot.presets.action ?? {})) {
       if (def.action === name) {
         return def;
       }

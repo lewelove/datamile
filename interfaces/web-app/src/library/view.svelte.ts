@@ -1,4 +1,4 @@
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteSet } from "svelte/reactivity";
 import { sync } from "./sync.svelte.ts";
 import { collection } from "./collection.svelte.ts";
 import { player, applySession, applySessionDelta } from "../modules/player.svelte.ts";
@@ -21,9 +21,7 @@ import {
   viewRequest
 } from "./presets.ts";
 import type {
-  AlbumCardItem,
   BucketFilter,
-  BucketTreeNode,
   FullAlbum,
   PresetRef,
   PresetUiState,
@@ -36,6 +34,8 @@ import type {
 
 type ViewFrame = Extract<WsMessage, { type: "VIEW" }>;
 type ViewDeltaFrame = Extract<WsMessage, { type: "VIEW_DELTA" }>;
+type ViewTrees = NonNullable<ViewResponse["trees"]>;
+type ViewDeltaTrees = NonNullable<ViewDeltaFrame["trees"]>;
 
 enum TreeRank {
   Partial = 1,
@@ -54,7 +54,7 @@ enum ScrollReset {
 }
 
 function presetSnapshot() {
-  return { presets: collection.presets, facets: collection.facets };
+  return { presets: collection.snapshot.presets, facets: collection.snapshot.facets };
 }
 
 function documentFromFrame(frame: ViewFrame): ViewResponse {
@@ -78,6 +78,101 @@ function treeRank(tree: ViewTree): TreeRank {
   return TreeRank.Partial;
 }
 
+function pruneTrees(trees: ViewTrees, targets: ViewTarget[]): ViewTrees {
+  const allowed: Record<string, Record<string, boolean>> = {};
+  for (const target of targets) {
+    allowed[target.media] ??= {};
+    allowed[target.media][target.id] = true;
+  }
+  const next: ViewTrees = {};
+  for (const [media, entries] of Object.entries(trees)) {
+    const ids = allowed[media];
+    const kept: Record<string, ViewTree> = {};
+    for (const [id, tree] of Object.entries(entries)) {
+      if (ids?.[id]) {
+        kept[id] = tree;
+      }
+    }
+    if (Object.keys(kept).length > 0) {
+      next[media] = kept;
+    }
+  }
+  return next;
+}
+
+function applyDeltaTrees(trees: ViewTrees | undefined, deltaTrees: ViewDeltaTrees): ViewTrees {
+  if (Object.keys(deltaTrees).length === 0) {
+    return {};
+  }
+  const next: ViewTrees = {};
+  for (const [media, entries] of Object.entries(trees ?? {})) {
+    next[media] = { ...entries };
+  }
+  for (const [media, entries] of Object.entries(deltaTrees)) {
+    const mediaTrees = next[media] ?? {};
+    for (const [id, tree] of Object.entries(entries)) {
+      if (tree === null) {
+        delete mediaTrees[id];
+      } else {
+        mediaTrees[id] = tree;
+      }
+    }
+    if (Object.keys(mediaTrees).length > 0) {
+      next[media] = mediaTrees;
+    } else {
+      delete next[media];
+    }
+  }
+  return next;
+}
+
+function applyDocumentDelta(document: ViewResponse, delta: ViewDeltaFrame): ViewResponse {
+  let targets = document.targets;
+  let trees = document.trees;
+  let buckets = document.buckets;
+  if (delta.targets !== undefined) {
+    targets = delta.targets;
+    if (trees) {
+      trees = pruneTrees(trees, targets);
+    }
+  }
+  if (delta.trees !== undefined) {
+    trees = applyDeltaTrees(trees, delta.trees);
+  }
+  if (delta.buckets !== undefined) {
+    buckets = delta.buckets;
+  }
+  const next: ViewResponse = { targets };
+  if (trees !== undefined) {
+    next.trees = trees;
+  }
+  if (buckets !== undefined) {
+    next.buckets = buckets;
+  }
+  return next;
+}
+
+function summaryEntries(documents: ViewResponse[]): [string, ViewTree][] {
+  const entries: Record<string, ViewTree> = {};
+  const ranks: Record<string, number> = {};
+  for (const document of documents) {
+    if (!document.trees) {
+      continue;
+    }
+    for (const [media, byId] of Object.entries(document.trees)) {
+      for (const [id, tree] of Object.entries(byId)) {
+        const key = targetKey(media, id);
+        const rank = treeRank(tree);
+        if (rank > (ranks[key] ?? TreeRank.Partial)) {
+          entries[key] = tree;
+          ranks[key] = rank;
+        }
+      }
+    }
+  }
+  return Object.entries(entries);
+}
+
 function ownedAlbumIds(): string[] {
   const ids = new SvelteSet<string>();
   const collect = (owners: { media: string; id: string }[] | undefined) => {
@@ -97,11 +192,8 @@ function ownedAlbumIds(): string[] {
 export type SidebarMode = "libraries" | "cabinets";
 
 export class ViewState {
-  isLoading: boolean = $state(true);
-  isConnected: boolean = $state(false);
   homeSubView: SidebarMode = $state("libraries");
 
-  focusedAlbum: FullAlbum | null = $state(null);
   focusedTarget: { media: string; id: string } | null = $state(null);
 
   activePreset: PresetRef | null = $state(null);
@@ -109,22 +201,42 @@ export class ViewState {
   activeCabinet: PresetRef | null = $state(null);
   presetStates: Record<string, PresetUiState> = $state({});
 
-  gridDocument: ViewResponse = $state({ targets: [] });
-  focusDocument: ViewResponse = $state({ targets: [] });
-  queueDocument: ViewResponse = $state({ targets: [] });
-  coversDocument: ViewResponse = $state({ targets: [] });
-  summary: SvelteMap<string, ViewTree> = new SvelteMap();
-  rows: AlbumCardItem[] = $state([]);
-  allRows: AlbumCardItem[] = $state([]);
-  buckets: BucketTreeNode[] = $state([]);
-  viewVersion: number = $state(0);
-  viewResetVersion: number = $state(0);
-
   activeFilter: string | null = $state(null);
   activeOrder: string | null = $state(null);
   activeReverse: boolean | null = $state(null);
   activeSidebarGroup: string | null = $state(null);
   activeBucket: BucketFilter = $state({ group: null, value: null });
+
+  private gridDocumentValue = $state.raw<ViewResponse>({ targets: [] });
+  focusDocument = $state.raw<ViewResponse>({ targets: [] });
+  queueDocument = $state.raw<ViewResponse>({ targets: [] });
+  coversDocument = $state.raw<ViewResponse>({ targets: [] });
+
+  allRows = $derived(cardsFromView(this.gridDocument));
+  buckets = $derived(bucketTree(this.gridDocument));
+  focusedAlbum = $derived.by(() => {
+    const target = this.focusedTarget;
+    if (!target) {
+      return null;
+    }
+    const tree = this.focusDocument.trees?.[target.media]?.[target.id];
+    return tree ? ({ [target.media]: tree } as FullAlbum) : null;
+  });
+  summary = $derived.by(() => {
+    const summary: Record<string, ViewTree> = {};
+    for (const [key, tree] of summaryEntries([
+      this.gridDocument,
+      this.focusDocument,
+      this.queueDocument,
+      this.coversDocument
+    ])) {
+      summary[key] = tree;
+    }
+    return summary;
+  });
+  rows = $derived(rowsForBucket(this.allRows, this.buckets, this.activeBucket));
+  viewVersion: number = $state(0);
+  viewResetVersion: number = $state(0);
 
   isShaderEnabled: boolean = $state(true);
   sidebarWidth: number = $state(280);
@@ -138,23 +250,26 @@ export class ViewState {
 
   constructor(storage: () => UiStorage | null = browserStorage) {
     this.storage = storage;
-    sync.addEventListener("open", () => {
-      this.isConnected = true;
-    });
-    sync.addEventListener("close", () => {
-      this.isConnected = false;
-    });
     sync.addEventListener("message", (e: Event) => {
       void this.handleMessage((e as CustomEvent<WsMessage>).detail);
     });
   }
 
+  get gridDocument(): ViewResponse {
+    return this.gridDocumentValue;
+  }
+
+  set gridDocument(document: ViewResponse) {
+    this.gridDocumentValue = document;
+    this.reconcileBucket();
+  }
+
   get activeDef() {
-    return presetAt(collection.presets, this.activePreset);
+    return presetAt(collection.snapshot.presets, this.activePreset);
   }
 
   get cabinetDef() {
-    return presetAt(collection.presets, this.activeCabinet);
+    return presetAt(collection.snapshot.presets, this.activeCabinet);
   }
 
   get isCabinetsMode(): boolean {
@@ -162,15 +277,15 @@ export class ViewState {
   }
 
   get libraryPresets() {
-    return presetsWithRole(collection.presets, "library");
+    return presetsWithRole(collection.snapshot.presets, "library");
   }
 
   get cabinetPresets() {
-    return presetsWithRole(collection.presets, "cabinet");
+    return presetsWithRole(collection.snapshot.presets, "cabinet");
   }
 
   get cabinetChildren() {
-    return containerChildren(collection.presets, this.activeCabinet);
+    return containerChildren(collection.snapshot.presets, this.activeCabinet);
   }
 
   get activePresetLabel(): string {
@@ -193,7 +308,7 @@ export class ViewState {
 
   /** The best accepted tree for one Entity across the open Views. */
   entityTree(media: string, id: string): ViewTree | null {
-    return this.summary.get(targetKey(media, id)) ?? null;
+    return this.summary[targetKey(media, id)] ?? null;
   }
 
   async handleMessage(json: WsMessage) {
@@ -236,36 +351,22 @@ export class ViewState {
 
   private handleViewFrame(frame: ViewFrame) {
     const document = documentFromFrame(frame);
-    if (frame.view === "grid") {
-      this.gridDocument = document;
-      this.applyGridDocument();
-    } else if (frame.view === "focus") {
-      this.focusDocument = document;
-      this.syncFocusedAlbum();
-      this.rebuildSummary();
-    } else if (frame.view === "queue") {
-      this.queueDocument = document;
-      this.rebuildSummary();
-    } else if (frame.view === "covers") {
-      this.coversDocument = document;
-      this.rebuildSummary();
-    }
+    this.updateViewDocument(frame.view, () => document);
   }
 
   private handleViewDelta(delta: ViewDeltaFrame) {
-    if (delta.view === "grid") {
-      this.applyDocumentDelta(this.gridDocument, delta);
-      this.applyGridDocument();
-    } else if (delta.view === "focus") {
-      this.applyDocumentDelta(this.focusDocument, delta);
-      this.syncFocusedAlbum();
-      this.rebuildSummary();
-    } else if (delta.view === "queue") {
-      this.applyDocumentDelta(this.queueDocument, delta);
-      this.rebuildSummary();
-    } else if (delta.view === "covers") {
-      this.applyDocumentDelta(this.coversDocument, delta);
-      this.rebuildSummary();
+    this.updateViewDocument(delta.view, (document) => applyDocumentDelta(document, delta));
+  }
+
+  private updateViewDocument(view: string, update: (document: ViewResponse) => ViewResponse) {
+    if (view === "grid") {
+      this.acceptGridDocument(update(this.gridDocument));
+    } else if (view === "focus") {
+      this.focusDocument = update(this.focusDocument);
+    } else if (view === "queue") {
+      this.queueDocument = update(this.queueDocument);
+    } else if (view === "covers") {
+      this.coversDocument = update(this.coversDocument);
     }
   }
 
@@ -287,7 +388,7 @@ export class ViewState {
   }
 
   private sendGridRequest(mode: RequestMode, resetScroll: ScrollReset) {
-    const request = viewRequest(collection.presets, this.activeDef, {
+    const request = viewRequest(collection.snapshot.presets, this.activeDef, {
       filter: this.activeFilter,
       order: this.activeOrder,
       reverse: this.activeReverse,
@@ -324,7 +425,7 @@ export class ViewState {
   }
 
   private sendCoversRequest(mode: RequestMode) {
-    const predicate = collection.media.includes("album") ? { media: "album" } : false;
+    const predicate = collection.snapshot.media.includes("album") ? { media: "album" } : false;
     const request = coversViewRequest(predicate);
     const sent = this.sendViewRequest("covers", request, mode, this.lastCoversRequest);
     if (sent !== null) {
@@ -333,7 +434,7 @@ export class ViewState {
   }
 
   private queueAlbumIds(): string[] {
-    if (!collection.media.includes("album")) {
+    if (!collection.snapshot.media.includes("album")) {
       return [];
     }
     return ownedAlbumIds();
@@ -341,8 +442,7 @@ export class ViewState {
 
   private filterRemovedMediaOwners() {
     const target = this.focusedTarget;
-    if (target && !collection.media.includes(target.media)) {
-      this.focusedAlbum = null;
+    if (target && !collection.snapshot.media.includes(target.media)) {
       this.focusedTarget = null;
       this.isFocusInstant = false;
     }
@@ -356,131 +456,12 @@ export class ViewState {
     this.sendGridRequest(RequestMode.Force, resetScroll);
   }
 
-  private applyDocumentDelta(document: ViewResponse, delta: ViewDeltaFrame) {
-    if (delta.targets !== undefined) {
-      this.replaceTargets(document, delta.targets);
-    }
-    if (delta.trees !== undefined) {
-      this.applyTrees(document, delta.trees);
-    }
-    if (delta.buckets !== undefined) {
-      document.buckets = delta.buckets;
-    }
-  }
-
-  private replaceTargets(document: ViewResponse, targets: ViewTarget[]) {
-    document.targets = targets;
-    if (!document.trees) {
-      return;
-    }
-    const allowed = new SvelteMap<string, SvelteSet<string>>();
-    for (const target of targets) {
-      let ids = allowed.get(target.media);
-      if (!ids) {
-        ids = new SvelteSet();
-        allowed.set(target.media, ids);
-      }
-      ids.add(target.id);
-    }
-    for (const media of Object.keys(document.trees)) {
-      const ids = allowed.get(media);
-      const entries = document.trees[media];
-      for (const id of Object.keys(entries)) {
-        if (!ids || !ids.has(id)) {
-          delete entries[id];
-        }
-      }
-      if (Object.keys(entries).length === 0) {
-        delete document.trees[media];
-      }
-    }
-  }
-
-  private applyTrees(document: ViewResponse, trees: NonNullable<ViewDeltaFrame["trees"]>) {
-    if (Object.keys(trees).length === 0) {
-      document.trees = {};
-      return;
-    }
-    if (!document.trees) {
-      document.trees = {};
-    }
-    for (const [media, entries] of Object.entries(trees)) {
-      for (const [id, tree] of Object.entries(entries)) {
-        this.applyTree(document, media, id, tree);
-      }
-    }
-  }
-
-  private applyTree(document: ViewResponse, media: string, id: string, tree: ViewTree | null) {
-    if (!document.trees) {
-      document.trees = {};
-    }
-    if (tree === null) {
-      const mediaTrees = document.trees[media];
-      if (mediaTrees) {
-        delete mediaTrees[id];
-        if (Object.keys(mediaTrees).length === 0) {
-          delete document.trees[media];
-        }
-      }
-      return;
-    }
-    const mediaTrees = document.trees[media] ?? {};
-    mediaTrees[id] = tree;
-    document.trees[media] = mediaTrees;
-  }
-
-  private applyGridDocument() {
-    const cards = cardsFromView(this.gridDocument);
-    this.allRows = cards;
-    this.buckets = bucketTree(this.gridDocument);
-    this.reconcileBucket();
-    this.updateRows();
+  private acceptGridDocument(document: ViewResponse) {
+    this.gridDocument = document;
     this.viewVersion++;
     if (this.pendingGridResetScroll) {
       this.pendingGridResetScroll = false;
       this.viewResetVersion++;
-    }
-    this.isLoading = false;
-    this.rebuildSummary();
-  }
-
-  private syncFocusedAlbum() {
-    const target = this.focusedTarget;
-    if (!target) {
-      this.focusedAlbum = null;
-      return;
-    }
-    const tree = this.focusDocument.trees?.[target.media]?.[target.id];
-    this.focusedAlbum = tree ? ({ [target.media]: tree } as FullAlbum) : null;
-  }
-
-  private rebuildSummary() {
-    const entries = new SvelteMap<string, ViewTree>();
-    const ranks = new SvelteMap<string, number>();
-    for (const document of [
-      this.gridDocument,
-      this.focusDocument,
-      this.queueDocument,
-      this.coversDocument
-    ]) {
-      if (!document.trees) {
-        continue;
-      }
-      for (const [media, byId] of Object.entries(document.trees)) {
-        for (const [id, tree] of Object.entries(byId)) {
-          const key = targetKey(media, id);
-          const rank = treeRank(tree);
-          if (rank > (ranks.get(key) ?? TreeRank.Partial)) {
-            entries.set(key, tree);
-            ranks.set(key, rank);
-          }
-        }
-      }
-    }
-    this.summary.clear();
-    for (const [key, tree] of entries) {
-      this.summary.set(key, tree);
     }
   }
 
@@ -499,7 +480,7 @@ export class ViewState {
 
   loadPresetState(ref: PresetRef) {
     const key = presetKey(ref);
-    const preset = presetAt(collection.presets, ref);
+    const preset = presetAt(collection.snapshot.presets, ref);
     const ordersOverride =
       this.homeSubView === "cabinets"
         ? (this.cabinetDef?.presets ?? [])
@@ -588,10 +569,6 @@ export class ViewState {
     ) {
       this.activeBucket = { group: null, value: null };
     }
-  }
-
-  private updateRows() {
-    this.rows = rowsForBucket(this.allRows, this.buckets, this.activeBucket);
   }
 
   toggleHomeSubView() {
@@ -726,7 +703,6 @@ export class ViewState {
       this.activeBucket = { group, value };
     }
     this.closeFocus();
-    this.updateRows();
     this.viewVersion++;
     this.viewResetVersion++;
     this.persistState();
@@ -743,7 +719,6 @@ export class ViewState {
 
     this.isFocusInstant = instant;
     this.focusedTarget = { media: row.media, id: row.id };
-    this.focusedAlbum = null;
     this.sendFocusRequest(RequestMode.Force);
   }
 
@@ -751,7 +726,6 @@ export class ViewState {
     if (!sync.isReady) {
       return;
     }
-    this.focusedAlbum = null;
     this.focusedTarget = null;
     this.isFocusInstant = false;
     this.sendFocusRequest(RequestMode.IfChanged);

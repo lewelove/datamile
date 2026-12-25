@@ -36,13 +36,13 @@ describe("snapshot frames", () => {
       })
     });
 
-    expect(collection.revision).toBe(3);
-    expect(collection.media).toEqual(["album", "book"]);
-    expect(collection.filters).toEqual(["owned"]);
-    expect(collection.orders).toEqual(["alpha"]);
-    expect(collection.facets).toEqual({ genre: ["Jazz", "Rock"] });
-    expect(collection.actions).toEqual(["play"]);
-    expect(collection.presets.action.play.action).toBe("play");
+    expect(collection.snapshot.revision).toBe(3);
+    expect(collection.snapshot.media).toEqual(["album", "book"]);
+    expect(collection.snapshot.filters).toEqual(["owned"]);
+    expect(collection.snapshot.orders).toEqual(["alpha"]);
+    expect(collection.snapshot.facets).toEqual({ genre: ["Jazz", "Rock"] });
+    expect(collection.snapshot.actions).toEqual(["play"]);
+    expect(collection.snapshot.presets.action.play.action).toBe("play");
   });
 
   // One CONFIG_UPDATE fetches /api/init once even when several listeners react.
@@ -62,25 +62,32 @@ describe("snapshot frames", () => {
 
     expect(calls).toBe(1);
     expect(urls).toEqual(["/api/init"]);
-    expect(collection.revision).toBe(4);
-    expect(collection.filters).toEqual(["owned", "recent"]);
+    expect(collection.snapshot.revision).toBe(4);
+    expect(collection.snapshot.filters).toEqual(["owned", "recent"]);
   });
 });
 
 describe("action labels from Presets", () => {
   // Action text lives in an action Preset whose action names a declared Action.
   test("reads label and description from the action Preset", () => {
-    collection.actions = ["play", "bare"];
-    collection.presets = {
-      action: {
-        play: {
-          label: "Play",
-          description: "Replace the queue",
-          action: "play"
-        },
-        bare_action: { action: "bare" }
+    collection.applySnapshot({
+      revision: 0,
+      media: [],
+      filters: [],
+      orders: [],
+      facets: {},
+      actions: ["play", "bare"],
+      presets: {
+        action: {
+          play: {
+            label: "Play",
+            description: "Replace the queue",
+            action: "play"
+          },
+          bare_action: { action: "bare" }
+        }
       }
-    };
+    });
 
     expect(collection.hasAction("play")).toBe(true);
     expect(collection.hasAction("missing")).toBe(false);

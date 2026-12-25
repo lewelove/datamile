@@ -111,7 +111,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
 
   if (code === "Space") {
-    if (runPlaybackShortcut(code, collection.actions, player.hasMpd)) {
+    if (runPlaybackShortcut(code, collection.snapshot.actions, player.hasMpd)) {
       e.preventDefault();
       e.stopPropagation();
     }

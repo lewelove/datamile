@@ -1,0 +1,6 @@
+#!/bin/sh
+# Reject a literal backslash-n in the commit message.
+if grep -qF '\n' "$1"; then
+    printf '%s\n' 'commit-msg: replace literal \n with real line breaks' >&2
+    exit 1
+fi

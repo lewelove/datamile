@@ -81,6 +81,9 @@ in
 
   enterShell = ''
     export PATH="$PWD/interfaces/web-app/node_modules/.bin:$PATH"
+    if [ -d "$PWD/.githooks" ]; then
+      git config --local core.hooksPath "$PWD/.githooks"
+    fi
   '';
 
   scripts.build.exec = ''

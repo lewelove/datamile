@@ -76,8 +76,13 @@ rule inside the server commit gate in `wire/system.md`.
   in `playback/playback.md`. On success the actor takes and publishes one
   sample. On failure the call raises a Lua error, logs it, and takes no
   sample.
-- A call while no connection is active fails at once with the connection down
-  error and takes no sample.
+- The service is the only owner of MPD call failures. The Lua layer forwards
+  every call other than `session`.
+- An Off service makes a call fail at once with the error
+  `MPD is disabled` and takes no sample.
+- An On service with no active connection makes a call fail at once with the
+  connection down error and takes no sample.
+- `d.mpd.session()` reads the service view and takes no connection.
 - Commands belong to one run. Retiring a run ends its command channel. A
   queued command fails with the connection down error. A command already in
   progress finishes on that connection or fails with the connection down

@@ -10,15 +10,18 @@ carries that object in its session frames. There is no playback read route.
 
 ## `d.mpd` namespace
 
-`d.mpd` exists in the Action VM only.
+`d.mpd` exists in every Action VM.
 
-- `d.mpd.state()` returns the current session object.
+- `d.mpd.session()` returns the current session object, including the
+  `disabled` and `unavailable` lifecycle states. It reads the service state
+  and uses no MPD connection.
 - Every other function returns nothing on success and raises a Lua error on
   failure.
-- When MPD is disabled, every `d.mpd` call fails with an error that names MPD
-  as disabled.
-- When the MPD connection is down, a call fails with an error that names the
-  operation.
+- Every call other than `session` goes to the active MPD service. The
+  service owns every call failure. When the service cannot take the call, the
+  Lua error names the function and the cause, such as
+  `d.mpd.play: MPD is disabled` or `d.mpd.play: MPD connection is down`. An
+  Action uses `pcall` or checks `session.state` when it wants its own handler.
 
 ### Argument types
 
@@ -41,7 +44,7 @@ and the argument.
 
 | Function | `mpd_client` command | Effect |
 | --- | --- | --- |
-| `d.mpd.state()` | none | Returns the current session object. Reads no MPD connection. |
+| `d.mpd.session()` | none | Returns the current session object. Reads no MPD connection. |
 | `d.mpd.replace(paths, { start = 0 })` | One command list: `ClearQueue`, `Add::uri(uri)` per path, `Play::song(Song::Position(pos))` | Clears the queue, adds all paths, starts at the 0-based `start` position. |
 | `d.mpd.add(paths, { at })` | `Add::uri(uri).at(SongPosition(at + i))` per path when `at` is present, else `Add::uri(uri)` per path | Appends paths, or inserts them at the 0-based position `at`, keeping input order. |
 | `d.mpd.remove(id)` | `Delete::id(SongId)` | Removes one queue item by id. |
@@ -77,10 +80,10 @@ Rules:
   as one MPD unit.
 - `seek_by` uses the `Forward` variant for a positive value and `Backward` for
   a negative value.
-- `state()` returns the same object as the full `SESSIONS` frame `mpd` field,
-  built at call time from the active sample, translation base, and current
-  Entity index. When MPD is enabled and no sample exists, its `state` is
-  `"unavailable"`.
+- `session()` returns the same object as the full `SESSIONS` frame `mpd`
+  field, built at call time from the committed service view and current Entity
+  index. Its `state` is `disabled` when MPD is off, `unavailable` when MPD is on
+  with no sample, and a player state when a sample exists.
 
 ## Paths and `music_directory`
 
@@ -100,7 +103,7 @@ absolute path.
 ## Session object
 
 A session object always exists. One session object is the `mpd` field of a full
-`SESSIONS` frame and the value of `d.mpd.state()`. Its `state` tag selects the
+`SESSIONS` frame and the value of `d.mpd.session()`. Its `state` tag selects the
 shape. The lifecycle states carry only `state`:
 
 ```json
@@ -209,7 +212,7 @@ computes `elapsed` when it builds a session object:
 - `state == "stopped"`: `0.0`.
 
 `elapsed` is seconds as a number. It is fresh when the server builds the
-frame and when an Action calls `d.mpd.state()`.
+frame and when an Action calls `d.mpd.session()`.
 
 A client ticks `elapsed` locally between session frames while `state` is
 `"playing"`, capped at `duration`. When a session frame carries `elapsed`, the
@@ -262,7 +265,7 @@ the one call shape; there is no fixed playback route.
   `d.mpd`. Path translation stays in the server. A target shape that the
   Action does not accept fails the Action.
 - An Action that does not change the queue receives no targets. It works
-  against `d.mpd.state()`; `jump` takes the queue item id in an option.
+  against `d.mpd.session()`; `jump` takes the queue item id in an option.
 - The web app sends whole album Targets to album and disc Actions and one
   clicked track Target to track Actions. `clients/web-app/view.md` owns the
   control names, target shapes, and option values.
@@ -344,7 +347,7 @@ datamile.action("queue_track", {
 
 datamile.action("toggle_pause", {
   run = function(ctx)
-    local state = d.mpd.state().state
+    local state = d.mpd.session().state
     if state == "playing" then
       d.mpd.pause()
     elseif state == "paused" then

@@ -206,7 +206,7 @@ hides its control.
 - Each Action name is independent. An undeclared Action hides its own control
   while the other controls stay visible.
 - Actions that do not change the queue (`toggle_pause`, `next`, `previous`,
-  `jump`) receive no targets and read `d.mpd.state()`. `jump` takes the queue
+  `jump`) receive no targets and read `d.mpd.session()`. `jump` takes the queue
   item `id` from the session item in `options[0]`.
 - Config Actions keep duplicate paths and target order when they build a
   queue. The same file may enter the queue twice.

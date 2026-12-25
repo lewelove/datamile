@@ -5,7 +5,7 @@ import { collection } from "./library/collection.svelte.ts";
 import { initApp } from "./library/init.ts";
 import { nav, setTab } from "./navigation.svelte.ts";
 import { executeAction } from "./api.ts";
-import { albumTargets, runPlaybackShortcut } from "./library/actions.ts";
+import { actionShortcut, albumTargets, runPlaybackShortcut } from "./library/actions.ts";
 import { nowPlaying } from "./library/nowPlaying.svelte.ts";
 import { player } from "./modules/player.svelte.ts";
 
@@ -57,68 +57,29 @@ let shortcutAlbumId = $derived(
 function handleKeydown(e: KeyboardEvent) {
   if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? "")) return;
 
-  const code = e.code;
-  const key = e.key;
-
-  if (
-    collection.hasAction("open_config_in_terminal") &&
-    (e.ctrlKey || e.metaKey) &&
-    (key === "," || code === "Comma")
-  ) {
+  const shortcut = actionShortcut(e, collection.snapshot.actions);
+  if (shortcut) {
     e.preventDefault();
     e.stopPropagation();
-    executeAction("open_config_in_terminal").catch(() => {});
-    return;
-  }
-
-  if (
-    collection.hasAction("open_terminal") &&
-    (e.ctrlKey || e.metaKey) &&
-    (key === "t" || key === "T" || code === "KeyT")
-  ) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (shortcutAlbumId) {
-      executeAction("open_terminal", albumTargets(shortcutAlbumId)).catch(() => {});
+    if (shortcut.albumTargeted) {
+      if (shortcutAlbumId) {
+        executeAction(shortcut.name, albumTargets(shortcutAlbumId)).catch(() => {});
+      }
+      return;
     }
+    executeAction(shortcut.name).catch(() => {});
     return;
   }
 
-  if (
-    collection.hasAction("open_lock") &&
-    (e.ctrlKey || e.metaKey) &&
-    (key === "l" || key === "L" || code === "KeyL")
-  ) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (shortcutAlbumId) {
-      executeAction("open_lock", albumTargets(shortcutAlbumId)).catch(() => {});
-    }
-    return;
-  }
-
-  if (
-    collection.hasAction("open_folder") &&
-    (e.ctrlKey || e.metaKey) &&
-    (key === "d" || key === "D" || code === "KeyD")
-  ) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (shortcutAlbumId) {
-      executeAction("open_folder", albumTargets(shortcutAlbumId)).catch(() => {});
-    }
-    return;
-  }
-
-  if (code === "Space") {
-    if (runPlaybackShortcut(code, collection.snapshot.actions, player.hasMpd)) {
+  if (e.code === "Space") {
+    if (runPlaybackShortcut(e.code, collection.snapshot.actions, player.hasMpd)) {
       e.preventDefault();
       e.stopPropagation();
     }
     return;
   }
 
-  const lowerKey = key.toLowerCase();
+  const lowerKey = e.key.toLowerCase();
 
   if (lowerKey === "escape" && isModalVisible) {
     e.preventDefault();
@@ -154,14 +115,10 @@ function handleFocusIn(e: FocusEvent) {
 
 onMount(() => {
   initApp();
-  window.addEventListener("keydown", handleKeydown, { capture: true });
-  window.addEventListener("focusin", handleFocusIn, { capture: true });
-  return () => {
-    window.removeEventListener("keydown", handleKeydown, { capture: true });
-    window.removeEventListener("focusin", handleFocusIn, { capture: true });
-  };
 });
 </script>
+
+<svelte:window onkeydowncapture={handleKeydown} onfocusincapture={handleFocusIn} />
 
 <main tabindex="-1">
   <div

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   PLAYBACK_ACTIONS,
+  SHORTCUT_ACTIONS,
+  actionShortcut,
   albumTargets,
   entityTargets,
   playbackControlsAvailable,
@@ -250,5 +252,38 @@ describe("action targets", () => {
       expect(runPlaybackShortcut("Space", [PLAYBACK_ACTIONS.togglePause], true)).toBe(true);
     });
     expect(posted).toEqual([{ name: "toggle_pause", targets: [], options: null, execute: true }]);
+  });
+
+  // Each ctrl or cmd key maps to its configured Action only when that Action
+  // is declared. A missing map entry or undeclared Action runs nothing.
+  test("maps ctrl and cmd shortcuts to declared Actions", () => {
+    const events = [
+      { ctrlKey: true, metaKey: false, key: ",", code: "Comma" },
+      { ctrlKey: false, metaKey: true, key: "T", code: "KeyT" },
+      { ctrlKey: true, metaKey: false, key: "l", code: "KeyL" },
+      { ctrlKey: true, metaKey: false, key: "d", code: "KeyD" }
+    ];
+    const actions = [
+      SHORTCUT_ACTIONS.config,
+      SHORTCUT_ACTIONS.terminal,
+      SHORTCUT_ACTIONS.lock,
+      SHORTCUT_ACTIONS.folder
+    ];
+
+    expect(events.map((event) => actionShortcut(event, actions))).toEqual([
+      { name: SHORTCUT_ACTIONS.config, albumTargeted: false },
+      { name: SHORTCUT_ACTIONS.terminal, albumTargeted: true },
+      { name: SHORTCUT_ACTIONS.lock, albumTargeted: true },
+      { name: SHORTCUT_ACTIONS.folder, albumTargeted: true }
+    ]);
+    expect(
+      actionShortcut({ ctrlKey: true, metaKey: false, key: "t", code: "KeyT" }, [])
+    ).toBeNull();
+    expect(
+      actionShortcut({ ctrlKey: false, metaKey: false, key: "t", code: "KeyT" }, actions)
+    ).toBeNull();
+    expect(
+      actionShortcut({ ctrlKey: true, metaKey: false, key: "x", code: "KeyX" }, actions)
+    ).toBeNull();
   });
 });

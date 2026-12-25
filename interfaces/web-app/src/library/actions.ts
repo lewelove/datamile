@@ -75,6 +75,41 @@ export const PLAYBACK_ACTIONS = {
   jump: "jump"
 } as const;
 
+/** The fixed Action names the app calls for its keyboard shortcuts. */
+export const SHORTCUT_ACTIONS = {
+  config: "open_config_in_terminal",
+  terminal: "open_terminal",
+  lock: "open_lock",
+  folder: "open_folder"
+} as const;
+
+/** One declared Action a keyboard shortcut can call. */
+export interface ShortcutAction {
+  name: string;
+  albumTargeted: boolean;
+}
+
+interface ShortcutKeyEvent {
+  ctrlKey: boolean;
+  metaKey: boolean;
+  key: string;
+  code: string;
+}
+
+const CTRL_SHORTCUTS: Record<string, ShortcutAction> = {
+  ",": { name: SHORTCUT_ACTIONS.config, albumTargeted: false },
+  t: { name: SHORTCUT_ACTIONS.terminal, albumTargeted: true },
+  l: { name: SHORTCUT_ACTIONS.lock, albumTargeted: true },
+  d: { name: SHORTCUT_ACTIONS.folder, albumTargeted: true }
+};
+
+const CTRL_SHORTCUT_CODES: Record<string, string> = {
+  Comma: ",",
+  KeyT: "t",
+  KeyL: "l",
+  KeyD: "d"
+};
+
 /** One of the playback Actions that handles a whole album target. */
 export type AlbumPlaybackAction =
   (typeof PLAYBACK_ACTIONS)["playAlbum"] | (typeof PLAYBACK_ACTIONS)["queueAlbum"];
@@ -117,6 +152,29 @@ export async function runTrackPlaybackAction(
   index: number
 ): Promise<unknown> {
   return executeAction(name, oneTrackTarget(albumId, album, index));
+}
+
+/**
+ * Resolves a ctrl or cmd shortcut to one declared Action.
+ *
+ * A shortcut runs only when the current snapshot declares its Action. The
+ * terminal, lock, and folder shortcuts send the focused or now-playing album
+ * target. The config shortcut sends an empty target list.
+ */
+export function actionShortcut(event: ShortcutKeyEvent, actions: string[]): ShortcutAction | null {
+  if (!event.ctrlKey && !event.metaKey) {
+    return null;
+  }
+  const key = event.key.toLowerCase();
+  const shortcutKey = CTRL_SHORTCUTS[key] ? key : CTRL_SHORTCUT_CODES[event.code];
+  if (!shortcutKey) {
+    return null;
+  }
+  const shortcut = CTRL_SHORTCUTS[shortcutKey];
+  if (!shortcut || !actions.includes(shortcut.name)) {
+    return null;
+  }
+  return shortcut;
 }
 
 /** Calls one transport Action with an empty target list and null options. */

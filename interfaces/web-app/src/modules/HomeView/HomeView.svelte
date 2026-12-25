@@ -5,26 +5,35 @@ import AlbumGrid from "./AlbumGrid/AlbumGrid.svelte";
 import Sidebar from "./Sidebar.svelte";
 import ModalDrawer from "./ModalDrawer/ModalDrawer.svelte";
 
+const MIN_SIDEBAR_WIDTH = 140;
+const MAX_SIDEBAR_WIDTH = 400;
+
 let isResizing = $state(false);
 
 let isModalVisible = $derived(Boolean(view.focusedAlbum));
 
 function startResizing() {
   isResizing = true;
-  const move = (e: MouseEvent) => {
-    const w = window.innerWidth;
-    view.sidebarWidth = Math.max(140, Math.min(w - e.clientX, 400));
-  };
-  const up = () => {
-    isResizing = false;
-    view.persistState();
-    window.removeEventListener("mousemove", move);
-    window.removeEventListener("mouseup", up);
-  };
-  window.addEventListener("mousemove", move);
-  window.addEventListener("mouseup", up);
+}
+
+function handleResizeMove(e: MouseEvent) {
+  if (!isResizing) {
+    return;
+  }
+  const w = window.innerWidth;
+  view.sidebarWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(w - e.clientX, MAX_SIDEBAR_WIDTH));
+}
+
+function finishResizing() {
+  if (!isResizing) {
+    return;
+  }
+  isResizing = false;
+  view.persistState();
 }
 </script>
+
+<svelte:window onmousemove={handleResizeMove} onmouseup={finishResizing} />
 
 <div class="home-view-container" style:--sidebar-width="{view.sidebarWidth}px">
   <NavigationBar />

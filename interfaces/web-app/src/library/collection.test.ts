@@ -12,7 +12,6 @@ function snapshot(revision: number, extra: Partial<Record<string, unknown>> = {}
     facets: { genre: ["Jazz", "Rock"] },
     presets: {},
     actions: ["play"],
-    ui_state: {},
     ...extra
   };
 }
@@ -34,8 +33,7 @@ describe("snapshot frames", () => {
       type: "INIT",
       ...snapshot(3, {
         media: ["album", "book"],
-        presets: { action: { play: { label: "Play", action: "play" } } },
-        ui_state: { sidebarWidth: 300 }
+        presets: { action: { play: { label: "Play", action: "play" } } }
       })
     });
 

@@ -116,8 +116,7 @@ describe("presets from the wire", () => {
       orders: [],
       facets: {},
       presets,
-      actions: ["play"],
-      ui_state: {}
+      actions: ["play"]
     };
     expect(presetsFromMessage(init)).toEqual(presets);
 

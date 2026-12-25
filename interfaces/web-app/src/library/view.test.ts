@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { collection } from "./collection.svelte.ts";
 import { queueTrack } from "./nowPlaying.ts";
+import { applySavedState } from "./persistence.svelte.ts";
 import { ROW_BRANCHES, viewRequest } from "./presets.ts";
 import { sync } from "./sync.svelte.ts";
 import { ViewState } from "./view.svelte.ts";
+import { fakeStorage } from "../test-fixtures.ts";
+import { nav } from "../navigation.svelte.ts";
 import { applySession } from "../modules/player.svelte.ts";
 import type {
   MpdSession,
@@ -57,7 +60,6 @@ function snapshot(overrides: Partial<SnapshotWire> = {}): SnapshotWire {
     facets: { genre: ["Rock"] },
     presets: presets(),
     actions: [],
-    ui_state: {},
     ...overrides
   };
 }
@@ -105,6 +107,7 @@ function sessions(mpd: MpdSession | null): WsMessage {
 
 beforeEach(() => {
   sent = [];
+  nav.activeTab = "home";
   applySession(null, 0, 0);
   sync.isReady = false;
   sync._ws = fakeSocket();
@@ -225,10 +228,9 @@ describe("grid View lifecycle", () => {
 
   // CONFIG_UPDATE fetches /api/init once and replaces the request only when it changed.
   test("revalidates after CONFIG_UPDATE and resends only a changed request", async () => {
-    const view = new ViewState();
-    sync.isReady = true;
-    const initial = snapshot({
-      ui_state: {
+    const initial = snapshot();
+    const storage = fakeStorage(
+      JSON.stringify({
         homeSubView: "libraries",
         activeLibrary: ["library", "all"],
         activePreset: ["library", "all"],
@@ -241,8 +243,11 @@ describe("grid View lifecycle", () => {
             bucket: null
           }
         }
-      }
-    });
+      })
+    );
+    const view = new ViewState(() => storage);
+    applySavedState(view, storage);
+    sync.isReady = true;
     await view.handleMessage({ type: "INIT", ...initial });
 
     const expected = viewRequest(initial.presets, initial.presets.library.all, {
@@ -781,41 +786,32 @@ describe("saved Preset state", () => {
     }
   };
 
-  function captureStatePosts() {
-    const bodies: unknown[] = [];
-    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      if (String(url) === "/api/state") {
-        bodies.push(JSON.parse(String(init?.body)));
-      }
-      return new Response("{}", { status: 200 });
-    }) as typeof fetch;
-    return bodies;
-  }
-
   // The saved JSON carries the selected group option and applied bucket under
   // group and bucket, so a reload restores both values.
-  test("saves group and bucket keys and restores them from INIT", async () => {
-    const view = new ViewState();
+  test("saves group and bucket keys and restores them from browser storage", async () => {
+    const storage = fakeStorage(
+      JSON.stringify({
+        activeLibrary: ["library", "all"],
+        activePreset: ["library", "all"],
+        presetStates: {
+          "library/all": {
+            filter: null,
+            order: null,
+            reverse: null,
+            group: "genre",
+            bucket: { group: "genre", value: "Rock" }
+          }
+        }
+      })
+    );
+    const view = new ViewState(() => storage);
+    applySavedState(view, storage);
     sync.isReady = true;
-    const bodies = captureStatePosts();
 
     await view.handleMessage(
       initMessage({
         presets: groupedPresets,
-        facets: { genre: ["Rock", "Jazz"], year: ["2001"] },
-        ui_state: {
-          activeLibrary: ["library", "all"],
-          activePreset: ["library", "all"],
-          presetStates: {
-            "library/all": {
-              filter: null,
-              order: null,
-              reverse: null,
-              group: "genre",
-              bucket: { group: "genre", value: "Rock" }
-            }
-          }
-        }
+        facets: { genre: ["Rock", "Jazz"], year: ["2001"] }
       })
     );
 
@@ -823,11 +819,10 @@ describe("saved Preset state", () => {
     expect(view.activeBucket).toEqual({ group: "genre", value: "Rock" });
 
     view.persistState();
-    expect(bodies.length).toBe(1);
-    const saved = bodies[0] as {
-      presetStates: Record<string, Record<string, unknown>>;
+    const saved = JSON.parse(storage.value ?? "null") as {
+      presetStates?: Record<string, Record<string, unknown>>;
     };
-    expect(saved.presetStates["library/all"]).toEqual({
+    expect(saved.presetStates?.["library/all"]).toEqual({
       filter: null,
       order: null,
       reverse: null,
@@ -839,9 +834,6 @@ describe("saved Preset state", () => {
   // A saved Preset state with an object group value loads as no group and no
   // bucket, and the next save writes the current shape.
   test("loads an object group value as no group or bucket", async () => {
-    const view = new ViewState();
-    sync.isReady = true;
-    const bodies = captureStatePosts();
     const legacyState = {
       activeLibrary: ["library", "all"],
       activePreset: ["library", "all"],
@@ -860,12 +852,15 @@ describe("saved Preset state", () => {
         }
       }
     } as unknown as PersistedState;
+    const storage = fakeStorage(JSON.stringify(legacyState));
+    const view = new ViewState(() => storage);
+    applySavedState(view, storage);
+    sync.isReady = true;
 
     await view.handleMessage(
       initMessage({
         presets: groupedPresets,
-        facets: { genre: ["Rock"], year: ["2001"] },
-        ui_state: legacyState
+        facets: { genre: ["Rock"], year: ["2001"] }
       })
     );
 
@@ -873,9 +868,8 @@ describe("saved Preset state", () => {
     expect(view.activeBucket).toEqual({ group: null, value: null });
 
     view.persistState();
-    expect(bodies.length).toBe(1);
-    const saved = bodies[0] as {
-      presetStates: Record<string, Record<string, unknown>>;
+    const saved = JSON.parse(storage.value ?? "null") as {
+      presetStates?: Record<string, Record<string, unknown>>;
     };
     expect(saved.presetStates).toEqual({
       "library/all": {

@@ -243,7 +243,6 @@ export interface SnapshotWire {
   facets: Record<string, string[]>;
   presets: PresetMap;
   actions: string[];
-  ui_state?: PersistedState;
 }
 
 /** A predicate over the one universe `U`. */

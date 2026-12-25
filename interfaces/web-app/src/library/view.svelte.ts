@@ -2,7 +2,7 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { sync } from "./sync.svelte.ts";
 import { collection } from "./collection.svelte.ts";
 import { player, applySession, applySessionDelta } from "../modules/player.svelte.ts";
-import { applyPersistedState, persistState } from "./persistence.svelte.ts";
+import { browserStorage, persistState, type UiStorage } from "./persistence.svelte.ts";
 import {
   bucketIndices,
   bucketTree,
@@ -134,8 +134,10 @@ export class ViewState {
   private lastQueueRequest: string = "";
   private lastCoversRequest: string = "";
   private pendingGridResetScroll: boolean = false;
+  private readonly storage: () => UiStorage | null;
 
-  constructor() {
+  constructor(storage: () => UiStorage | null = browserStorage) {
+    this.storage = storage;
     sync.addEventListener("open", () => {
       this.isConnected = true;
     });
@@ -197,9 +199,6 @@ export class ViewState {
   async handleMessage(json: WsMessage) {
     if (json.type === "INIT") {
       collection.applySnapshot(json);
-      if (json.ui_state) {
-        applyPersistedState(json.ui_state, this);
-      }
       this.validateAndNormalizePreset();
       this.sendGridRequest(RequestMode.Force, ScrollReset.Reset);
       this.sendFocusRequest(RequestMode.Force);
@@ -764,7 +763,7 @@ export class ViewState {
   }
 
   persistState() {
-    persistState(this);
+    persistState(this, this.storage());
   }
 }
 

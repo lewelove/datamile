@@ -3,6 +3,21 @@ import { asPresetRef } from "./presets.ts";
 import type { ViewState } from "./view.svelte.ts";
 import type { BucketFilter, PersistedState, PresetUiState } from "../types.ts";
 
+export const UI_STATE_KEY = "datamile.ui";
+
+export interface UiStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export function browserStorage(): UiStorage | null {
+  try {
+    return typeof globalThis.localStorage === "undefined" ? null : globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeBucket(raw: unknown): BucketFilter | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
@@ -40,12 +55,15 @@ function sanitizePresetStates(
   }
   const sanitized: Record<string, PresetUiState> = {};
   for (const [key, state] of Object.entries(states)) {
+    if (typeof state !== "object" || state === null || Array.isArray(state)) {
+      continue;
+    }
     sanitized[key] = sanitizePresetState(state);
   }
   return sanitized;
 }
 
-export function applyPersistedState(state: PersistedState, view: ViewState) {
+function applyPersistedState(state: PersistedState, view: ViewState) {
   nav.activeTab = state.activeTab || "home";
   view.homeSubView = state.homeSubView === "cabinets" ? "cabinets" : "libraries";
   view.activeCabinet = asPresetRef(state.activeCabinet);
@@ -56,20 +74,62 @@ export function applyPersistedState(state: PersistedState, view: ViewState) {
   view.sidebarWidth = state.sidebarWidth || 280;
 }
 
-export function persistState(view: ViewState) {
+function savedObject(view: ViewState): PersistedState {
   view.saveCurrentPresetState();
-  fetch("/api/state", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      activeTab: nav.activeTab,
-      homeSubView: view.homeSubView,
-      activeCabinet: view.activeCabinet,
-      activeLibrary: view.activeLibrary,
-      activePreset: view.activePreset,
-      presetStates: $state.snapshot(view.presetStates),
-      isShaderEnabled: view.isShaderEnabled,
-      sidebarWidth: view.sidebarWidth
-    })
-  }).catch((err) => console.error(err));
+  return {
+    activeTab: nav.activeTab,
+    homeSubView: view.homeSubView,
+    activeCabinet: view.activeCabinet,
+    activeLibrary: view.activeLibrary,
+    activePreset: view.activePreset,
+    presetStates: $state.snapshot(view.presetStates),
+    isShaderEnabled: view.isShaderEnabled,
+    sidebarWidth: view.sidebarWidth
+  };
+}
+
+function parsedState(raw: string | null): PersistedState | null {
+  if (raw === null) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  return parsed as PersistedState;
+}
+
+export function applySavedState(view: ViewState, storage: UiStorage | null = browserStorage()) {
+  if (!storage) {
+    return;
+  }
+  let raw: string | null;
+  try {
+    raw = storage.getItem(UI_STATE_KEY);
+  } catch {
+    // Browser storage can fail or be blocked. Keep the page defaults.
+    return;
+  }
+  const state = parsedState(raw);
+  if (!state) {
+    return;
+  }
+  applyPersistedState(state, view);
+}
+
+export function persistState(view: ViewState, storage: UiStorage | null = browserStorage()) {
+  if (!storage) {
+    return;
+  }
+  const state = savedObject(view);
+  try {
+    storage.setItem(UI_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Browser storage can fail or be blocked. Keep the in-memory state active.
+  }
 }

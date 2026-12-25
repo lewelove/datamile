@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { collection } from "./collection.svelte.ts";
-import { queueTrack } from "./nowPlaying.ts";
-import { applySavedState } from "./persistence.svelte.ts";
-import { ROW_BRANCHES, viewRequest } from "./presets.ts";
-import { sync } from "./sync.svelte.ts";
-import { ViewState } from "./view.svelte.ts";
-import { fakeStorage } from "../test-fixtures.ts";
-import { nav } from "../navigation.svelte.ts";
-import { applySession } from "../modules/player.svelte.ts";
+import { PLACEHOLDER, queueTrack } from "../../src/library/nowPlaying.ts";
+import { applySavedState } from "../../src/library/persistence.svelte.ts";
+import { ROW_BRANCHES, viewRequest } from "../../src/library/presets.ts";
+import { sync } from "../../src/library/sync.svelte.ts";
+import { ViewState } from "../../src/library/view.svelte.ts";
+import { fakeStorage } from "../support/fixtures.ts";
+import { resetCollection, resetNavigation, resetPlayer, resetSync } from "../support/app-state.ts";
 import type {
+  MpdPlayerSession,
   MpdSession,
   MpdSessionItem,
   PersistedState,
@@ -16,13 +15,12 @@ import type {
   SnapshotWire,
   ViewTree,
   WsMessage
-} from "../types.ts";
+} from "../../src/types.ts";
 
 type ViewFrame = Extract<WsMessage, { type: "VIEW" }>;
 
 const originalFetch = globalThis.fetch;
 const originalConsoleError = console.error;
-const originalSend = sync.send;
 
 let sent: Record<string, unknown>[] = [];
 
@@ -84,7 +82,7 @@ function sessionItem(overrides: Partial<MpdSessionItem> = {}): MpdSessionItem {
   };
 }
 
-function session(overrides: Partial<MpdSession> = {}): MpdSession {
+function session(overrides: Partial<MpdPlayerSession> = {}): MpdPlayerSession {
   return {
     state: "playing",
     volume: 80,
@@ -101,34 +99,21 @@ function session(overrides: Partial<MpdSession> = {}): MpdSession {
   };
 }
 
-function sessions(mpd: MpdSession | null): WsMessage {
+function sessions(mpd: MpdSession): WsMessage {
   return { type: "SESSIONS", revision: 2, mpd };
 }
 
 beforeEach(() => {
   sent = [];
-  nav.activeTab = "home";
-  applySession(null, 0, 0);
-  sync.isReady = false;
+  resetNavigation();
+  resetPlayer();
+  resetCollection();
+  resetSync();
   sync._ws = fakeSocket();
-  sync.send = originalSend;
-  collection.applySnapshot(
-    snapshot({
-      revision: 0,
-      media: [],
-      filters: [],
-      orders: [],
-      facets: {},
-      presets: {},
-      actions: []
-    })
-  );
 });
 
 afterEach(() => {
-  sync.isReady = false;
-  sync._ws = null;
-  sync.send = originalSend;
+  resetSync();
   globalThis.fetch = originalFetch;
   console.error = originalConsoleError;
 });
@@ -534,8 +519,10 @@ describe("focus and queue Views", () => {
     });
   });
 
-  // Queue rows join by the album owner pair and fall back to playback fields.
-  test("joins queue rows to View trees and falls back after tree removal", async () => {
+  // Queue rows join by the album owner pair. When a View delta removes an
+  // owned row's tree, the row keeps empty Entity fields and its session
+  // duration. A placeholder fallback would mark the owned row as unowned.
+  test("joins queue rows to View trees and clears owned fields after tree removal", async () => {
     const view = new ViewState();
     sync.isReady = true;
     const urls: string[] = [];
@@ -586,8 +573,8 @@ describe("focus and queue Views", () => {
     expect(joined.isActive).toBe(true);
 
     const fallback = queueTrack(unowned, null, treeOf);
-    expect(fallback.title).toBe("Remote title");
-    expect(fallback.artist).toBe("Remote artist");
+    expect(fallback.title).toBe(PLACEHOLDER);
+    expect(fallback.artist).toBe(PLACEHOLDER);
     expect(fallback.duration).toBe("1:01");
     expect(fallback.albumId).toBeNull();
 
@@ -597,8 +584,9 @@ describe("focus and queue Views", () => {
       trees: { album: { "album-a": null } }
     });
     const removed = queueTrack(owned, 1, treeOf);
-    expect(removed.title).toBe("Playback A");
-    expect(removed.artist).toBe("Playback Artist");
+    expect(removed.title).toBe("");
+    expect(removed.artist).toBe("");
+    expect(removed.trackNo).toBe("");
     expect(removed.duration).toBe("1:00");
 
     await view.handleMessage({
@@ -647,7 +635,9 @@ describe("covers View and summary map", () => {
     ]);
   });
 
-  // Summary entries merge all four Views and leave when no View holds the target.
+  // Summary entries merge all four Views into one map object and leave when
+  // no View holds the target. A merge that keeps a dropped View's tree would
+  // leave stale Entity data visible.
   test("builds one summary map and drops entries no View holds", async () => {
     const view = new ViewState();
     sync.isReady = true;
@@ -724,6 +714,62 @@ describe("covers View and summary map", () => {
     });
     expect(view.entityTree("album", "A")).toBeNull();
     expect(view.entityTree("album", "B")?.tags?.album).toBe("Queue B");
+  });
+
+  // The summary keeps one map object across a session frame, a queue View, and
+  // a queue View delta. Replacing the map would leave existing readers tied to
+  // stale trees after a reload.
+  test("updates one summary map in place", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const summary = view.summary;
+
+    await view.handleMessage(
+      sessions(
+        session({
+          elapsed: 0,
+          duration: 60,
+          current: { position: 0, id: 1 },
+          items: [
+            sessionItem({
+              id: 1,
+              position: 0,
+              path: "/music/A/01.flac",
+              duration: 60,
+              owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
+            })
+          ]
+        })
+      )
+    );
+
+    await view.handleMessage(
+      viewMessage({
+        view: "queue",
+        targets: [{ media: "album", id: "album-a" }],
+        trees: {
+          album: {
+            "album-a": albumTree("album-a", "Album A", "Track A1")
+          }
+        }
+      })
+    );
+    expect(view.summary).toBe(summary);
+    expect(summary.get("album:album-a")?.tags?.album).toBe("Album A");
+    expect(view.entityTree("album", "album-a")?.tags?.album).toBe("Album A");
+
+    await view.handleMessage({
+      type: "VIEW_DELTA",
+      view: "queue",
+      trees: {
+        album: {
+          "album-a": albumTree("album-a", "Album B", "Track B1")
+        }
+      }
+    });
+    expect(view.summary).toBe(summary);
+    expect(summary.get("album:album-a")?.tags?.album).toBe("Album B");
   });
 
   // CONFIG_UPDATE closes a removed focus media and filters queue and covers.

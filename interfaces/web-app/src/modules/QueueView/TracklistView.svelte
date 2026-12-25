@@ -87,7 +87,7 @@ let isMultiDiscAlbum = $derived(
     >
       <div class="v-track-body">
         <span class="v-truncate v-track-title track-title">{track.title}</span>
-        {#if track.artist && albumMeta && track.artist.toLowerCase() !== String(albumMeta.tags?.albumartist || "").toLowerCase()}
+        {#if track.artist && (!albumMeta || track.artist.toLowerCase() !== String(albumMeta.tags?.albumartist || "").toLowerCase())}
           <span class="v-truncate v-track-artist track-artist">{track.artist}</span>
         {/if}
       </div>

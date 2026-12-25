@@ -18,12 +18,8 @@ let currentTrackFull = $derived(
   activeTrackIdx !== null ? (tracksOf(fullAlbum)[activeTrackIdx] ?? null) : null
 );
 
-let title = $derived(
-  currentTrackFull?.tags?.title || displayed?.title || player.title || "Unknown Title"
-);
-let artist = $derived(
-  currentTrackFull?.tags?.artist || displayed?.artist || player.artist || "Unknown Artist"
-);
+let title = $derived(displayed?.title ?? "");
+let artist = $derived(displayed?.artist ?? "");
 let duration = $derived(displayed?.durationSeconds || player.duration || 0);
 
 function formatTime(totalSeconds: number) {

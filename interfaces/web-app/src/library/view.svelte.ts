@@ -478,7 +478,10 @@ export class ViewState {
         }
       }
     }
-    this.summary = entries;
+    this.summary.clear();
+    for (const [key, tree] of entries) {
+      this.summary.set(key, tree);
+    }
   }
 
   saveCurrentPresetState() {

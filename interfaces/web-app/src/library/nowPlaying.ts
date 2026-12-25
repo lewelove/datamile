@@ -1,12 +1,21 @@
-import type { MappedQueueTrack, MpdSessionItem, OwnerTarget, ViewTree } from "../types.ts";
+import type {
+  MappedQueueTrack,
+  MpdCurrentItem,
+  MpdSessionItem,
+  OwnerTarget,
+  TrackNode,
+  ViewTree
+} from "../types.ts";
 import { tracksOf } from "./tracks.ts";
+
+export const PLACEHOLDER = "—";
 
 export interface PlayerSnapshot {
   state: string;
+  hasSessionFrame: boolean;
   currentOwners: OwnerTarget[];
   currentFile: string | null;
-  title: string;
-  artist: string;
+  current: MpdCurrentItem | null;
   duration: number | null;
   queue: MpdSessionItem[];
 }
@@ -49,27 +58,46 @@ export function albumTarget(owners?: OwnerTarget[]): {
   return { mediaId: owner?.id ?? null, nodeIndex: nodeIndex(owner) };
 }
 
+function albumTrack(
+  owners: OwnerTarget[] | undefined,
+  treeOf: (media: string, id: string) => ViewTree | null
+): { mediaId: string | null; nodeIndex: number | null; meta: TrackNode | null } {
+  const { mediaId, nodeIndex: index } = albumTarget(owners);
+  const tree = mediaId ? treeOf("album", mediaId) : null;
+  const meta = tree && index !== null ? (tracksOf(tree)[index] ?? null) : null;
+  return { mediaId, nodeIndex: index, meta };
+}
+
+function entityField<T extends string | number>(
+  unowned: boolean,
+  value: T | undefined
+): T | string {
+  if (unowned) {
+    return PLACEHOLDER;
+  }
+  return value ?? "";
+}
+
 /** The track the queue view shows from the current session item. */
-export function displayedItem(player: PlayerSnapshot): DisplayedItem | null {
-  if (!player.currentFile) {
+export function displayedItem(
+  player: PlayerSnapshot,
+  treeOf: (media: string, id: string) => ViewTree | null
+): DisplayedItem | null {
+  if (!player.hasSessionFrame || !player.currentFile) {
     return null;
   }
 
-  const { mediaId, nodeIndex: index } = albumTarget(player.currentOwners);
+  const { mediaId, nodeIndex: index, meta } = albumTrack(player.currentOwners, treeOf);
+  const unowned = player.currentOwners.length === 0;
   return {
-    id: null,
+    id: player.current?.id ?? null,
     mediaId,
     nodeIndex: index,
     file: player.currentFile,
-    title: player.title,
-    artist: player.artist,
+    title: entityField(unowned, meta?.tags?.title),
+    artist: entityField(unowned, meta?.tags?.artist),
     durationSeconds: player.duration ?? 0
   };
-}
-
-/** The first value of one MPD tag, or an empty string when absent. */
-export function firstTag(tags: Record<string, string[]> | undefined, name: string): string {
-  return tags?.[name]?.[0] ?? "";
 }
 
 function formatSeconds(seconds: number | null): string {
@@ -85,32 +113,34 @@ function formatSeconds(seconds: number | null): string {
 /**
  * Maps one queue item to its track row.
  *
- * The album owner's tree supplies track tags and duration. An item without an
- * album owner or without a matching tree keeps its session tags and duration.
+ * An item with an empty `owners` list shows the placeholder in each Entity
+ * display field. An owned item reads those fields from its album tree and
+ * keeps an empty field when the tree or tag is absent. Every item keeps its
+ * row and its session duration.
  */
 export function queueTrack(
   item: MpdSessionItem,
   currentId: number | null,
   treeOf: (media: string, id: string) => ViewTree | null
 ): MappedQueueTrack {
-  const { mediaId, nodeIndex: index } = albumTarget(item.owners);
-  const tree = mediaId ? treeOf("album", mediaId) : null;
-  const meta = tree && index !== null ? (tracksOf(tree)[index] ?? null) : null;
-  const fallbackTitle = firstTag(item.tags, "Title") || item.path;
-  const fallbackArtist = firstTag(item.tags, "Artist");
+  const { mediaId, meta } = albumTrack(item.owners, treeOf);
+  const unowned = item.owners.length === 0;
+  const sessionDuration = formatSeconds(item.duration);
+  const sessionDurationMs = Math.round((item.duration ?? 0) * 1000);
+  const metaDurationMs = Number(meta?.objects?.info?.duration_milliseconds);
+  const durationMs =
+    Number.isFinite(metaDurationMs) && metaDurationMs > 0 ? metaDurationMs : sessionDurationMs;
 
   return {
     id: item.id,
     file: item.path,
     isActive: currentId !== null && item.id === currentId,
-    trackNo: meta ? (meta.tags?.tracknumber ?? "#") : "#",
+    trackNo: entityField(unowned, meta?.tags?.tracknumber),
     discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
-    duration: meta ? (meta.objects?.info?.duration_formatted ?? "") : formatSeconds(item.duration),
-    durationMs: meta
-      ? Number(meta.objects?.info?.duration_milliseconds ?? 0)
-      : Math.round((item.duration ?? 0) * 1000),
-    title: meta ? (meta.tags?.title ?? "") : fallbackTitle,
-    artist: meta ? (meta.tags?.artist ?? "") : fallbackArtist,
+    duration: meta?.objects?.info?.duration_formatted ?? sessionDuration,
+    durationMs,
+    title: entityField(unowned, meta?.tags?.title),
+    artist: entityField(unowned, meta?.tags?.artist),
     albumId: mediaId
   };
 }

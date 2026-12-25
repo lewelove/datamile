@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { applySession, applySessionDelta, elapsedAt, player } from "./player.svelte.ts";
-import type { MpdSession, MpdSessionItem } from "../types.ts";
+import {
+  applySession,
+  applySessionDelta,
+  elapsedAt,
+  player
+} from "../../src/modules/player.svelte.ts";
+import { resetPlayer } from "../support/app-state.ts";
+import type { MpdPlayerSession, MpdSessionItem } from "../../src/types.ts";
 
 const item: MpdSessionItem = {
   id: 7,
@@ -11,7 +17,7 @@ const item: MpdSessionItem = {
   owners: [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }]
 };
 
-function session(overrides: Partial<MpdSession> = {}): MpdSession {
+function session(overrides: Partial<MpdPlayerSession> = {}): MpdPlayerSession {
   return {
     state: "playing",
     volume: 80,
@@ -29,13 +35,17 @@ function session(overrides: Partial<MpdSession> = {}): MpdSession {
 }
 
 beforeEach(() => {
-  applySession(null, 0, 0);
+  resetPlayer();
 });
 
 describe("SESSIONS apply", () => {
-  // One full frame sets the player, current item, queue, owners, and revision.
+  // One full frame sets the session frame flag, player, current item, queue,
+  // owners, and revision. A missing flag update would hide all current item
+  // fields after a reload.
   test("applies the session object and current item", () => {
+    player.hasSessionFrame = false;
     applySession(session(), 1, 1000);
+    expect(player.hasSessionFrame).toBe(true);
     expect(player.hasMpd).toBe(true);
     expect(player.state).toBe("playing");
     expect(player.revision).toBe(1);
@@ -43,21 +53,25 @@ describe("SESSIONS apply", () => {
     expect(player.duration).toBe(100);
     expect(player.currentFile).toBe("/music/A/01.flac");
     expect(player.currentOwners[0].id).toBe("album-a");
-    expect(player.title).toBe("Title");
-    expect(player.artist).toBe("Artist");
     expect(player.queue).toHaveLength(1);
     expect(player.lastUpdated).toBe(1000);
   });
 
-  // mpd: null clears the player and queue.
-  test("null mpd clears the player state", () => {
-    applySession(session(), 1, 1000);
-    applySession(null, 2, 2000);
-    expect(player.hasMpd).toBe(false);
-    expect(player.state).toBe("stopped");
-    expect(player.currentFile).toBeNull();
-    expect(player.queue).toEqual([]);
-    expect(player.elapsed).toBe(0);
+  // Lifecycle states clear the player and queue, hide MPD controls, and keep
+  // the session frame flag. A flag reset would make a delivered lifecycle
+  // session look like a page with no session yet.
+  test("disabled and unavailable clear the player state", () => {
+    for (const state of ["disabled", "unavailable"] as const) {
+      applySession(session(), 1, 1000);
+      applySession({ state }, 2, 2000);
+      expect(player.hasSessionFrame).toBe(true);
+      expect(player.hasMpd).toBe(false);
+      expect(player.state).toBe("stopped");
+      expect(player.currentFile).toBeNull();
+      expect(player.queue).toEqual([]);
+      expect(player.elapsed).toBe(0);
+      expect(player.revision).toBe(2);
+    }
   });
 
   // The current pointer selects the item at its position and id.
@@ -71,7 +85,6 @@ describe("SESSIONS apply", () => {
     };
     applySession(session({ items: [item, other], current: { position: 1, id: 8 } }), 1, 0);
     expect(player.currentFile).toBe("/music/A/02.flac");
-    expect(player.title).toBe("Other");
     expect(player.currentOwners[0].id).toBe("album-a");
   });
 });
@@ -117,6 +130,15 @@ describe("SESSIONS_DELTA apply", () => {
     expect(applySessionDelta(1, 2, { items: [other] }, 2000)).toBe(true);
     expect(player.queue).toEqual([other]);
     expect(player.volume).toBe(80);
+  });
+
+  // A successful delta keeps the session frame flag true. A missing flag update
+  // would hide current item fields after the next delta.
+  test("keeps the session frame flag after a delta", () => {
+    applySession(session({ elapsed: 10, volume: 80 }), 5, 1000);
+    player.hasSessionFrame = false;
+    expect(applySessionDelta(5, 6, { volume: 55 }, 2000)).toBe(true);
+    expect(player.hasSessionFrame).toBe(true);
   });
 
   // Elapsed keeps its local base when a delta omits elapsed, and resets when

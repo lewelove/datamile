@@ -5,7 +5,7 @@ import type { AlbumObjects } from "../types.ts";
 
 /** The album and track the queue view shows from the current session item. */
 class NowPlaying {
-  item = $derived(displayedItem(player));
+  item = $derived(displayedItem(player, (media, id) => view.entityTree(media, id)));
   mediaId = $derived(this.item?.mediaId ?? null);
   album = $derived(this.mediaId ? view.entityTree("album", this.mediaId) : null);
   imageHash = $derived(this.album?.images?.main?.[0]?.address || "");

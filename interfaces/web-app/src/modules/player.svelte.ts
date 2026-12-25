@@ -1,5 +1,5 @@
-import { firstTag } from "../library/nowPlaying.ts";
 import type {
+  MpdPlayerSession,
   MpdPlayerState,
   MpdSession,
   MpdSessionDelta,
@@ -7,8 +7,9 @@ import type {
   MpdSingleMode,
   OwnerTarget
 } from "../types.ts";
+import { isMpdPlayerSession } from "../types.ts";
 
-function currentItem(session: MpdSession): MpdSessionItem | null {
+function currentItem(session: MpdPlayerSession): MpdSessionItem | null {
   const pointer = session.current;
   if (!pointer) {
     return null;
@@ -21,7 +22,8 @@ function currentItem(session: MpdSession): MpdSessionItem | null {
 }
 
 class PlayerStore {
-  session = $state<MpdSession | null>(null);
+  session = $state<MpdSession>({ state: "disabled" });
+  hasSessionFrame = $state(false);
   state = $state<MpdPlayerState>("stopped");
   volume = $state(0);
   repeat = $state(false);
@@ -33,8 +35,6 @@ class PlayerStore {
   currentItem = $state<MpdSessionItem | null>(null);
   currentOwners = $state<OwnerTarget[]>([]);
   currentFile = $state<string | null>(null);
-  title = $state("");
-  artist = $state("");
   duration = $state<number | null>(null);
   lastUpdated = $state(0);
   queue = $state<MpdSessionItem[]>([]);
@@ -42,7 +42,7 @@ class PlayerStore {
   revision: number | null = null;
 
   get hasMpd(): boolean {
-    return this.session !== null;
+    return isMpdPlayerSession(this.session);
   }
 
   get isPlaying(): boolean {
@@ -57,9 +57,9 @@ class PlayerStore {
     return elapsedAt(performance.now());
   }
 
-  reset() {
-    this.revision = null;
-    this.session = null;
+  private clearPlayer(session: MpdSession, revision: number) {
+    this.revision = revision;
+    this.session = session;
     this.state = "stopped";
     this.volume = 0;
     this.repeat = false;
@@ -71,15 +71,13 @@ class PlayerStore {
     this.currentItem = null;
     this.currentOwners = [];
     this.currentFile = null;
-    this.title = "";
-    this.artist = "";
     this.sampledElapsed = 0;
     this.duration = null;
     this.lastUpdated = 0;
     this.queue = [];
   }
 
-  private applyFields(mpd: MpdSession) {
+  private applyFields(mpd: MpdPlayerSession) {
     const current = currentItem(mpd);
     this.session = mpd;
     this.state = mpd.state;
@@ -93,20 +91,19 @@ class PlayerStore {
     this.currentItem = current;
     this.currentOwners = current?.owners ?? [];
     this.currentFile = current?.path ?? null;
-    this.title = firstTag(current?.tags, "Title");
-    this.artist = firstTag(current?.tags, "Artist");
     this.duration = mpd.duration;
     this.queue = mpd.items;
   }
 
-  private resetElapsed(mpd: MpdSession, now: number) {
+  private resetElapsed(mpd: MpdPlayerSession, now: number) {
     this.sampledElapsed = mpd.elapsed;
     this.lastUpdated = now;
   }
 
-  apply(mpd: MpdSession | null, revision: number, now: number) {
-    if (!mpd) {
-      this.reset();
+  apply(mpd: MpdSession, revision: number, now: number) {
+    this.hasSessionFrame = true;
+    if (!isMpdPlayerSession(mpd)) {
+      this.clearPlayer(mpd, revision);
       return;
     }
     this.applyFields(mpd);
@@ -115,26 +112,28 @@ class PlayerStore {
   }
 
   applyDelta(base: number, revision: number, delta: MpdSessionDelta, now: number): boolean {
-    if (!this.session || this.revision !== base) {
+    if (!isMpdPlayerSession(this.session) || this.revision !== base) {
       return false;
     }
-    const merged: MpdSession = {
-      state: delta.state ?? this.session.state,
-      volume: delta.volume ?? this.session.volume,
-      repeat: delta.repeat ?? this.session.repeat,
-      random: delta.random ?? this.session.random,
-      single: delta.single ?? this.session.single,
-      consume: delta.consume ?? this.session.consume,
-      crossfade: delta.crossfade ?? this.session.crossfade,
-      elapsed: delta.elapsed ?? this.session.elapsed,
-      duration: delta.duration === undefined ? this.session.duration : delta.duration,
-      current: delta.current === undefined ? this.session.current : delta.current,
-      items: delta.items ?? this.session.items
+    const current = this.session;
+    const merged: MpdPlayerSession = {
+      state: delta.state ?? current.state,
+      volume: delta.volume ?? current.volume,
+      repeat: delta.repeat ?? current.repeat,
+      random: delta.random ?? current.random,
+      single: delta.single ?? current.single,
+      consume: delta.consume ?? current.consume,
+      crossfade: delta.crossfade ?? current.crossfade,
+      elapsed: delta.elapsed ?? current.elapsed,
+      duration: delta.duration === undefined ? current.duration : delta.duration,
+      current: delta.current === undefined ? current.current : delta.current,
+      items: delta.items ?? current.items
     };
     this.applyFields(merged);
     if (delta.elapsed !== undefined) {
       this.resetElapsed(merged, now);
     }
+    this.hasSessionFrame = true;
     this.revision = revision;
     return true;
   }
@@ -143,7 +142,7 @@ class PlayerStore {
 export const player = new PlayerStore();
 
 /** Applies one full `SESSIONS` frame and stores its revision as the base. */
-export function applySession(mpd: MpdSession | null, revision: number, now = performance.now()) {
+export function applySession(mpd: MpdSession, revision: number, now = performance.now()) {
   player.apply(mpd, revision, now);
 }
 

@@ -183,10 +183,11 @@ export interface MpdCurrentItem {
   id: number;
 }
 
+export type MpdLifecycleState = "disabled" | "unavailable";
 export type MpdPlayerState = "playing" | "paused" | "stopped";
 export type MpdSingleMode = "disabled" | "enabled" | "oneshot";
 
-export interface MpdSession {
+export interface MpdPlayerSession {
   state: MpdPlayerState;
   volume: number;
   repeat: boolean;
@@ -198,6 +199,12 @@ export interface MpdSession {
   duration: number | null;
   current: MpdCurrentItem | null;
   items: MpdSessionItem[];
+}
+
+export type MpdSession = { state: MpdLifecycleState } | MpdPlayerSession;
+
+export function isMpdPlayerSession(session: MpdSession): session is MpdPlayerSession {
+  return session.state === "playing" || session.state === "paused" || session.state === "stopped";
 }
 
 /** One partial session object in a `SESSIONS_DELTA` frame. */
@@ -379,7 +386,7 @@ export type WsMessage =
       changed: string[];
       removed: string[];
     }
-  | { type: "SESSIONS"; revision: number; mpd: MpdSession | null }
+  | { type: "SESSIONS"; revision: number; mpd: MpdSession }
   | {
       type: "SESSIONS_DELTA";
       base: number;

@@ -177,7 +177,7 @@ impl Server {
         // listener accepts anything.
         match update::run_scope_update(
             &state,
-            UpdateScope::All { media_type: None },
+            UpdateScope::All,
             ForceMode::Preserve,
             None,
             Vec::new(),

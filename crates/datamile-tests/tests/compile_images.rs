@@ -125,8 +125,6 @@ fn ingest_keeps_the_rendered_size_for_a_rebuild() -> Result<()> {
     let engine = media::media_engine(&env)?;
     datamile_domain::update::run_local(
         &engine.shared(),
-        None,
-        None,
         ForceMode::Force,
         None,
         &LogSink,
@@ -442,8 +440,6 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
     let engine = media::media_engine(&env)?;
     datamile_domain::update::run_local(
         &engine.shared(),
-        None,
-        None,
         ForceMode::Force,
         None,
         &LogSink,
@@ -461,8 +457,6 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
 
     let result = datamile_domain::update::run_local(
         &engine.shared(),
-        None,
-        None,
         ForceMode::Preserve,
         None,
         &LogSink,

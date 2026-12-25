@@ -1,10 +1,10 @@
-//! The client event stream and the request-to-scope rule.
+//! The client event stream and the update queue.
 
 use std::path::PathBuf;
 
 use datamile_domain::{UpdateEvent, UpdateScope, UpdateSink};
 
-use super::{PendingUpdate, StreamSink, UpdateQueue, UpdateRequest, scope_for_request};
+use super::{PendingUpdate, StreamSink, UpdateQueue};
 
 fn added() -> UpdateEvent {
     UpdateEvent::Added {
@@ -16,7 +16,7 @@ fn added() -> UpdateEvent {
 
 fn pending() -> PendingUpdate {
     PendingUpdate {
-        scope: UpdateScope::All { media_type: None },
+        scope: UpdateScope::All,
         force: false,
         jobs: None,
         event_txs: Vec::new(),
@@ -99,30 +99,4 @@ async fn stream_sink_sends_one_json_object_per_event() {
     let value: serde_json::Value = serde_json::from_str(&line).expect("json object");
     assert_eq!(value["event"], serde_json::json!("added"));
     assert_eq!(value["id"], serde_json::json!("Artist - A"));
-}
-
-/// Explicit entity keys win over the path, so forcing one entity never
-/// recompiles its sibling media types in the same directory.
-#[test]
-fn request_entities_take_precedence_over_path_and_media_type() {
-    let request = UpdateRequest {
-        path: Some("/media/A".to_string()),
-        media_type: Some("movie".to_string()),
-        entities: vec![datamile_lock::EntityKey {
-            media_type: "album".to_string(),
-            dir: PathBuf::from("/media/A"),
-        }],
-        force: true,
-        jobs: None,
-    };
-
-    let expected = datamile_lock::EntityKey {
-        media_type: "album".to_string(),
-        dir: PathBuf::from("/media/A"),
-    };
-
-    assert_eq!(
-        scope_for_request(&request),
-        UpdateScope::Entities(std::collections::BTreeSet::from([expected]))
-    );
 }

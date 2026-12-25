@@ -1,25 +1,18 @@
 # `datamile update`
 
 ```text
-datamile update [PATH] [--type <MEDIA_TYPE>] [--force] [-j <N>]
+datamile update [--force] [-j <N>]
 ```
 
-Runs one Update pass: discovery, then an incremental Compile. It prints one
-line per event.
+Runs one Update pass: discovery, then an incremental Compile over every
+discovered root. It prints one line per event.
 
 ## Arguments
 
 | Argument | Meaning |
 | --- | --- |
-| `[PATH]` | Optional. Narrow the pass to the root Entities that overlap this path. |
-| `--type <MEDIA_TYPE>` | Narrow the pass to one Media type. |
-| `--force` | Recompile every root Entity in scope, even a clean one. |
+| `--force` | Recompile every root Entity, even a clean one. |
 | `-j <N>`, `--jobs <N>` | Number of compile workers. Default: `compiler.jobs`, or the available parallelism when that is unset. |
-
-`PATH` expands `~`, then canonicalizes when it exists. A path inside a root
-Entity matches that Entity. A path above several root Entities matches all of
-them. A `PATH` that matches no root Entity is an error and exits `1`, with
-`no root entity matches the given path`.
 
 ## Daemon or standalone
 
@@ -102,14 +95,12 @@ compile hook, run `datamile update --force`.
 # One incremental pass over everything.
 datamile update
 
-# Recompile every album after editing a hook.
-datamile update --type album --force
+# Recompile every root after editing a hook.
+datamile update --force
 
-# One album, with four workers.
-datamile update "~/music/SAW 85-92" -j 4
+# One pass, with four workers.
+datamile update -j 4
 
 # A quiet pass from a script. The exit code still reports the result.
 datamile --silent update --force
 ```
-
-The command expands a leading `~` itself, so a quoted path still works.

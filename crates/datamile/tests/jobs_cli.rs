@@ -9,6 +9,10 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+mod common;
+
+use common::stderr;
+
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
 
@@ -39,10 +43,6 @@ fn run(config: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("run datamile")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// `compile -j` refuses a count above this machine's threads, and the message

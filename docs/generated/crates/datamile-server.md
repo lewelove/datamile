@@ -178,31 +178,24 @@ The type implements `Default`, so a test can build one and never request a stop.
 
 ```rust
 pub struct UpdateRequest {
-    pub path: Option<String>,
-    pub media_type: Option<String>,
-    pub entities: Vec<EntityKey>,
     pub force: bool,
     pub jobs: Option<usize>,
 }
 
 impl UpdateRequest {
-    pub fn preserve() -> Self;
+    pub fn new(force: ForceMode, jobs: Option<usize>) -> Self;
 }
 ```
 
 One update request, as the HTTP API and the CLI send it.
 
-- A non-empty `entities` list wins: `path` and `media_type` are ignored, so
-  forcing one entity never recompiles its sibling media types in the same
-  directory.
-- Otherwise a `path` narrows to that path, and `media_type` narrows to that
-  type.
-- With neither, the request covers everything.
-- `force` asks for a recompile of every covered root, even a clean one.
-- `preserve` returns a request that keeps existing state.
-
-The entity directories are canonicalized before they are compared, so a request
-matches the entity index keys.
+- The body is closed: `force` and `jobs` are the only fields. An unknown
+  field fails 422 naming the field.
+- The request covers every discovered root.
+- `force` asks for a recompile of every root, even a clean one. Without it,
+  only dirty roots compile.
+- `jobs` overrides the configured worker count for the pass.
+- `new` builds one request and maps `force` to the wire boolean.
 
 ## The action API
 

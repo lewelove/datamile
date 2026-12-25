@@ -34,7 +34,6 @@ use crate::lua_actor::LuaActor;
 use crate::mpd_bridge::ServerMpdHost;
 use crate::update::{
     IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
-    scope_for_request,
 };
 use crate::{AllowList, Startup};
 
@@ -784,16 +783,17 @@ impl ServerState {
     /// truncated stream.
     pub(crate) fn spawn_update(
         self: &Arc<Self>,
-        request: UpdateRequest,
+        request: &UpdateRequest,
         event_txs: Vec<Sender<String>>,
     ) {
         let state = Arc::clone(self);
         let stream_txs = event_txs.clone();
+        let force = ForceMode::from(request.force);
+        let jobs = request.jobs;
         tokio::spawn(async move {
-            let scope = scope_for_request(&request);
-            let force = ForceMode::from(request.force);
+            let scope = UpdateScope::All;
 
-            match run_scope_update(&state, scope, force, request.jobs, event_txs).await {
+            match run_scope_update(&state, scope, force, jobs, event_txs).await {
                 Ok(outcome) => state.broadcast_update(outcome).await,
                 Err(e) => {
                     log::error!("Server update failed: {e}");

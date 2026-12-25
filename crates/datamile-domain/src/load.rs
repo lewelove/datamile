@@ -59,8 +59,6 @@ impl DiscoveredStandalone {
     /// previews a lock never needs the external index.
     pub fn run_update(
         &self,
-        path: Option<PathBuf>,
-        media_type: Option<&str>,
         force: ForceMode,
         jobs: Option<usize>,
         sink: &dyn UpdateSink,
@@ -68,7 +66,7 @@ impl DiscoveredStandalone {
         let shared = Arc::new(MediaShared::default());
         shared.install(&self.state)?;
 
-        crate::update::run_local(&shared, path, media_type, force, jobs, sink)
+        crate::update::run_local(&shared, force, jobs, sink)
     }
 }
 

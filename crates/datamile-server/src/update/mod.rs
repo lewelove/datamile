@@ -5,8 +5,8 @@
 //! that needs the entity index, an async stream or a WebSocket payload lives
 //! here.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow};
@@ -27,62 +27,23 @@ mod tests;
 
 /// One update request, as the HTTP API and the CLI send it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRequest {
-    pub path: Option<String>,
-    #[serde(default)]
-    pub media_type: Option<String>,
-    /// Exact entity keys to recompile. Non-empty means `path` and `media_type`
-    /// are ignored, so forcing one entity never recompiles its sibling media
-    /// types in the same directory.
-    #[serde(default)]
-    pub entities: Vec<EntityKey>,
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
     pub jobs: Option<usize>,
 }
 
 impl UpdateRequest {
-    /// A pass that keeps existing state instead of forcing a recompile.
+    /// Builds one update request from the CLI fields.
     #[must_use]
-    pub fn preserve() -> Self {
-        Self::default()
+    pub fn new(force: ForceMode, jobs: Option<usize>) -> Self {
+        Self {
+            force: force == ForceMode::Force,
+            jobs,
+        }
     }
-}
-
-/// The scope a request asks for: explicit entity keys win, then a path, then
-/// everything. Entity dirs are canonicalized so they compare equal to the
-/// index keys.
-pub(crate) fn scope_for_request(request: &UpdateRequest) -> UpdateScope {
-    if !request.entities.is_empty() {
-        let entities = request
-            .entities
-            .iter()
-            .map(|key| EntityKey {
-                media_type: key.media_type.clone(),
-                dir: canonical_or_self(&key.dir),
-            })
-            .collect();
-
-        return UpdateScope::Entities(entities);
-    }
-
-    request
-        .path
-        .as_deref()
-        .map(datamile_fs::expand_path)
-        .map_or_else(
-            || UpdateScope::All {
-                media_type: request.media_type.clone(),
-            },
-            |path| UpdateScope::Paths {
-                paths: HashSet::from([canonical_or_self(&path)]),
-                media_type: request.media_type.clone(),
-            },
-        )
-}
-
-fn canonical_or_self(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// What one caller must broadcast after a pass.

@@ -228,8 +228,6 @@ before it swaps anything. The first discovery failure is returned as an error.
 impl DiscoveredStandalone {
     pub fn run_update(
         &self,
-        path: Option<PathBuf>,
-        media_type: Option<&str>,
         force: ForceMode,
         jobs: Option<usize>,
         sink: &dyn UpdateSink,
@@ -238,8 +236,7 @@ impl DiscoveredStandalone {
 ```
 
 Runs one local update pass over the discovered roots. It emits the closing
-`Finished` event too, so a CLI reads the counts from one place. A `path` that
-matches no root entity is an error, not a clean pass.
+`Finished` event too, so a CLI reads the counts from one place.
 
 ## `MediaVm`
 
@@ -571,8 +568,8 @@ pub enum RootChange {
 }
 
 pub enum UpdateScope {
-    All { media_type: Option<String> },
-    Paths { paths: HashSet<PathBuf>, media_type: Option<String> },
+    All,
+    Removal { paths: HashSet<PathBuf> },
     Entities(BTreeSet<EntityKey>),
 }
 ```
@@ -580,8 +577,8 @@ pub enum UpdateScope {
 - `ForceMode::Force` recompiles every root. `Preserve` compiles only dirty
   roots. `From<bool>` maps `true` to `Force`.
 - `RootChange` is how a pass classified one root.
-- `UpdateScope` is what a pass covers. `media_type` narrows a whole pass.
-  Explicit entity keys widen nothing.
+- `UpdateScope` is what a pass covers: every root, a removal scope over
+  vanished and affected directories, or explicit Entity keys.
 
 ```rust
 impl UpdateScope {
@@ -590,9 +587,9 @@ impl UpdateScope {
 ```
 
 Coalesces a queued request into this one. The result is the narrowest scope
-that covers both. Two scopes of one shape stay narrow while they agree on a media
-type. Any disagreement widens to `All { media_type: None }`, which is always a
-safe superset.
+that covers both. An all scope absorbs every other scope. Two removal scopes
+union their directories, and two Entity scopes union their keys. A removal
+scope mixed with an Entity scope widens to `All`.
 
 ```rust
 pub struct PassResult {
@@ -638,8 +635,6 @@ otherwise.
 ```rust
 pub fn run_local(
     shared: &Arc<MediaShared>,
-    path: Option<PathBuf>,
-    media_type: Option<&str>,
     force: ForceMode,
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
@@ -652,11 +647,9 @@ from `MediaEngine::shared`.
 
 The config was loaded moments ago and a load rejects any discovery failure, so
 the roots it found are the whole picture. The call reuses them, so `init.lua`
-runs once and the library is walked once.
-
-A `path` narrows the pass to that path, and `media_type` narrows it to that
-type. The call emits `Started` and `Finished`, so a CLI reads the counts from
-the sink and from the return value.
+runs once and the library is walked once. The pass covers every discovered
+root and emits `Started` and `Finished`, so a CLI reads the counts from the sink
+and from the return value.
 
 ### Events
 
@@ -714,8 +707,8 @@ What one batch of filesystem events asks the caller to do.
   own write.
 - `ReloadConfig` means a config dependency changed. Locks are rebuilt only by an
   explicit forced update, because most config edits never touch a compile hook.
-- `RunUpdate` carries the scope to run. A batch that removed an entity widens
-  to a paths scope, so the pass can report the removal.
+- `RunUpdate` carries the scope to run. A batch that removed an entity asks
+  for a removal scope, so the pass can report the removal.
 
 ## Preview
 

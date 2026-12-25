@@ -72,17 +72,12 @@ pub(crate) fn unindex_entity(index: &mut ExternalIndex, key: &EntityKey) {
     });
 }
 
-/// What one update pass must cover. `media_type` narrows a pass that already
-/// covers whole media roots; explicit entity keys widen nothing.
+/// What one update pass must cover: every root, a set of Entity keys, or a
+/// removal scope over vanished and affected directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateScope {
-    All {
-        media_type: Option<String>,
-    },
-    Paths {
-        paths: HashSet<PathBuf>,
-        media_type: Option<String>,
-    },
+    All,
+    Removal { paths: HashSet<PathBuf> },
     Entities(BTreeSet<EntityKey>),
 }
 
@@ -92,103 +87,30 @@ impl UpdateScope {
     pub fn merge(&mut self, other: Self) {
         // The placeholder is never read: it only hands `merged` both sides by
         // value.
-        *self = merged(
-            std::mem::replace(self, Self::All { media_type: None }),
-            other,
-        );
+        *self = merged(std::mem::replace(self, Self::All), other);
     }
 }
 
-/// The merge matrix: two scopes of one shape stay narrow while they agree on a
-/// media type, and any disagreement widens to a full pass, which is always a
-/// safe superset.
+/// Two scopes of one shape stay narrow, and any mix that cannot be represented
+/// widens to an all-root pass, which covers both.
 fn merged(existing: UpdateScope, incoming: UpdateScope) -> UpdateScope {
     match (existing, incoming) {
-        (UpdateScope::All { media_type: None }, _)
-        | (_, UpdateScope::All { media_type: None }) => {
-            UpdateScope::All { media_type: None }
-        }
-
         (
-            UpdateScope::All {
-                media_type: Some(a),
+            UpdateScope::Removal {
+                paths: mut existing,
             },
-            UpdateScope::All {
-                media_type: Some(b),
-            },
-        ) => UpdateScope::All {
-            media_type: (a == b).then_some(a),
-        },
-
-        (
-            UpdateScope::All {
-                media_type: Some(a),
-            },
-            UpdateScope::Paths { media_type: b, .. },
-        )
-        | (
-            UpdateScope::Paths { media_type: b, .. },
-            UpdateScope::All {
-                media_type: Some(a),
-            },
-        ) => UpdateScope::All {
-            media_type: (b.as_deref() == Some(a.as_str())).then_some(a),
-        },
-
-        (
-            UpdateScope::All {
-                media_type: Some(a),
-            },
-            UpdateScope::Entities(keys),
-        )
-        | (
-            UpdateScope::Entities(keys),
-            UpdateScope::All {
-                media_type: Some(a),
-            },
-        ) => collapsed_to_type(&a, &keys),
-
-        (
-            UpdateScope::Paths {
-                paths: mut pa,
-                media_type: ma,
-            },
-            UpdateScope::Paths {
-                paths: pb,
-                media_type: mb,
-            },
+            UpdateScope::Removal { paths: incoming },
         ) => {
-            if ma == mb {
-                pa.extend(pb);
-                UpdateScope::Paths {
-                    paths: pa,
-                    media_type: ma,
-                }
-            } else {
-                UpdateScope::All { media_type: None }
-            }
+            existing.extend(incoming);
+            UpdateScope::Removal { paths: existing }
         }
 
-        (UpdateScope::Paths { media_type, .. }, UpdateScope::Entities(keys))
-        | (UpdateScope::Entities(keys), UpdateScope::Paths { media_type, .. }) => {
-            media_type.map_or(UpdateScope::All { media_type: None }, |media_type| {
-                collapsed_to_type(&media_type, &keys)
-            })
+        (UpdateScope::Entities(mut existing), UpdateScope::Entities(incoming)) => {
+            existing.extend(incoming);
+            UpdateScope::Entities(existing)
         }
 
-        (UpdateScope::Entities(mut ea), UpdateScope::Entities(eb)) => {
-            ea.extend(eb);
-            UpdateScope::Entities(ea)
-        }
-    }
-}
-
-/// Entity keys collapse into one media type only when all of them share it.
-fn collapsed_to_type(media_type: &str, keys: &BTreeSet<EntityKey>) -> UpdateScope {
-    let all_match = keys.iter().all(|key| key.media_type == media_type);
-
-    UpdateScope::All {
-        media_type: all_match.then(|| media_type.to_string()),
+        _ => UpdateScope::All,
     }
 }
 

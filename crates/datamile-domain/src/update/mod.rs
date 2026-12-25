@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use datamile_lock::EntityKey;
 use serde::{Deserialize, Serialize};
 
@@ -326,13 +326,6 @@ pub(crate) fn run_discovered(
         scoped,
     } = plan_work(&plans, &discovery.roots, scope, force)?;
 
-    // A `--path` that matches no root entity would otherwise report a clean
-    // pass and exit zero having done nothing. An entity key that vanished is a
-    // removal, not a bad request.
-    if matches!(scope, UpdateScope::Paths { .. }) && scoped == 0 && removals.is_empty() {
-        bail!("no root entity matches the given path");
-    }
-
     result.discovered = scoped;
     sink.event(&UpdateEvent::Started {
         discovered: scoped,
@@ -391,8 +384,6 @@ pub(crate) fn run_discovered(
 /// runs once and the library is walked once.
 pub fn run_local(
     shared: &Arc<MediaShared>,
-    path: Option<PathBuf>,
-    media_type: Option<&str>,
     force: ForceMode,
     jobs: Option<usize>,
     sink: &dyn UpdateSink,
@@ -405,16 +396,15 @@ pub fn run_local(
         failures: Vec::new(),
     };
 
-    let media_type = media_type.map(str::to_string);
-    let scope = match path {
-        Some(path) => UpdateScope::Paths {
-            paths: HashSet::from([path]),
-            media_type,
-        },
-        None => UpdateScope::All { media_type },
-    };
-
-    let outcome = run_discovered(shared, &state, &discovery, &scope, force, jobs, sink)?;
+    let outcome = run_discovered(
+        shared,
+        &state,
+        &discovery,
+        &UpdateScope::All,
+        force,
+        jobs,
+        sink,
+    )?;
     emit_finished(sink, &outcome.result);
     Ok(outcome.result)
 }

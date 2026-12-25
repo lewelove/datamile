@@ -72,8 +72,8 @@ pub fn resolve_watch(
 }
 
 /// The scope a set of changed paths asks for, or `None` when nothing indexed is
-/// affected. Anything that may have removed an entity widens to a paths scope,
-/// so the pass can report the removal instead of failing on a stale target.
+/// affected. A path that may have removed an entity asks for a removal scope
+/// over the vanished paths, so the pass reports the removal.
 pub(crate) fn resolve_targets(
     shared: &MediaShared,
     state: &MediaState,
@@ -103,14 +103,11 @@ pub(crate) fn resolve_targets(
     }
 
     if !vanished.is_empty() {
-        // A paths scope carries no per-entity media type, so a batch that both
-        // removed and edited widens to paths. A clean sibling in a shared dir
-        // is still only verified, never recompiled.
+        // A removal scope covers the vanished paths and affected Entity
+        // directories. A clean sibling in a shared dir is still only verified,
+        // never recompiled.
         vanished.extend(entities.into_iter().map(|key| key.dir));
-        return Ok(Some(UpdateScope::Paths {
-            paths: vanished,
-            media_type: None,
-        }));
+        return Ok(Some(UpdateScope::Removal { paths: vanished }));
     }
 
     if entities.is_empty() {

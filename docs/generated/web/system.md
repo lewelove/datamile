@@ -9,19 +9,19 @@
 
 ## `POST /api/update`
 
-Runs one Update pass and streams every event as NDJSON.
+Runs one Update pass over every discovered root and streams every event as
+NDJSON.
 
 ```json
-{ "path": "/music/SAW 85-92", "media_type": "album", "force": true, "jobs": 4 }
+{ "force": true, "jobs": 4 }
 ```
+
+The body accepts exactly these two fields:
 
 | Field | Meaning |
 | --- | --- |
-| `path` | Optional. Narrow the pass to the root Entities that overlap this path. |
-| `media_type` | Optional. Narrow the pass to one Media type. |
-| `entities` | Optional. Exact Entity keys. A non-empty list wins over `path` and `media_type`. |
-| `force` | Optional. Recompile every Entity in scope. |
-| `jobs` | Optional. Compile worker count. |
+| `force` | Optional. Recompile every root Entity, even a clean one. |
+| `jobs` | Optional. Compile worker count. Default: `compiler.jobs`, or the available parallelism when that is unset. |
 
 The response is `200` with `Content-Type: application/x-ndjson; charset=utf-8`.
 Each line is one event. The stream always ends with `finished`.
@@ -48,15 +48,13 @@ A pass that cannot start still ends the stream: a `failed` event, then
 `finished` with `failed: 1`. The CLI reads the status from `finished.failed`,
 so a truncated stream is an error on the client side.
 
-A `path` that matches no Entity fails the pass the same way.
-
 | Code | When |
 | --- | --- |
 | `200` | The stream started. |
-| `400` | The body is not valid JSON. |
+| `400` | The body is malformed JSON, with a JSON error body naming the problem. |
 | `403` | The `Host` or `Origin` guard refused the request. |
 | `415` | The body arrived without a JSON content type. |
-| `422` | A field of the body has the wrong type. |
+| `422` | The body has an unknown field, a wrong field type, or another wrong shape. The JSON error names the field when it has one. |
 
 ## `GET /api/identity`
 

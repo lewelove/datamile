@@ -3,7 +3,6 @@
 //! check the target flags, the order they produce, and what the CLI prints.
 
 use std::fmt::Write;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -11,23 +10,16 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod common;
+
+use common::{Daemon, free_port, stderr, write};
+
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// `Fixture::new` writes exactly this many albums per media type.
 const ALBUMS_ON_DISK: usize = 2;
-
-/// A daemon child kills itself when the test ends, even when it panics.
-struct Daemon {
-    child: tokio::process::Child,
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-    }
-}
 
 struct Fixture {
     root: TempDir,
@@ -132,7 +124,7 @@ impl Fixture {
             .spawn()
             .expect("spawn daemon");
 
-        let daemon = Daemon { child };
+        let daemon = Daemon::new(child);
         self.wait_until_indexed().await;
 
         daemon
@@ -190,22 +182,6 @@ fn write_album(lib: &Path, name: &str) {
         &lib.join(name).join("album.toml"),
         &format!("name = \"{name}\"\n"),
     );
-}
-
-fn write(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("mk dir");
-    }
-
-    std::fs::write(path, content).expect("write file");
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe");
-    let port = listener.local_addr().expect("probe addr").port();
-    drop(listener);
-
-    port
 }
 
 fn local_client() -> reqwest::Client {
@@ -301,10 +277,6 @@ datamile.action("pick", {{
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn lines(output: &Output) -> Vec<String> {

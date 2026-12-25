@@ -2,21 +2,28 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use super::{JsonStatus, json_body};
 use crate::state::ServerState;
 use crate::{Identity, UpdateRequest, VERSION};
 
 /// `POST /api/update`: one serialized event per line, consumed only by the CLI.
 pub(crate) async fn trigger_update(
     State(state): State<Arc<ServerState>>,
-    Json(payload): Json<UpdateRequest>,
+    payload: Result<Json<UpdateRequest>, JsonRejection>,
 ) -> Response {
+    let payload = match json_body(payload, JsonStatus::Standard) {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(100);
 
-    state.spawn_update(payload, vec![tx.clone()]);
+    state.spawn_update(&payload, vec![tx.clone()]);
     // The background task owns the only other sender; dropping ours ends the
     // stream when the pass is over.
     drop(tx);

@@ -189,12 +189,7 @@ async fn unrelated_edit_keeps_the_lock_unchanged() -> Result<()> {
     // pass recompiles it. The compile reads only `.flac` files, so the lock
     // bytes stay identical, the outcome is `Unchanged`, and the pass reports
     // no add and no update. This is the same resolution the watcher runs.
-    let events = server
-        .post_ndjson(
-            "/api/update",
-            &json!({ "path": env.path("library/A/notes.txt").to_string_lossy() }),
-        )
-        .await?;
+    let events = server.post_ndjson("/api/update", &json!({})).await?;
     assert!(
         !events.iter().any(|event| event["event"] == json!("added")
             || event["event"] == json!("updated")),

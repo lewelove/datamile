@@ -1,7 +1,7 @@
 //! The typed event stream: rendering and serialization. Plus the scope and
 //! external-index rules the pass builds on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use datamile_lock::EntityKey;
@@ -77,16 +77,13 @@ fn keys(entries: &[(&str, &str)]) -> BTreeSet<EntityKey> {
     entries.iter().map(|(media, dir)| key(media, dir)).collect()
 }
 
-fn all(media_type: Option<&str>) -> UpdateScope {
-    UpdateScope::All {
-        media_type: media_type.map(str::to_string),
-    }
+fn all() -> UpdateScope {
+    UpdateScope::All
 }
 
-fn paths(media_type: Option<&str>, entries: &[&str]) -> UpdateScope {
-    UpdateScope::Paths {
+fn removal(entries: &[&str]) -> UpdateScope {
+    UpdateScope::Removal {
         paths: entries.iter().map(PathBuf::from).collect(),
-        media_type: media_type.map(str::to_string),
     }
 }
 
@@ -94,77 +91,32 @@ fn scoped(entries: &[(&str, &str)]) -> UpdateScope {
     UpdateScope::Entities(keys(entries))
 }
 
-/// Coalesced requests keep the narrowest scope covering both, and widen to a
-/// full pass as soon as the two disagree on a media type or a path.
+/// Coalesced requests keep the narrowest scope covering both, and mix the
+/// incompatible shapes into a full pass.
 #[test]
 fn update_scope_merge_follows_the_matrix() {
     let album = "album";
     let movie = "movie";
     let cases = [
-        // An existing full pass absorbs everything.
-        (all(None), all(None), all(None)),
-        (all(None), all(Some(album)), all(None)),
-        (all(None), paths(Some(album), &["/x"]), all(None)),
-        (all(None), scoped(&[(album, "/x")]), all(None)),
-        // An incoming full pass absorbs every existing scope.
-        (all(Some(album)), all(None), all(None)),
-        (paths(Some(album), &["/x"]), all(None), all(None)),
-        (scoped(&[(album, "/x")]), all(None), all(None)),
-        // Same media type stays narrow, a different one widens.
-        (all(Some(album)), all(Some(album)), all(Some(album))),
-        (all(Some(album)), all(Some(movie)), all(None)),
+        (all(), all(), all()),
+        (all(), removal(&["/x"]), all()),
+        (all(), scoped(&[(album, "/x")]), all()),
+        (removal(&["/x"]), all(), all()),
+        (scoped(&[(album, "/x")]), all(), all()),
         (
-            all(Some(album)),
-            paths(Some(album), &["/x"]),
-            all(Some(album)),
-        ),
-        (all(Some(album)), paths(Some(movie), &["/x"]), all(None)),
-        (all(Some(album)), paths(None, &["/x"]), all(None)),
-        (all(Some(album)), scoped(&[(album, "/x")]), all(Some(album))),
-        (all(Some(album)), scoped(&[(movie, "/x")]), all(None)),
-        (
-            paths(Some(album), &["/x"]),
-            all(Some(album)),
-            all(Some(album)),
-        ),
-        (paths(Some(album), &["/x"]), all(Some(movie)), all(None)),
-        (
-            paths(Some(album), &["/x"]),
-            paths(Some(album), &["/y"]),
-            paths(Some(album), &["/x", "/y"]),
+            removal(&["/x"]),
+            removal(&["/y"]),
+            UpdateScope::Removal {
+                paths: HashSet::from([PathBuf::from("/x"), PathBuf::from("/y")]),
+            },
         ),
         (
-            paths(Some(album), &["/x"]),
-            paths(Some(movie), &["/y"]),
-            all(None),
-        ),
-        (
-            paths(Some(album), &["/x"]),
-            scoped(&[(album, "/y")]),
-            all(Some(album)),
-        ),
-        (
-            paths(Some(album), &["/x"]),
+            scoped(&[(album, "/x")]),
             scoped(&[(movie, "/y")]),
-            all(None),
+            scoped(&[(album, "/x"), (movie, "/y")]),
         ),
-        (scoped(&[(album, "/x")]), all(Some(album)), all(Some(album))),
-        (scoped(&[(album, "/x")]), all(Some(movie)), all(None)),
-        (
-            scoped(&[(album, "/x")]),
-            paths(Some(album), &["/y"]),
-            all(Some(album)),
-        ),
-        (
-            scoped(&[(album, "/x")]),
-            paths(Some(movie), &["/y"]),
-            all(None),
-        ),
-        (
-            scoped(&[(album, "/x")]),
-            scoped(&[(album, "/y")]),
-            scoped(&[(album, "/x"), (album, "/y")]),
-        ),
+        (removal(&["/x"]), scoped(&[(album, "/y")]), all()),
+        (scoped(&[(album, "/y")]), removal(&["/x"]), all()),
     ];
 
     for (existing, incoming, expected) in cases {

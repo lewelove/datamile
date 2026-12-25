@@ -981,7 +981,7 @@ fn one_worker_does_not_leak_a_hook_global_between_entities() {
         &shared,
         &state,
         &discovery,
-        &UpdateScope::All { media_type: None },
+        &UpdateScope::All,
         ForceMode::Force,
         Some(1),
         &recorder,
@@ -1024,7 +1024,7 @@ fn a_failed_entity_gets_a_fresh_vm_for_the_next_one() {
         &shared,
         &state,
         &discovery,
-        &UpdateScope::All { media_type: None },
+        &UpdateScope::All,
         ForceMode::Force,
         Some(1),
         &recorder,
@@ -1089,18 +1089,13 @@ fn record_roots_writes_a_whole_batch() {
     assert_eq!(states.len(), 2, "every entry of the batch is written");
 }
 
-/// A vanished watcher target reconciles as a removal instead of failing the
-/// pass on "no root entity matches the given path".
+/// A vanished watcher target reconciles as a removal in an Entity key scope.
 #[test]
 fn entities_scope_reports_a_removed_target_as_a_removal() {
     let f = fixture();
     make_album(&f.lib, "A", &["01.flac"]);
     let shared = shared_for(&f);
-    pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Force,
-    );
+    pass(&shared, &UpdateScope::All, ForceMode::Force);
 
     let dir = f.lib.join("A").canonicalize().expect("canonical dir");
     std::fs::remove_dir_all(&dir).expect("remove root");
@@ -1319,7 +1314,7 @@ fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, BTreeSet<EntityKey>, Media
         .run_discovered(
             &snapshot.state,
             &discovery,
-            &UpdateScope::All { media_type: None },
+            &UpdateScope::All,
             ForceMode::Force,
             None,
             &Recorder::default(),
@@ -1345,19 +1340,11 @@ fn state_file_is_byte_stable_across_passes() {
     make_album(&f.lib, "A", &["01.flac"]);
     let shared = shared_for(&f);
 
-    pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Force,
-    );
+    pass(&shared, &UpdateScope::All, ForceMode::Force);
     let file = state_file(&f, "album", &f.lib);
     let before = std::fs::read(&file).expect("state file");
 
-    pass(
-        &shared,
-        &UpdateScope::All { media_type: None },
-        ForceMode::Preserve,
-    );
+    pass(&shared, &UpdateScope::All, ForceMode::Preserve);
 
     assert_eq!(std::fs::read(&file).expect("state file"), before);
 }
@@ -1441,8 +1428,8 @@ fn watcher_resolves_a_track_edit_to_one_entity_key() {
 }
 
 /// A deleted root resolves from the key set alone: the path no longer exists,
-/// so only the indexed key can say what vanished. The caller gets a paths scope
-/// that carries the removed dir.
+/// so only the indexed key can say what vanished. The caller gets a removal
+/// scope that carries the removed dir.
 #[test]
 fn watcher_resolves_a_deleted_root_from_the_key_set() {
     let f = fixture();
@@ -1464,9 +1451,8 @@ fn watcher_resolves_a_deleted_root_from_the_key_set() {
 
     assert_eq!(
         outcome,
-        crate::WatchOutcome::RunUpdate(UpdateScope::Paths {
+        crate::WatchOutcome::RunUpdate(UpdateScope::Removal {
             paths: HashSet::from([album]),
-            media_type: None,
         })
     );
 }
@@ -1490,7 +1476,7 @@ fn a_pass_and_its_ingest_need_no_logic_engine() {
         .run_discovered(
             &snapshot.state,
             &discovery,
-            &UpdateScope::All { media_type: None },
+            &UpdateScope::All,
             ForceMode::Force,
             None,
             &recorder,
@@ -1530,7 +1516,7 @@ fn scan_locks_reads_one_lock_at_a_time() {
         .run_discovered(
             &snapshot.state,
             &discovery,
-            &UpdateScope::All { media_type: None },
+            &UpdateScope::All,
             ForceMode::Force,
             None,
             &Recorder::default(),
@@ -1567,7 +1553,7 @@ fn ingest_refuses_a_missing_schema_before_the_first_record() {
         .run_discovered(
             &snapshot.state,
             &discovery,
-            &UpdateScope::All { media_type: None },
+            &UpdateScope::All,
             ForceMode::Force,
             None,
             &Recorder::default(),

@@ -5,6 +5,44 @@ use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, TestSocket};
 use serde_json::{Value, json};
 
+async fn json_error(
+    response: reqwest::Response,
+) -> Result<(reqwest::StatusCode, String)> {
+    let status = response.status();
+    let body: Value = response.json().await?;
+    let error = body["error"].as_str().expect("error field").to_string();
+    Ok((status, error))
+}
+
+async fn update_events(server: &TestServer, body: &Value) -> Result<Vec<Value>> {
+    let response = server.post_json("/api/update", body).await?;
+    let status = response.status();
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let text = response.text().await?;
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).map_err(Into::into))
+        .collect()
+}
+
+fn compiled_roots(events: &[Value]) -> Vec<(String, String)> {
+    let mut roots: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|event| {
+            let kind = event["event"].as_str()?;
+            if !matches!(kind, "added" | "updated" | "unchanged") {
+                return None;
+            }
+            Some((
+                event["media_type"].as_str()?.to_string(),
+                event["dir"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    roots.sort();
+    roots
+}
+
 /// `GET /api/init` returns the same snapshot fields as the socket bootstrap.
 /// This catches missing fields or entity data in the HTTP snapshot.
 #[tokio::test]
@@ -75,24 +113,124 @@ async fn reset_rebuilds_the_index() -> Result<()> {
     server.shutdown().await
 }
 
-/// A scope that matches no entity fails the pass, and the stream still ends
-/// with `Finished` so the CLI reports the failure.
+/// The update route runs one forced pass over every discovered root across
+/// Media types, and an empty body is a clean pass.
+///
+/// The failure this catches is a pass that drops a root of another Media type
+/// or reports a failure on a clean pass.
 #[tokio::test]
-async fn update_stream_reports_a_failing_scope() -> Result<()> {
+async fn update_route_covers_every_discovered_root() -> Result<()> {
+    let env = TestEnv::new("multi_type")?;
+    env.write(
+        "library/A/album.toml",
+        "album = \"Album A\"\nalbumartist = \"Artist\"\n",
+    )?;
+    env.write("library/A/book.toml", "title = \"Book A\"\n")?;
+    env.write(
+        "library/B/album.toml",
+        "album = \"Album B\"\nalbumartist = \"Artist\"\n",
+    )?;
+    let dir_a = env
+        .path("library/A")
+        .canonicalize()?
+        .to_string_lossy()
+        .into_owned();
+    let dir_b = env
+        .path("library/B")
+        .canonicalize()?
+        .to_string_lossy()
+        .into_owned();
+    let mut server = TestServer::start(&env).await?;
+
+    let events = update_events(&server, &json!({ "force": true })).await?;
+    assert_eq!(
+        compiled_roots(&events),
+        vec![
+            ("album".to_string(), dir_a.clone()),
+            ("album".to_string(), dir_b.clone()),
+            ("book".to_string(), dir_a),
+        ]
+    );
+
+    let events = update_events(&server, &json!({})).await?;
+    assert_eq!(events.last().expect("finished")["event"], json!("finished"));
+    assert_eq!(events.last().expect("finished")["failed"], json!(0));
+
+    server.shutdown().await
+}
+
+/// The update body carries only `force` and `jobs`. An unknown body field is
+/// a wrong shape and fails 422 with a JSON error naming the field.
+///
+/// The failure this catches is a rejected valid body or an unknown field with
+/// the wrong status or error text.
+#[tokio::test]
+async fn update_route_accepts_force_and_jobs_and_refuses_unknown_fields() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
 
-    let events = server
-        .post_ndjson(
-            "/api/update",
-            &json!({ "path": env.path("library/missing").to_string_lossy() }),
-        )
+    let accepted = server
+        .post_json("/api/update", &json!({ "force": true, "jobs": 1 }))
         .await?;
+    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    let stream = accepted.text().await?;
+    assert!(stream.contains("\"finished\""), "{stream}");
 
-    assert_eq!(events[0]["event"], json!("failed"));
-    assert_eq!(events.last().expect("finished")["event"], json!("finished"));
-    assert_eq!(events.last().expect("finished")["failed"], json!(1));
+    let refused = server
+        .post_json("/api/update", &json!({ "extra": true, "force": true }))
+        .await?;
+    let (status, error) = json_error(refused).await?;
+    assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(error.contains("extra"), "{error}");
+
+    server.shutdown().await
+}
+
+/// Missing or non-JSON content types, malformed JSON, and wrong shapes keep
+/// the standard JSON rejection codes with a JSON error body.
+///
+/// The failure this catches is a route that accepts a non-JSON body or returns
+/// the wrong status for a body shape error.
+#[tokio::test]
+async fn update_route_keeps_standard_json_rejection_codes() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let missing_type = server
+        .client()
+        .post(server.url("/api/update"))
+        .body("{}")
+        .send()
+        .await?;
+    let (status, _) = json_error(missing_type).await?;
+    assert_eq!(status, reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let non_json = server
+        .client()
+        .post(server.url("/api/update"))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body("{}")
+        .send()
+        .await?;
+    let (status, _) = json_error(non_json).await?;
+    assert_eq!(status, reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let malformed = server
+        .client()
+        .post(server.url("/api/update"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body("{")
+        .send()
+        .await?;
+    let (status, _) = json_error(malformed).await?;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+
+    for body in [json!({ "jobs": "two" }), json!({ "force": "yes" })] {
+        let wrong_shape = server.post_json("/api/update", &body).await?;
+        let (status, _) = json_error(wrong_shape).await?;
+        assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
 
     server.shutdown().await
 }

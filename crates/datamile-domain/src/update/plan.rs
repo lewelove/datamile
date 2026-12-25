@@ -12,20 +12,11 @@ use crate::schema::DiscoveredRoot;
 use crate::stat::{root_is_dirty, walk_files};
 
 fn in_scope(root: &DiscoveredRoot, scope: &UpdateScope) -> bool {
-    let covers_type = |media_type: &Option<String>| {
-        media_type
-            .as_ref()
-            .is_none_or(|name| name == &root.media_type)
-    };
-
     match scope {
-        UpdateScope::All { media_type } => covers_type(media_type),
-        UpdateScope::Paths { paths, media_type } => {
-            covers_type(media_type)
-                && paths
-                    .iter()
-                    .any(|path| root.dir.starts_with(path) || path.starts_with(&root.dir))
-        }
+        UpdateScope::All => true,
+        UpdateScope::Removal { paths } => paths
+            .iter()
+            .any(|path| root.dir.starts_with(path) || path.starts_with(&root.dir)),
         UpdateScope::Entities(entities) => entities
             .iter()
             .any(|key| key.media_type == root.media_type && key.dir == root.dir),

@@ -12,7 +12,7 @@ use datamile_domain::{ActionInput, ActionTarget, ActionTargets};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::error_response;
+use super::{JsonStatus, error_response, json_body};
 use crate::state::{ActionMode, ActionResolution, ActionTargetError, ServerState};
 
 const UPDATE_HINT: &str = "run 'datamile update'";
@@ -47,11 +47,9 @@ pub(crate) async fn run(
     State(state): State<Arc<ServerState>>,
     payload: Result<Json<XRequest>, JsonRejection>,
 ) -> Response {
-    let request = match payload {
-        Ok(Json(request)) => request,
-        Err(rejection) => {
-            return error_response(json_error_status(&rejection), &rejection.body_text());
-        }
+    let request = match json_body(payload, JsonStatus::ActionRoute) {
+        Ok(request) => request,
+        Err(response) => return response,
     };
 
     let config = state.config_snapshot().await;
@@ -147,15 +145,5 @@ fn target_error_response(error: ActionTargetError) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("target resolution failed: {message}"),
         ),
-    }
-}
-
-/// A non-JSON body is `415`, a shape error in the JSON body is `400`, and a
-/// broken JSON body is `422`.
-const fn json_error_status(rejection: &JsonRejection) -> StatusCode {
-    match rejection {
-        JsonRejection::MissingJsonContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        JsonRejection::JsonDataError(_) => StatusCode::BAD_REQUEST,
-        _ => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }

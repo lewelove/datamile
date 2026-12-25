@@ -13,6 +13,10 @@ use std::time::Duration;
 use serde_json::Value;
 use tempfile::TempDir;
 
+mod common;
+
+use common::{stderr, write};
+
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
 
@@ -199,14 +203,6 @@ fn set_mode(dir: &Path, mode: u32) {
     std::fs::set_permissions(dir, permissions).expect("chmod entity dir");
 }
 
-fn write(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("mk dir");
-    }
-
-    std::fs::write(path, content).expect("write file");
-}
-
 /// One album media type whose id and tag come from `album.toml`, so a broken
 /// manifest fails that entity during the compile.
 fn config(root: &Path, library: &Path) -> String {
@@ -245,10 +241,6 @@ end)
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// The album id of one compact Lock line.

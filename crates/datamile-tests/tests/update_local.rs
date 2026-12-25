@@ -31,32 +31,9 @@ fn local_pass(
     engine: &MediaEngine,
     force: ForceMode,
 ) -> Result<(PassResult, Vec<UpdateEvent>)> {
-    run_local_pass(engine, None, force)
-}
-
-/// One pass scoped to `path`.
-fn path_pass(
-    engine: &MediaEngine,
-    path: &Path,
-    force: ForceMode,
-) -> Result<(PassResult, Vec<UpdateEvent>)> {
-    run_local_pass(engine, Some(path), force)
-}
-
-fn run_local_pass(
-    engine: &MediaEngine,
-    path: Option<&Path>,
-    force: ForceMode,
-) -> Result<(PassResult, Vec<UpdateEvent>)> {
     let recorder = Recorder::default();
-    let result = datamile_domain::update::run_local(
-        &engine.shared(),
-        path.map(Path::to_path_buf),
-        None,
-        force,
-        None,
-        &recorder,
-    )?;
+    let result =
+        datamile_domain::update::run_local(&engine.shared(), force, None, &recorder)?;
     Ok((result, recorder.events.into_inner().expect("events")))
 }
 
@@ -278,53 +255,69 @@ fn returning_root_is_added_and_its_lock_is_not_rewritten() -> Result<()> {
     Ok(())
 }
 
-/// A scoped pass compiles only its path but still reports global removals.
+/// A shared directory with one album root and one book root.
+fn shared_type_fixture() -> Result<TestEnv> {
+    let env = TestEnv::new("multi_type")?;
+    env.write(
+        "library/A/album.toml",
+        "album = \"Album A\"\nalbumartist = \"Artist\"\n",
+    )?;
+    env.write("library/A/book.toml", "title = \"Book A\"\n")?;
+    Ok(env)
+}
+
+/// A full pass covers every root, including two Media types in one directory.
+///
+/// The failure this catches is a pass that compiles only one Media type in a
+/// shared directory.
 #[test]
-fn scoped_pass_reports_global_removals() -> Result<()> {
-    let env = fixture()?;
-    env.add_album("A", &["01.flac"])?;
-    env.add_album("B", &["01.flac"])?;
+fn full_pass_covers_every_type_in_a_shared_directory() -> Result<()> {
+    let env = shared_type_fixture()?;
+    env.write(
+        "library/A/album.toml",
+        "album = \"Album A2\"\nalbumartist = \"Artist\"\n",
+    )?;
+    env.write("library/A/book.toml", "title = \"Book A2\"\n")?;
+    let engine = media::media_engine(&env)?;
+
+    let (result, events) = local_pass(&engine, ForceMode::Force)?;
+
+    assert_eq!(result.discovered, 2);
+    assert_eq!(result.added, 2);
+    assert_eq!(
+        event_count(&events, |event| matches!(event, UpdateEvent::Added { .. })),
+        2
+    );
+    assert_eq!(
+        env.read_lock("A", "album")?["album"]["id"],
+        json!("Artist - Album A2")
+    );
+    assert_eq!(env.read_lock("A", "book")?["book"]["id"], json!("Book A2"));
+    Ok(())
+}
+
+/// A pass reports removals of every Media type and keeps clean siblings in a
+/// shared directory unchanged.
+///
+/// The failure this catches is a pass that drops the other Media type's
+/// removal or recompiles a clean sibling.
+#[test]
+fn pass_reports_removals_of_every_media_type() -> Result<()> {
+    let env = shared_type_fixture()?;
+    env.write("library/B/book.toml", "title = \"Book B\"\n")?;
     let engine = media::media_engine(&env)?;
     local_pass(&engine, ForceMode::Force)?;
 
     env.remove("library/B")?;
-    env.write("library/A/01.flac", "changed audio")?;
-
-    // Reload so B is no longer a discovered root; the pass must still report
-    // it as a removal.
     let engine = media::media_engine(&env)?;
-    let (result, events) =
-        path_pass(&engine, &env.library().join("A"), ForceMode::Preserve)?;
+    let (result, events) = local_pass(&engine, ForceMode::Preserve)?;
 
-    assert_eq!(result.updated, 1, "A is in scope and changed");
-    assert_eq!(result.removed, 1, "B is out of scope but still removed");
-    assert_eq!(
-        event_count(&events, |event| matches!(
-            event,
-            UpdateEvent::Removed { .. }
-        )),
-        1
-    );
-
-    Ok(())
-}
-
-/// A path that matches no root entity is an error, not a clean pass.
-#[test]
-fn scoped_pass_with_no_matching_root_is_an_error() -> Result<()> {
-    let env = fixture()?;
-    env.add_album("A", &["01.flac"])?;
-    let engine = media::media_engine(&env)?;
-    local_pass(&engine, ForceMode::Force)?;
-
-    let error = path_pass(&engine, &env.library().join("missing"), ForceMode::Preserve)
-        .expect_err("a path that matches nothing must be an error");
-
-    assert!(
-        format!("{error}").contains("no root entity"),
-        "unexpected error: {error}"
-    );
-
+    assert_eq!(result.removed, 1);
+    assert_eq!(result.unchanged, 2);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Removed { media_type, .. } if media_type == "book"
+    )));
     Ok(())
 }
 

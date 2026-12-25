@@ -10,7 +10,7 @@ let {
 } = $props();
 </script>
 
-<div class="panel-shell" class:left={side === "left"} class:right={side === "right"}>
+<div class={["panel-shell", { left: side === "left", right: side === "right" }]}>
   <div class="panel-inner">
     {@render children?.()}
   </div>

@@ -20,8 +20,7 @@ let showImage = $derived(Boolean(srcUrl) && loadedUrl === srcUrl);
 </script>
 
 <div
-  class="clear-cover-wrapper"
-  class:has-image={showImage}
+  class={["clear-cover-wrapper", { "has-image": showImage }]}
   style:width="{width}px"
   style:height="{height}px"
 >

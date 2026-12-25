@@ -165,19 +165,21 @@ onMount(() => {
 
 <main tabindex="-1">
   <div
-    class="view-layer home"
-    class:visible={isHomeVisible}
-    class:active={isHomeActive}
+    class={["view-layer home", { visible: isHomeVisible, active: isHomeActive }]}
     aria-hidden={!isHomeActive}
   >
     <HomeView />
   </div>
 
   <div
-    class="view-layer queue"
-    class:visible={isQueueVisible}
-    class:active={isQueueActive}
-    class:instant={isQueueInstant}
+    class={[
+      "view-layer queue",
+      {
+        visible: isQueueVisible,
+        active: isQueueActive,
+        instant: isQueueInstant
+      }
+    ]}
     aria-hidden={!isQueueActive}
   >
     <QueueView />

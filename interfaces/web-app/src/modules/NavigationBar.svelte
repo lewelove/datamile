@@ -15,8 +15,7 @@ async function handleOpenConfig() {
 {#snippet NavButton({ icon, tab }: { icon: string; tab: string })}
   <button
     type="button"
-    class="v-btn-icon v-sidebar-button"
-    class:active={nav.activeTab === tab}
+    class={["v-btn-icon v-sidebar-button", { active: nav.activeTab === tab }]}
     onclick={() => setTab(tab)}
     title={tab}
   >
@@ -24,7 +23,7 @@ async function handleOpenConfig() {
   </button>
 {/snippet}
 
-<nav class="nav-bar" class:transparent={variant === "transparent"}>
+<nav class={["nav-bar", { transparent: variant === "transparent" }]}>
   <div class="nav-top-section">
     <div class="nav-group top">
       {@render NavButton({ icon: "house", tab: "home" })}

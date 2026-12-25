@@ -30,7 +30,7 @@ function startResizing() {
   <NavigationBar />
 
   <div class="workspace">
-    <section class="plane home-grid" class:resizing={isResizing}>
+    <section class={["plane home-grid", { resizing: isResizing }]}>
       <AlbumGrid
         albums={view.rows}
         version={view.viewVersion}
@@ -40,7 +40,7 @@ function startResizing() {
       />
     </section>
 
-    <aside class="sidebar-shell right" class:dormant={isModalVisible}>
+    <aside class={["sidebar-shell right", { dormant: isModalVisible }]}>
       <div class="sidebar-panel">
         <button
           type="button"

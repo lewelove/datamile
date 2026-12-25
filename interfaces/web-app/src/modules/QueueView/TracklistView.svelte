@@ -63,10 +63,12 @@ let isMultiDiscAlbum = $derived(
 
 <div class="tracklist-container">
   {#each tracks as track, i (track.id)}
-    {@const showDiscHeader = isMultiDiscAlbum && (i === 0 || track.discNo !== tracks[i - 1].discNo)}
+    {let showDiscHeader = $derived(
+      isMultiDiscAlbum && (i === 0 || track.discNo !== tracks[i - 1].discNo)
+    )}
 
     {#if showDiscHeader}
-      <div class="disc-header-row" class:first-disc={i === 0}>
+      <div class={["disc-header-row", { "first-disc": i === 0 }]}>
         <span class="disc-label">Disc {track.discNo}</span>
         <div class="disc-header-right">
           <span class="v-mono disc-duration-label">{getDiscDuration(tracks, track.discNo)}</span>
@@ -75,8 +77,7 @@ let isMultiDiscAlbum = $derived(
     {/if}
 
     <div
-      class="v-track-row track-row"
-      class:active={track.isActive}
+      class={["v-track-row track-row", { active: track.isActive }]}
       role="presentation"
       onclick={(e) => {
         if (e.detail > 1) {

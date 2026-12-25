@@ -42,7 +42,7 @@ let isPlaying = $derived(player.isPlaying);
 let moduleWidth = $state(0);
 </script>
 
-<div class="queue-view-container" class:shader-off={!isShaderOn} style={queueContainerStyle}>
+<div class={["queue-view-container", { "shader-off": !isShaderOn }]} style={queueContainerStyle}>
   <BackgroundShader colors={palette} coverSize={moduleWidth} visible={isViewVisible} {isPlaying} />
 
   <div class="queue-layout">

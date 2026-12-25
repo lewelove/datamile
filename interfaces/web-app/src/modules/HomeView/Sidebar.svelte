@@ -115,22 +115,20 @@ function toggleExpand(value: string) {
 </script>
 
 {#snippet TreeNode(item: BucketTreeNode, idPrefix: string, depth: number)}
-  {@const hasChildren = Boolean(item.children && item.children.length > 0)}
-  {@const isExpanded = expandedNodes.has(item.value)}
-  {@const activeGroup = view.activeSidebarGroup}
-  {@const currentBucketValue =
-    Boolean(activeGroup) && view.activeBucket.group === activeGroup
-      ? view.activeBucket.value
-      : null}
-  {@const isActive = currentBucketValue !== null && currentBucketValue === item.value}
+  {let hasChildren = $derived(Boolean(item.children && item.children.length > 0))}
+  {let isExpanded = $derived(expandedNodes.has(item.value))}
+  {let activeGroup = $derived(view.activeSidebarGroup)}
+  {let currentBucketValue = $derived(
+    Boolean(activeGroup) && view.activeBucket.group === activeGroup ? view.activeBucket.value : null
+  )}
+  {let isActive = $derived(currentBucketValue !== null && currentBucketValue === item.value)}
 
   <div class="v-tree-node">
-    <div class="v-tree-row" class:active={isActive} style:padding-left="{depth * 8}px">
+    <div class={["v-tree-row", { active: isActive }]} style:padding-left="{depth * 8}px">
       <button
         type="button"
         id="sidebar-item-{idPrefix}"
-        class="v-sidebar-item"
-        class:active={isActive}
+        class={["v-sidebar-item", { active: isActive }]}
         onclick={() => view.applyBucket(item.value)}
       >
         <span class="v-truncate label" title={item.label}>{item.label}</span>
@@ -142,8 +140,7 @@ function toggleExpand(value: string) {
       {#if hasChildren}
         <button
           type="button"
-          class="v-tree-toggle"
-          class:active={isActive}
+          class={["v-tree-toggle", { active: isActive }]}
           onclick={() => toggleExpand(item.value)}
           title={isExpanded ? "Collapse" : "Expand"}
         >
@@ -179,10 +176,9 @@ function toggleExpand(value: string) {
           <div class="v-button-wrapper v-flex-grow">
             <button
               type="button"
-              class="v-btn-icon v-sidebar-button v-btn-menu"
+              class={["v-btn-icon v-sidebar-button v-btn-menu", { active: isCabinetMenuOpen }]}
               popovertarget="cabinet-menu"
               title="Cabinet"
-              class:active={isCabinetMenuOpen}
             >
               <span class="v-truncate btn-label iconless">{cabinetLabel}</span>
               <span class="icon end-icon"
@@ -201,9 +197,14 @@ function toggleExpand(value: string) {
               {#each cabinets as entry (presetKey(entry.ref))}
                 <button
                   type="button"
-                  class="v-menu-item"
-                  class:selected={view.activeCabinet !== null &&
-                    presetKey(view.activeCabinet) === presetKey(entry.ref)}
+                  class={[
+                    "v-menu-item",
+                    {
+                      selected:
+                        view.activeCabinet !== null &&
+                        presetKey(view.activeCabinet) === presetKey(entry.ref)
+                    }
+                  ]}
                   onclick={() => selectCabinet(entry.ref)}
                 >
                   {entry.label}
@@ -216,10 +217,9 @@ function toggleExpand(value: string) {
         <div class="v-button-wrapper v-flex-grow">
           <button
             type="button"
-            class="v-btn-icon v-sidebar-button v-btn-menu"
+            class={["v-btn-icon v-sidebar-button v-btn-menu", { active: isPresetMenuOpen }]}
             popovertarget="preset-menu"
             title="Library"
-            class:active={isPresetMenuOpen}
           >
             <span class="v-truncate btn-label iconless">{presetLabel}</span>
             <span class="icon end-icon"
@@ -238,9 +238,14 @@ function toggleExpand(value: string) {
             {#each libraries as entry (presetKey(entry.ref))}
               <button
                 type="button"
-                class="v-menu-item"
-                class:selected={view.activePreset !== null &&
-                  presetKey(view.activePreset) === presetKey(entry.ref)}
+                class={[
+                  "v-menu-item",
+                  {
+                    selected:
+                      view.activePreset !== null &&
+                      presetKey(view.activePreset) === presetKey(entry.ref)
+                  }
+                ]}
                 onclick={() => selectLibrary(entry.ref)}
               >
                 {entry.label}
@@ -256,10 +261,9 @@ function toggleExpand(value: string) {
         <div class="v-button-wrapper v-flex-grow">
           <button
             type="button"
-            class="v-btn-icon v-sidebar-button v-btn-menu"
+            class={["v-btn-icon v-sidebar-button v-btn-menu", { active: isFilterMenuOpen }]}
             popovertarget="filter-menu"
             title="Filter"
-            class:active={isFilterMenuOpen}
           >
             <span class="icon start-icon">texture</span>
             <span class="v-truncate btn-label">{filterLabel}</span>
@@ -279,8 +283,7 @@ function toggleExpand(value: string) {
             {#each filterItems as { key, label } (key)}
               <button
                 type="button"
-                class="v-menu-item"
-                class:selected={view.activeFilter === key}
+                class={["v-menu-item", { selected: view.activeFilter === key }]}
                 onclick={() => selectFilter(key)}
               >
                 {label}
@@ -296,10 +299,9 @@ function toggleExpand(value: string) {
         <div class="v-button-wrapper v-flex-grow">
           <button
             type="button"
-            class="v-btn-icon v-sidebar-button v-btn-menu"
+            class={["v-btn-icon v-sidebar-button v-btn-menu", { active: isGroupMenuOpen }]}
             popovertarget="group-menu"
             title="Group By"
-            class:active={isGroupMenuOpen}
           >
             <span class="icon start-icon">stack_group</span>
             <span class="v-truncate btn-label">{groupLabel}</span>
@@ -319,8 +321,7 @@ function toggleExpand(value: string) {
             {#each groupItems as { key, label } (key)}
               <button
                 type="button"
-                class="v-menu-item"
-                class:selected={view.activeSidebarGroup === key}
+                class={["v-menu-item", { selected: view.activeSidebarGroup === key }]}
                 onclick={() => selectGroup(key)}
               >
                 {label}
@@ -336,10 +337,9 @@ function toggleExpand(value: string) {
         <div class="v-button-wrapper v-flex-grow">
           <button
             type="button"
-            class="v-btn-icon v-sidebar-button v-btn-menu"
+            class={["v-btn-icon v-sidebar-button v-btn-menu", { active: isSortMenuOpen }]}
             popovertarget="sort-menu"
             title="Sort By"
-            class:active={isSortMenuOpen}
           >
             <span class="icon start-icon">swap_vert</span>
             <span class="v-truncate btn-label">{sortLabel}</span>
@@ -358,8 +358,7 @@ function toggleExpand(value: string) {
             {#if isCabinetsMode}
               <button
                 type="button"
-                class="v-menu-item"
-                class:selected={view.activeOrder === null}
+                class={["v-menu-item", { selected: view.activeOrder === null }]}
                 onclick={() => selectCabinetOrder(null)}
               >
                 Original
@@ -368,8 +367,7 @@ function toggleExpand(value: string) {
             {#each orderItems as { key, label } (key)}
               <button
                 type="button"
-                class="v-menu-item"
-                class:selected={view.activeOrder === key}
+                class={["v-menu-item", { selected: view.activeOrder === key }]}
                 onclick={() => selectOrderItem(key)}
               >
                 {label}
@@ -384,7 +382,7 @@ function toggleExpand(value: string) {
           onclick={toggleDirection}
           title={isReverse ? "Reverse Order" : "Default Order"}
         >
-          <span class="icon order-arrow" class:mirrored={isReverse}>arrow_shape_up_stack</span>
+          <span class={["icon order-arrow", { mirrored: isReverse }]}>arrow_shape_up_stack</span>
         </button>
       </div>
     {/if}
@@ -396,9 +394,14 @@ function toggleExpand(value: string) {
         {#each shelves as shelf (presetKey(shelf.ref))}
           <button
             type="button"
-            class="v-sidebar-item"
-            class:active={view.activePreset !== null &&
-              presetKey(view.activePreset) === presetKey(shelf.ref)}
+            class={[
+              "v-sidebar-item",
+              {
+                active:
+                  view.activePreset !== null &&
+                  presetKey(view.activePreset) === presetKey(shelf.ref)
+              }
+            ]}
             onclick={() => selectShelf(shelf.ref)}
           >
             <span class="v-truncate label" title={shelf.label}>{shelf.label}</span>

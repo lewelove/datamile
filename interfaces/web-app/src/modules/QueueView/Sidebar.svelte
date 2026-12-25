@@ -35,8 +35,7 @@ async function handleFocus() {
       {#if hasPalette}
         <button
           type="button"
-          class="v-btn-icon v-sidebar-button"
-          class:active={view.isShaderEnabled}
+          class={["v-btn-icon v-sidebar-button", { active: view.isShaderEnabled }]}
           disabled={isStopped}
           onclick={() => view.toggleShader()}
           title="Toggle Shader"

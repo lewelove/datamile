@@ -5,14 +5,16 @@ Code homes: crates/datamile-mpd, crates/datamile-domain, crates/datamile-server
 
 Playback changes are configuration Actions. They call the `d.mpd` primitives to
 read and change an MPD session. One state pipeline builds one session object
-from the last raw MPD sample and the current Entity index. The socket carries
-that object in its session frames. There is no playback read route.
+from the active MPD service view and the current Entity index. The socket
+carries that object or `null` in its session frames. There is no playback read
+route.
 
 ## `d.mpd` namespace
 
 `d.mpd` exists in the Action VM only.
 
-- `d.mpd.state()` returns the current session object.
+- `d.mpd.state()` returns the current session object, or `nil` when no
+  session object exists.
 - Every other function returns nothing on success and raises a Lua error on
   failure.
 - When MPD is disabled, every `d.mpd` call fails with an error that names MPD
@@ -41,7 +43,7 @@ and the argument.
 
 | Function | `mpd_client` command | Effect |
 | --- | --- | --- |
-| `d.mpd.state()` | none | Returns the current session object. Reads no MPD connection. |
+| `d.mpd.state()` | none | Returns the current session object, or `nil` when it is absent. Reads no MPD connection. |
 | `d.mpd.replace(paths, { start = 0 })` | One command list: `ClearQueue`, `Add::uri(uri)` per path, `Play::song(Song::Position(pos))` | Clears the queue, adds all paths, starts at the 0-based `start` position. |
 | `d.mpd.add(paths, { at })` | `Add::uri(uri).at(SongPosition(at + i))` per path when `at` is present, else `Add::uri(uri)` per path | Appends paths, or inserts them at the 0-based position `at`, keeping input order. |
 | `d.mpd.remove(id)` | `Delete::id(SongId)` | Removes one queue item by id. |
@@ -78,7 +80,8 @@ Rules:
 - `seek_by` uses the `Forward` variant for a positive value and `Backward` for
   a negative value.
 - `state()` returns the same object as the full `SESSIONS` frame `mpd` field,
-  built at call time from the last raw sample and the current Entity index.
+  or `nil` when that field is `null`, built at call time from the active
+  sample, translation base, and current Entity index.
 
 ## Paths and `music_directory`
 
@@ -98,7 +101,7 @@ absolute path.
 ## Session object
 
 One session object is the `mpd` field of a full `SESSIONS` frame and the value
-of `d.mpd.state()`:
+of `d.mpd.state()` when a session exists:
 
 ```json
 {
@@ -166,37 +169,19 @@ Owner rules:
 - An unindexed path and a remote URL have `owners: []`.
 - A client joins a queue item or the current item to Entity data by its
   `owners` `(media, id)` pair. The Entity tags, objects, images, and nodes come
-  from a View. The item `tags` stay as the fallback when there is no owner or
-  no tree.
+  from a View. Raw item `tags` stay on the session object and are not Entity
+  display data.
 
 The object is a direct projection of `mpd_client`'s `Status` and `Queue`
 types; `playback/mpd.md` owns the source table.
 
-### Empty session
+### Absent session
 
-With `mpd.enabled` true and no raw MPD sample yet, the session object is the
-empty session:
-
-```json
-{
-  "state": "stopped",
-  "volume": 0,
-  "repeat": false,
-  "random": false,
-  "single": "disabled",
-  "consume": false,
-  "crossfade": 0,
-  "elapsed": 0.0,
-  "duration": null,
-  "current": null,
-  "items": []
-}
-```
-
-The server sends this object as the full `SESSIONS` frame after `INIT`, and
-`d.mpd.state()` returns it, until the first sample arrives. With `mpd.enabled`
-false there is no session object: the frame carries `"mpd": null` and every
-`d.mpd` call fails as disabled.
+A session object exists only while the active MPD service has a sample. When
+MPD is disabled, disconnected, or has no sample, the session object is absent.
+A session frame carries `"mpd": null` for the absent session. `d.mpd.state()`
+returns `nil` when MPD is enabled and no session exists. Every `d.mpd` call
+fails as disabled when MPD is disabled.
 
 ## Elapsed time
 
@@ -220,26 +205,34 @@ frames.
 
 ## One state pipeline
 
-All playback state goes through one builder. It takes the last raw MPD sample
-and the current Entity index and builds the session object.
+All playback state goes through one builder. It takes one service view of the
+active sample or its absence and the translation base, plus the current Entity
+owner lookup, and builds the session object. One build uses one service view,
+so a base change and a sample cannot mix inside one object.
 
-- A new MPD sample arrives on a `Player`, `Queue`, or `Options` subsystem change
-  or after a successful `d.mpd` command. The builder publishes one session
-  frame. `wire/ws.md` owns the choice between `SESSIONS` and `SESSIONS_DELTA`.
-- A publish that changes the Entity index (an Update pass, a Reload, or a
-  Reset) rebuilds the item owners from the last raw sample. When the rebuilt
-  owners differ from the owners of the previous session object, the publish
-  carries one session frame. That frame follows the update and View frames and
-  carries the same `revision`. When the owners are equal, the publish carries
-  no session frame.
+- A new active sample publishes one session frame.
+- Connection loss clears the active sample. The session becomes absent, and
+  the publish carries a full `SESSIONS` frame with `"mpd": null`.
+- The first sample after a reconnect publishes a full `SESSIONS` frame.
+- Every committed state publish carries one session frame. Its `mpd` value is
+  the current session object, or `null` when the session is absent. Between
+  two session objects, `wire/ws.md` owns the choice between `SESSIONS` and
+  `SESSIONS_DELTA`. A change between an object and `null` uses a full
+  `SESSIONS` frame.
+- A reload rebuilds the session from the active sample, the translation base
+  of the committed configuration, and the current Entity owners. A
+  `music_directory` change keeps the sample and updates only that base. Entity
+  records and Locks do not change.
+- An Entity index publish rebuilds each item `owners` from the current index.
+  The other item fields stay from the sample. An unindexed path keeps
+  `owners: []`. The session item and its queue row stay present, and the
+  builder never invents an owner or an absent session.
 - A new socket gets `INIT` then one full `SESSIONS` frame built from the current
-  state, both at the current revision. A connect requests no MPD sample: the
-  MPD actor keeps the last sample current.
-- With `mpd.enabled` false, no MPD actor runs and the full `SESSIONS` frame
-  carries `"mpd": null`.
+  state, both at the current revision. A connect requests no MPD sample. The
+  active run keeps the current sample.
 - A failed `d.mpd` call raises an error and publishes nothing.
 - One publish carries at most one session frame. `wire/ws.md` owns the frame
-  envelope, `base`, merge rules, revision, and order.
+envelope, `base`, merge rules, revision, and order.
 
 ## Playback Actions
 

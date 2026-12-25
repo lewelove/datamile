@@ -15,15 +15,15 @@ and the watcher.
    object cache directory.
 3. Scan Lock files on disk, evaluate Logic for every Entity in one batch,
    and build the Entity index. The first Entity upsert error fails startup.
-4. Start the MPD actor when `mpd.enabled`. Otherwise install a no-op MPD
-   engine.
+4. Apply the MPD reconcile rule from `playback/mpd.md` from the Off state
+   to the loaded configuration.
 5. Run one full update pass (`UpdateScope::All`, `ForceMode::Preserve`).
    A pass error logs `Startup auto-update error` and startup continues.
 6. Start the watcher and complete its initial watch sync.
-7. Bind the listener and begin serving.
+7. Bind the listener, start the MPD session bridge, and begin serving.
 
 The listener accepts only after the index is built, the first update pass
-has run, and the watches are active.
+has run, the MPD service is installed, and the watches are active.
 
 The bind address is `server.host` and `default_port(server.port)`, so a
 configured port `0` binds port 8000.
@@ -54,8 +54,10 @@ reads the holder and compares the server identity as described in
 
 ## Shutdown
 
-The server ends on its shutdown signal. The watcher and the MPD tasks end
-with it. A graceful end returns success and releases the instance lock.
+The server ends on its shutdown signal. Shutdown makes the active MPD run
+inactive, requests its stop signal, and ends the watcher and MPD tasks. A
+graceful end returns success and releases the instance lock and publishes no
+session frame.
 When a configuration reload resolves a different bind address, the server
 logs `bound address changed from <old> to <new>; stopping so the next
 start binds it` and requests shutdown.
@@ -118,15 +120,28 @@ for the pass. The body is the update event stream described below.
 
 Reloads the configuration. No request body is read.
 
-- On success: swap the configuration, Lua VM, Logic units, chunks,
-  bitmaps, and index together, clear the last reload error, advance the
-  revision and publish `CONFIG_UPDATE`, then answer 200 `{"status": "ok"}`.
-- On failure: keep the previous configuration, VM, and index active,
-  record the reload error in the server identity, log it, and answer 500
-  with the error text.
+- On success: inside the server commit gate, swap the configuration, Lua VM,
+  Logic units, chunks, bitmaps, and index together, and apply the MPD
+  reconcile rule from `playback/mpd.md` to the new configuration. Then clear
+  the last reload error, advance the revision, publish `CONFIG_UPDATE`, the
+  View frames, and one session frame, and answer 200 `{"status": "ok"}`.
+- On failure: keep the previous configuration, VM, index, MPD run, sample,
+  and session active, record the reload error in the server identity, log it,
+  and answer 500 with the error text.
 - A changed bind address requests shutdown after the response.
 
 A reload runs no update pass.
+
+### Server commit gate
+
+One server commit gate orders Actions and reload commits. An Action holds the
+read side for its whole run. A reload holds the write side while it installs
+the new configuration, VM, Logic state, Entity index, and MPD service state,
+and while it builds the publish payload. An Action therefore sees one
+configuration and its matching MPD service from start to end. A failed reload
+releases the gate with the previous state intact. Applying the MPD reconcile
+rule changes no Entity record or Lock. A `music_directory` change updates only
+the MPD service translation base.
 
 ### `POST /api/reset`
 
@@ -245,4 +260,6 @@ A reload runs the same path as `POST /api/reload`. An update pass runs with
 - `library/storage.md` owns atomic writes and the self-write set.
 - `clients/cli.md` owns the CLI commands and the client-side identity
   check.
-- `playback/mpd.md` owns the MPD actor that starts with the server.
+- `playback/mpd.md` owns the MPD service, runs, and reconcile rule. This
+  document owns the commit gate and the server startup, reload, and shutdown
+  steps that apply the rule.

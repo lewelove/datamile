@@ -1,11 +1,11 @@
 # MPD connection
 
-Owns: the MPD connection actor, reconnect rules, observed subsystems, the raw sample from `mpd_client 1.4.1`, and the projection table from `mpd_client` types to the session object.
+Owns: the MPD service, run lifecycle, reconnect rules, observed subsystems, the raw sample from `mpd_client 1.4.1`, and the projection table from `mpd_client` types to the session object.
 Code homes: crates/datamile-mpd, crates/datamile-server
 
-A daemon uses one MPD connection. One actor task owns that connection and
-publishes raw samples. The session object built from a sample is defined in
-`playback/playback.md`.
+A daemon owns one MPD service. The service follows the committed
+configuration, and one active run owns the MPD connection. The session object
+built from a sample is defined in `playback/playback.md`.
 
 ## Configuration
 
@@ -14,28 +14,77 @@ publishes raw samples. The session object built from a sample is defined in
 `mpd.music_directory` is required and absolute when MPD is enabled; the path
 translation rule is in `playback/playback.md`.
 
-## Actor
+## Service and runs
 
-The actor starts with the server when `mpd.enabled` is true. When it is false,
-no actor runs and every MPD call fails with the disabled error.
+The committed configuration gives the service one target:
+
+- Off when `mpd.enabled` is false.
+- On with address `host:port` when `mpd.enabled` is true.
+
+`mpd.music_directory` is the translation base. It is not part of the target
+and it does not select a run.
+
+An On target has one run. A run owns one actor task, one connection attempt
+loop, one command channel, one last sample, one sample bridge, and one stop
+signal. Each run has a unique run id. At most one run is active. A retired run
+publishes nothing.
+
+The action host and the session builder read the current service on every
+call. A service view holds the active run id, the translation base, and the
+active sample.
+
+### Reconcile rule
+
+Startup and every successful reload apply this rule to the committed
+configuration:
+
+- Off to Off: no service change.
+- Off to On: create the run, make it active, then start its actor and sample
+  bridge.
+- On to Off: make the active run inactive first, drop its sample, then request
+  its stop signal.
+- On with address A to On with address B: create run B, make it active in
+  place of run A first, drop the sample, then request run A stop and start run
+  B actor and bridge.
+- On with the same address and a changed `mpd.music_directory`: keep the
+  active run, connection, and last sample. Update only the translation base.
+  Entity records and Locks stay unchanged. The session builder uses the same
+  sample and the current Entity owner lookup.
+- On with the same address and base: no MPD service change.
+
+A failed reload changes no MPD service state. A successful reload applies the
+rule inside the server commit gate in `wire/system.md`.
+
+## Actor and connection
 
 - The command channel holds 32 pending `d.mpd` calls. A sender waits for
-  capacity and does not fail when the actor is gone.
+  capacity.
 - The sample broadcast holds 64 samples. Sending never blocks; with no receiver
   the sample is dropped.
 - The actor connects to `host:port` through `mpd_client::Client::connect` and
   sets the binary limit with `SetBinaryLimit(131072)`.
-- On connect it takes and publishes one sample.
-- Connection loss logs and reconnects after two seconds. A failed connect or
-  handshake also retries after two seconds. A shutdown signal ends the wait and
-  the actor.
+- On connect the actor takes and publishes one sample.
+- Connection loss drops the current sample and logs the loss. The session
+  becomes absent.
+- A failed connect or handshake retries after two seconds. After a connection
+  loss the actor retries after two seconds. The stop signal ends a connection
+  attempt, a reconnect wait, or the connected loop at once.
 - The actor subscribes to `ConnectionEvents`. A `SubsystemChange` on `Player`,
   `Queue`, or `Options` takes and publishes a sample. Other subsystems are
   ignored. `ConnectionClosed` ends the connection.
-- A queued `d.mpd` call runs the matching `mpd_client` command; the command
-  table is in `playback/playback.md`. On success the actor takes and publishes
-  one sample. On failure the call raises a Lua error, logs it, and takes no
+- A `d.mpd` call runs the matching `mpd_client` command; the command table is
+  in `playback/playback.md`. On success the actor takes and publishes one
+  sample. On failure the call raises a Lua error, logs it, and takes no
   sample.
+- A call while no connection is active fails at once with the connection down
+  error and takes no sample.
+- Commands belong to one run. Retiring a run ends its command channel. A
+  queued command fails with the connection down error. A command already in
+  progress finishes on that connection or fails with the connection down
+  error. No command moves to another run.
+- Retiring a run stops its actor and sample bridge. A sample carries its run
+  id. The server accepts a sample only when that run id is active and drops all
+  other samples. Retiring a run drops its sample store.
 - One actor serializes MPD commands: two Actions never send overlapping MPD
   commands.
 
@@ -82,7 +131,8 @@ Tag names are MPD protocol names, such as `Title`, `Artist`, `Album`, `Disc`,
 and `Track`. A tag unknown to `mpd_client` stays under its raw name. The
 `mpd_client` helpers `title()`, `artists()`, and `album()` read the first value
 of the `Title`, `Artist`, and `Album` tags; the session object carries the full
-`tags` map instead of separate text fields.
+`tags` map instead of separate text fields. A client keeps `tags` as raw
+sample data and does not use them as Entity display values.
 
 These `Status` fields are not projected: `next_song`, `playlist_version`,
 `playlist_length` (`items` length gives it), `bitrate`, `update_job`, `error`,
@@ -101,5 +151,5 @@ These `SongInQueue` and `Song` fields are not projected: `range`, `priority`,
 - `wire/ws.md` owns the session frames, `base`, merge rules, revision, and
   order.
 - `model/locations.md` owns owner uniqueness and owner sorting.
-- `wire/system.md` owns the server startup and shutdown that start and stop the
-  actor.
+- `wire/system.md` owns the server commit gate and the startup, reload, and
+  shutdown steps that apply this service rule.

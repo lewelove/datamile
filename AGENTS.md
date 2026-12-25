@@ -66,6 +66,7 @@ default.
 - Web app file: `devenv shell -- bun --cwd interfaces/web-app test tests/path/to/file.test.ts`
 - Web app group: `devenv shell -- bun --cwd interfaces/web-app test tests/library`
 - Web app suite: `devenv shell -- bun --cwd interfaces/web-app run test`
+- Web app client rune suite: `devenv shell -- bun --cwd interfaces/web-app run test:client`
 - Python action: from the changed action directory, run
   `devenv shell -- python3 -m unittest discover -p 'test_*.py'`
 

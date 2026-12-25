@@ -59,8 +59,7 @@ to `"INIT"`.
   "orders": ["az", "default"],
   "facets": { "genre": ["Jazz", "Rock"] },
   "presets": {},
-  "actions": ["play", "queue"],
-  "ui_state": {}
+  "actions": ["play", "queue"]
 }
 ```
 
@@ -73,7 +72,6 @@ to `"INIT"`.
 | `facets` | Facet names in natural name order, each mapped to its ordered facet value list. |
 | `presets` | Every Preset nested by role and name in natural name order, emitted verbatim. |
 | `actions` | Declared Action names in natural name order. |
-| `ui_state` | The saved UI state. A fresh state directory gives `{}`. |
 
 `INIT` replaces all earlier server state for the client.
 

@@ -72,31 +72,6 @@ pub(crate) async fn trigger_reload(State(state): State<Arc<ServerState>>) -> Res
     }
 }
 
-pub(crate) async fn update_state(
-    State(state): State<Arc<ServerState>>,
-    Json(payload): Json<serde_json::Value>,
-) -> Response {
-    let Some(payload) = payload.as_object() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "state must be a JSON object"})),
-        )
-            .into_response();
-    };
-
-    match state.save_ui_state(payload).await {
-        Ok(()) => Json(json!({"status": "saved"})).into_response(),
-        Err(error) => {
-            log::error!("Failed to save the UI state: {error}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error.to_string()})),
-            )
-                .into_response()
-        }
-    }
-}
-
 pub(crate) async fn trigger_reset(State(state): State<Arc<ServerState>>) -> Response {
     log::info!("Rebuilding library database...");
     let start_time = std::time::Instant::now();

@@ -24,7 +24,6 @@ async fn init_route_returns_the_snapshot() -> Result<()> {
         body["actions"],
         json!(["fail", "open_album", "open_folder", "record"])
     );
-    assert_eq!(body["ui_state"], json!({}));
     assert!(body.get("type").is_none());
 
     server.shutdown().await

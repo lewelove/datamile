@@ -9,7 +9,7 @@ script, or the CLI talks to it.
 | View | `/api/view` | [view.md](view.md) |
 | Actions | `/api/x` | [x.md](x.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
-| System | `/api/state`, `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
+| System | `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |
 
 Playback state arrives in the WebSocket `SESSIONS` frame, and playback changes

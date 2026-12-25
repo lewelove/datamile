@@ -117,7 +117,6 @@ async fn init_dispatch_and_generic_frame_errors() -> Result<()> {
     assert_eq!(init["media"], json!(["album"]));
     assert!(init.get("filters").is_some());
     assert!(init.get("presets").is_some());
-    assert!(init.get("ui_state").is_some());
     assert!(init.get("dict").is_none());
 
     for bad in [

@@ -31,11 +31,10 @@ pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
 1. Start the Lua actor thread and load the config on it.
 2. Create the cache and state directories.
 3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
-4. Read the saved UI state from `<state_root>/state.json`.
-5. Start the MPD actor, or use `MpdEngine::unavailable()` when `mpd.enabled`
+4. Start the MPD actor, or use `MpdEngine::unavailable()` when `mpd.enabled`
    is `false`.
-6. Run the first update pass over everything. Existing state is kept.
-7. Start the watcher.
+5. Run the first update pass over everything. Existing state is kept.
+6. Start the watcher.
 
 `run` binds `server.host:server.port` and serves. `run_on` serves on a caller's
 listener, so a test binds `127.0.0.1:0` and never races for a port.

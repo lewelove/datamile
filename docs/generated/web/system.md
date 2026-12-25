@@ -2,35 +2,10 @@
 
 | Method | Path | Effect |
 | --- | --- | --- |
-| `POST` | `/api/state` | merge one object into the saved UI state |
 | `POST` | `/api/update` | run an Update pass and stream its events |
 | `GET` | `/api/identity` | what the Daemon serves |
 | `POST` | `/api/reload` | reload the configuration and Logic manifest |
 | `POST` | `/api/reset` | rebuild the Entity index from the Lock files |
-
-## `POST /api/state`
-
-```json
-{ "sidebarWidth": 300 }
-```
-
-The body must be a JSON object. The Daemon merges its top-level keys into the
-saved UI state and writes `<state_root>/state.json`.
-
-- A key already in the state is replaced.
-- A key the body leaves out keeps its value.
-- The response is `{ "status": "saved" }`.
-
-| Code | When |
-| --- | --- |
-| `200` | The state was saved. |
-| `400` | The body is not valid JSON, or it is not a JSON object. |
-| `403` | The `Host` or `Origin` guard refused the request. |
-| `415` | The body arrived without a JSON content type. |
-| `500` | The saved state is not an object, or the write failed. |
-
-A fresh Daemon starts with `{}`, and booting writes no file. The web app owns
-the defaults, so the Daemon never invents a layout.
 
 ## `POST /api/update`
 
@@ -153,10 +128,6 @@ The route does not compile anything. It reads the Locks the last pass wrote.
 ## Examples
 
 ```sh
-# Save one UI setting.
-curl -s -X POST http://127.0.0.1:8000/api/state \
-  -H 'content-type: application/json' -d '{"sidebarWidth": 300}'
-
 # Run a forced pass and read every line.
 curl -s -N -X POST http://127.0.0.1:8000/api/update \
   -H 'content-type: application/json' -d '{"force": true}'

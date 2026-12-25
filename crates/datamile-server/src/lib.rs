@@ -66,33 +66,6 @@ fn create_directories(cache_root: &Path, state_root: &Path) {
     std::fs::create_dir_all(state_root).ok();
 }
 
-/// The UI state the web app saved last time.
-///
-/// A missing or broken file is `{}`. The web app owns the UI defaults, so the
-/// server never invents a layout the interface did not ask for.
-fn load_state(state_root: &Path) -> serde_json::Value {
-    let state_file = state_root.join("state.json");
-
-    let data = match std::fs::read_to_string(&state_file) {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return json!({});
-        }
-        Err(error) => {
-            log::error!("Cannot read {}: {error}", state_file.display());
-            return json!({});
-        }
-    };
-
-    match serde_json::from_str(&data) {
-        Ok(state) => state,
-        Err(error) => {
-            log::error!("Ignoring invalid {}: {error}", state_file.display());
-            json!({})
-        }
-    }
-}
-
 /// A loaded daemon, ready to serve.
 ///
 /// `load` does every startup step that must finish before the first request:
@@ -106,14 +79,12 @@ pub struct Server {
 
 /// What the blocking startup task hands back to the async side.
 ///
-/// It carries the state that must exist before the first request: the
-/// compiled index, the config snapshot and the UI state read from disk.
+/// It carries the compiled index and the config snapshot.
 /// [`ServerState::new`] turns the snapshot into the shared value it swaps on a
 /// reload.
 pub(crate) struct Startup {
     pub(crate) logic: LogicEngine,
     pub(crate) snapshot: ConfigSnapshot,
-    pub(crate) ui_state: serde_json::Value,
 }
 
 impl Server {
@@ -158,13 +129,8 @@ impl Server {
             }
             startup_actor.apply_facet_values(&mut logic)?;
             logic.build_cache();
-            let ui_state = load_state(&snapshot.state_root);
 
-            Ok::<_, anyhow::Error>(Startup {
-                logic,
-                snapshot,
-                ui_state,
-            })
+            Ok::<_, anyhow::Error>(Startup { logic, snapshot })
         })
         .await
         .context("config load task panicked")??;

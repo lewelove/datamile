@@ -176,8 +176,7 @@ lists keep declaration order.
     "chroma": ["Unsorted", "Monochrome"]
   },
   "presets": {},
-  "actions": ["play", "queue"],
-  "ui_state": {}
+  "actions": ["play", "queue"]
 }
 ```
 

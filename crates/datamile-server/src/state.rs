@@ -239,7 +239,6 @@ pub struct ServerState {
     /// The one config snapshot. A reload replaces the whole value, so a reader
     /// never sees half of the old config next to half of the new one.
     config: RwLock<Arc<ConfigSnapshot>>,
-    ui: RwLock<Value>,
     /// The `Host`/`Origin` allowlist the guard and the CORS policy read.
     allow: std::sync::RwLock<AllowList>,
     /// Why the last config reload failed, if it did. `/api/identity` reports it
@@ -289,11 +288,7 @@ impl ServerState {
         shutdown: ShutdownSignal,
         logic_cost: Arc<PoolCost>,
     ) -> Result<Self> {
-        let Startup {
-            logic,
-            snapshot,
-            ui_state,
-        } = startup;
+        let Startup { logic, snapshot } = startup;
         let render_jobs = render_slots(&snapshot);
         let mpd_enabled = snapshot.state.mpd().enabled;
         let base = if mpd_enabled {
@@ -325,7 +320,6 @@ impl ServerState {
         Ok(Self {
             logic,
             config: RwLock::new(config),
-            ui: RwLock::new(ui_state),
             allow,
             last_reload_error: RwLock::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
@@ -379,7 +373,6 @@ impl ServerState {
         let media = natural_names(config.state.media_types().iter().cloned());
         let actions = natural_names(config.actions.iter().cloned());
         drop(config);
-        let ui_state = self.ui.read().await.clone();
 
         let mut payload = Map::new();
         if let Some(frame_type) = frame_type {
@@ -392,7 +385,6 @@ impl ServerState {
         payload.insert("facets".to_string(), facets_payload(&manifest));
         payload.insert("presets".to_string(), presets_payload(&manifest));
         payload.insert("actions".to_string(), json!(actions));
-        payload.insert("ui_state".to_string(), ui_state);
         Value::Object(payload)
     }
 
@@ -549,33 +541,6 @@ impl ServerState {
 
     fn allow_guard(&self) -> std::sync::RwLockReadGuard<'_, AllowList> {
         self.allow.read().expect("allowlist lock poisoned")
-    }
-
-    /// Merges one `/api/state` object into the UI state and writes it to
-    /// `state.json`.
-    ///
-    /// The caller checks that the request body is a JSON object. A stored state
-    /// that is not an object cannot be merged, so it is reported instead of
-    /// replaced.
-    pub(crate) async fn save_ui_state(&self, payload: &Map<String, Value>) -> Result<()> {
-        let data = {
-            let mut ui = self.ui.write().await;
-            let Some(current) = ui.as_object_mut() else {
-                return Err(anyhow!("the saved UI state is not a JSON object"));
-            };
-
-            for (key, value) in payload {
-                current.insert(key.clone(), value.clone());
-            }
-
-            serde_json::to_string_pretty(&*ui)?
-        };
-
-        let state_file = self.config.read().await.state_root.join("state.json");
-        tokio::fs::write(state_file, data).await?;
-        self.advance_revision();
-
-        Ok(())
     }
 
     /// Builds one session object from `sample` and the current Entity index.

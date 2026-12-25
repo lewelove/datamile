@@ -179,7 +179,7 @@ A named user-defined Lua operation invoked once over every **Action target** (or
 The sorted array of declared **Action** names in the **Init snapshot**. Action display text lives in action **Presets**.
 
 **Init snapshot**:
-The object returned by `GET /api/init` and the socket `INIT` frame. It carries `revision`, declared `media` names, `filters`, `orders`, `facets`, `presets`, `actions`, and `ui_state`.
+The object returned by `GET /api/init` and the socket `INIT` frame. It carries `revision`, declared `media` names, `filters`, `orders`, `facets`, `presets`, and `actions`.
 
 **Interface**:
 A named client launcher declared in configuration (such as the web app).

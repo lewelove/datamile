@@ -190,11 +190,7 @@ fn test_state(logic: LogicEngine) -> TestState {
     let media = Arc::new(MediaEngine::new(PathBuf::from("/config/init.lua")));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
     let (root, snapshot) = test_snapshot();
-    let startup = crate::Startup {
-        logic,
-        snapshot,
-        ui_state: json!({}),
-    };
+    let startup = crate::Startup { logic, snapshot };
 
     let state = Arc::new(
         ServerState::new(
@@ -482,11 +478,7 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
     logic.build_cache();
     let state = Arc::new(
         ServerState::new(
-            crate::Startup {
-                logic,
-                snapshot,
-                ui_state: json!({}),
-            },
+            crate::Startup { logic, snapshot },
             actor,
             media,
             MpdEngine::unavailable(),
@@ -603,7 +595,7 @@ d.action("new_action", {
 "#;
 
 /// INIT carries the target snapshot: declared media names, primitive name
-/// arrays, facet value lists, Preset map, sorted Action names, and UI state.
+/// arrays, facet value lists, Preset map, and sorted Action names.
 /// This catches missing fields or Entity data in the media section.
 #[tokio::test]
 async fn init_payload_carries_the_snapshot_fields() {
@@ -622,7 +614,6 @@ async fn init_payload_carries_the_snapshot_fields() {
     assert_eq!(payload["facets"], json!({ "genre": ["Jazz", "Rock"] }));
     assert_eq!(payload["presets"], json!({}));
     assert_eq!(payload["actions"], json!(["open_folder"]));
-    assert_eq!(payload["ui_state"], json!({}));
 }
 
 /// Snapshot names use natural order and each Facet carries its ordered values.
@@ -692,9 +683,7 @@ async fn snapshot_payload_is_shared_with_config_updates() {
 
     assert!(http.get("type").is_none());
     assert_eq!(http["revision"], json!(7));
-    for field in [
-        "media", "filters", "orders", "facets", "presets", "actions", "ui_state",
-    ] {
+    for field in ["media", "filters", "orders", "facets", "presets", "actions"] {
         assert_eq!(http[field], init[field], "field {field}");
     }
 }

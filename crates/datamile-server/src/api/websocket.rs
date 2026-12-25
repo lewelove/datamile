@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ax_ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
-use datamile_domain::{SessionCurrent, SessionItem, SessionObject};
+use datamile_domain::{PlayerSession, SessionCurrent, SessionItem, SessionObject};
 use datamile_logic::{
     Branches, PredicateExpr, Sequence, Split, ViewBucket, ViewRequest, ViewResponse,
     ViewTarget, ViewTrees,
@@ -100,7 +100,7 @@ struct SessionsFrame<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     revision: u64,
-    mpd: Option<&'a SessionObject>,
+    mpd: &'a SessionObject,
 }
 
 /// A present delta field that carries either a value or an explicit null.
@@ -549,7 +549,7 @@ fn optional_float_changed(old: Option<f64>, new: Option<f64>) -> bool {
     old.map(f64::to_bits) != new.map(f64::to_bits)
 }
 
-fn session_delta<'a>(old: &SessionObject, new: &'a SessionObject) -> SessionDelta<'a> {
+fn session_delta<'a>(old: &PlayerSession, new: &'a PlayerSession) -> SessionDelta<'a> {
     SessionDelta {
         state: (old.state != new.state).then_some(new.state),
         volume: (old.volume != new.volume).then_some(new.volume),
@@ -575,15 +575,18 @@ fn session_delta<'a>(old: &SessionObject, new: &'a SessionObject) -> SessionDelt
 
 /// Picks the smaller session frame for one socket.
 ///
-/// A missing old session or an old `mpd: null` sends a full `SESSIONS` frame.
-/// With two session objects it sends a `SESSIONS_DELTA` only when that encoded
-/// frame is smaller than the full one.
+/// Two player states use a delta when it is smaller than the full frame.
+/// Any lifecycle state, or a change between lifecycle and player states, uses
+/// a full `SESSIONS` frame.
 pub(crate) fn session_frame_choice(
     cursor: &SessionCursor,
     revision: u64,
-    session: Option<&SessionObject>,
+    session: &SessionObject,
 ) -> String {
-    if let (Some(old), Some(new)) = (cursor.session.as_ref(), session) {
+    if let (Some(old), Some(new)) = (
+        cursor.session.as_ref().and_then(SessionObject::player),
+        session.player(),
+    ) {
         let delta = encode(&SessionsDeltaFrame {
             kind: FRAME_SESSIONS_DELTA,
             base: cursor.revision,
@@ -593,7 +596,7 @@ pub(crate) fn session_frame_choice(
         let full = encode(&SessionsFrame {
             kind: FRAME_SESSIONS,
             revision,
-            mpd: Some(new),
+            mpd: session,
         });
         if delta.len() < full.len() {
             return delta;
@@ -611,7 +614,7 @@ pub(crate) fn session_frame_choice(
 async fn send_sessions(
     socket: &mut WebSocket,
     revision: u64,
-    session: Option<&SessionObject>,
+    session: &SessionObject,
 ) -> bool {
     let frame = encode(&SessionsFrame {
         kind: FRAME_SESSIONS,
@@ -624,7 +627,7 @@ async fn send_sessions(
 async fn send_session_update(
     socket: &mut WebSocket,
     revision: u64,
-    session: Option<&SessionObject>,
+    session: &SessionObject,
     cursor: &mut SessionCursor,
 ) -> bool {
     let frame = session_frame_choice(cursor, revision, session);
@@ -632,7 +635,7 @@ async fn send_session_update(
         return false;
     }
     cursor.revision = revision;
-    cursor.session = session.cloned();
+    cursor.session = Some(session.clone());
     true
 }
 
@@ -690,14 +693,8 @@ async fn handle_publish(
         return false;
     }
 
-    if publish.sessions_changed {
-        return send_session_update(
-            socket,
-            publish.revision,
-            publish.session.as_ref(),
-            session,
-        )
-        .await;
+    if let Some(change) = publish.session.as_ref() {
+        return send_session_update(socket, publish.revision, change, session).await;
     }
 
     true
@@ -742,10 +739,13 @@ async fn send_init_and_sessions(
     if !send_text(socket, init_payload.to_string()).await {
         return None;
     }
-    if !send_sessions(socket, revision, session.as_ref()).await {
+    if !send_sessions(socket, revision, &session).await {
         return None;
     }
-    Some(SessionCursor { revision, session })
+    Some(SessionCursor {
+        revision,
+        session: Some(session),
+    })
 }
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {

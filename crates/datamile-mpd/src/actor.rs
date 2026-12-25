@@ -25,6 +25,13 @@ struct ActorRequest {
     reply: oneshot::Sender<Result<()>>,
 }
 
+/// One ordered update from a run to its sample bridge.
+#[derive(Clone, Debug)]
+pub enum MpdEvent {
+    Sample(MpdSample),
+    Disconnected,
+}
+
 /// The daemon's one MPD connection handle.
 ///
 /// The actor owns the connection. A command asks it to run one `MpdCommand`
@@ -37,7 +44,7 @@ pub struct MpdEngine {
 }
 
 impl MpdEngine {
-    /// An engine with no actor, used when MPD is disabled.
+    /// An engine for a disabled service.
     #[must_use]
     pub fn unavailable() -> Self {
         Self {
@@ -77,18 +84,87 @@ impl MpdEngine {
     }
 }
 
-/// Starts the reconnecting MPD actor.
+/// A prepared MPD run with its engine and sample receiver before its task
+/// starts.
+///
+/// The caller can install the engine in the active MPD service first, then
+/// call [`Self::start`] so the first sample cannot miss the active run.
+pub struct MpdPrepared {
+    addr: String,
+    shutdown: watch::Receiver<bool>,
+    rx: mpsc::Receiver<ActorRequest>,
+    engine: MpdEngine,
+    sample_tx: broadcast::Sender<MpdEvent>,
+    samples: broadcast::Receiver<MpdEvent>,
+}
+
+impl MpdPrepared {
+    /// The command and sample handle for this run.
+    #[must_use]
+    pub fn engine(&self) -> MpdEngine {
+        self.engine.clone()
+    }
+
+    /// Starts the actor task and returns the sample receiver that was created
+    /// before the task started.
+    #[must_use]
+    pub fn start(self) -> broadcast::Receiver<MpdEvent> {
+        let MpdPrepared {
+            addr,
+            shutdown,
+            rx,
+            engine,
+            sample_tx,
+            samples,
+        } = self;
+        spawn_actor(addr, shutdown, rx, &sample_tx, &engine.sample);
+        samples
+    }
+}
+
+/// Creates one actor handle and its sample receiver without starting the task.
+#[must_use]
+pub fn prepare_actor(addr: String, shutdown: watch::Receiver<bool>) -> MpdPrepared {
+    let (tx, rx) = mpsc::channel::<ActorRequest>(COMMAND_QUEUE);
+    let (sample_tx, samples) = broadcast::channel::<MpdEvent>(SAMPLE_QUEUE);
+    let engine = MpdEngine {
+        tx: Some(tx),
+        sample: Arc::new(RwLock::new(None)),
+    };
+
+    MpdPrepared {
+        addr,
+        shutdown,
+        rx,
+        engine,
+        sample_tx,
+        samples,
+    }
+}
+
+/// Starts the reconnecting MPD run actor.
 ///
 /// Returns the command handle plus the raw sample feed.
 #[must_use]
 pub fn start_actor(
     addr: String,
+    shutdown: watch::Receiver<bool>,
+) -> (MpdEngine, broadcast::Receiver<MpdEvent>) {
+    let prepared = prepare_actor(addr, shutdown);
+    let engine = prepared.engine();
+    let samples = prepared.start();
+
+    (engine, samples)
+}
+
+fn spawn_actor(
+    addr: String,
     mut shutdown: watch::Receiver<bool>,
-) -> (MpdEngine, broadcast::Sender<MpdSample>) {
-    let (tx, mut rx) = mpsc::channel::<ActorRequest>(COMMAND_QUEUE);
-    let (sample_tx, _) = broadcast::channel::<MpdSample>(SAMPLE_QUEUE);
-    let sample_store = Arc::new(RwLock::new(None));
-    let task_store = Arc::clone(&sample_store);
+    mut rx: mpsc::Receiver<ActorRequest>,
+    sample_tx: &broadcast::Sender<MpdEvent>,
+    sample_store: &Arc<RwLock<Option<MpdSample>>>,
+) {
+    let task_store = Arc::clone(sample_store);
     let task_tx = sample_tx.clone();
     let task_addr = addr;
 
@@ -112,6 +188,7 @@ pub fn start_actor(
                 Ok(sample) => publish_sample(sample, &task_store, &task_tx),
                 Err(error) => {
                     log::error!("MPD initial sample failed: {error:#}");
+                    clear_sample(&task_store);
                     wait_for_reconnect(&mut shutdown, &mut rx).await;
                     continue;
                 }
@@ -164,20 +241,20 @@ pub fn start_actor(
                 }
             }
 
+            clear_sample(&task_store);
             if *shutdown.borrow() {
                 break;
             }
+            let _ = task_tx.send(MpdEvent::Disconnected);
             wait_for_reconnect(&mut shutdown, &mut rx).await;
         }
-    });
 
-    (
-        MpdEngine {
-            tx: Some(tx),
-            sample: sample_store,
-        },
-        sample_tx,
-    )
+        clear_sample(&task_store);
+    });
+}
+
+fn clear_sample(store: &RwLock<Option<MpdSample>>) {
+    *store.write().expect("MPD sample lock poisoned") = None;
 }
 
 async fn connect_attempt(
@@ -266,7 +343,7 @@ fn fail_while_down(maybe: Option<ActorRequest>) -> bool {
 async fn take_and_publish(
     client: &Client,
     store: &RwLock<Option<MpdSample>>,
-    tx: &broadcast::Sender<MpdSample>,
+    tx: &broadcast::Sender<MpdEvent>,
 ) {
     match take_sample(client).await {
         Ok(sample) => publish_sample(sample, store, tx),
@@ -277,8 +354,8 @@ async fn take_and_publish(
 fn publish_sample(
     sample: MpdSample,
     store: &RwLock<Option<MpdSample>>,
-    tx: &broadcast::Sender<MpdSample>,
+    tx: &broadcast::Sender<MpdEvent>,
 ) {
     *store.write().expect("MPD sample lock poisoned") = Some(sample.clone());
-    let _ = tx.send(sample);
+    let _ = tx.send(MpdEvent::Sample(sample));
 }

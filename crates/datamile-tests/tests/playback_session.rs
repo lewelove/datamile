@@ -8,6 +8,8 @@ use anyhow::Result;
 use datamile_tests::{TestEnv, TestHandshake, TestServer, TestSocket};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 const QUIET_WAIT: Duration = Duration::from_millis(300);
 
@@ -87,6 +89,34 @@ async fn update_sends_no_session_frame(env: &TestEnv) -> Result<()> {
     server.shutdown().await
 }
 
+async fn write_fake_mpd_sample(write_half: &mut OwnedWriteHalf, volume: u8) {
+    let sample = format!(
+        "volume: {volume}\nrepeat: 0\nrandom: 0\nsingle: 0\nconsume: 0\nplaylist: 1\nplaylistlength: 1\nstate: play\nsong: 0\nsongid: 7\nelapsed: 0.000\nduration: 100.000\nxfade: 0\nlist_OK\nfile: A/01.flac\nduration: 100.000\nPos: 0\nId: 7\nTitle: One\nlist_OK\nOK\n"
+    );
+    write_half
+        .write_all(sample.as_bytes())
+        .await
+        .expect("write fake MPD sample");
+}
+
+async fn read_fake_mpd_command_list(reader: &mut BufReader<OwnedReadHalf>) -> bool {
+    let mut line = String::new();
+    let mut names_status = false;
+    loop {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let command = line.trim();
+        if command == "command_list_end" {
+            break;
+        }
+        names_status |= command == "status";
+    }
+    names_status
+}
+
 /// A minimal MPD server that answers the actor's first sample with one queue
 /// item at `<music_directory>/A/01.flac`.
 async fn fake_mpd_server() -> (
@@ -94,8 +124,16 @@ async fn fake_mpd_server() -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::oneshot::Receiver<()>,
 ) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    fake_mpd_server_with_hold(None).await
+}
 
+async fn fake_mpd_server_with_hold(
+    hold: Option<Duration>,
+) -> (
+    u16,
+    tokio::task::JoinHandle<()>,
+    tokio::sync::oneshot::Receiver<()>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake MPD");
@@ -124,34 +162,14 @@ async fn fake_mpd_server() -> (
             match line.trim() {
                 "idle" => {}
                 "command_list_ok_begin" | "command_list_begin" => {
-                    let mut names_status = false;
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {}
-                        }
-                        let command = line.trim();
-                        if command == "command_list_end" {
-                            break;
-                        }
-                        names_status |= command == "status";
-                    }
-
-                    if names_status {
-                        write_half
-                            .write_all(
-                                b"volume: 80\nrepeat: 0\nrandom: 0\nsingle: 0\n\
-                                  consume: 0\nplaylist: 1\nplaylistlength: 1\n\
-                                  state: play\nsong: 0\nsongid: 7\nelapsed: 0.000\n\
-                                  duration: 100.000\nxfade: 0\nlist_OK\n\
-                                  file: A/01.flac\nduration: 100.000\nPos: 0\n\
-                                  Id: 7\nTitle: One\nlist_OK\nOK\n",
-                            )
-                            .await
-                            .expect("write fake MPD sample");
+                    if read_fake_mpd_command_list(&mut reader).await {
+                        write_fake_mpd_sample(&mut write_half, 80).await;
                         if let Some(sampled) = sampled.take() {
                             let _ = sampled.send(());
+                        }
+                        if let Some(delay) = hold {
+                            tokio::time::sleep(delay).await;
+                            return;
                         }
                     } else {
                         write_half
@@ -171,6 +189,93 @@ async fn fake_mpd_server() -> (
     });
 
     (addr.port(), task, sampled_rx)
+}
+
+struct FakeReconnect {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+    sampled: tokio::sync::oneshot::Receiver<()>,
+    release: tokio::sync::oneshot::Sender<()>,
+}
+
+async fn fake_mpd_reconnect_server() -> FakeReconnect {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake MPD");
+    let port = listener.local_addr().expect("fake MPD address").port();
+    let (sampled_tx, sampled) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let mut sampled = Some(sampled_tx);
+        let mut release = Some(release_rx);
+        for (index, volume) in [80_u8, 55].into_iter().enumerate() {
+            let (stream, _) = listener.accept().await.expect("fake MPD accept");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            write_half
+                .write_all(b"OK MPD 0.23.3\n")
+                .await
+                .expect("fake MPD greeting");
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if line.trim() == "idle" {
+                    continue;
+                }
+                if matches!(line.trim(), "command_list_ok_begin" | "command_list_begin") {
+                    if read_fake_mpd_command_list(&mut reader).await {
+                        write_fake_mpd_sample(&mut write_half, volume).await;
+                        if index == 0 {
+                            if let Some(tx) = sampled.take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = release.take() {
+                                rx.await.expect("fake MPD release");
+                            }
+                            break;
+                        }
+                    } else {
+                        write_half.write_all(b"OK\n").await.expect("fake MPD OK");
+                    }
+                } else {
+                    write_half.write_all(b"OK\n").await.expect("fake MPD OK");
+                }
+            }
+        }
+    });
+    FakeReconnect {
+        port,
+        task,
+        sampled,
+        release,
+    }
+}
+
+async fn wait_for_session_frame(
+    socket: &mut TestSocket,
+    state: &str,
+    volume: Option<u8>,
+) -> Result<Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), socket.next_text()).await {
+            Ok(Ok(text)) => {
+                let frame: Value = serde_json::from_str(&text)?;
+                if frame["type"] == json!("SESSIONS")
+                    && frame["mpd"]["state"] == json!(state)
+                    && volume.is_none_or(|value| frame["mpd"]["volume"] == json!(value))
+                {
+                    return Ok(frame);
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    anyhow::bail!("timed out waiting for session state {state}")
 }
 
 /// An index publish with changed item owners sends one session frame after
@@ -236,12 +341,11 @@ async fn index_publish_with_changed_owners_sends_one_session_frame() -> Result<(
     Ok(())
 }
 
-/// A new socket on a daemon with MPD enabled and no MPD server gets the empty
-/// stopped session in the full `SESSIONS` frame after `INIT`. This catches a
-/// missing or mis-shaped session object before the first sample.
+/// An enabled daemon with no MPD sample sends the unavailable lifecycle
+/// object in the full `SESSIONS` frame after `INIT`.
+/// This catches a fake stopped session or null before the first sample.
 #[tokio::test]
-async fn new_socket_gets_the_empty_stopped_session_before_the_first_sample() -> Result<()>
-{
+async fn new_socket_gets_unavailable_before_the_first_sample() -> Result<()> {
     let env = TestEnv::blank()?;
     env.write_config(&config(
         &env,
@@ -258,27 +362,16 @@ async fn new_socket_gets_the_empty_stopped_session_before_the_first_sample() -> 
         sessions,
     } = TestSocket::connect_with_frames(&server).await?;
 
-    let mpd = &sessions["mpd"];
-    assert_eq!(mpd["state"], json!("stopped"));
-    assert_eq!(mpd["volume"], json!(0));
-    assert_eq!(mpd["repeat"], json!(false));
-    assert_eq!(mpd["random"], json!(false));
-    assert_eq!(mpd["single"], json!("disabled"));
-    assert_eq!(mpd["consume"], json!(false));
-    assert_eq!(mpd["crossfade"], json!(0.0));
-    assert_eq!(mpd["elapsed"], json!(0.0));
-    assert_eq!(mpd["duration"], Value::Null);
-    assert_eq!(mpd["current"], Value::Null);
-    assert_eq!(mpd["items"], json!([]));
+    assert_eq!(sessions["mpd"], json!({ "state": "unavailable" }));
 
     drop(socket);
     server.shutdown().await
 }
 
-/// With MPD disabled, the full `SESSIONS` frame keeps `mpd: null`. This catches
-/// a disabled daemon that sends a session object instead of null.
+/// With MPD disabled, the full `SESSIONS` frame carries the disabled lifecycle
+/// object.
 #[tokio::test]
-async fn disabled_mpd_sends_a_null_session() -> Result<()> {
+async fn disabled_mpd_sends_disabled_session() -> Result<()> {
     let env = TestEnv::blank()?;
     env.write_config(&config(&env, "{ enabled = false }"))?;
     let mut server = TestServer::start(&env).await?;
@@ -288,7 +381,7 @@ async fn disabled_mpd_sends_a_null_session() -> Result<()> {
         sessions,
     } = TestSocket::connect_with_frames(&server).await?;
 
-    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
 
     drop(socket);
     server.shutdown().await
@@ -322,4 +415,320 @@ async fn update_with_mpd_disabled_sends_no_session_frame() -> Result<()> {
     env.write_config(&album_config(&env, "{ enabled = false }"))?;
 
     update_sends_no_session_frame(&env).await
+}
+
+fn write_album_basic_mpd(env: &TestEnv, mpd: &str) -> Result<()> {
+    let config = std::fs::read_to_string(env.config_path())?;
+    let next: Vec<String> = config
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("mpd = {") {
+                format!("    mpd = {{ {mpd} }},")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    env.write_config(&(next.join("\n") + "\n"))
+}
+
+fn enabled_mpd(port: u16, env: &TestEnv) -> String {
+    format!(
+        "enabled = true, host = \"127.0.0.1\", port = {port}, music_directory = \"{}\"",
+        env.library().display()
+    )
+}
+
+/// Enabling MPD on a reload starts the actor and connects to the fake server.
+///
+/// The failure this catches is a daemon that only starts the MPD actor at boot.
+#[tokio::test]
+async fn reload_enabling_mpd_connects_and_samples() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let (port, fake, sampled) = fake_mpd_server().await;
+    let mut server = TestServer::start(&env).await?;
+
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let TestHandshake {
+        mut socket,
+        sessions,
+        ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("MPD actor did not connect after reload")
+        .expect("fake MPD sample signal");
+
+    let frames = read_until_quiet(&mut socket).await?;
+    let states: Vec<Value> = frames
+        .iter()
+        .filter(|frame| frame["type"] == json!("SESSIONS"))
+        .map(|frame| frame["mpd"]["state"].clone())
+        .collect();
+    assert_eq!(states.first(), Some(&json!("unavailable")));
+    assert_eq!(states.last(), Some(&json!("playing")));
+
+    let TestHandshake {
+        socket, sessions, ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["volume"], json!(80));
+
+    drop(socket);
+    server.shutdown().await?;
+    fake.abort();
+    Ok(())
+}
+
+/// Disabling MPD on a reload stops the actor and closes its connection.
+///
+/// The failure this catches is a disabled daemon that keeps the old MPD
+/// connection alive.
+#[tokio::test]
+async fn reload_disabling_mpd_closes_the_connection() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let (port, fake, sampled) = fake_mpd_server().await;
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("MPD sample timeout")
+        .expect("fake MPD sample signal");
+    let TestHandshake {
+        mut socket,
+        sessions,
+        ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["volume"], json!(80));
+
+    write_album_basic_mpd(&env, "enabled = false")?;
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let frames = read_until_quiet(&mut socket).await?;
+    let disabled = frames
+        .iter()
+        .find(|frame| frame["type"] == json!("SESSIONS"))
+        .expect("disabled session frame");
+    assert_eq!(disabled["mpd"], json!({ "state": "disabled" }));
+    tokio::time::timeout(Duration::from_secs(5), fake)
+        .await
+        .expect("old MPD connection stayed open after disable")
+        .expect("fake MPD task");
+
+    drop(socket);
+    server.shutdown().await
+}
+
+/// Changing the MPD address on reload closes the old connection and connects
+/// the new address.
+///
+/// The failure this catches is an actor that stays on the startup address.
+#[tokio::test]
+async fn reload_changing_mpd_address_switches_connection() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let (port_a, fake_a, sampled_a) = fake_mpd_server().await;
+    let (port_b, fake_b, sampled_b) = fake_mpd_server().await;
+    write_album_basic_mpd(&env, &enabled_mpd(port_a, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled_a)
+        .await
+        .expect("old MPD sample timeout")
+        .expect("old fake MPD sample");
+
+    write_album_basic_mpd(&env, &enabled_mpd(port_b, &env))?;
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), sampled_b)
+        .await
+        .expect("new MPD actor did not connect")
+        .expect("new fake MPD sample");
+    tokio::time::timeout(Duration::from_secs(5), fake_a)
+        .await
+        .expect("old MPD connection stayed open after address change")
+        .expect("old fake MPD task");
+
+    server.shutdown().await?;
+    fake_b.abort();
+    Ok(())
+}
+
+/// Changing only `music_directory` keeps the connection and the current
+/// sample.
+///
+/// The failure this catches is a base update that restarts the MPD actor.
+#[tokio::test]
+async fn reload_changing_music_directory_keeps_connection_and_sample() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    env.write("other/keep", "")?;
+    let (port, fake, sampled) = fake_mpd_server().await;
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("MPD sample timeout")
+        .expect("fake MPD sample signal");
+
+    write_album_basic_mpd(
+        &env,
+        &format!(
+            "enabled = true, host = \"127.0.0.1\", port = {port}, music_directory = \"{}\"",
+            env.path("other").display()
+        ),
+    )?;
+    let TestHandshake {
+        mut socket,
+        sessions,
+        ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["volume"], json!(80));
+
+    write_album_basic_mpd(
+        &env,
+        &format!(
+            "enabled = true, host = \"127.0.0.1\", port = {port}, music_directory = \"{}\"",
+            env.path("other").display()
+        ),
+    )?;
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!fake.is_finished(), "the connection must stay open");
+
+    let frames = read_until_quiet(&mut socket).await?;
+    let new_path = env.path("other/A/01.flac").display().to_string();
+    assert!(
+        frames.iter().any(|frame| {
+            matches!(frame["type"].as_str(), Some("SESSIONS" | "SESSIONS_DELTA"))
+                && frame.to_string().contains(&new_path)
+        }),
+        "the base change must publish the new translated path: {frames:?}"
+    );
+
+    drop(socket);
+    server.shutdown().await?;
+    fake.abort();
+    Ok(())
+}
+
+/// Connection loss clears the sample and publishes an unavailable session.
+///
+/// The failure this catches is a stale player session after the MPD socket
+/// closes.
+#[tokio::test]
+async fn connection_loss_publishes_unavailable_session() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let (port, fake, sampled) =
+        fake_mpd_server_with_hold(Some(Duration::from_millis(500))).await;
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("MPD sample timeout")
+        .expect("fake MPD sample signal");
+
+    let TestHandshake {
+        mut socket,
+        sessions,
+        ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["state"], json!("playing"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_unavailable = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), socket.next_text()).await {
+            Ok(Ok(text)) => {
+                let frame: Value = serde_json::from_str(&text)?;
+                if frame["type"] == json!("SESSIONS")
+                    && frame["mpd"]["state"] == json!("unavailable")
+                {
+                    saw_unavailable = true;
+                    break;
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    assert!(saw_unavailable, "connection loss must publish unavailable");
+
+    drop(socket);
+    server.shutdown().await?;
+    fake.abort();
+    Ok(())
+}
+
+/// A reconnect after connection loss publishes a full player session.
+///
+/// The failure this catches is a reconnect that leaves the session unavailable
+/// or sends a partial frame after the lifecycle state.
+#[tokio::test]
+async fn reconnect_publishes_a_full_player_session() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let fake = fake_mpd_reconnect_server().await;
+    let port = fake.port;
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), fake.sampled)
+        .await
+        .expect("MPD first sample timeout")
+        .expect("fake MPD first sample signal");
+    let TestHandshake {
+        mut socket,
+        sessions,
+        ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["volume"], json!(80));
+
+    fake.release
+        .send(())
+        .expect("release fake MPD first stream");
+    wait_for_session_frame(&mut socket, "unavailable", None).await?;
+    let reconnected = wait_for_session_frame(&mut socket, "playing", Some(55)).await?;
+    assert_eq!(reconnected["type"], json!("SESSIONS"));
+
+    drop(socket);
+    server.shutdown().await?;
+    fake.task.abort();
+    Ok(())
+}
+
+/// A failed reload keeps the active MPD run and sample.
+///
+/// The failure this catches is a failed reload that stops or replaces the old
+/// MPD actor before the new configuration validates.
+#[tokio::test]
+async fn failed_reload_keeps_mpd_run_and_sample() -> Result<()> {
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &["01.flac"])?;
+    let (port, fake, sampled) = fake_mpd_server().await;
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("MPD sample timeout")
+        .expect("fake MPD sample signal");
+
+    env.write_config("d.config({")?;
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!fake.is_finished(), "the old connection must stay open");
+
+    let TestHandshake {
+        socket, sessions, ..
+    } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"]["volume"], json!(80));
+
+    drop(socket);
+    server.shutdown().await?;
+    fake.abort();
+    Ok(())
 }

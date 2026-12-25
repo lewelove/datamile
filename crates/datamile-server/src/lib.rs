@@ -35,8 +35,8 @@ pub(crate) use instance::VERSION;
 pub use instance::{Identity, InstanceError, InstanceLock};
 use lua_actor::LuaActor;
 use serde_json::json;
-use state::ServerState;
 pub use state::ShutdownSignal;
+use state::{ServerState, mpd_translation_base};
 pub use update::UpdateRequest;
 
 /// The `host:port` every client dials for a daemon bound to `host`.
@@ -57,7 +57,6 @@ pub fn client_authority(host: &str, port: u16) -> String {
         Err(_) => format!("{host}:{port}"),
     }
 }
-use tokio::sync::broadcast;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 fn create_directories(cache_root: &Path) {
@@ -84,6 +83,7 @@ fn create_directories(cache_root: &Path) {
 /// `run_on`, so there is no test-only entry point and no port race.
 pub struct Server {
     state: Arc<ServerState>,
+    mpd_launch: Option<mpd_bridge::MpdLaunch>,
 }
 
 /// What the blocking startup task hands back to the async side.
@@ -144,32 +144,14 @@ impl Server {
         .await
         .context("config load task panicked")??;
         let shutdown = ShutdownSignal::default();
-        let mpd_enabled = startup.snapshot.state.mpd().enabled;
-        let (mpd_engine, mpd_samples) = if mpd_enabled {
-            datamile_mpd::start_actor(
-                startup.snapshot.state.mpd().addr(),
-                shutdown.subscribe(),
-            )
-        } else {
-            let (samples, _) = broadcast::channel(1);
-            (datamile_mpd::MpdEngine::unavailable(), samples)
-        };
-
         let state = Arc::new(
-            ServerState::new(
-                startup,
-                actor,
-                Arc::clone(&media),
-                mpd_engine,
-                shutdown,
-                logic_cost,
-            )
-            .context("Failed to build the server state")?,
+            ServerState::new(startup, actor, Arc::clone(&media), shutdown, logic_cost)
+                .context("Failed to build the server state")?,
         );
-
-        if mpd_enabled {
-            mpd_bridge::start_session_bridge(&mpd_samples, Arc::clone(&state));
-        }
+        let mpd_config = state.config_snapshot().await.state.mpd().clone();
+        let base = mpd_translation_base(&mpd_config)?;
+        let launch = state.reconcile_mpd(&mpd_config, base);
+        state.record_current_session().await;
 
         // The first update writes the state files that list external
         // dependencies, so the watcher starts after it. The watcher then does
@@ -190,7 +172,10 @@ impl Server {
 
         watcher::start(Arc::clone(&state)).await;
 
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            mpd_launch: launch,
+        })
     }
 
     /// Binds `server.host:server.port` and serves until shutdown.
@@ -211,12 +196,17 @@ impl Server {
     /// A reload that changes the bound address cannot move this socket. It asks
     /// for a shutdown instead, so the lock is released and the next start binds
     /// the new address.
-    pub async fn run_on(self, listener: tokio::net::TcpListener) -> Result<()> {
+    pub async fn run_on(mut self, listener: tokio::net::TcpListener) -> Result<()> {
         let addr = listener.local_addr()?;
+        if let Some(launch) = self.mpd_launch.take() {
+            self.state.start_mpd_launch(launch);
+        }
         let app = secured_router(Arc::clone(&self.state));
         log::info!("Datamile Server listening on http://{addr}");
 
-        serve(listener, app, self.state.shutdown.clone()).await?;
+        let served = serve(listener, app, self.state.shutdown.clone()).await;
+        self.state.retire_mpd();
+        served?;
         log::info!("Datamile Server stopped");
 
         Ok(())

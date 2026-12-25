@@ -56,7 +56,7 @@ async fn connect_with_init(server: &TestServer) -> Result<(TestSocket, Value)> {
         init,
         sessions,
     } = TestSocket::connect_with_frames(server).await?;
-    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
     Ok((socket, init))
 }
 

@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use datamile_lock::Step;
 use datamile_logic::OwnerTarget;
 use datamile_mpd::{MpdCurrent, MpdItem, MpdSample, PlayerState, SingleMode};
+use serde_json::json;
 
-use crate::session::build_session;
+use crate::session::{PlayerSession, SessionObject, build_session};
 
 fn sample(state: PlayerState, elapsed: Option<f64>, duration: Option<f64>) -> MpdSample {
     MpdSample {
@@ -34,6 +35,13 @@ fn sample(state: PlayerState, elapsed: Option<f64>, duration: Option<f64>) -> Mp
     }
 }
 
+fn player(session: SessionObject) -> PlayerSession {
+    match session {
+        SessionObject::Player(player) => player,
+        other => panic!("expected player session, got {other:?}"),
+    }
+}
+
 /// A local MPD file joins `music_directory`, gets an absolute path, and finds
 /// its sorted owners in the index.
 /// This catches a path that stays relative or an owner lookup on the wrong key.
@@ -54,13 +62,35 @@ fn owns_local_paths_and_translates_them_to_absolute_paths() {
         }],
     )]);
 
-    let session = build_session(&sample, base, Instant::now(), &owners).expect("session");
+    let session =
+        player(build_session(&sample, base, Instant::now(), &owners).expect("session"));
 
     assert_eq!(session.items[0].path, "/music/Album/01 Xtal.flac");
     assert_eq!(session.items[0].owners.len(), 1);
     assert_eq!(session.items[0].tags["Title"], ["Xtal"]);
     assert_eq!(session.current, Some(datamile_domain_current(0, 7)));
     assert_eq!(session.elapsed, 12.0);
+}
+
+/// A queue item whose path has no index owner stays in the queue with an
+/// empty owner list.
+/// This catches an item that is dropped or given a guessed owner.
+#[test]
+fn unindexed_path_keeps_the_item_with_empty_owners() {
+    let sample = sample(PlayerState::Paused, Some(12.0), Some(294.0));
+    let session = player(
+        build_session(
+            &sample,
+            Path::new("/music"),
+            Instant::now(),
+            &HashMap::new(),
+        )
+        .expect("session"),
+    );
+
+    assert_eq!(session.items.len(), 1);
+    assert_eq!(session.items[0].path, "/music/Album/01 Xtal.flac");
+    assert_eq!(session.items[0].owners.len(), 0);
 }
 
 fn datamile_domain_current(position: usize, id: u64) -> crate::SessionCurrent {
@@ -74,13 +104,15 @@ fn datamile_domain_current(position: usize, id: u64) -> crate::SessionCurrent {
 fn elapsed_playing_adds_since_sample_and_caps_at_duration() {
     let mut sample = sample(PlayerState::Playing, Some(10.0), Some(12.0));
     sample.sampled_at = Instant::now();
-    let session = build_session(
-        &sample,
-        Path::new("/music"),
-        sample.sampled_at + Duration::from_secs(5),
-        &HashMap::new(),
-    )
-    .expect("session");
+    let session = player(
+        build_session(
+            &sample,
+            Path::new("/music"),
+            sample.sampled_at + Duration::from_secs(5),
+            &HashMap::new(),
+        )
+        .expect("session"),
+    );
 
     assert!((session.elapsed - 12.0).abs() < 1e-6);
 }
@@ -92,13 +124,15 @@ fn elapsed_playing_adds_since_sample_and_caps_at_duration() {
 fn stopped_elapsed_is_zero_and_remote_urls_have_no_owners() {
     let mut sample = sample(PlayerState::Stopped, None, Some(100.0));
     sample.items[0].file = "https://example.test/stream".to_string();
-    let session = build_session(
-        &sample,
-        Path::new("/music"),
-        Instant::now(),
-        &HashMap::new(),
-    )
-    .expect("session");
+    let session = player(
+        build_session(
+            &sample,
+            Path::new("/music"),
+            Instant::now(),
+            &HashMap::new(),
+        )
+        .expect("session"),
+    );
 
     assert_eq!(session.elapsed, 0.0);
     assert_eq!(session.items[0].path, "https://example.test/stream");
@@ -113,13 +147,15 @@ fn paused_elapsed_and_nullable_fields_keep_the_sample() {
     let mut sample = sample(PlayerState::Paused, Some(7.5), None);
     sample.current = None;
     sample.items[0].duration = None;
-    let session = build_session(
-        &sample,
-        Path::new("/music"),
-        Instant::now(),
-        &HashMap::new(),
-    )
-    .expect("session");
+    let session = player(
+        build_session(
+            &sample,
+            Path::new("/music"),
+            Instant::now(),
+            &HashMap::new(),
+        )
+        .expect("session"),
+    );
 
     assert_eq!(session.elapsed, 7.5);
     assert_eq!(session.duration, None);
@@ -136,35 +172,71 @@ fn remote_url_check_requires_a_uri_scheme() {
     assert!(!crate::session::is_remote_url("Album/01.flac"));
 }
 
-/// Two sessions with equal item owner lists compare equal even when player
-/// fields and elapsed time differ. This catches an owner comparison that
-/// includes fields an index publish cannot change.
+/// Lifecycle session objects serialize only their state tag.
+/// This catches extra player fields or a null session value on lifecycle
+/// states.
 #[test]
-fn session_owner_comparison_ignores_player_fields_and_elapsed() {
-    let sample = sample(PlayerState::Playing, Some(10.0), Some(294.0));
-    let owners = HashMap::from([(
-        PathBuf::from("/music/Album/01 Xtal.flac"),
-        vec![OwnerTarget {
-            media: "album".to_string(),
-            id: "SAW 85-92".to_string(),
-            steps: vec![Step::Key("nodes".to_string())],
-        }],
-    )]);
-    let first = build_session(&sample, Path::new("/music"), Instant::now(), &owners)
-        .expect("first session");
-    let mut second = first.clone();
-    second.state = PlayerState::Paused;
-    second.volume = 10;
-    second.elapsed = 99.0;
-    second.current = None;
-
-    assert!(first.same_item_owners(&second));
+fn lifecycle_sessions_serialize_state_only() {
+    assert_eq!(
+        serde_json::to_value(SessionObject::Disabled).expect("disabled json"),
+        json!({ "state": "disabled" })
+    );
+    assert_eq!(
+        serde_json::to_value(SessionObject::Unavailable).expect("unavailable json"),
+        json!({ "state": "unavailable" })
+    );
 }
 
-/// A changed owner list on one queue item compares different. This catches a
-/// comparison that looks only at the item count or the first item's owners.
+/// Player session objects keep the full player fields and state tag.
+/// This catches a missing value or a shifted field after tagging the session.
 #[test]
-fn session_owner_comparison_detects_a_changed_owner_list() {
+fn player_session_serializes_the_full_object() {
+    let sample = sample(PlayerState::Playing, Some(10.0), Some(294.0));
+    let session = build_session(
+        &sample,
+        Path::new("/music"),
+        Instant::now(),
+        &HashMap::new(),
+    )
+    .expect("session");
+    let value = serde_json::to_value(session).expect("session json");
+
+    assert_eq!(value["state"], json!("playing"));
+    assert_eq!(value["volume"], json!(80));
+    assert_eq!(value["items"][0]["tags"]["Title"], json!(["Xtal"]));
+}
+
+/// Equal session content outside elapsed compares equal.
+/// This catches a reload comparison that fires on the elapsed clock or misses
+/// another player field.
+#[test]
+fn session_comparison_ignores_elapsed_only() {
+    let sample = sample(PlayerState::Playing, Some(10.0), Some(294.0));
+    let first = build_session(
+        &sample,
+        Path::new("/music"),
+        Instant::now(),
+        &HashMap::new(),
+    )
+    .expect("first session");
+    let mut first_player = player(first.clone());
+    first_player.elapsed = 99.0;
+    let second = SessionObject::Player(first_player);
+
+    assert!(first.same_content_except_elapsed(&second));
+
+    let mut changed = player(second);
+    changed.volume = 10;
+    let third = SessionObject::Player(changed);
+
+    assert!(!first.same_content_except_elapsed(&third));
+}
+
+/// A changed owner list on one queue item compares different.
+/// This catches a comparison that looks only at the item count or the first
+/// item's owners.
+#[test]
+fn session_comparison_detects_a_changed_owner_list() {
     let sample = sample(PlayerState::Paused, Some(12.0), Some(294.0));
     let owners = HashMap::from([(
         PathBuf::from("/music/Album/01 Xtal.flac"),
@@ -184,5 +256,5 @@ fn session_owner_comparison_detects_a_changed_owner_list() {
     )
     .expect("unowned session");
 
-    assert!(!owned.same_item_owners(&unowned));
+    assert!(!owned.same_content_except_elapsed(&unowned));
 }

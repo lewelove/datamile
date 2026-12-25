@@ -52,6 +52,7 @@ pub(crate) async fn run(
         Err(response) => return response,
     };
 
+    let _commit = state.commit_read().await;
     let config = state.config_snapshot().await;
     let known = config.actions.contains(&request.name);
     drop(config);

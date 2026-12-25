@@ -43,10 +43,12 @@ pub use evaluate::{
 pub use ingest::ParsedEntity;
 pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
 pub use lua_vm::MediaVm;
-pub use mpd_action::MpdActionHost;
+pub use mpd_action::{MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdActionHost};
 pub use resolve::resolve_config_path;
 pub use schema::{DiscoveredRoot, Discovery};
-pub use session::{SessionCurrent, SessionItem, SessionObject, build_session};
+pub use session::{
+    PlayerSession, SessionCurrent, SessionItem, SessionObject, build_session,
+};
 
 #[cfg(test)]
 mod session_tests;

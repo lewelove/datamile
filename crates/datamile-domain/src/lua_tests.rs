@@ -2603,6 +2603,13 @@ impl MpdActionHost for RecordingHost {
             .unwrap_or_else(|| "MPD connection is down".to_string()))
     }
 
+    fn ready(&self) -> Result<(), String> {
+        if let Some(error) = &self.fail {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
     fn execute(&self, command: MpdCommand) -> Result<(), String> {
         if let Some(error) = &self.fail {
             return Err(error.clone());
@@ -2748,24 +2755,63 @@ fn action_mpd_reports_disabled_and_connection_down() {
     assert!(message.contains("d.mpd.clear"), "{message}");
 }
 
-/// `d.mpd.state()` also fails as disabled when MPD is off. This catches a
-/// state call that reaches a host or reports another error instead.
+/// `d.mpd.session()` returns the disabled lifecycle object without a host.
+/// This catches a session reader that fails as disabled or invents a player.
 #[test]
-fn action_mpd_state_reports_disabled() {
+fn action_mpd_session_reports_disabled() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.config({ mpd = { enabled = false } })
-        d.action("probe", { run = function(_ctx) d.mpd.state() end })
+        d.action("probe", { run = function(_ctx) PROBE = d.mpd.session().state end })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+
+    engine
+        .execute_action_with_host("probe", &empty_action_input(), None)
+        .expect("session reads the disabled lifecycle state");
+    let seen: String = env_value(&engine, "PROBE");
+    assert_eq!(seen, "disabled");
+}
+
+/// `d.mpd.session()` reports the unavailable lifecycle state from the host.
+/// This catches a session reader that hides the no-sample state.
+#[test]
+fn action_mpd_session_reports_unavailable() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.action("probe", { run = function(_ctx) PROBE = d.mpd.session().state end })
+        "#,
+    );
+    engine.evaluate_config(&path).expect("evaluate config");
+    let host = RecordingHost::with_session(crate::SessionObject::Unavailable);
+
+    engine
+        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .expect("session reads the unavailable lifecycle state");
+    let seen: String = env_value(&engine, "PROBE");
+    assert_eq!(seen, "unavailable");
+}
+
+/// Argument errors fire before the service state error on a disabled service.
+/// This catches a pre-check that hides a malformed call behind disabled.
+#[test]
+fn action_mpd_argument_error_precedes_disabled_error() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        d.config({ mpd = { enabled = false } })
+        d.action("probe", { run = function(_ctx) d.mpd.set_volume(101) end })
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
 
     let error = engine
         .execute_action_with_host("probe", &empty_action_input(), None)
-        .expect_err("disabled MPD must fail");
+        .expect_err("the bad argument must fail");
     let message = format!("{error:#}");
-    assert!(message.contains("MPD is disabled"), "{message}");
-    assert!(message.contains("d.mpd.state"), "{message}");
+    assert!(message.contains("percent"), "{message}");
+    assert!(!message.contains("MPD is disabled"), "{message}");
 }
 
 /// Full player and settings primitives map to the documented commands and
@@ -2885,16 +2931,16 @@ fn assert_all_mpd_player_commands(commands: &[MpdCommand]) {
     assert_mpd_setting_commands(commands);
 }
 
-/// `d.mpd.state()` returns the session object from the host at call time.
-/// This catches a state call that queries MPD or returns a different shape.
+/// `d.mpd.session()` returns the session object from the host at call time.
+/// This catches a session call that queries MPD or returns a different shape.
 #[test]
-fn action_mpd_state_returns_the_host_session() {
+fn action_mpd_session_returns_the_host_session() {
     let (_dir, mut engine, path) = setup(
         r#"
         d.config({ mpd = { enabled = true, music_directory = "/music" } })
         d.action("probe", {
             run = function(_ctx)
-                local s = d.mpd.state()
+                local s = d.mpd.session()
                 PROBE = s.state .. "|" .. tostring(s.elapsed) .. "|"
                     .. tostring(s.current.id) .. "|" .. s.items[1].path .. "|"
                     .. s.items[1].tags.Title[1]
@@ -2903,7 +2949,7 @@ fn action_mpd_state_returns_the_host_session() {
         "#,
     );
     engine.evaluate_config(&path).expect("evaluate config");
-    let session = crate::SessionObject {
+    let session = crate::SessionObject::Player(crate::PlayerSession {
         state: datamile_mpd::PlayerState::Playing,
         volume: 80,
         repeat: false,
@@ -2925,7 +2971,7 @@ fn action_mpd_state_returns_the_host_session() {
             )]),
             owners: Vec::new(),
         }],
-    };
+    });
     let host = RecordingHost::with_session(session);
     engine
         .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))

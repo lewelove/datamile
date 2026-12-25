@@ -267,6 +267,12 @@ datamile.action("pick", {{
         end
     end,
 }})
+
+datamile.action("session_probe", {{
+    run = function(_ctx)
+        print("session:" .. d.mpd.session().state)
+    end,
+}})
 "#,
         cache = root.join("cache").display(),
         lib = lib.display(),
@@ -713,4 +719,54 @@ async fn unknown_flags_fail_argument_parsing() {
         );
         assert!(stdout(&output).is_empty(), "no run started: {flag}");
     }
+}
+
+/// A local Action reads the disabled session object when MPD is off.
+///
+/// The failure this catches is a local CLI host that refuses a session read
+/// or lacks the lifecycle object.
+#[tokio::test]
+async fn local_action_session_reports_disabled() {
+    let fixture = Fixture::single();
+    let _daemon = fixture.start_daemon().await;
+
+    let output = fixture.x(&["session_probe"]).await;
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("session:disabled"),
+        "unexpected stdout: {}",
+        stdout(&output)
+    );
+}
+
+/// A local Action reads the unavailable session object when no MPD server is
+/// reachable.
+///
+/// The failure this catches is a local CLI host that waits or fails instead of
+/// returning the lifecycle object.
+#[tokio::test]
+async fn local_action_session_reports_unavailable() {
+    let fixture = Fixture::single();
+    let mpd_port = free_port();
+    let config = std::fs::read_to_string(fixture.config_dir.join("init.lua"))
+        .expect("read config")
+        .replace(
+            "mpd = { enabled = false }",
+            &format!(
+                "mpd = {{ enabled = true, host = \"127.0.0.1\", port = {mpd_port}, music_directory = \"{}\" }}",
+                fixture.lib.display()
+            ),
+        );
+    write(&fixture.config_dir.join("init.lua"), &config);
+    let _daemon = fixture.start_daemon().await;
+
+    let output = fixture.x(&["session_probe"]).await;
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("session:unavailable"),
+        "unexpected stdout: {}",
+        stdout(&output)
+    );
 }

@@ -10,25 +10,22 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Args};
 use datamile_domain::{
-    ActionInput, ActionLock, ActionTarget, MpdActionHost, SessionObject, build_session,
-    load_config_only,
+    ActionInput, ActionLock, ActionTarget, MPD_CONNECTION_DOWN_ERROR, MpdActionHost,
+    SessionObject, build_session, load_config_only,
 };
 use datamile_fs::expand_path;
 use datamile_lock::{LockFile, expand_locator, is_lock_file};
-use datamile_mpd::{MpdCommand, MpdEngine, MpdSample};
-
-/// How long an Action waits for the CLI actor to take its first sample.
-const MPD_START_TIMEOUT: Duration = Duration::from_secs(2);
+use datamile_mpd::{MpdCommand, MpdEngine};
 use datamile_server::XRequest;
 
 use crate::daemon_client::DaemonClient;
 
-/// The CLI's local MPD actor host for `d.mpd` calls in one Action run.
+/// The CLI's local MPD service host for `d.mpd` calls in one Action run.
 struct CliMpdHost {
     engine: MpdEngine,
     base: PathBuf,
@@ -36,36 +33,24 @@ struct CliMpdHost {
 
 impl MpdActionHost for CliMpdHost {
     fn session(&self) -> std::result::Result<SessionObject, String> {
-        let sample = wait_for_sample(&self.engine)
-            .ok_or_else(|| "MPD connection is down".to_string())?;
+        let Some(sample) = self.engine.latest_sample() else {
+            return Ok(SessionObject::Unavailable);
+        };
         // The CLI process has no Entity index, so item owner lists stay empty.
         let owners = HashMap::new();
         build_session(&sample, &self.base, Instant::now(), &owners)
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn execute(&self, command: MpdCommand) -> std::result::Result<(), String> {
-        if wait_for_sample(&self.engine).is_none() {
-            return Err(format!(
-                "MPD connection is down for {}",
-                command.operation()
-            ));
+    fn ready(&self) -> std::result::Result<(), String> {
+        if self.engine.latest_sample().is_none() {
+            return Err(MPD_CONNECTION_DOWN_ERROR.to_string());
         }
-        self.engine.execute(command)
+        Ok(())
     }
-}
 
-/// Waits for the local actor to receive its first sample before an MPD call.
-fn wait_for_sample(engine: &MpdEngine) -> Option<MpdSample> {
-    let deadline = Instant::now() + MPD_START_TIMEOUT;
-    loop {
-        if let Some(sample) = engine.latest_sample() {
-            return Some(sample);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    fn execute(&self, command: MpdCommand) -> std::result::Result<(), String> {
+        self.engine.execute(command)
     }
 }
 

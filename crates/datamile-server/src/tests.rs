@@ -11,13 +11,14 @@ use std::time::Duration;
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest,
-    MediaEngine, MpdActionHost, SessionCurrent, SessionItem, SessionObject,
+    MediaEngine, MpdActionHost, PlayerSession, SessionCurrent, SessionItem,
+    SessionObject,
 };
 use datamile_logic::{
     BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
     LogicEngine, LogicManifest, SortKey, ViewBucket, ViewResponse, ViewTarget, ViewTrees,
 };
-use datamile_mpd::{MpdEngine, PlayerState, SingleMode};
+use datamile_mpd::{MpdConfig, PlayerState, SingleMode};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
@@ -200,7 +201,6 @@ fn test_state_with_config(logic: LogicEngine, config: &str) -> TestState {
             startup,
             actor,
             media,
-            MpdEngine::unavailable(),
             crate::ShutdownSignal::default(),
             Arc::new(PoolCost::new()),
         )
@@ -303,7 +303,7 @@ async fn a_subscriber_receives_a_publish_sent_after_it_subscribes() {
     let state = test_state(engine_with(&[]));
     let publish = crate::state::StatePublish {
         revision: 1,
-        sessions_changed: true,
+        session: Some(SessionObject::Unavailable),
         ..crate::state::StatePublish::default()
     };
 
@@ -314,7 +314,7 @@ async fn a_subscriber_receives_a_publish_sent_after_it_subscribes() {
         .try_recv()
         .expect("the publish must reach the subscriber");
     assert_eq!(received.revision, 1);
-    assert!(received.sessions_changed);
+    assert_eq!(received.session, Some(SessionObject::Unavailable));
 }
 
 /// One owner renders a path; the next waiter is told when the owner finishes.
@@ -456,7 +456,27 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
     }
 }
 
-/// A reload that fails at Facet value ordering keeps all old state active.
+/// A reload commit waits for an active Action read on the commit gate.
+/// This catches a reload that swaps the VM or MPD service under a running
+/// Action.
+#[tokio::test]
+async fn commit_gate_orders_action_and_reload() {
+    let state = test_state_with_config(engine_with(&[]), TEST_CONFIG);
+    let guard = state.commit_read().await;
+    let reload_state = Arc::clone(&state.state);
+    let reload = tokio::spawn(async move { reload_state.reload_config().await });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !reload.is_finished(),
+        "a reload must wait for the Action read"
+    );
+
+    drop(guard);
+    drop(reload.await.expect("reload task joins"));
+}
+
+/// A failed reload that Facet value ordering catches keeps all old state active.
 /// This catches a reload that swaps the VM or media state before every
 /// fallible step finishes.
 #[tokio::test]
@@ -488,7 +508,6 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
             crate::Startup { logic, snapshot },
             actor,
             media,
-            MpdEngine::unavailable(),
             crate::ShutdownSignal::default(),
             Arc::new(PoolCost::new()),
         )
@@ -695,24 +714,46 @@ async fn snapshot_payload_is_shared_with_config_updates() {
     }
 }
 
-/// With MPD enabled and no sample yet, the server action host returns the
-/// empty stopped session. This catches a host that fails or invents another
-/// session before the first sample.
+/// With MPD disabled, the server action host returns the disabled session.
+/// This catches a host that invents a player state for a disabled service.
 #[test]
-fn mpd_action_host_returns_the_empty_session_before_the_first_sample() {
+fn mpd_action_host_returns_the_disabled_session() {
     let logic = Arc::new(tokio::sync::RwLock::new(LogicEngine::new(
         PathBuf::from("/config/init.lua"),
         LogicManifest::default(),
     )));
     let host = crate::mpd_bridge::ServerMpdHost::new(
         logic,
-        MpdEngine::unavailable(),
-        Arc::new(std::sync::RwLock::new(Some(PathBuf::from("/music")))),
+        crate::mpd_bridge::MpdService::new(crate::ShutdownSignal::default()),
     );
 
-    let session = host.session().expect("empty session");
+    let session = host.session().expect("disabled session");
 
-    assert_eq!(session, SessionObject::empty());
+    assert_eq!(session, SessionObject::Disabled);
+}
+
+/// Shutdown retires the active MPD run and requests its stop signal.
+/// This catches a server exit that leaves the MPD tasks alive.
+#[tokio::test]
+async fn shutdown_retires_the_active_mpd_run() {
+    let state = test_state(engine_with(&[]));
+    let mpd = MpdConfig {
+        enabled: true,
+        host: "127.0.0.1".to_string(),
+        port: 6600,
+        music_directory: Some("/music".to_string()),
+    };
+    let base = crate::state::mpd_translation_base(&mpd).expect("MPD base");
+    let launch = state.state.reconcile_mpd(&mpd, base).expect("MPD launch");
+    let stop = launch.stop.clone();
+    drop(launch);
+
+    state.retire_mpd();
+
+    assert!(!state.mpd.view().enabled, "the run must be inactive");
+    tokio::time::timeout(Duration::from_secs(1), stop.wait())
+        .await
+        .expect("the run stop signal must fire");
 }
 
 /// The index publish path sends no session frame when item owners stay equal,
@@ -730,7 +771,6 @@ async fn index_publish_sends_no_session_frame_without_owner_change() {
     let before = state.revision();
     state.broadcast_config_update().await;
     let equal = events.try_recv().expect("equal publish");
-    assert!(!equal.sessions_changed);
     assert!(equal.session.is_none());
     assert!(equal.revision > before);
 
@@ -738,8 +778,23 @@ async fn index_publish_sends_no_session_frame_without_owner_change() {
     let mut events = disabled.events.subscribe();
     disabled.broadcast_config_update().await;
     let publish = events.try_recv().expect("disabled publish");
-    assert!(!publish.sessions_changed);
     assert!(publish.session.is_none());
+}
+
+fn empty_player() -> PlayerSession {
+    PlayerSession {
+        state: PlayerState::Stopped,
+        volume: 0,
+        repeat: false,
+        random: false,
+        single: SingleMode::Disabled,
+        consume: false,
+        crossfade: 0.0,
+        elapsed: 0.0,
+        duration: None,
+        current: None,
+        items: Vec::new(),
+    }
 }
 
 /// One session item with one owner for the delta tests.
@@ -761,20 +816,20 @@ fn delta_item() -> SessionItem {
 /// frame.
 #[test]
 fn session_delta_omits_unchanged_items_and_uses_last_session_base() {
-    let old = SessionObject::empty();
-    let new = SessionObject {
+    let old = SessionObject::Player(empty_player());
+    let new = SessionObject::Player(PlayerSession {
         state: PlayerState::Playing,
         volume: 70,
         elapsed: 12.5,
         duration: Some(100.0),
-        ..SessionObject::empty()
-    };
+        ..empty_player()
+    });
     let cursor = crate::api::websocket::SessionCursor {
         revision: 10,
         session: Some(old),
     };
 
-    let text = crate::api::websocket::session_frame_choice(&cursor, 15, Some(&new));
+    let text = crate::api::websocket::session_frame_choice(&cursor, 15, &new);
     let frame: Value = serde_json::from_str(&text).expect("delta json");
 
     assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
@@ -792,18 +847,18 @@ fn session_delta_omits_unchanged_items_and_uses_last_session_base() {
 /// This catches a missing field that the client would keep instead of clearing.
 #[test]
 fn session_delta_writes_explicit_null_fields() {
-    let old = SessionObject {
+    let old = SessionObject::Player(PlayerSession {
         duration: Some(100.0),
         current: Some(SessionCurrent { position: 0, id: 7 }),
-        ..SessionObject::empty()
-    };
-    let new = SessionObject::empty();
+        ..empty_player()
+    });
+    let new = SessionObject::Player(empty_player());
     let cursor = crate::api::websocket::SessionCursor {
         revision: 20,
         session: Some(old),
     };
 
-    let text = crate::api::websocket::session_frame_choice(&cursor, 21, Some(&new));
+    let text = crate::api::websocket::session_frame_choice(&cursor, 21, &new);
     let frame: Value = serde_json::from_str(&text).expect("delta json");
 
     assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
@@ -815,17 +870,17 @@ fn session_delta_writes_explicit_null_fields() {
 /// item merge. This catches a delta that would keep stale tags or owners.
 #[test]
 fn session_delta_replaces_the_whole_item_array() {
-    let old = SessionObject::empty();
-    let new = SessionObject {
+    let old = SessionObject::Player(empty_player());
+    let new = SessionObject::Player(PlayerSession {
         items: vec![delta_item()],
-        ..SessionObject::empty()
-    };
+        ..empty_player()
+    });
     let cursor = crate::api::websocket::SessionCursor {
         revision: 30,
         session: Some(old),
     };
 
-    let text = crate::api::websocket::session_frame_choice(&cursor, 31, Some(&new));
+    let text = crate::api::websocket::session_frame_choice(&cursor, 31, &new);
     let frame: Value = serde_json::from_str(&text).expect("delta json");
 
     assert_eq!(frame["type"], json!("SESSIONS_DELTA"));
@@ -848,7 +903,7 @@ fn session_delta_replaces_the_whole_item_array() {
 /// delta that would enlarge a frame or fail on a new socket.
 #[test]
 fn session_frame_falls_back_to_full_without_a_smaller_delta() {
-    let new = SessionObject {
+    let new = SessionObject::Player(PlayerSession {
         state: PlayerState::Playing,
         volume: 10,
         repeat: true,
@@ -860,38 +915,52 @@ fn session_frame_falls_back_to_full_without_a_smaller_delta() {
         duration: Some(4.0),
         current: Some(SessionCurrent { position: 0, id: 7 }),
         items: vec![delta_item()],
-    };
+    });
     let no_base = crate::api::websocket::SessionCursor {
         revision: 1,
         session: None,
     };
-    let text = crate::api::websocket::session_frame_choice(&no_base, 2, Some(&new));
+    let text = crate::api::websocket::session_frame_choice(&no_base, 2, &new);
     let frame: Value = serde_json::from_str(&text).expect("full json");
     assert_eq!(frame["type"], json!("SESSIONS"));
     assert_eq!(frame["mpd"]["state"], json!("playing"));
 
     let empty_old = crate::api::websocket::SessionCursor {
         revision: 2,
-        session: Some(SessionObject::empty()),
+        session: Some(SessionObject::Player(empty_player())),
     };
-    let text = crate::api::websocket::session_frame_choice(&empty_old, 3, Some(&new));
+    let text = crate::api::websocket::session_frame_choice(&empty_old, 3, &new);
     let frame: Value = serde_json::from_str(&text).expect("full json");
     assert_eq!(frame["type"], json!("SESSIONS"));
     assert_eq!(frame["mpd"]["volume"], json!(10));
 }
 
-/// A disabled MPD session with no base serializes `mpd: null` in a full frame.
-/// This catches a delta built against a missing session.
+/// A lifecycle session object without a player base serializes its state tag
+/// in a full frame. This catches a non-player session sent as a delta or null.
 #[test]
-fn session_frame_without_mpd_is_full_with_null_mpd() {
+fn session_frame_for_disabled_is_full_with_state_object() {
     let cursor = crate::api::websocket::SessionCursor {
         revision: 1,
         session: None,
     };
-    let text = crate::api::websocket::session_frame_choice(&cursor, 2, None);
+    let session = SessionObject::Disabled;
+    let text = crate::api::websocket::session_frame_choice(&cursor, 2, &session);
     let frame: Value = serde_json::from_str(&text).expect("full json");
     assert_eq!(frame["type"], json!("SESSIONS"));
-    assert_eq!(frame["mpd"], Value::Null);
+    assert_eq!(frame["mpd"], json!({ "state": "disabled" }));
+
+    let player_cursor = crate::api::websocket::SessionCursor {
+        revision: 2,
+        session: Some(SessionObject::Player(empty_player())),
+    };
+    let text = crate::api::websocket::session_frame_choice(
+        &player_cursor,
+        3,
+        &SessionObject::Unavailable,
+    );
+    let frame: Value = serde_json::from_str(&text).expect("lifecycle full json");
+    assert_eq!(frame["type"], json!("SESSIONS"));
+    assert_eq!(frame["mpd"], json!({ "state": "unavailable" }));
 }
 
 /// The cache root owns paths at or below it, and prefix-sharing siblings

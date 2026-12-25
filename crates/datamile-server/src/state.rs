@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
@@ -25,13 +25,13 @@ use datamile_logic::{
     CachedImageLookup, FacetDef, LogicEngine, LogicManifest, PresetDef, ViewError,
     ViewRequest as ViewQueryRequest, ViewResponse,
 };
-use datamile_mpd::{MpdEngine, MpdSample};
+use datamile_mpd::{MpdConfig, MpdSample};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
 
 use crate::lua_actor::LuaActor;
-use crate::mpd_bridge::ServerMpdHost;
+use crate::mpd_bridge::{MpdLaunch, MpdService, ServerMpdHost};
 use crate::update::{
     IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
 };
@@ -176,7 +176,7 @@ impl ShutdownSignal {
         self.requested.send_replace(true);
     }
 
-    /// A receiver another task can select on, for example the MPD actor.
+    /// A receiver another task can select on, for example an MPD run.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<bool> {
         self.requested.subscribe()
@@ -229,12 +229,15 @@ pub(crate) struct StatePublish {
     pub(crate) revision: u64,
     pub(crate) config_changed: bool,
     pub(crate) media_updates: Vec<MediaUpdateNotice>,
-    pub(crate) sessions_changed: bool,
     pub(crate) session: Option<SessionObject>,
 }
 
-/// Stores the new owners as the last published session object and returns the
-/// session for the publish.
+enum RunPublish<'a> {
+    Sample(&'a MpdSample),
+    Unavailable,
+}
+
+/// Stores the new session as the last published object and returns it.
 fn record_published_session(
     last_published: &mut Option<SessionObject>,
     session: SessionObject,
@@ -243,17 +246,27 @@ fn record_published_session(
     session
 }
 
-/// Returns the rebuilt session when its item owners differ from the last
-/// published object, and stores the new owners. Equal owners return `None`, so
-/// the publish carries no session frame.
-fn session_for_index_publish(
+/// The translation base for one MPD configuration.
+pub(crate) fn mpd_translation_base(mpd: &MpdConfig) -> Result<Option<PathBuf>> {
+    if mpd.enabled {
+        Ok(Some(
+            mpd.music_directory_path().map_err(anyhow::Error::msg)?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Returns the rebuilt session when it differs outside elapsed from the last
+/// published object, and stores it. An equal session returns `None`, so the
+/// publish carries no session frame.
+fn session_if_changed(
     last_published: &mut Option<SessionObject>,
-    rebuilt: Option<SessionObject>,
+    rebuilt: SessionObject,
 ) -> Option<SessionObject> {
-    let rebuilt = rebuilt?;
     let changed = last_published
         .as_ref()
-        .is_none_or(|previous| !previous.same_item_owners(&rebuilt));
+        .is_none_or(|previous| !previous.same_content_except_elapsed(&rebuilt));
     if !changed {
         return None;
     }
@@ -273,17 +286,15 @@ pub struct ServerState {
     last_reload_error: RwLock<Option<String>>,
     /// One config reload at a time, so a second caller waits for the first.
     reload_lock: tokio::sync::Mutex<()>,
+    /// Orders Action runs with reload commits.
+    commit_gate: tokio::sync::RwLock<()>,
     /// The last published session object, and the lock that serializes
     /// revision assignment with session building and publishing.
     published_session: tokio::sync::Mutex<Option<SessionObject>>,
     /// One broadcast channel for every `/ws` client.
     pub(crate) events: broadcast::Sender<StatePublish>,
-    /// The MPD command sink. Its actor owns the connection and reconnects.
-    pub(crate) mpd: MpdEngine,
-    /// The absolute MPD music directory used for URI translation.
-    mpd_base: Arc<std::sync::RwLock<Option<PathBuf>>>,
-    /// Whether MPD is enabled for this loaded configuration.
-    mpd_enabled: bool,
+    /// The MPD service that owns the active run and translation base.
+    pub(crate) mpd: MpdService,
     /// One in-flight image task per path.
     pub(crate) images: Arc<ImageTaskRegistry>,
     /// Bounds how many derivative renders run at once. A cold burst of image
@@ -312,31 +323,14 @@ impl ServerState {
         startup: Startup,
         actor: LuaActor,
         media: Arc<MediaEngine>,
-        mpd: MpdEngine,
         shutdown: ShutdownSignal,
         logic_cost: Arc<PoolCost>,
     ) -> Result<Self> {
         let Startup { logic, snapshot } = startup;
         let render_jobs = render_slots(&snapshot);
-        let mpd_enabled = snapshot.state.mpd().enabled;
-        let base = if mpd_enabled {
-            Some(
-                snapshot
-                    .state
-                    .mpd()
-                    .music_directory_path()
-                    .map_err(anyhow::Error::msg)?,
-            )
-        } else {
-            None
-        };
-        let mpd_base = Arc::new(std::sync::RwLock::new(base));
+        let mpd = MpdService::new(shutdown.clone());
         let logic = Arc::new(RwLock::new(logic));
-        let host = Arc::new(ServerMpdHost::new(
-            Arc::clone(&logic),
-            mpd.clone(),
-            Arc::clone(&mpd_base),
-        ));
+        let host = Arc::new(ServerMpdHost::new(Arc::clone(&logic), mpd.clone()));
         actor.set_mpd_host(host)?;
         let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
@@ -351,13 +345,10 @@ impl ServerState {
             allow,
             last_reload_error: RwLock::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
-            published_session: tokio::sync::Mutex::new(
-                mpd_enabled.then(SessionObject::empty),
-            ),
+            commit_gate: tokio::sync::RwLock::new(()),
+            published_session: tokio::sync::Mutex::new(Some(SessionObject::Disabled)),
             events,
             mpd,
-            mpd_base,
-            mpd_enabled,
             images: Arc::new(ImageTaskRegistry::default()),
             image_renders: Arc::new(Semaphore::new(render_jobs)),
             shutdown,
@@ -425,29 +416,39 @@ impl ServerState {
         (config.server.host.clone(), config.server.port)
     }
 
+    /// Holds one Action run against a reload commit.
+    pub(crate) async fn commit_read(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.commit_gate.read().await
+    }
+
     /// Re-reads `init.lua`, swaps the Lua VM and the config snapshot, then
     /// tells every client the new manifest.
     ///
     /// A failed configuration load keeps the old config and VM, and is remembered for
     /// `GET /api/identity`, so a CLI refuses to delegate to a daemon that
     /// serves a config the disk no longer has.
-    pub(crate) async fn reload_config(&self) -> Result<Arc<ConfigSnapshot>> {
+    pub(crate) async fn reload_config(self: &Arc<Self>) -> Result<Arc<ConfigSnapshot>> {
         let _reload = self.reload_lock.lock().await;
-        match self.reload_snapshot().await {
-            Ok(snapshot) => {
-                self.replace_config(Arc::clone(&snapshot)).await?;
+        let _commit = self.commit_gate.write().await;
+        let result = match self.reload_snapshot().await {
+            Ok((snapshot, base)) => {
+                let launch = self.replace_config(Arc::clone(&snapshot), base).await;
                 self.broadcast_config_update().await;
-
+                if let Some(launch) = launch {
+                    self.start_mpd_launch(launch);
+                }
                 Ok(snapshot)
             }
-            Err(error) => {
-                *self.last_reload_error.write().await = Some(format!("{error:?}"));
-                Err(error)
-            }
+            Err(error) => Err(error),
+        };
+
+        if let Err(error) = &result {
+            *self.last_reload_error.write().await = Some(format!("{error:?}"));
         }
+        result
     }
 
-    async fn reload_snapshot(&self) -> Result<Arc<ConfigSnapshot>> {
+    async fn reload_snapshot(&self) -> Result<(Arc<ConfigSnapshot>, Option<PathBuf>)> {
         let actor = self.actor.clone();
         let logic = Arc::clone(&self.logic);
         let cost = Arc::clone(&self.logic_cost);
@@ -455,6 +456,13 @@ impl ServerState {
         tokio::task::spawn_blocking(move || {
             let (token, snapshot) =
                 crate::evaluate::prepare_reload_and_record_boot(&actor, &cost)?;
+            let base = match mpd_translation_base(snapshot.state.mpd()) {
+                Ok(base) => base,
+                Err(error) => {
+                    actor.abort_reload(token);
+                    return Err(error);
+                }
+            };
 
             let mut current = logic.blocking_write();
             let mut next = current.clone();
@@ -499,51 +507,76 @@ impl ServerState {
             actor.commit_reload(token)?;
             *current = next;
 
-            Ok::<_, anyhow::Error>(Arc::new(snapshot))
+            Ok::<_, anyhow::Error>((Arc::new(snapshot), base))
         })
         .await
         .context("config reload task panicked")?
     }
 
-    fn store_mpd_base(&self, base: Option<PathBuf>) -> Result<()> {
-        let mut slot = self
-            .mpd_base
-            .write()
-            .map_err(|_| anyhow!("MPD directory lock poisoned"))?;
-        *slot = base;
-        Ok(())
+    /// Applies the MPD reconcile rule.
+    pub(crate) fn reconcile_mpd(
+        self: &Arc<Self>,
+        mpd: &MpdConfig,
+        base: Option<PathBuf>,
+    ) -> Option<MpdLaunch> {
+        let view = self.mpd.view();
+
+        if !mpd.enabled {
+            if view.enabled {
+                self.mpd.install_disabled();
+            } else if view.base.is_some() {
+                self.mpd.update_base(None);
+            }
+            return None;
+        }
+
+        let address = mpd.addr();
+        if view.enabled && view.address.as_deref() == Some(address.as_str()) {
+            self.mpd.update_base(base);
+            return None;
+        }
+
+        let stop = self.mpd.child_stop();
+        let prepared = datamile_mpd::prepare_actor(address.clone(), stop.subscribe());
+        let engine = prepared.engine();
+        let run_id = self.mpd.install_run(address, base, engine, stop.clone());
+        Some(MpdLaunch {
+            prepared,
+            run_id,
+            stop,
+        })
     }
 
-    fn base_directory(&self) -> Result<PathBuf> {
-        let slot = self
-            .mpd_base
-            .read()
-            .map_err(|_| anyhow!("MPD directory lock poisoned"))?;
-        slot.clone()
-            .context("mpd.music_directory is not configured")
+    /// Starts a reconciled run after its commit publish.
+    pub(crate) fn start_mpd_launch(self: &Arc<Self>, launch: MpdLaunch) {
+        let MpdLaunch {
+            prepared,
+            run_id,
+            stop,
+        } = launch;
+        let samples = prepared.start();
+        crate::mpd_bridge::start_session_bridge(samples, run_id, Arc::clone(self), stop);
+    }
+
+    /// Retires the active MPD run and requests its stop signal.
+    pub(crate) fn retire_mpd(&self) {
+        self.mpd.install_disabled();
     }
 
     /// Swaps the config and rebuilds the allowlist from it.
-    async fn replace_config(&self, snapshot: Arc<ConfigSnapshot>) -> Result<()> {
-        let base = if snapshot.state.mpd().enabled {
-            Some(
-                snapshot
-                    .state
-                    .mpd()
-                    .music_directory_path()
-                    .map_err(anyhow::Error::msg)?,
-            )
-        } else {
-            None
-        };
-        self.store_mpd_base(base)?;
+    async fn replace_config(
+        self: &Arc<Self>,
+        snapshot: Arc<ConfigSnapshot>,
+        base: Option<PathBuf>,
+    ) -> Option<MpdLaunch> {
+        let launch = self.reconcile_mpd(snapshot.state.mpd(), base);
         *self.allow.write().expect("allowlist lock poisoned") = AllowList::from_config(
             &snapshot.server.host,
             &snapshot.server.allowed_origins,
         );
         *self.config.write().await = snapshot;
         *self.last_reload_error.write().await = None;
-        Ok(())
+        launch
     }
 
     /// Why the last config reload failed, as `/api/identity` reports it.
@@ -573,49 +606,93 @@ impl ServerState {
         self.allow.read().expect("allowlist lock poisoned")
     }
 
-    /// Builds one session object from `sample` and the current Entity index.
-    pub(crate) async fn session_from_sample(
+    /// Builds one session object from `sample`, a base, and the current index.
+    async fn session_from_sample_base(
         &self,
         sample: &MpdSample,
+        base: &std::path::Path,
     ) -> Result<SessionObject> {
-        let base = self.base_directory()?;
         let logic = self.logic.read().await;
 
-        build_session(sample, &base, Instant::now(), &logic.path_owners)
+        build_session(sample, base, Instant::now(), &logic.path_owners)
     }
 
-    /// The current session object, or `None` when MPD is disabled.
-    pub(crate) async fn session_object(&self) -> Option<SessionObject> {
-        if !self.mpd_enabled {
-            return None;
+    /// Records the current session as the publish baseline without sending a
+    /// frame.
+    pub(crate) async fn record_current_session(&self) {
+        let session = self.session_object().await;
+        *self.published_session.lock().await = Some(session);
+    }
+
+    /// The current tagged session object.
+    pub(crate) async fn session_object(&self) -> SessionObject {
+        let view = self.mpd.view();
+        if !view.enabled {
+            return SessionObject::Disabled;
         }
-        let Some(sample) = self.mpd.latest_sample() else {
-            return Some(SessionObject::empty());
+        let Some(sample) = view.engine.latest_sample() else {
+            return SessionObject::Unavailable;
         };
-        match self.session_from_sample(&sample).await {
-            Ok(session) => Some(session),
-            Err(error) => {
-                log::error!("Failed to build MPD session: {error:#}");
-                Some(SessionObject::empty())
-            }
-        }
-    }
-
-    /// Publishes one new raw MPD sample as one `SESSIONS` frame.
-    pub(crate) async fn publish_sample(&self, sample: &MpdSample) {
-        let mut last_published = self.published_session.lock().await;
-        let session = match self.session_from_sample(sample).await {
+        let Some(base) = view.base else {
+            log::error!("MPD music directory is not configured");
+            return SessionObject::Unavailable;
+        };
+        match self.session_from_sample_base(&sample, &base).await {
             Ok(session) => session,
             Err(error) => {
                 log::error!("Failed to build MPD session: {error:#}");
-                return;
+                SessionObject::Unavailable
             }
+        }
+    }
+
+    /// Publishes one new raw MPD sample when its run is still active.
+    pub(crate) async fn publish_sample_for_run(&self, run_id: u64, sample: &MpdSample) {
+        self.publish_run_session(run_id, RunPublish::Sample(sample))
+            .await;
+    }
+
+    /// Publishes the unavailable session when the active run loses its
+    /// connection.
+    pub(crate) async fn publish_unavailable_for_run(&self, run_id: u64) {
+        self.publish_run_session(run_id, RunPublish::Unavailable)
+            .await;
+    }
+
+    async fn publish_run_session(&self, run_id: u64, update: RunPublish<'_>) {
+        let _commit = self.commit_read().await;
+        let mut last_published = self.published_session.lock().await;
+        let view = self.mpd.view();
+        if !view.enabled || view.run_id != Some(run_id) {
+            return;
+        }
+        let (rebuilt, is_sample) = match update {
+            RunPublish::Sample(sample) => {
+                let Some(base) = view.base else {
+                    log::error!("MPD music directory is not configured");
+                    return;
+                };
+                match self.session_from_sample_base(sample, &base).await {
+                    Ok(session) => (session, true),
+                    Err(error) => {
+                        log::error!("Failed to build MPD session: {error:#}");
+                        return;
+                    }
+                }
+            }
+            RunPublish::Unavailable => (SessionObject::Unavailable, false),
         };
-        let session = record_published_session(&mut last_published, session);
+        let session = if is_sample {
+            record_published_session(&mut last_published, rebuilt)
+        } else {
+            let Some(session) = session_if_changed(&mut last_published, rebuilt) else {
+                return;
+            };
+            session
+        };
         let revision = self.advance_revision();
         let _ = self.events.send(StatePublish {
             revision,
-            sessions_changed: true,
             session: Some(session),
             ..StatePublish::default()
         });
@@ -628,15 +705,13 @@ impl ServerState {
     ) {
         let mut last_published = self.published_session.lock().await;
         let rebuilt = self.session_object().await;
-        let session = session_for_index_publish(&mut last_published, rebuilt);
-        let sessions_changed = session.is_some();
+        let session = session_if_changed(&mut last_published, rebuilt);
         let revision = self.advance_revision();
 
         let _ = self.events.send(StatePublish {
             revision,
             config_changed: matches!(config_change, ConfigChange::Changed),
             media_updates,
-            sessions_changed,
             session,
         });
     }

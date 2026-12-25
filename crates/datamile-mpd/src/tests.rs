@@ -122,3 +122,82 @@ fn single_mode_serializes_lowercase() {
         json!("oneshot")
     );
 }
+
+/// Connection loss clears the stored sample so no stale session remains.
+///
+/// The failure this catches is a sample cache that keeps the last value after
+/// the connection closes.
+#[tokio::test]
+async fn connection_loss_clears_the_sample() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake MPD");
+    let addr = listener.local_addr().expect("fake MPD address");
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        write_half
+            .write_all(b"OK MPD 0.23.3\n")
+            .await
+            .expect("greeting");
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                break;
+            }
+            if line.trim() == "idle" {
+                continue;
+            }
+            if matches!(line.trim(), "command_list_ok_begin" | "command_list_begin") {
+                let mut status = false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line.trim() == "command_list_end" {
+                        break;
+                    }
+                    status |= line.trim() == "status";
+                }
+                if status {
+                    write_half
+                        .write_all(
+                            b"volume: 80\nrepeat: 0\nrandom: 0\nsingle: 0\nconsume: 0\nplaylist: 1\nplaylistlength: 1\nstate: play\nsong: 0\nsongid: 7\nelapsed: 0.000\nduration: 100.000\nxfade: 0\nlist_OK\nfile: A/01.flac\nduration: 100.000\nPos: 0\nId: 7\nTitle: One\nlist_OK\nOK\n",
+                        )
+                        .await
+                        .expect("sample");
+                    close_rx.await.expect("fake server close signal");
+                    return;
+                }
+                write_half.write_all(b"OK\n").await.expect("ok");
+            } else {
+                write_half.write_all(b"OK\n").await.expect("ok");
+            }
+        }
+    });
+
+    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (engine, _samples) = crate::start_actor(addr.to_string(), shutdown_rx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.latest_sample().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no first sample");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let _ = close_tx.send(());
+    while engine.latest_sample().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "connection loss kept the old sample"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let _ = shutdown.send(true);
+    server.await.expect("fake server task");
+}

@@ -5,9 +5,10 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use datamile_logic::OwnerTarget;
 use datamile_mpd::{MpdSample, PlayerState, SingleMode};
-use serde::Serialize;
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 
-/// One queue item in the session object sent to clients and `d.mpd.state()`.
+/// One queue item in the session object sent to clients and `d.mpd.session()`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SessionItem {
     pub id: u64,
@@ -25,9 +26,9 @@ pub struct SessionCurrent {
     pub id: u64,
 }
 
-/// The complete MPD session object carried by `SESSIONS` and `d.mpd.state()`.
+/// The connected player fields of one session object.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SessionObject {
+pub struct PlayerSession {
     pub state: PlayerState,
     pub volume: u8,
     pub repeat: bool,
@@ -41,41 +42,78 @@ pub struct SessionObject {
     pub items: Vec<SessionItem>,
 }
 
-impl SessionObject {
-    /// A stopped, empty session used before MPD reports its first sample.
+impl PlayerSession {
+    /// Whether every field except `elapsed` is equal.
     #[must_use]
-    pub fn empty() -> Self {
-        Self {
-            state: PlayerState::Stopped,
-            volume: 0,
-            repeat: false,
-            random: false,
-            single: SingleMode::Disabled,
-            consume: false,
-            crossfade: 0.0,
-            elapsed: 0.0,
-            duration: None,
-            current: None,
-            items: Vec::new(),
-        }
-    }
-
-    /// Whether every queue item has the same `owners` list in both sessions.
-    ///
-    /// Only each item's `owners` list, in queue order, and the item count take
-    /// part in the comparison.
-    #[must_use]
-    pub fn same_item_owners(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
-            && self
-                .items
-                .iter()
-                .zip(&other.items)
-                .all(|(left, right)| left.owners == right.owners)
+    pub(crate) fn same_content_except_elapsed(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.volume == other.volume
+            && self.repeat == other.repeat
+            && self.random == other.random
+            && self.single == other.single
+            && self.consume == other.consume
+            && self.crossfade.to_bits() == other.crossfade.to_bits()
+            && self.duration == other.duration
+            && self.current == other.current
+            && self.items == other.items
     }
 }
 
-/// Builds one session object from the last raw sample and current owners.
+/// The tagged session object carried by session frames and `d.mpd.session()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionObject {
+    Disabled,
+    Unavailable,
+    Player(PlayerSession),
+}
+
+impl SessionObject {
+    /// The player fields, when the session is a connected player state.
+    #[must_use]
+    pub fn player(&self) -> Option<&PlayerSession> {
+        match self {
+            Self::Disabled | Self::Unavailable => None,
+            Self::Player(player) => Some(player),
+        }
+    }
+
+    /// Whether the two objects have equal content outside player elapsed time.
+    #[must_use]
+    pub fn same_content_except_elapsed(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Disabled, Self::Disabled) | (Self::Unavailable, Self::Unavailable) => {
+                true
+            }
+            (Self::Player(left), Self::Player(right)) => {
+                left.same_content_except_elapsed(right)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Serialize for SessionObject {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Player(player) => player.serialize(serializer),
+            Self::Disabled | Self::Unavailable => {
+                let state = match self {
+                    Self::Disabled => "disabled",
+                    Self::Unavailable => "unavailable",
+                    Self::Player(_) => unreachable!("player handled above"),
+                };
+                let mut object = serializer.serialize_struct("SessionObject", 1)?;
+                object.serialize_field("state", state)?;
+                object.end()
+            }
+        }
+    }
+}
+
+/// Builds one connected player session from the last raw sample and owners.
 ///
 /// `elapsed` is computed at `now`: playing adds the time since the sample and
 /// caps at a positive duration; paused uses the sampled elapsed; stopped is
@@ -113,7 +151,7 @@ pub fn build_session(
         });
     }
 
-    Ok(SessionObject {
+    Ok(SessionObject::Player(PlayerSession {
         state: sample.state,
         volume: sample.volume,
         repeat: sample.repeat,
@@ -128,7 +166,7 @@ pub fn build_session(
             id: current.id,
         }),
         items,
-    })
+    }))
 }
 
 fn session_elapsed(sample: &MpdSample, now: Instant) -> f64 {
@@ -138,42 +176,34 @@ fn session_elapsed(sample: &MpdSample, now: Instant) -> f64 {
         PlayerState::Stopped => 0.0,
         PlayerState::Paused => sampled,
         PlayerState::Playing => {
-            let mut elapsed = sampled
-                + now
-                    .saturating_duration_since(sample.sampled_at)
-                    .as_secs_f64();
+            let since = now
+                .saturating_duration_since(sample.sampled_at)
+                .as_secs_f64();
+            let elapsed = sampled + since;
             if let Some(duration) = sample.duration
                 && duration > 0.0
-                && elapsed > duration
             {
-                elapsed = duration;
+                elapsed.min(duration)
+            } else {
+                elapsed
             }
-            elapsed
         }
     }
 }
 
-/// Whether an MPD `file` value is a remote URL rather than a local path.
-#[must_use]
-pub(crate) fn is_remote_url(file: &str) -> bool {
-    let Some((scheme, _)) = file.split_once("://") else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-
-    first.is_ascii_alphabetic()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+/// Joins one MPD file URI with the configured music directory.
+pub(crate) fn mpd_file_path(file: &str, music_directory: &Path) -> PathBuf {
+    music_directory.join(file)
 }
 
-/// Joins an MPD `file` value with the configured music directory.
-fn mpd_file_path(file: &str, music_directory: &Path) -> PathBuf {
-    let path = Path::new(file);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        music_directory.join(path)
-    }
+/// Whether the MPD file value is a remote URL rather than a local path.
+pub(crate) fn is_remote_url(file: &str) -> bool {
+    let Some(scheme_end) = file.find("://") else {
+        return false;
+    };
+    let scheme = &file[..scheme_end];
+    !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
 }

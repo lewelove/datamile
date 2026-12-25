@@ -8,40 +8,66 @@ use mlua::{Lua, LuaSerdeExt, Table, Value, Variadic};
 
 use crate::session::SessionObject;
 
-/// The action-side MPD seam: server Actions use the daemon MPD actor, and CLI
-/// Actions use their own local actor.
+/// The service error for a disabled MPD service.
+pub const MPD_DISABLED_ERROR: &str = "MPD is disabled";
+/// The service error when MPD can connect to no server.
+pub const MPD_CONNECTION_DOWN_ERROR: &str = "MPD connection is down";
+
+/// The action-side MPD seam: server Actions use the daemon MPD service, and
+/// CLI Actions use their own local service.
 pub trait MpdActionHost: Send + Sync {
-    /// Builds the current session object for `d.mpd.state()`.
+    /// Reads the current tagged session object for `d.mpd.session()`.
     fn session(&self) -> Result<SessionObject, String>;
+    /// Checks that the service can take a command, without waiting.
+    fn ready(&self) -> Result<(), String>;
     /// Runs one `d.mpd` command and waits for its answer.
     fn execute(&self, command: MpdCommand) -> Result<(), String>;
+}
+
+/// The host a VM uses when no MPD service exists.
+struct DisabledMpdHost;
+
+impl MpdActionHost for DisabledMpdHost {
+    fn session(&self) -> Result<SessionObject, String> {
+        Ok(SessionObject::Disabled)
+    }
+
+    fn ready(&self) -> Result<(), String> {
+        Err(MPD_DISABLED_ERROR.to_string())
+    }
+
+    fn execute(&self, _command: MpdCommand) -> Result<(), String> {
+        Err(MPD_DISABLED_ERROR.to_string())
+    }
 }
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Builds the `d.mpd` table and returns it. The caller installs the table only
-/// while one Action runs, so compile and Logic hooks never see it.
+/// inside one Action run.
 pub(crate) fn build_mpd_table(
     lua: &Lua,
     config: &MpdConfig,
     host: Option<&Arc<dyn MpdActionHost>>,
 ) -> mlua::Result<Table> {
+    let host: Arc<dyn MpdActionHost> =
+        host.cloned().unwrap_or_else(|| Arc::new(DisabledMpdHost));
     let table = lua.create_table()?;
-    let state = action_for(config, host);
+    let session = action_for(config, &host);
     table.set(
-        "state",
-        lua.create_function(move |lua, _args: Variadic<Value>| state.state(lua))?,
+        "session",
+        lua.create_function(move |lua, _args: Variadic<Value>| session.session(lua))?,
     )?;
-    add_queue_commands(lua, &table, config, host)?;
-    add_player_commands(lua, &table, config, host)?;
-    add_settings_commands(lua, &table, config, host)?;
+    add_queue_commands(lua, &table, config, &host)?;
+    add_player_commands(lua, &table, config, &host)?;
+    add_settings_commands(lua, &table, config, &host)?;
     Ok(table)
 }
 
-fn action_for(config: &MpdConfig, host: Option<&Arc<dyn MpdActionHost>>) -> ActionMpd {
+fn action_for(config: &MpdConfig, host: &Arc<dyn MpdActionHost>) -> ActionMpd {
     ActionMpd {
         config: config.clone(),
-        host: host.cloned(),
+        host: Arc::clone(host),
     }
 }
 
@@ -64,7 +90,7 @@ fn add_queue_commands(
     lua: &Lua,
     table: &Table,
     config: &MpdConfig,
-    host: Option<&Arc<dyn MpdActionHost>>,
+    host: &Arc<dyn MpdActionHost>,
 ) -> mlua::Result<()> {
     add_command(
         lua,
@@ -86,7 +112,6 @@ fn add_queue_commands(
         "remove",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.remove")?;
             let id =
                 expect_integer(args.first(), "d.mpd.remove", "id", MAX_SAFE_INTEGER)?;
             action.command(MpdCommand::Remove { id })
@@ -98,7 +123,6 @@ fn add_queue_commands(
         "move",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.move")?;
             let id = expect_integer(args.first(), "d.mpd.move", "id", MAX_SAFE_INTEGER)?;
             let position = expect_index(args.get(1), "d.mpd.move", "position")?;
             action.command(MpdCommand::Move { id, position })
@@ -109,20 +133,14 @@ fn add_queue_commands(
         table,
         "clear",
         action_for(config, host),
-        |action, _args| {
-            action.ensure_enabled("d.mpd.clear")?;
-            action.command(MpdCommand::Clear)
-        },
+        |action, _args| action.command(MpdCommand::Clear),
     )?;
     add_command(
         lua,
         table,
         "shuffle",
         action_for(config, host),
-        |action, _args| {
-            action.ensure_enabled("d.mpd.shuffle")?;
-            action.command(MpdCommand::Shuffle)
-        },
+        |action, _args| action.command(MpdCommand::Shuffle),
     )
 }
 
@@ -130,17 +148,14 @@ fn add_player_commands(
     lua: &Lua,
     table: &Table,
     config: &MpdConfig,
-    host: Option<&Arc<dyn MpdActionHost>>,
+    host: &Arc<dyn MpdActionHost>,
 ) -> mlua::Result<()> {
     add_command(
         lua,
         table,
         "play",
         action_for(config, host),
-        |action, _args| {
-            action.ensure_enabled("d.mpd.play")?;
-            action.command(MpdCommand::Play)
-        },
+        |action, _args| action.command(MpdCommand::Play),
     )?;
     add_command(
         lua,
@@ -148,7 +163,6 @@ fn add_player_commands(
         "jump",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.jump")?;
             let id = expect_integer(args.first(), "d.mpd.jump", "id", MAX_SAFE_INTEGER)?;
             action.command(MpdCommand::Jump { id })
         },
@@ -160,7 +174,6 @@ fn add_player_commands(
             name,
             action_for(config, host),
             move |action, _args| {
-                action.ensure_enabled(&format!("d.mpd.{name}"))?;
                 let command = match name {
                     "pause" => MpdCommand::Pause,
                     "resume" => MpdCommand::Resume,
@@ -178,7 +191,6 @@ fn add_player_commands(
         "seek",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.seek")?;
             let absolute = expect_seconds(args.first(), "d.mpd.seek", "seconds")?;
             action.command(MpdCommand::Seek { absolute })
         },
@@ -189,7 +201,6 @@ fn add_player_commands(
         "seek_by",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.seek_by")?;
             let (direction, amount) =
                 expect_signed_seconds(args.first(), "d.mpd.seek_by", "seconds")?;
             action.command(MpdCommand::SeekBy { direction, amount })
@@ -201,7 +212,6 @@ fn add_player_commands(
         "seek_id",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.seek_id")?;
             let id =
                 expect_integer(args.first(), "d.mpd.seek_id", "id", MAX_SAFE_INTEGER)?;
             let absolute = expect_seconds(args.get(1), "d.mpd.seek_id", "seconds")?;
@@ -214,7 +224,7 @@ fn add_settings_commands(
     lua: &Lua,
     table: &Table,
     config: &MpdConfig,
-    host: Option<&Arc<dyn MpdActionHost>>,
+    host: &Arc<dyn MpdActionHost>,
 ) -> mlua::Result<()> {
     add_command(
         lua,
@@ -222,7 +232,6 @@ fn add_settings_commands(
         "set_volume",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.set_volume")?;
             let percent =
                 expect_integer(args.first(), "d.mpd.set_volume", "percent", 100)?;
             action.command(MpdCommand::SetVolume {
@@ -245,7 +254,6 @@ fn add_settings_commands(
             name,
             action_for(config, host),
             move |action, args| {
-                action.ensure_enabled(&format!("d.mpd.{name}"))?;
                 let on = expect_bool(args.first(), &format!("d.mpd.{name}"), flag)?;
                 action.command(build(on))
             },
@@ -257,7 +265,6 @@ fn add_settings_commands(
         "set_single",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.set_single")?;
             let mode = expect_single(args.first(), "d.mpd.set_single", "mode")?;
             action.command(MpdCommand::SetSingle { mode })
         },
@@ -268,7 +275,6 @@ fn add_settings_commands(
         "set_crossfade",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.set_crossfade")?;
             let duration =
                 expect_seconds(args.first(), "d.mpd.set_crossfade", "seconds")?;
             action.command(MpdCommand::SetCrossfade { duration })
@@ -280,7 +286,6 @@ fn add_settings_commands(
         "set_replay_gain",
         action_for(config, host),
         |action, args| {
-            action.ensure_enabled("d.mpd.set_replay_gain")?;
             let mode = expect_replay_gain(args.first(), "d.mpd.set_replay_gain", "mode")?;
             action.command(MpdCommand::SetReplayGain { mode })
         },
@@ -290,57 +295,53 @@ fn add_settings_commands(
 #[derive(Clone)]
 struct ActionMpd {
     config: MpdConfig,
-    host: Option<Arc<dyn MpdActionHost>>,
+    host: Arc<dyn MpdActionHost>,
 }
 
 impl ActionMpd {
-    fn ensure_enabled(&self, function: &str) -> mlua::Result<()> {
-        if self.config.enabled {
-            return Ok(());
-        }
-        Err(mlua::Error::runtime(format!("{function}: MPD is disabled")))
-    }
-
-    fn host(&self, function: &str) -> mlua::Result<&Arc<dyn MpdActionHost>> {
-        self.host.as_ref().ok_or_else(|| {
-            mlua::Error::runtime(format!("{function}: MPD connection is down"))
-        })
-    }
-
-    fn state(&self, lua: &Lua) -> mlua::Result<Value> {
-        self.ensure_enabled("d.mpd.state")?;
+    fn session(&self, lua: &Lua) -> mlua::Result<Value> {
         let session = self
-            .host("d.mpd.state")?
+            .host
             .session()
-            .map_err(|error| mlua::Error::runtime(format!("d.mpd.state: {error}")))?;
+            .map_err(|error| mlua::Error::runtime(format!("d.mpd.session: {error}")))?;
         lua.to_value_with(&session, serialize_options())
             .map_err(mlua::Error::external)
     }
 
-    fn command(&self, command: MpdCommand) -> mlua::Result<()> {
-        let function = format!("d.mpd.{}", command.operation());
-        self.ensure_enabled(&function)?;
-        self.host(&function)?
+    fn ready(&self, function: &str) -> mlua::Result<()> {
+        self.host
+            .ready()
+            .map_err(|error| mlua::Error::runtime(format!("{function}: {error}")))
+    }
+
+    fn execute(&self, function: &str, command: MpdCommand) -> mlua::Result<()> {
+        self.host
             .execute(command)
             .map_err(|error| mlua::Error::runtime(format!("{function}: {error}")))
     }
 
+    fn command(&self, command: MpdCommand) -> mlua::Result<()> {
+        let function = format!("d.mpd.{}", command.operation());
+        self.ready(&function)?;
+        self.execute(&function, command)
+    }
+
     fn run(&self, args: &Variadic<Value>) -> mlua::Result<()> {
-        self.ensure_enabled("d.mpd.replace")?;
         let paths = expect_paths(args.first(), "d.mpd.replace", "paths")?;
         let start =
             expect_position_option(args.get(1), "d.mpd.replace", "options", "start")?
                 .unwrap_or(0);
+        self.ready("d.mpd.replace")?;
         let uris = self.translate_paths("d.mpd.replace", &paths)?;
-        self.command(MpdCommand::Replace { uris, start })
+        self.execute("d.mpd.replace", MpdCommand::Replace { uris, start })
     }
 
     fn run_add(&self, args: &Variadic<Value>) -> mlua::Result<()> {
-        self.ensure_enabled("d.mpd.add")?;
         let paths = expect_paths(args.first(), "d.mpd.add", "paths")?;
         let at = expect_position_option(args.get(1), "d.mpd.add", "options", "at")?;
+        self.ready("d.mpd.add")?;
         let uris = self.translate_paths("d.mpd.add", &paths)?;
-        self.command(MpdCommand::Add { uris, at })
+        self.execute("d.mpd.add", MpdCommand::Add { uris, at })
     }
 
     fn translate_paths(
@@ -348,9 +349,6 @@ impl ActionMpd {
         function: &str,
         paths: &[String],
     ) -> mlua::Result<Vec<String>> {
-        if !self.config.enabled {
-            return Err(mlua::Error::runtime(format!("{function}: MPD is disabled")));
-        }
         let base = self
             .config
             .music_directory_path()

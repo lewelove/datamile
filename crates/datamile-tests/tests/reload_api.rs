@@ -21,7 +21,7 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
     assert_eq!(init["type"], json!("INIT"));
     let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(sessions["type"], json!("SESSIONS"));
-    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
     assert!(
         !init["filters"]
             .as_array()
@@ -116,6 +116,38 @@ async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
             .len(),
         1
     );
+    assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
+
+    server.shutdown().await
+}
+
+/// A reload with an unusable MPD base keeps the old VM and config active.
+///
+/// The failure this catches is a reload that commits the new VM before the
+/// MPD base resolves.
+#[tokio::test]
+async fn failed_mpd_base_reload_keeps_the_old_vm_and_config() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    env.add_album("A", &["01.flac"])?;
+    env.write("library/blocker", "not a directory")?;
+    let mut server = TestServer::start(&env).await?;
+    let bad_dir = env.library().join("blocker").join("child");
+    let config = std::fs::read_to_string(env.config_path())?
+        .replace(
+            "mpd = { enabled = false, music_directory = \"../library\" }",
+            &format!(
+                "mpd = {{ enabled = true, music_directory = \"{}\" }}",
+                bad_dir.display()
+            ),
+        )
+        .replace(
+            "run = function(_ctx)\n        return true\n    end,",
+            "run = function(_ctx)\n        error(\"new vm\")\n    end,",
+        );
+    env.write_config(&config)?;
+
+    let response = server.post_json("/api/reload", &json!({})).await?;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(action_status(&server, "open_folder").await?, StatusCode::OK);
 
     server.shutdown().await

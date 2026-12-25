@@ -48,7 +48,7 @@ async fn empty_config_boots_and_serves_an_empty_init_skeleton() -> Result<()> {
     assert_eq!(init["type"], json!("INIT"));
     let sessions: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(sessions["type"], json!("SESSIONS"));
-    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
     assert_eq!(init["media"], json!([]));
     assert_eq!(init["filters"], json!([]));
     assert_eq!(init["orders"], json!([]));
@@ -74,7 +74,7 @@ async fn view_on_an_empty_config_returns_no_rows() -> Result<()> {
     assert_eq!(init["type"], json!("INIT"));
     let sessions: Value = serde_json::from_str(&boot.socket.next_text().await?)?;
     assert_eq!(sessions["type"], json!("SESSIONS"));
-    assert_eq!(sessions["mpd"], Value::Null);
+    assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
 
     let response = boot.server.post_json("/api/view", &json!({})).await?;
     assert_eq!(response.status(), StatusCode::OK);

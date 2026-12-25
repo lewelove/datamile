@@ -221,10 +221,16 @@ player fields, elapsed, duration, path, tags, and owners.
 
 The app joins each queue item and the current item to the `"queue"` trees by
 the item `owners` `(media, id)` pair. The tree supplies the Entity tags,
-objects, images, and nodes. An item with no owner or no tree stays in its
-queue or current-item position and shows the placeholder `—` in each Entity
-display field. Session item `tags` are never rendered as Entity data. The
-session item `duration` still describes the track.
+objects, images, and nodes. Every item stays in its queue or current-item
+position and keeps its session `duration`.
+
+A session frame delivers the queue items and current item. Before the first
+session frame arrives, the app shows no placeholder. An item whose `owners`
+list is empty shows the placeholder `—` in each Entity display field. An item
+with at least one owner reads each Entity display field from its matching
+tree entry and track tag. When the tree entry or tag is absent, that field is
+empty until a later View update supplies the value. Session item `tags` are
+never rendered as Entity data.
 
 The app sends a new `"queue"` request only when the set of owned album ids
 changes. A queue reorder or a track change inside the same album set keeps the

@@ -8,20 +8,18 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "bun test --preload ./src/test-preload.ts",
+    "test": "bun test",
     "lint:logic": "eslint .",
     "lint:css": "stylelint '**/*.{css,svelte}'",
     "lint": "bun run check && bun run lint:logic && bun run lint:css",
-    "format": "prettier --write \"src/**/*.{svelte,ts,js,css}\"",
-    "format:check": "prettier --check \"src/**/*.{svelte,ts,js,css}\""
+    "format": "bun fmt src tests",
+    "format:check": "bun fmt --check src tests"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "@types/bun": "^1.4.5",
     "eslint": "^10.8.0",
     "eslint-plugin-svelte": "^3.22.0",
-    "prettier": "^3.9.6",
-    "prettier-plugin-svelte": "^4.1.1",
     "stylelint": "^17.14.1",
     "stylelint-config-html": "^2.0.0",
     "stylelint-config-standard": "^40.0.0",

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { collection } from "./collection.svelte.ts";
+import { collection } from "../../src/library/collection.svelte.ts";
+import { resetCollection } from "../support/app-state.ts";
 
 const originalFetch = globalThis.fetch;
 
@@ -17,9 +18,7 @@ function snapshot(revision: number, extra: Partial<Record<string, unknown>> = {}
 }
 
 beforeEach(() => {
-  collection.applySnapshot(
-    snapshot(0, { media: [], filters: [], orders: [], facets: {}, actions: [], presets: {} })
-  );
+  resetCollection();
 });
 
 afterEach(() => {

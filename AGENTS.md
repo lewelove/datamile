@@ -15,26 +15,95 @@ When trade-offs arise across any language in this repository, optimize for:
 
 ## Tooling
 
-No Rust toolchain in the ambient PATH; always go through devenv. Everything below is a script in `devenv.nix`, run as `devenv shell -- <script>`.
+No Rust, Bun, or Node tool is in the ambient PATH. Run every command through
+`devenv shell -- <command>`. Use the CLI commands directly instead of one
+wrapper script for a full gate. This keeps a scoped run cheap.
 
-- `devenv shell -- format` — `cargo fmt --all` over the workspace. Arguments pass through, so `devenv shell -- format --check` reports without rewriting.
-- `devenv shell -- lint` — the full gate before reporting work done. Seven steps:
-  1. `cargo fmt --all --check` — code must already be formatted.
-  2. `cargo clippy --workspace --all-targets -- --deny warnings` — `all` and `pedantic` lints (with targeted cast and `implicit_hasher` allows), plus `cognitive_complexity`, `fn_params_excessive_bools`, `unwrap_used`, and `allow_attributes_without_reason` (every `#[allow]` needs `reason = "..."`).
-  3. The web app's `bun run lint` (svelte-check, eslint, stylelint) and `bun run format:check` (prettier).
-  4. `tsc --noEmit` over `benchmarks/tsconfig.json` for the benchmark scripts.
-  5. An `rg` check that rejects any `fn get_*` in `crates/` or `actions/` — name getters after the value (`album_json`, not `get_album_json`).
-  6. An `rg` check that rejects `#[allow(clippy::too_many_arguments)]` and `#[allow(clippy::cognitive_complexity)]` anywhere in `crates/` — split the function instead of suppressing the bound.
-  7. DAG guards: `datamile-domain` must not depend on `datamile-server`, `datamile-cache` must not depend on `datamile-lock` or `walkdir`, `datamile-logic` must not depend on `mlua` or `datamile-domain`, and the deleted `trait MediaBackend` must not return. Two more guards keep the crate split honest: `datamile-domain` must not depend on `tokio` or mention `LogicEngine`, and `crates/` must have no plain `pub` field typed as `RwLock` or `Mutex` (crate-internal `pub(crate)` fields are allowed).
-- `devenv shell -- check` — fast type check: `cargo check --workspace`, then the web app's `bun run check` (svelte-check) and `bun run lint:logic` (eslint).
-- `devenv shell -- tests` — `cargo test --workspace`, then `bun run test` (bun unit tests) and `bun run lint` for the web app (svelte-check, eslint, stylelint).
-- `devenv shell -- build` — artifacts only: `cargo build --release` for `datamile` and the action binaries, refresh the `actions/` python symlinks, then the web app's `vite build`. It runs no checks; use `lint`, `check`, and `tests` for those.
+### Lints
 
-Use `devenv shell -- lint` as the full suite before reporting work done. While iterating, scope clippy to one crate with `devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`, then finish with the full `lint`. If `lint` fails, fix the code. Do not relax the lint.
+Keep lints aggregated. Run all lint checks together at the end of a change and
+before the final build. Do not leave out a language or a guard. While
+iterating, scope one check to the touched crate or package.
 
-After all work is finalized (code committed, `lint` and `tests` pass), run
-`devenv shell -- build`. This step is mandatory: you use the built binaries and
-the built web app, so a finished change must leave a fresh build behind.
+Run these commands from the repository root:
+
+```sh
+devenv shell -- cargo fmt --all --check
+devenv shell -- cargo clippy --workspace --all-targets -- --deny warnings
+devenv shell -- bun --cwd interfaces/web-app run lint
+devenv shell -- bun --cwd interfaces/web-app run format:check
+devenv shell -- bun check -p benchmarks/tsconfig.json --no-script
+devenv shell -- lint-guards
+```
+
+While iterating, scope clippy with
+`devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`.
+The web lint script runs svelte-check, eslint, and stylelint. The format check
+uses `bun fmt`. The benchmark check uses `bun check`. The `lint-guards` script
+owns every custom `rg` rule for this repository and fails with a clear message.
+
+### Format
+
+Format at the end of a change, after all code edits and before the final build.
+Run the raw formatters:
+
+```sh
+devenv shell -- cargo fmt --all
+devenv shell -- bun --cwd interfaces/web-app run format
+```
+
+Do not format on every edit loop. After formatting, run the lint checks above.
+The Rust formatter covers the workspace. The web formatter runs
+`bun fmt src tests`.
+
+### Tests
+
+Keep tests scoped to the domain you changed. Do not run the whole test suite by
+default.
+
+- Rust crate: `devenv shell -- cargo test -p <crate>`
+- Rust integration test: `devenv shell -- cargo test -p datamile-tests --test <name>`
+- Web app file: `devenv shell -- bun --cwd interfaces/web-app test tests/path/to/file.test.ts`
+- Web app group: `devenv shell -- bun --cwd interfaces/web-app test tests/library`
+- Web app suite: `devenv shell -- bun --cwd interfaces/web-app run test`
+- Python action: from the changed action directory, run
+  `devenv shell -- python3 -m unittest discover -p 'test_*.py'`
+
+### Type check
+
+Run the fast type checks with the CLI:
+
+```sh
+devenv shell -- cargo check --workspace
+devenv shell -- bun --cwd interfaces/web-app run check
+devenv shell -- bun --cwd interfaces/web-app run lint:logic
+```
+
+While iterating, scope the Rust check with
+`devenv shell -- cargo check -p <crate>`.
+
+### Build
+
+`devenv shell -- build` builds the artifacts and the web app. It runs no
+checks. After all work is finalized, code is committed, and the lint checks
+and scoped tests pass, run `devenv shell -- build`. This step is mandatory: a
+finished change must leave a fresh build behind.
+
+### Tooling decisions
+
+- Bun 1.5.0 is installed through the inline `bun` override in `devenv.nix`.
+- Web formatting uses `bun fmt` over `src` and `tests`.
+- Benchmark type checks use `bun check`.
+- Custom repository lint guards live in the `lint-guards` devenv script.
+- Web tests live under `interfaces/web-app/tests` and mirror `src`. Shared
+  fixtures and state resets live under `tests/support`.
+- Web tests use the Svelte SSR preload in `tests/preload.ts`, configured in
+  `bunfig.toml`.
+- Type checks run as direct CLI commands. The build script remains the one
+  artifact builder.
+- Keep Vite, `@sveltejs/vite-plugin-svelte`, ESLint, stylelint, svelte-check,
+  and `typescript`. Bun 1.5 has no production-ready replacement for Svelte
+  build, HMR, lint, and component type checks.
 
 ## Design, specs, notes, and exp
 
@@ -96,7 +165,7 @@ A harness measures the real code, so it depends on the real crates by path and i
 - Every harness `Cargo.toml` needs an empty `[workspace]` table. Without it cargo walks up from `exp/` into the repo workspace and refuses to build.
 - A harness builds offline, so it needs the workspace `Cargo.lock`. Copy it in rather than committing it; `exp/.gitignore` already ignores `Cargo.lock` and `target/`.
 
-Because the harnesses sit outside the workspace, `devenv shell -- lint` and `devenv shell -- tests` do not see them. A research folder records how it was run, so a reader can reproduce the numbers without guessing the command.
+Because the harnesses sit outside the workspace, the lint checks and scoped tests above do not see them. A research folder records how it was run, so a reader can reproduce the numbers without guessing the command.
 
 ### Rules
 

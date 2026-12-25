@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { executeAction, imageUrl } from "./api.ts";
-import { albumTargets, entityTargets } from "./library/actions.ts";
+import { executeAction, imageUrl } from "../src/api.ts";
+import { albumTargets, entityTargets } from "../src/library/actions.ts";
 
 describe("imageUrl", () => {
   // The grid key is the browser bitmap cache key and the daemon file name at

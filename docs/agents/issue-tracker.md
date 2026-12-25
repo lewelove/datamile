@@ -87,9 +87,9 @@ Every ticket follows `CODING_STANDARDS.md` and the values in `AGENTS.md`:
 1. Write failing tests first and observe them failing.
 2. Run `/code-review` after the ticket.
 3. Mark the local ticket done after its acceptance criteria pass.
-4. Run format, check, and scoped tests while iterating. Run the full
-   `devenv shell -- lint` and `devenv shell -- tests` once after the last
-   ticket, not per ticket, then `devenv shell -- build`.
+4. Run format, check, and scoped tests while iterating. After the last ticket,
+   run the aggregated lint checks and the scoped tests from `AGENTS.md`, not per
+   ticket, then `devenv shell -- build`.
 
 Treat `/code-review` findings that contradict the natural ticket flow as noise
 while moving between tickets. Weigh them fully when finalizing the spec and the

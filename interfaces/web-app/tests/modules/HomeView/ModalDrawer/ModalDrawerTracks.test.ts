@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render } from "svelte/server";
-import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
-import type { TrackNode } from "../../../types.ts";
+import ModalDrawerTracks from "../../../../src/modules/HomeView/ModalDrawer/ModalDrawerTracks.svelte";
+import type { TrackNode } from "../../../../src/types.ts";
 
 const tracks: TrackNode[] = [
   {

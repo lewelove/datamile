@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { nav } from "../navigation.svelte.ts";
-import { fakeStorage } from "../test-fixtures.ts";
-import { sync } from "./sync.svelte.ts";
-import { applySavedState, type UiStorage } from "./persistence.svelte.ts";
-import { ViewState } from "./view.svelte.ts";
-import type { PresetUiState } from "../types.ts";
+import { nav } from "../../src/navigation.svelte.ts";
+import { fakeStorage } from "../support/fixtures.ts";
+import { resetNavigation, resetSync } from "../support/app-state.ts";
+import { sync } from "../../src/library/sync.svelte.ts";
+import { applySavedState, type UiStorage } from "../../src/library/persistence.svelte.ts";
+import { ViewState } from "../../src/library/view.svelte.ts";
+import type { PresetUiState } from "../../src/types.ts";
 
 const originalConsoleError = console.error;
 
 beforeEach(() => {
-  nav.activeTab = "home";
-  sync.isReady = false;
+  resetNavigation();
+  resetSync();
 });
 
 afterEach(() => {

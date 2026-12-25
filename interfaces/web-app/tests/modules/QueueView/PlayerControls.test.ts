@@ -1,13 +1,14 @@
 import { beforeEach, expect, test } from "bun:test";
 import { render } from "svelte/server";
-import PlayerControls from "./PlayerControls.svelte";
-import { collection } from "../../library/collection.svelte.ts";
-import { applySession } from "../player.svelte.ts";
-import { emptyMpdSession } from "../../test-fixtures.ts";
+import PlayerControls from "../../../src/modules/QueueView/PlayerControls.svelte";
+import { collection } from "../../../src/library/collection.svelte.ts";
+import { applySession } from "../../../src/modules/player.svelte.ts";
+import { emptyMpdSession } from "../../support/fixtures.ts";
+import { resetCollection, resetPlayer } from "../../support/app-state.ts";
 
 beforeEach(() => {
-  applySession(null, 0, 0);
-  collection.actions = [];
+  resetPlayer();
+  resetCollection();
 });
 
 // Without MPD state the whole control bar stays hidden, so no button can call

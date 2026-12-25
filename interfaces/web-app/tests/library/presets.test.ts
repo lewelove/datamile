@@ -14,8 +14,8 @@ import {
   presetsWithRole,
   rowsForBucket,
   viewRequest
-} from "./presets.ts";
-import type { PresetMap, ViewResponse, WsMessage } from "../types.ts";
+} from "../../src/library/presets.ts";
+import type { PresetMap, ViewResponse, WsMessage } from "../../src/types.ts";
 
 const presets: PresetMap = {
   library: {

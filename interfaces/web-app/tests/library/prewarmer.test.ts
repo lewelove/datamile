@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { collection } from "./collection.svelte.ts";
-import { prewarmer } from "./prewarmer.svelte.ts";
-import { view } from "./view.svelte.ts";
-import type { ViewTree } from "../types.ts";
+import { collection } from "../../src/library/collection.svelte.ts";
+import { prewarmer } from "../../src/library/prewarmer.svelte.ts";
+import { view } from "../../src/library/view.svelte.ts";
+import type { ViewTree } from "../../src/types.ts";
 
 const VIEW_IDS = ["grid", "focus", "queue", "covers"];
 

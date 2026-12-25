@@ -10,8 +10,8 @@ import {
   runQueueRowJump,
   runTrackPlaybackAction,
   runTransportAction
-} from "./actions.ts";
-import type { AlbumLock } from "../types.ts";
+} from "../../src/library/actions.ts";
+import type { AlbumLock } from "../../src/types.ts";
 
 function track(title: string) {
   return {

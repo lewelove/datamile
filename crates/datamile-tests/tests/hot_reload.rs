@@ -248,6 +248,21 @@ async fn pasted_album_is_discovered_and_added() -> Result<()> {
     server.shutdown().await
 }
 
+/// The first Entity created in an Init directory that was empty at startup is
+/// discovered and indexed, so the daemon watches every declared Init.
+#[tokio::test]
+async fn first_entity_in_an_empty_init_is_discovered() -> Result<()> {
+    let env = TestEnv::new("hot_reload")?;
+    let mut server = TestServer::start(&env).await?;
+    wait_for_albums(&server, 0).await?;
+
+    env.add_album("A", &["01.flac"])?;
+    wait_for_albums(&server, 1).await?;
+    assert!(env.path("library/A/album.lock.json").exists());
+
+    server.shutdown().await
+}
+
 /// A config change reloads the snapshot and actions but never recompiles locks.
 #[tokio::test]
 async fn config_change_reloads_without_recompiling_locks() -> Result<()> {

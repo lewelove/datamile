@@ -89,7 +89,7 @@ impl MediaState {
     /// Every declared `init`, not only the ones that discovered something, so
     /// an empty library still watches for a first entity.
     #[must_use]
-    pub(crate) fn init_dirs(&self) -> Vec<PathBuf> {
+    pub fn init_dirs(&self) -> Vec<PathBuf> {
         let mut inits: Vec<PathBuf> = self
             .media_roots()
             .into_iter()

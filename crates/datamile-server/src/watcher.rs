@@ -267,7 +267,7 @@ async fn sync_watches(
 ) -> Option<(RecommendedWatcher, WatchedDirs)> {
     let config = state.config_snapshot().await;
     let config_dir = config.state.config_dir().to_path_buf();
-    let watch_roots = config.watch_roots.clone();
+    let watch_roots = config.state.init_dirs();
     let dependencies = config.dependencies.clone();
     let state_for_sync = Arc::clone(state);
 

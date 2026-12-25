@@ -1,5 +1,5 @@
 <script>
-import { onMount, onDestroy } from "svelte";
+import { onAnimationFrame } from "svelte";
 import { config } from "../../config.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 
@@ -23,17 +23,12 @@ const SHADERS = {
 let canvasEl;
 let gl;
 let program;
-let animationFrame;
 let locations = {};
 
 let totalTime = 0;
 let lastFrameTime = 0;
-let isTabVisible = $state(true);
+let isTabVisible = true;
 let randomOffset = Math.random() * 1000.0;
-
-const floatColorsOklab = new Float32Array(24 * 3);
-const floatRatios = new Float32Array(24);
-let activeColorCount = 0;
 
 let shaderSource = $derived(SHADERS[config.shader?.name] || mountainEqShader);
 
@@ -94,9 +89,8 @@ function shuffle(array) {
   return array;
 }
 
-$effect(() => {
+function buildPaletteData(colors, order, equalize) {
   let palette = colors && colors.length > 0 ? [...colors] : ["#3d3d3d"];
-  const order = config.shader?.order || "original";
 
   if (order !== "original") {
     palette.sort((a, b) => getChroma(b) - getChroma(a));
@@ -125,20 +119,18 @@ $effect(() => {
     });
   }
 
-  activeColorCount = palette.length;
-
+  const count = palette.length;
   let hasRatios = false;
-  for (let i = 0; i < activeColorCount; i++) {
+  for (let i = 0; i < count; i++) {
     if (Array.isArray(palette[i]) && palette[i].length > 1) {
       hasRatios = true;
       break;
     }
   }
 
-  let rawRatios = new Array(activeColorCount).fill(0);
+  const rawRatios = new Array(count).fill(0);
   let totalRaw = 0;
-
-  for (let i = 0; i < activeColorCount; i++) {
+  for (let i = 0; i < count; i++) {
     const c = palette[i];
     if (hasRatios) {
       rawRatios[i] = Array.isArray(c) ? parseFloat(c[c.length - 1]) : 0.0;
@@ -149,40 +141,45 @@ $effect(() => {
   }
 
   if (totalRaw > 0) {
-    for (let i = 0; i < activeColorCount; i++) {
+    for (let i = 0; i < count; i++) {
       rawRatios[i] /= totalRaw;
     }
   } else {
-    for (let i = 0; i < activeColorCount; i++) {
-      rawRatios[i] = 1.0 / activeColorCount;
+    for (let i = 0; i < count; i++) {
+      rawRatios[i] = 1.0 / count;
     }
   }
 
-  const equalize = config.shader?.equalize ?? 0;
-  const avgRatio = 1.0 / activeColorCount;
-
-  for (let i = 0; i < activeColorCount; i++) {
+  const avgRatio = 1.0 / count;
+  for (let i = 0; i < count; i++) {
     rawRatios[i] = rawRatios[i] * (1.0 - equalize) + avgRatio * equalize;
   }
 
+  const colorsOklab = new Float32Array(24 * 3);
+  const ratios = new Float32Array(24);
   for (let i = 0; i < 24; i++) {
-    if (i < activeColorCount) {
+    if (i < count) {
       const c = palette[i];
       const colorVal = Array.isArray(c) ? c[0] : c.hex || c;
       const [L, a, b] = parseColorToOklab(colorVal);
-
-      floatColorsOklab[i * 3 + 0] = L;
-      floatColorsOklab[i * 3 + 1] = a;
-      floatColorsOklab[i * 3 + 2] = b;
-      floatRatios[i] = rawRatios[i];
+      colorsOklab[i * 3 + 0] = L;
+      colorsOklab[i * 3 + 1] = a;
+      colorsOklab[i * 3 + 2] = b;
+      ratios[i] = rawRatios[i];
     } else {
-      floatColorsOklab[i * 3 + 0] = 0.0;
-      floatColorsOklab[i * 3 + 1] = 0.0;
-      floatColorsOklab[i * 3 + 2] = 0.0;
-      floatRatios[i] = 0.0;
+      colorsOklab[i * 3 + 0] = 0.0;
+      colorsOklab[i * 3 + 1] = 0.0;
+      colorsOklab[i * 3 + 2] = 0.0;
+      ratios[i] = 0.0;
     }
   }
-});
+
+  return { colorsOklab, ratios, count };
+}
+
+const paletteData = $derived.by(() =>
+  buildPaletteData(colors, config.shader?.order || "original", config.shader?.equalize ?? 0)
+);
 
 function createShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -241,29 +238,23 @@ function initGL() {
   gl.enableVertexAttribArray(positionLoc);
   gl.vertexAttribPointer(positionLoc, 2, gl.FLOAT, false, 0, 0);
 
+  handleResize();
   lastFrameTime = performance.now();
-  startLoop();
 }
 
 $effect(() => {
   if (shaderSource) initGL();
 });
 
-function startLoop() {
-  if (animationFrame) cancelAnimationFrame(animationFrame);
-  lastFrameTime = performance.now();
-  render();
-}
-
 function render() {
   if (!gl || !program) return;
 
+  const now = performance.now();
   if (!visible || !isTabVisible || !view.isShaderActive) {
-    animationFrame = requestAnimationFrame(render);
+    lastFrameTime = now;
     return;
   }
 
-  const now = performance.now();
   if (isPlaying) {
     let delta = (now - lastFrameTime) / 1000;
     if (delta > 0.1) delta = 0.016;
@@ -281,9 +272,9 @@ function render() {
   const dpr = window.devicePixelRatio || 1;
   gl.uniform1f(locations.iCoverSize, coverSize * dpr);
 
-  gl.uniform3fv(locations.iColorsOklab, floatColorsOklab);
-  gl.uniform1fv(locations.iRatios, floatRatios);
-  gl.uniform1i(locations.iCount, activeColorCount);
+  gl.uniform3fv(locations.iColorsOklab, paletteData.colorsOklab);
+  gl.uniform1fv(locations.iRatios, paletteData.ratios);
+  gl.uniform1i(locations.iCount, paletteData.count);
 
   const s = config.shader || {};
   gl.uniform1f(locations.iSpeed, s.speed ?? 0.007);
@@ -294,8 +285,6 @@ function render() {
   gl.uniform1f(locations.iEqualize, s.equalize ?? 1.0);
 
   gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-  animationFrame = requestAnimationFrame(render);
 }
 
 function handleResize() {
@@ -310,31 +299,11 @@ function handleVisibilityChange() {
   isTabVisible = !document.hidden;
 }
 
-$effect(() => {
-  if (colors || coverSize || config.shader) {
-    handleResize();
-  }
-});
-
-$effect(() => {
-  if (visible && isTabVisible) {
-    lastFrameTime = performance.now();
-  }
-});
-
-onMount(() => {
-  handleResize();
-  initGL();
-  window.addEventListener("resize", handleResize);
-  document.addEventListener("visibilitychange", handleVisibilityChange);
-});
-
-onDestroy(() => {
-  if (animationFrame) cancelAnimationFrame(animationFrame);
-  window.removeEventListener("resize", handleResize);
-  document.removeEventListener("visibilitychange", handleVisibilityChange);
-});
+onAnimationFrame(render);
 </script>
+
+<svelte:window onresize={handleResize} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <canvas
   bind:this={canvasEl}

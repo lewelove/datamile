@@ -1,6 +1,5 @@
 <script lang="ts">
-import { onMount, onDestroy } from "svelte";
-import { SvelteSet, SvelteMap } from "svelte/reactivity";
+import { onAnimationFrame } from "svelte";
 import { GridController } from "./GridController.svelte.ts";
 import { config } from "../../../config.svelte.ts";
 import { canvasColors } from "../../../colors.svelte.ts";
@@ -24,17 +23,21 @@ let {
 
 const ctrl = new GridController();
 
-let rafId: number | null = null;
-let dpr = 1;
-
 let canvasEl: HTMLCanvasElement | undefined;
 let ctx: CanvasRenderingContext2D | null = null;
+let dpr = 1;
 
-const activeKeys = new SvelteSet<string>();
+let activeKeys: Record<string, boolean> = {};
 const SCROLL_ROWS_PER_SECOND = 12;
 
 let hoveredAlbum: AlbumCardItem | null = null;
-let textCache = new SvelteMap<string, HTMLCanvasElement>();
+const textCache: Record<string, HTMLCanvasElement> = {};
+
+function clearTextCache() {
+  for (const key of Object.keys(textCache)) {
+    delete textCache[key];
+  }
+}
 
 interface ShadowCanvasCache {
   canvas: HTMLCanvasElement;
@@ -101,8 +104,9 @@ function getTextCanvas(
   const albumTitle = album.title || "";
   const albumArtist = album.artist || "";
   const cacheKey = `${album.id}:${albumTitle}:${albumArtist}`;
-  if (textCache.has(cacheKey)) {
-    return textCache.get(cacheKey)!;
+  const cached = textCache[cacheKey];
+  if (cached) {
+    return cached;
   }
 
   const c = document.createElement("canvas");
@@ -140,7 +144,7 @@ function getTextCanvas(
 
   cCtx.globalAlpha = 1.0;
 
-  textCache.set(cacheKey, c);
+  textCache[cacheKey] = c;
   return c;
 }
 
@@ -207,7 +211,7 @@ function renderCanvas() {
     canvasEl.width = Math.floor(w * dpr);
     canvasEl.height = Math.floor(h * dpr);
     emptyCoverCanvas = null;
-    textCache.clear();
+    clearTextCache();
   }
 
   ctx.save();
@@ -307,19 +311,19 @@ let lastFrameTime = 0;
 function loop(now: number) {
   if (!isTabVisible) {
     lastFrameTime = now;
-    rafId = requestAnimationFrame(loop);
     return;
   }
 
   // Cap the step so a stall or a hidden tab does not jump the scroll.
   const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
   lastFrameTime = now;
+  dpr = window.devicePixelRatio || 1;
 
   let rows = 0;
-  if (activeKeys.has("j") || activeKeys.has("arrowdown")) {
+  if (activeKeys["j"] || activeKeys["arrowdown"]) {
     rows += 1;
   }
-  if (activeKeys.has("k") || activeKeys.has("arrowup")) {
+  if (activeKeys["k"] || activeKeys["arrowup"]) {
     rows -= 1;
   }
 
@@ -329,8 +333,6 @@ function loop(now: number) {
 
   ctrl.update(dpr, dt);
   renderCanvas();
-
-  rafId = requestAnimationFrame(loop);
 }
 
 function handleVisibilityChange() {
@@ -389,19 +391,19 @@ function handleKeydown(e: KeyboardEvent) {
   const key = e.key.toLowerCase();
   if (["j", "k", "arrowdown", "arrowup"].includes(key)) {
     e.preventDefault();
-    activeKeys.add(key);
+    activeKeys[key] = true;
   }
 }
 
 function handleKeyup(e: KeyboardEvent) {
   const key = e.key.toLowerCase();
-  if (activeKeys.has(key)) {
-    activeKeys.delete(key);
+  if (activeKeys[key]) {
+    delete activeKeys[key];
   }
 }
 
 function handleBlur() {
-  activeKeys.clear();
+  activeKeys = {};
 }
 
 function handlePointerMove(e: PointerEvent) {
@@ -458,7 +460,7 @@ $effect(() => {
 $effect(() => {
   void version;
   void albums;
-  textCache.clear();
+  clearTextCache();
 });
 
 $effect(() => {
@@ -473,33 +475,15 @@ $effect(() => {
   void canvasColors.bg;
   void canvasColors.title;
   void canvasColors.artist;
-  textCache.clear();
+  clearTextCache();
   emptyCoverCanvas = null;
 });
 
-onMount(() => {
-  if (canvasEl) {
-    ctx = canvasEl.getContext("2d", { alpha: false });
-  }
-  dpr = window.devicePixelRatio || 1;
-  window.addEventListener("keydown", handleKeydown);
-  window.addEventListener("keyup", handleKeyup);
-  window.addEventListener("blur", handleBlur);
-  document.addEventListener("visibilitychange", handleVisibilityChange);
-
-  rafId = requestAnimationFrame(loop);
-});
-
-onDestroy(() => {
-  window.removeEventListener("keydown", handleKeydown);
-  window.removeEventListener("keyup", handleKeyup);
-  window.removeEventListener("blur", handleBlur);
-  document.removeEventListener("visibilitychange", handleVisibilityChange);
-  if (rafId) {
-    cancelAnimationFrame(rafId);
-  }
-});
+onAnimationFrame(loop);
 </script>
+
+<svelte:window onkeydown={handleKeydown} onkeyup={handleKeyup} onblur={handleBlur} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <div class="album-grid-viewport">
   <div

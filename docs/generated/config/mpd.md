@@ -1,16 +1,19 @@
 # `d.mpd`
 
 `d.mpd` reads and changes the MPD playback session from an Action. The table
-exists only in the Action VM, during one Action call.
+exists in every Action VM, during one Action call.
 
-- `d.mpd.state()` returns the current session object. Before the first MPD
-  sample it returns the empty stopped session.
+- `d.mpd.session()` returns the current tagged session object, including the
+  `disabled` and `unavailable` lifecycle states. It reads the current service
+  view.
 - Every other function returns nothing on success and raises a Lua error on
   failure.
-- When MPD is disabled, every `d.mpd` call fails with an error that names MPD as
-  disabled.
-- When the MPD connection is down, a call fails with an error that names the
-  operation.
+- Every call other than `session()` goes to the active MPD service. The service
+  owns the error. A disabled service raises `MPD is disabled`; an enabled
+  service before its first sample raises `MPD connection is down`. The error
+  names the function, for example `d.mpd.play: MPD is disabled`.
+- An Action uses `pcall` or reads `d.mpd.session().state` when it wants its own
+  handler.
 
 The web playback API uses the session object and these functions. See
 [../web/playback.md](../web/playback.md).
@@ -35,7 +38,7 @@ and the argument.
 
 | Function | Effect |
 | --- | --- |
-| `d.mpd.state()` | Return the current session object from the last MPD sample. |
+| `d.mpd.session()` | Return the current session object. |
 | `d.mpd.replace(paths, { start = 0 })` | Clear the queue, add all paths, and start at the 0-based `start` position in one command list. |
 | `d.mpd.add(paths, { at })` | Append paths, or insert them at the 0-based position `at`. The `i`th path goes to `at + i`. |
 | `d.mpd.remove(id)` | Remove one queue item by id. |
@@ -82,10 +85,10 @@ absolute path.
 
 ## Session object
 
-`d.mpd.state()` returns the same object as the `mpd` field of a full `SESSIONS`
-frame. With MPD enabled and no raw sample yet, that object is the empty stopped
-session. With MPD disabled, the frame carries `mpd: null` and `d.mpd.state()`
-fails with the disabled error.
+`d.mpd.session()` returns the same object as the `mpd` field of a full
+`SESSIONS` frame. The object is always present. Its `state` is `disabled`,
+`unavailable`, or a player state. The lifecycle states carry only `state`. The
+player states carry the full fields below.
 
 ```json
 {
@@ -215,7 +218,7 @@ datamile.action("queue_track", {
 
 datamile.action("toggle_pause", {
     run = function(ctx)
-        local state = d.mpd.state().state
+        local state = d.mpd.session().state
         if state == "playing" then
             d.mpd.pause()
         elseif state == "paused" then

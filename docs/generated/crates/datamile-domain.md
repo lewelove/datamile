@@ -298,15 +298,20 @@ One VM belongs to one thread. It is not `Send`.
 ```rust
 pub trait MpdActionHost: Send + Sync {
     fn session(&self) -> Result<SessionObject, String>;
+    fn ready(&self) -> Result<(), String>;
     fn execute(&self, command: MpdCommand) -> Result<(), String>;
 }
 ```
 
 The seam behind `d.mpd` during one Action call. The server supplies the daemon
-MPD actor. The CLI supplies a host for its own local actor.
+MPD service. The CLI supplies a host for its own local service.
 
-- `session` builds the current session object for `d.mpd.state()`. It reads no
-  MPD connection.
+- `session` builds the current session object for `d.mpd.session()`. It reads
+  the service view and returns `Disabled` or `Unavailable` for lifecycle
+  states.
+- `ready` checks the service state without waiting. A disabled service returns
+  `MPD is disabled`; an enabled service before its first sample returns
+  `MPD connection is down`.
 - `execute` runs one command and waits for the result. A failed command returns
   a message that names the operation.
 
@@ -314,7 +319,13 @@ The crate installs the `d.mpd` table only while one Action runs. The function
 set and argument rules are in [../config/mpd.md](../config/mpd.md).
 
 ```rust
-pub struct SessionObject {
+pub enum SessionObject {
+    Disabled,
+    Unavailable,
+    Player(PlayerSession),
+}
+
+pub struct PlayerSession {
     pub state: PlayerState,
     pub volume: u8,
     pub repeat: bool,
@@ -344,9 +355,9 @@ pub struct SessionItem {
 ```
 
 The session object is the `mpd` field of a full `SESSIONS` socket frame and
-the value of `d.mpd.state()`. `SESSIONS_DELTA` carries a partial session object
-against the previous session frame on the socket. `SessionObject::empty()` is
-the stopped empty object used before MPD reports its first sample.
+the value of `d.mpd.session()`. It is always an object with a `state` tag.
+`Disabled` and `Unavailable` carry only that tag. `SESSIONS_DELTA` carries a
+partial player object against the previous session frame on the socket.
 
 ```rust
 pub fn build_session(

@@ -13,11 +13,10 @@ Runs the Daemon in the foreground. The command takes no arguments.
 2. Loads the configuration, the schema, and the discovered root Entities.
 3. Creates the cache directory.
 4. Reads every Lock on disk into the Entity index.
-5. Starts the MPD actor, or uses `MpdEngine::unavailable()` when
-   `mpd.enabled` is `false`.
+5. Applies the MPD reconcile rule from the loaded configuration.
 6. Runs the first Update pass over everything, keeping existing state.
 7. Starts the watcher.
-8. Binds `server.host:server.port` and serves.
+8. Binds `server.host:server.port`, starts the MPD session bridge, and serves.
 
 Steps 1 to 7 finish before the listener accepts a request.
 
@@ -70,4 +69,4 @@ short:
 | `server.port` | The bind port. `0` means `8000`. |
 | `server.allowed_origins` | Extra hosts and ranges allowed to reach the Daemon. |
 | `storage.cache` | Objects, image masters, and state files. |
-| `mpd` | The MPD connection, or `enabled = false` for no actor. |
+| `mpd` | The MPD service target and translation base. `enabled = false` leaves the service disabled. |

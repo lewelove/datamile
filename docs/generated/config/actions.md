@@ -97,8 +97,14 @@ The client shows the Preset label and description and calls the Action by its
 
 ## Playback Actions
 
-Playback changes are ordinary Actions. They call `d.mpd` from the Action VM. The
-full function set is in [mpd.md](mpd.md).
+Playback changes are ordinary Actions. They call `d.mpd` from the Action VM.
+`d.mpd.session()` returns the current tagged Session, including the `disabled`
+and `unavailable` states. Every other call goes to the active MPD service. A
+disabled service raises `<function>: MPD is disabled`; an enabled service
+before its first sample raises `<function>: MPD connection is down`. An Action
+uses
+`pcall` or checks `session.state` when it handles either case. The full
+function set is in [mpd.md](mpd.md).
 
 The web app calls nine Action names when the snapshot declares them:
 `play_album`, `play_disc`, `play_track`, `queue_album`, `queue_disc`,

@@ -37,9 +37,10 @@ previous session frame on that socket. `base` can be less than `revision - 1`
 because a publish that sends no session frame still advances the revision.
 `VIEW`, `VIEW_DELTA`, and `VIEW_ERROR` carry no revision field. A session
 change advances the revision and sends one session frame. A session change is
-a new MPD sample, or an index publish whose rebuilt item owners differ from
-the owners of the previous session object. An index publish whose item owners
-stay equal sends its update frames and no session frame.
+a new MPD sample, a lifecycle state change, a reload rebuild that differs
+outside elapsed, or a publish whose rebuilt owners differ from the previous
+session. A publish whose session stays equal sends its update frames and no
+session frame.
 
 ## Server frames
 
@@ -121,17 +122,14 @@ its current View or for the changed Entities.
 ```
 
 Playback session state. The full frame carries the complete session object as
-the `mpd` field. The object and its fields are in [playback.md](playback.md).
-`mpd` is `null` when MPD is disabled. With MPD enabled and no raw sample yet,
-`mpd` is the empty stopped session described in [playback.md](playback.md):
-state `"stopped"`, volume `0`, `repeat`, `random`, and `consume` false, single
-`"disabled"`, crossfade `0`, elapsed `0.0`, duration and current `null`, and
-`items` empty.
+the `mpd` field. The object is always present. Its `state` is `disabled`,
+`unavailable`, or a player state. The lifecycle states carry only `state`.
+The player states carry the complete player fields in [playback.md](playback.md).
 
 The client replaces its session state with this frame and stores `revision`.
-A socket gets a full `SESSIONS` frame after `INIT`, and the server sends a full
-frame on a later session change when the encoded delta is equal to or larger
-than the encoded full frame.
+A socket gets a full `SESSIONS` frame after `INIT`. A lifecycle state change
+uses a full frame, and a player change uses a full frame when it is not larger
+than the delta.
 
 ### `SESSIONS_DELTA`
 
@@ -145,7 +143,8 @@ than the encoded full frame.
 ```
 
 One playback session change against the previous session frame on this socket.
-The `mpd` field is an object.
+The `mpd` field is a player-state object. A delta applies only between two
+player states.
 
 - `base` is the revision of the previous session frame sent on this socket.
   A publish that sends no session frame can leave a gap between `base` and
@@ -304,8 +303,7 @@ state publish sends frames in this order:
 1. `CONFIG_UPDATE` when the snapshot sections changed.
 2. `MEDIA_UPDATE` for each changed Media type in Media type natural order.
 3. `VIEW` or `VIEW_DELTA` for each open View in open-view order.
-4. `SESSIONS` or `SESSIONS_DELTA` when the publish changes session state or
-   item owners.
+4. `SESSIONS` or `SESSIONS_DELTA` when the publish changes session state.
 
 A valid `VIEW_REQUEST` answer is one `VIEW` frame and can follow any earlier
 frame.

@@ -58,14 +58,21 @@ _Avoid_: thumbnail, resize
 **Owner**:
 The identity of an **Entity** or **Node** that holds a **Location** path: its **Media type**, Entity id, and optional steps. A path has at most one **Owner** per **Media type**, and an owner list is sorted by **Media type**, Entity id, and steps.
 
+**MPD service**:
+The daemon-owned MPD target, translation base, and active **MPD run**. It follows the committed configuration. Its session state is `disabled`, `unavailable`, or a connected player state.
+_Avoid_: actor (unqualified), connection (unqualified)
+
+**MPD run**:
+One active MPD connection lifecycle owned by an **MPD service**. It owns one actor task, connection loop, command channel, last sample, sample bridge, stop signal, and unique run id. A retired run publishes nothing.
+
 **Session**:
-The MPD playback state object built from the last raw MPD sample and the **Entity index**. It carries the player fields, the current item pointer, queue items, and elapsed time. `d.mpd.state()` returns it, and the `SESSIONS` frame carries it in `mpd`.
+The tagged MPD playback state object built from one **MPD service** view and the current **Entity index**. It is always an object. `disabled` and `unavailable` carry only `state`; the player states carry the player fields, current item pointer, queue items, and elapsed time. `d.mpd.session()` returns it, and the `SESSIONS` frame carries it in `mpd`.
 
 **SESSIONS frame**:
-The `/ws` frame that carries the complete **Session** in its `mpd` field, with `type` `SESSIONS` and the current `revision`. `mpd` is `null` when MPD is disabled. It is sent after `INIT`, when the encoded delta is equal to or larger than the full frame, and on a reconnect.
+The `/ws` frame that carries the complete **Session** in its `mpd` field, with `type` `SESSIONS` and the current `revision`. It is sent after `INIT`, on a lifecycle change, and on a reconnect. A session change between player states uses this frame when a delta is not smaller.
 
 **SESSIONS_DELTA frame**:
-The `/ws` frame that carries a partial **Session** against the previous session frame on the socket. It carries `base`, the revision of that previous session frame, and `revision`, the new revision. Present fields replace, absent fields stay, and `items` replaces the whole array.
+The `/ws` frame that carries a partial player **Session** against the previous session frame on the socket. It carries `base`, the revision of that previous session frame, and `revision`, the new revision. Present fields replace, absent fields stay, and `items` replaces the whole array. It is used only between two player states.
 
 **Playback Action**:
 An **Action** that reads or changes the **Session** through `d.mpd`. The web app calls the fixed names `play_album`, `play_disc`, `play_track`, `queue_album`, `queue_disc`, `toggle_pause`, `next`, `previous`, and `jump`.

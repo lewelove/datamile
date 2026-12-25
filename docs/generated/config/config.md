@@ -83,7 +83,7 @@ request.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `false` | Start the MPD actor. |
+| `enabled` | `false` | Start the MPD service for the daemon. |
 | `host` | `127.0.0.1` | The MPD host. |
 | `port` | `6600` | The MPD port. |
 | `music_directory` | none | MPD's own music directory. Required and absolute when `enabled` is `true`. |
@@ -99,9 +99,10 @@ absolute path. See [mpd.md](mpd.md).
 `MPD_HOST` and `MPD_PORT` override the configuration at load time. An empty
 host and a port that does not parse are ignored.
 
-With `enabled = false`, the daemon starts no MPD actor. Every `d.mpd` call fails
-with an error that names MPD as disabled, and the `SESSIONS` frame carries
-`"mpd": null`.
+With `enabled = false`, the MPD service is disabled. `d.mpd.session()`
+returns `{ "state": "disabled" }`, and the `SESSIONS` frame carries the same
+lifecycle object. Every other `d.mpd` call fails with an error that names the
+function and MPD as disabled.
 
 ## `compiler`
 

@@ -67,6 +67,16 @@ The CLI builds each target from the response: `lock` is `locks[lock_index - 1]`,
 `value` is `d.get(lock[media], steps)`, and `media`, `id`, and `steps` pass
 through. A path that does not land gives `value = nil`.
 
+## MPD in a local Action
+
+The CLI runs a local MPD service for an Action when `mpd.enabled` is true.
+`d.mpd.session()` returns the same tagged Session object as the server, with
+`disabled`, `unavailable`, or a player state. Every other `d.mpd` call goes to
+that local service. A disabled service raises `<function>: MPD is disabled`;
+an enabled service before its first sample raises `<function>: MPD connection
+is down`. The function set and argument rules are in
+[../config/mpd.md](../config/mpd.md).
+
 ## Failures
 
 A failure before the request prints the message and exits `1`. No Action runs.

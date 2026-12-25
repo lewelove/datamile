@@ -76,8 +76,9 @@ A CLI compares all three before it delegates work. A mismatch means the Daemon
 serves another configuration, another version, or a configuration the disk no
 longer matches.
 
-A failed reload keeps the previous configuration and VM, and stores the error
-here. The Daemon keeps serving, and every CLI refuses to delegate.
+A failed reload keeps the previous configuration, VM, index, MPD run, sample,
+and session active, and stores the error here. The Daemon keeps serving, and
+every CLI refuses to delegate.
 
 ## `POST /api/reload`
 
@@ -87,18 +88,24 @@ debounce delay.
 
 1. Re-reads `init.lua` and runs Discovery.
 2. Re-evaluates every Logic manifest hook over the stored Locks.
-3. Rebuilds the Entity index caches and swaps the config and the
-   `Host`/`Origin` allowlist.
+3. Swaps the config, Lua VM, Logic state, Entity index, and MPD service state,
+   then applies the MPD reconcile rule.
 4. Broadcasts `CONFIG_UPDATE` over `/ws` with the new revision. The same publish
-   sends one `SESSIONS` frame after the View frames when item owners changed.
+   sends one `SESSIONS` frame after the View frames when the rebuilt session
+   differs outside elapsed.
 
 The body is empty. The response is `{ "status": "ok" }`.
+
+One server commit gate orders Actions and reload commits. An Action holds the
+read side for its whole run. A reload holds the write side while it swaps the
+config, VM, Logic state, index, and MPD service, and while it builds the
+publish payload.
 
 - A reload that changes `server.host` or `server.port` answers `200` and then
   stops the Daemon. The next start binds the new address.
 - A reload that fails answers `500` with `{ "error": "<message>" }`. The
-  previous configuration and VM stay active, and `GET /api/identity` reports
-  the error in `reload_error`.
+  previous configuration, VM, index, MPD run, sample, and session stay active,
+  and `GET /api/identity` reports the error in `reload_error`.
 
 | Code | When |
 | --- | --- |
@@ -112,7 +119,8 @@ Rebuilds the Entity index from every Lock file on disk.
 
 - The response is `{ "status": "ok" }`.
 - The Daemon broadcasts `CONFIG_UPDATE` with the new revision. The same publish
-  sends one `SESSIONS` frame after the View frames when item owners changed.
+  sends one `SESSIONS` frame after the View frames when the rebuilt session
+  differs outside elapsed.
 - A rebuild that fails answers `500` with `{ "error": "<message>" }`.
 
 The route does not compile anything. It reads the Locks the last pass wrote.

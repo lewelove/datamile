@@ -63,7 +63,7 @@ levels above it.
 | 3 | `datamile-domain` | The media engine: `init.lua`, discovery, compile, state files, and the watcher. |
 | 2 | `datamile-images`, `libactions` | Image rendering, and the shared helpers of the action binaries. |
 | 1 | `datamile-cache`, `datamile-logic` | The object cache and the query index. |
-| 0 | `datamile-fs`, `datamile-lock`, `datamile-stdlib`, `datamile-mpd` | Paths and atomic writes, the lock shape, the Lua standard library, and the MPD actor. |
+| 0 | `datamile-fs`, `datamile-lock`, `datamile-stdlib`, `datamile-mpd` | Paths and atomic writes, the lock shape, the Lua standard library, and the MPD run actor. |
 
 ## Layer rules
 
@@ -94,7 +94,7 @@ or a panic, not a compile error.
 - `datamile-domain` is synchronous and runs one `MediaVm` on one thread. It also
   runs compile and evaluation work on its own worker pool. The server keeps the
   main VM alive on one blocking thread.
-- `datamile-server` owns the daemon's Tokio runtime. It starts the MPD actor, the
+- `datamile-server` owns the daemon's Tokio runtime. It starts the MPD service, the
   watcher, and the HTTP listener. It calls the engine through `spawn_blocking`.
   The CLI and some action binaries also use Tokio for their own async work.
 - `datamile-mpd` is async and reconnects on its own. Its sample feed is a
@@ -111,7 +111,7 @@ Read the pages bottom-up when you are new to the workspace:
 5. [datamile-images.md](datamile-images.md): image masters and derivatives.
 6. [datamile-stdlib.md](datamile-stdlib.md): the Lua standard library
    and its host seams.
-7. [datamile-mpd.md](datamile-mpd.md): the MPD actor.
+7. [datamile-mpd.md](datamile-mpd.md): the MPD run actor.
 8. [datamile-domain.md](datamile-domain.md): the media engine.
 9. [datamile-server.md](datamile-server.md): the daemon.
 10. [libactions.md](libactions.md): helpers for the action binaries.

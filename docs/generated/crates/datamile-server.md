@@ -31,55 +31,71 @@ pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
 1. Start the Lua actor thread and load the config on it.
 2. Create the cache directory.
 3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
-4. Start the MPD actor, or use `MpdEngine::unavailable()` when `mpd.enabled`
-   is `false`.
+4. Apply the MPD reconcile rule from the loaded configuration.
 5. Run the first update pass over everything. Existing state is kept.
 6. Start the watcher.
 
 `run` binds `server.host:server.port` and serves. `run_on` serves on a caller's
-listener, so a test binds `127.0.0.1:0` and never races for a port.
+listener, so a test binds `127.0.0.1:0` and never races for a port. After it
+binds the listener, `run_on` starts the MPD session bridge for the run that
+`load` installed.
 
-`run` and `run_on` return `Ok(())` only after a clean shutdown. Returning lets
-the caller drop the instance lock and exit.
+`run` and `run_on` return `Ok(())` only after a clean shutdown. Shutdown retires
+the active MPD run and requests its stop signal. Returning lets the caller
+drop the instance lock and exit.
 
 `shutdown` returns a clone of the stop signal. A caller can request a stop and
 await it.
 
-## Playback session pipeline
+## MPD service and session pipeline
 
-When MPD is enabled, the server starts one session bridge beside the MPD actor.
-The bridge reads each raw `MpdSample` and builds one `SessionObject` with
-`build_session`. The build takes the current `mpd.music_directory` and the
-Entity index `path_owners` map.
+The server owns one `MpdService`. Its active run owns the actor task, command
+channel, last raw sample, sample bridge, stop signal, and unique run id.
+Startup and each successful reload apply the MPD reconcile rule to the
+committed configuration. A failed reload keeps the previous run, sample, and
+session active. One server commit gate orders Action runs against reload
+commits: an Action holds the read side for its whole run, and a reload holds
+the write side while it swaps the VM, config, Logic state, index, and MPD
+service and builds its publish payload.
 
-The pipeline publishes one session frame in three cases:
+When MPD is enabled, the active run has one actor and one session bridge. The
+bridge reads each `MpdEvent`:
 
-- An MPD sample arrives from a `Player`, `Queue`, or `Options` change or from a
-  successful `d.mpd` command. The publish stores the new item owners.
+- `Sample` carries one raw `MpdSample`. The bridge builds one `SessionObject`
+  with `build_session` from the active service view and the Entity index
+  `path_owners` map. The active run accepts the sample and publishes it.
+- `Disconnected` clears the active sample and publishes the `unavailable`
+  lifecycle object.
+
+The pipeline publishes one session frame in these cases:
+
+- An MPD sample arrives from a `Player`, `Queue`, or `Options` change, an
+  initial connect, a reconnect, or a successful `d.mpd` command. The publish
+  stores the new item owners.
+- Connection loss clears the sample and publishes the `unavailable` lifecycle
+  object. A reconnect sample publishes a full player frame.
+- A reload rebuilds the session from the active service view and current
+  owners. It publishes when the rebuilt session differs outside elapsed.
 - An index publish (Update pass, Reload, or Reset) rebuilds the item owners
-  from the last raw sample. When any item owner list differs from the owners
-  of the previous session object, the publish sends one session frame after
-  the update and View frames with the same revision and stores the new
-  owners. When all owner lists equal, the publish sends no session frame and
-  still advances the revision. Only item owners take part in the comparison;
-  player fields and elapsed time do not.
+  from the last raw sample and publishes when the rebuilt session differs
+  outside elapsed. An equal session sends no session frame and still advances
+  the revision.
 - A new socket connects. The socket gets `INIT` and then a full `SESSIONS`
   frame at the current revision.
 
 Each socket keeps the revision of its last session frame as a base. On a later
-session change the server builds `SESSIONS_DELTA` from the old session to the
-new session. It sends the delta only when the encoded delta is smaller than the
-encoded full `SESSIONS` frame. A missing base sends a full frame. `base` can be
-less than `revision - 1` because a publish with no session frame still advances
-the revision. A delta carries present fields, keeps absent fields, writes
-explicit nulls, and replaces the whole `items` array when present.
+player change the server builds `SESSIONS_DELTA` from the old player object to
+the new one. It sends the delta only between two player states and only when
+the encoded delta is smaller than the encoded full `SESSIONS` frame. A
+lifecycle state change and a missing base send a full frame. `base` can be less
+than `revision - 1` because a publish with no session frame still advances the
+revision. A delta carries present fields, keeps absent fields, writes explicit
+nulls, and replaces the whole `items` array when present.
 
-The MPD actor keeps the last raw sample, and the Entity index keeps the owners.
-The full `SESSIONS` frame and `d.mpd.state()` return the same session object.
-When MPD is enabled and no raw sample has arrived, both return the empty
-stopped session from `SessionObject::empty()`. With MPD disabled, the full
-frame carries `mpd: null` and `d.mpd.state()` fails with the disabled error.
-See [../web/playback.md](../web/playback.md).
+The MPD service keeps the last raw sample, and the Entity index keeps the
+owners. The full `SESSIONS` frame and `d.mpd.session()` return the same tagged
+session object. `disabled` and `unavailable` carry only `state`; a player
+object carries the full fields. See [../web/playback.md](../web/playback.md).
 
 ### `client_authority`
 

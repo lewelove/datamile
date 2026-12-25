@@ -3,6 +3,7 @@ import { player } from "../player.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { tracksOf } from "../../library/tracks.ts";
+import { formatClock } from "../../library/format.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
 import LyricsView from "./LyricsView.svelte";
@@ -22,16 +23,8 @@ let title = $derived(displayed?.title ?? "");
 let artist = $derived(displayed?.artist ?? "");
 let duration = $derived(displayed?.durationSeconds || player.duration || 0);
 
-function formatTime(totalSeconds: number) {
-  const s = Math.floor(totalSeconds || 0);
-  const m = Math.floor(s / 60);
-  const rs = s % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${m}:${pad(rs)}`;
-}
-
 let trackDuration = $derived(
-  currentTrackFull?.objects?.info?.duration_formatted || (duration > 0 ? formatTime(duration) : "")
+  currentTrackFull?.objects?.info?.duration_formatted || (duration > 0 ? formatClock(duration) : "")
 );
 
 let trackFormat = $derived.by(() => {

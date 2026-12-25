@@ -7,6 +7,7 @@ import type {
   ViewTree
 } from "../types.ts";
 import { tracksOf } from "./tracks.ts";
+import { formatSeconds } from "./format.ts";
 
 export const PLACEHOLDER = "—";
 
@@ -98,16 +99,6 @@ export function displayedItem(
     artist: entityField(unowned, meta?.tags?.artist),
     durationSeconds: player.duration ?? 0
   };
-}
-
-function formatSeconds(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds)) {
-    return "";
-  }
-  const total = Math.floor(seconds);
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 /**

@@ -8,20 +8,13 @@ import {
   runTransportAction,
   type TransportAction
 } from "../../library/actions.ts";
+import { formatClock } from "../../library/format.ts";
 
 let isPlaying = $derived(player.isPlaying);
 let tickingElapsed = $state(0);
 let duration = $derived(nowPlaying.item?.durationSeconds || player.duration || 0);
 let progress = $derived(duration > 0 ? (tickingElapsed / duration) * 100 : 0);
 let available = $derived(playbackControlsAvailable(collection.snapshot.actions, player.hasMpd));
-
-function formatTime(totalSeconds: number) {
-  const s = Math.floor(totalSeconds || 0);
-  const m = Math.floor(s / 60);
-  const rs = s % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${m}:${pad(rs)}`;
-}
 
 $effect(() => {
   tickingElapsed = player.elapsed || 0;
@@ -44,11 +37,11 @@ async function runControl(name: TransportAction) {
 {#if player.hasMpd}
   <footer class="player-controls">
     <div class="progress-container">
-      <span class="time-display v-mono">{formatTime(tickingElapsed)}</span>
+      <span class="time-display v-mono">{formatClock(tickingElapsed)}</span>
       <div class="progress-track">
         <div class="progress-fill" style:width="{progress}%"></div>
       </div>
-      <span class="time-display v-mono">{formatTime(duration)}</span>
+      <span class="time-display v-mono">{formatClock(duration)}</span>
     </div>
 
     <div class="controls-container">

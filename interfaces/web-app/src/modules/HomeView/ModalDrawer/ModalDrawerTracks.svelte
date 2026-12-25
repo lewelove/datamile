@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { TrackNode } from "../../../types.ts";
+import { formatDuration, formatMs } from "../../../library/format.ts";
 
 let {
   tracks = [],
@@ -21,41 +22,6 @@ let multiDisc = $derived(Number(totalDiscs) > 1);
 
 function discNo(track: TrackNode) {
   return Number(track.tags?.discnumber ?? 1);
-}
-
-function formatDuration(str?: string) {
-  if (!str) {
-    return "0:00";
-  }
-
-  const parts = str.split(":");
-
-  while (parts.length > 2 && parseInt(parts[0]) === 0) {
-    parts.shift();
-  }
-
-  if (parts[0].length > 1 && parts[0].startsWith("0")) {
-    parts[0] = parts[0].substring(1);
-  }
-
-  return parts.join(":");
-}
-
-function formatMs(ms: number) {
-  if (!ms) {
-    return "0:00";
-  }
-  const totalSeconds = Math.floor(ms / 1000);
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-
-  const pad = (num: number) => String(num).padStart(2, "0");
-
-  if (h > 0) {
-    return `${h}:${pad(m)}:${pad(s)}`;
-  }
-  return `${m}:${pad(s)}`;
 }
 
 function getDiscDuration(discNumber: number) {

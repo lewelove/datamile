@@ -2,6 +2,7 @@
 import { collection } from "../../library/collection.svelte.ts";
 import { player } from "../player.svelte.ts";
 import { runQueueRowJump } from "../../library/actions.ts";
+import { formatDuration, formatMs } from "../../library/format.ts";
 import type { AlbumObjects, MappedQueueTrack, ViewTree } from "../../types.ts";
 
 let {
@@ -11,35 +12,6 @@ let {
   tracks?: MappedQueueTrack[];
   albumMeta?: ViewTree | null;
 } = $props();
-
-function formatDuration(str: string) {
-  if (!str) {
-    return "0:00";
-  }
-  const parts = str.split(":");
-  while (parts.length > 2 && parseInt(parts[0]) === 0) {
-    parts.shift();
-  }
-  if (parts[0].length > 1 && parts[0].startsWith("0")) {
-    parts[0] = parts[0].substring(1);
-  }
-  return parts.join(":");
-}
-
-function formatMs(ms: number) {
-  if (!ms) {
-    return "0:00";
-  }
-  const totalSeconds = Math.floor(ms / 1000);
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-  const pad = (num: number) => String(num).padStart(2, "0");
-  if (h > 0) {
-    return `${h}:${pad(m)}:${pad(s)}`;
-  }
-  return `${m}:${pad(s)}`;
-}
 
 function getDiscDuration(discTracks: MappedQueueTrack[], discNumber: number) {
   const totalMs = discTracks

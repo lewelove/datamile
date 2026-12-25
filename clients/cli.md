@@ -76,20 +76,13 @@ compile failure stops the output and exits 1.
 ## `datamile update`
 
 ```
-datamile update [PATH] [--type <MEDIA_TYPE>] [--force] [-j|--jobs <N>]
+datamile update [--force] [-j|--jobs <N>]
 ```
 
-Runs an update pass. `--jobs` validates first. `PATH` is expanded and
-canonicalized when present.
+Runs an update pass over every discovered root. `--jobs` validates first.
+A forced pass compiles every root. Without `--force`, the pass checks each
+root against its state entry and compiles only dirty roots.
 
-- `--type` narrows the pass to roots of that Media type.
-- `PATH` with `--type` names one Entity root. `--type` alone selects every
-  root of that Media type.
-- `PATH` alone can select roots of several Media types. One Entity directory
-  can hold Locks of two Media types, and a path inside a root selects the
-  root above it.
-- An undeclared Media type fails the command with or without the daemon, and
-  names the Media type.
 - When the instance lock is free, the command takes it, loads the
   configuration and discovery, and runs the pass in its own process.
 - When the daemon holds the lock, the command loads the configuration
@@ -97,9 +90,8 @@ canonicalized when present.
   `POST /api/update`. It reads the NDJSON event stream and prints each
   event.
 
-A path scope that matches no root and has no removals fails `no root
-entity matches the given path`. A stream that ends without `finished`
-fails `The update stream ended without a Finished event`.
+A stream that ends without `finished` fails
+`The update stream ended without a Finished event`.
 
 Event lines print one per event; silent mode prints none. The command
 exits 0 when the pass reports no failure and 1 otherwise.
@@ -192,4 +184,4 @@ The request and response shapes are in `config/actions.md`.
   Action sees.
 - `clients/interfaces.md` owns the interface declaration, context, and
   program contract.
-- `engine/update.md` owns update scope and pass behavior.
+- `engine/update.md` owns the Update pass and its scope.

@@ -8,6 +8,10 @@ publishes one new Entity index. Only one Update pass runs at a time.
 
 ## Scope and evaluation
 
+Discovery from the Lua Media declarations defines the complete root set. A
+pass scope is one of three kinds: all roots, a set of Entity keys, or a
+removal scope over vanished and affected directories.
+
 A pass runs Discovery and Compile for its requested scope. The pass evaluates
 Logic for every Entity root it compiled, that is, every dirty or new root.
 A dirty root whose Lock bytes did not change is still evaluated and upserted;
@@ -17,8 +21,7 @@ Logic results.
 For a removed Entity, the pass drops its stored Logic results.
 
 The scope narrows compilation only. A pass reports removals for every Media
-type, whatever its scope. A scope that names an undeclared Media type is an
-error and names the Media type.
+type, whatever its scope.
 
 After all Entity evaluations, the pass runs each Facet `values` hook over the
 observed facet values. It rebuilds Filter bitmaps, Facet value bitmaps, Order

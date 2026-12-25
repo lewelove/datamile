@@ -97,26 +97,18 @@ Request body:
 
 ```json
 {
-  "path": "../library/album",
-  "media_type": "album",
   "force": false,
   "jobs": 4
 }
 ```
 
-- `path` selects roots equal to, inside, or above that path, narrowed by
-  `media_type` when present.
-- `media_type` without `path` selects every root of that Media type.
-- With neither field, the pass covers all Media types.
-- An undeclared Media type fails 400 with `{"error": "<message>"}` naming the
-  Media type.
-- An unknown body field fails 400 with `{"error": "<message>"}` naming the
-  field.
-
-A path alone can match roots of several Media types. One Entity directory can
-hold Locks of two Media types, and a path inside a root selects the root above
-it. A path with a Media type names one Entity root. Both fields exist for this
-reason.
+- The pass covers every discovered root.
+- `force` compiles every root when true. Without it, each root is checked
+  against its state entry and only dirty roots compile.
+- `jobs` overrides `compiler.jobs` for this pass and validates like the
+  configuration value.
+- An unknown body field is a wrong shape and fails 422 with
+  `{"error": "<message>"}` naming the field.
 
 The handler answers 200 with `Content-Type:
 application/x-ndjson; charset=utf-8` and streams one JSON event per line
@@ -167,21 +159,18 @@ cleared by the next successful reload.
 ## Update request stream
 
 An update pass processes one request at a time in a single task. An HTTP
-request submits a path scope or an all scope. The watcher submits an Entity
-key scope, or a path scope for vanished paths. A request that arrives during
-a pass becomes one pending request:
+request submits an all scope. The watcher submits an Entity key scope for
+changed roots, or a removal scope carrying the vanished paths and the
+affected Entity directories. A request that arrives during a pass becomes
+one pending request:
 
 - Entity scopes union their keys.
-- Path scopes with the same Media type union their paths.
+- Removal scopes union their directories.
+- An all scope absorbs every other scope.
+- A removal scope combined with an Entity scope widens to an all scope.
 - `force` is true when either request forces.
 - A present `jobs` replaces the pending value.
 - Streams attach to the pending pass.
-- Any disagreement on Media type widens the scope to a full pass: `All`
-  with a different or absent Media type, paths with different Media
-  types, or a path or Entities scope combined with an All scope of
-  another Media type. An All scope with a Media type combined with an
-  Entities scope keeps that Media type when every Entity key has it, and
-  otherwise widens to a full pass.
 
 A queued request answers 200 immediately; its stream stays open until it
 runs.
@@ -238,8 +227,8 @@ Classification:
    ignored.
 3. A path matching an indexed external dependency selects that Entity.
 4. A changed file under a media root selects its Entity root.
-5. A removed path widens the scope to the removed paths and the affected
-   Entity directories.
+5. A removed path asks for a removal scope over the removed paths and the
+   affected Entity directories.
 6. Otherwise the pass covers the selected Entity keys.
 
 A reload runs the same path as `POST /api/reload`. An update pass runs with

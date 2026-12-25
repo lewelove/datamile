@@ -162,15 +162,16 @@ publish.
 
 ## Playback controls
 
-The app's playback state is the `mpd` field of the last session frame. Its
-fields are in `playback/playback.md`. A `null` `mpd` means MPD is disabled: the
-app shows no playback controls. The app ticks `elapsed` locally between frames.
-A `SESSIONS` frame replaces the whole session and stores its revision as the
-base. A `SESSIONS_DELTA` applies when its `base` matches the stored revision,
-and the app then stores the new revision. On a mismatch the app drops the
-delta and closes the socket so reconnect gives a fresh `INIT` and full
-`SESSIONS` frame. A session frame that carries `elapsed` resets the local
-elapsed base.
+The app's playback state is the `mpd` field of the last session frame. It is
+always an object; its `state` and fields are in `playback/playback.md`. The
+lifecycle states `disabled` and `unavailable` show no playback controls and no
+player state. A player state shows the player controls. The app ticks
+`elapsed` locally between frames. A `SESSIONS` frame replaces the whole
+session and stores its revision as the base. A `SESSIONS_DELTA` applies when
+its `base` matches the stored revision, and the app then stores the new
+revision. On a mismatch the app drops the delta and closes the socket so
+reconnect gives a fresh `INIT` and full `SESSIONS` frame. A session frame that
+carries `elapsed` resets the local elapsed base.
 
 The app changes playback only through configured Actions, called with
 `POST /api/x` (`config/actions.md`). It calls an Action by a fixed name only

@@ -124,7 +124,8 @@ Reloads the configuration. No request body is read.
   Logic units, chunks, bitmaps, and index together, and apply the MPD
   reconcile rule from `playback/mpd.md` to the new configuration. Then clear
   the last reload error, advance the revision, publish `CONFIG_UPDATE`, the
-  View frames, and one session frame, and answer 200 `{"status": "ok"}`.
+  View frames, and a session frame when the session changed, and answer 200
+  `{"status": "ok"}`.
 - On failure: keep the previous configuration, VM, index, MPD run, sample,
   and session active, record the reload error in the server identity, log it,
   and answer 500 with the error text.

@@ -65,7 +65,7 @@ rule inside the server commit gate in `wire/system.md`.
   sets the binary limit with `SetBinaryLimit(131072)`.
 - On connect the actor takes and publishes one sample.
 - Connection loss drops the current sample and logs the loss. The session
-  becomes absent.
+  state becomes `unavailable`.
 - A failed connect or handshake retries after two seconds. After a connection
   loss the actor retries after two seconds. The stop signal ends a connection
   attempt, a reconnect wait, or the connected loop at once.
@@ -101,8 +101,10 @@ One sample is one `client.command_list((Status, Queue))` response:
 
 ## Projection to the session object
 
-`Status` and `Queue` project directly. Field names are the crate names
-lowercased and enum values are the crate variant names lowercased.
+`Status` and `Queue` project the connected player states directly. The `disabled`
+and `unavailable` lifecycle states are defined in `playback/playback.md`.
+Field names are the crate names lowercased and enum values are the crate
+variant names lowercased.
 
 | Session field | From `mpd_client 1.4.1` |
 | --- | --- |

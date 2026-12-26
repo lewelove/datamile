@@ -199,14 +199,14 @@ The `build` places `datamile` executable at `{repo_path}/target/release/datamile
 
 ### 2. Configure It
 
-You create `~/.config/datamile/init.lua` file. The directory holding it is the config root: it is what `require` searches, and what relative `storage.*` paths resolve against. To use a different root, point `--config` at its directory (works on every subcommand, in either position):
+You create `~/.config/datamile/init.lua` file. The directory holding it is the config root: it is what `require` searches, and what relative `storage.*` paths resolve against. To use a different root, pass `--config` to `server`, `compile`, `interface`, or `update`:
 
 ```bash
 # A second config next to the one you use daily
-datamile --config ~/datamile-experiments compile "/music/Some Album" --pretty
+datamile compile --config ~/datamile-experiments "/music/Some Album" --pretty
 ```
 
-The flag beats the `DATAMILE_CONFIG_PATH` environment variable, which also takes a directory and beats `~/.config/datamile`. An override that does not resolve is an error, never a silent fallback to your usual config.
+`x` and `eval` use the running daemon's committed configuration through its local control socket. Logging uses `-v`, `--silent`, and the info default; configuration files own all other settings.
 
 ```lua
 -- Since we are using Lua, a truly god-tier config language, for convenience
@@ -294,10 +294,11 @@ datamile interface
 The `datamile` CLI tool is the central driver for managing your library's state. 
 
 - `datamile compile` — Render a lock and print it without writing it.
-- `datamile update` — The core compiler command. Reads your TOML manifests and compiles the `album.lock.json` files.
-- `datamile server` — Start the Axum backend server and MPD client.
+- `datamile update` — The core compiler command. Reads your TOML manifests and compiles the `album.lock.json` files. It asks the running daemon through the control socket and falls back to a local pass when no daemon runs.
+- `datamile server` — Start the Axum backend server, MPD client, and local control socket.
 - `datamile interface` — Run interface defined with `datamile.interface()`.
-- `datamile x` — Run a `d.action()` against a compiled album. Requires a running `datamile server`.
+- `datamile x` — Run a `d.action()` in the CLI process against the daemon's committed configuration and MPD service. Requires a running `datamile server`.
+- `datamile eval` — Run one Lua statement chunk in the daemon's committed configuration VM, with `d.mpd` calls sent to the daemon MPD service.
 
 ## AI Disclosure & Human Design
 This software was developed in part with the assistance of LLMs, which were used as a tool for research and as a code-monkey for Rust syntax implementation. All business logic, architecture, UX — including complete creative vision — were designed and vetted with a great deal of intent and hard work by a human — myself.

@@ -173,6 +173,18 @@ The bitmap rebuilt with an **Order** sequence from keyed **Entities** whose hook
 **Daemon**:
 The long-running server process hosting the **Entity index**, **Hot reload** watcher, and HTTP/WebSocket API.
 
+**Control socket**:
+The private Unix socket at `$HOME/.local/state/datamile/control.sock` that the **Daemon** owns for local CLI commands. The state directory has mode `0700` and the socket has mode `0600`. One LF-terminated UTF-8 JSON object message runs per line. A fresh connection sends `open_session` or `update`; a session connection sends `resolve_targets`, `mpd_session`, or `mpd_command`.
+
+**Control session**:
+One open **Control socket** connection pinned to a committed configuration generation. `open_session` checks the CLI version and last reload error, returns `config_path` and `config_digest`, and holds the read side of the server commit gate until the connection closes. A configuration reload waits for every open session to close.
+
+**Configuration digest**:
+The opaque digest of the canonical configuration directory that the **Daemon** stores with the committed generation and a CLI computes before loading configuration. The shared domain function `config_digest` covers each regular file's relative path, modification time, and byte size.
+
+**MPD host**:
+The seam for every `d.mpd` call in one **Action** or `eval` run. `MpdHost` exposes `session` and one `call` for `MpdCall`. The **Daemon** host validates and runs the call on the active **MPD run**; the CLI host sends `mpd_command` through its **Control session**.
+
 **Action target**:
 `{ media, id, steps? }`. `steps` is optional. An omitted `steps` and `steps: []` select the unwrapped **Lock**, the whole **Entity** object. A non-empty `steps` selects one value path.
 

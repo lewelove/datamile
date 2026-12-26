@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review for datamile</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .field { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <header class="border-b border-stone-300 pb-6">
+        <h1 class="font-serif text-4xl">Architecture review: datamile</h1>
+        <p class="text-sm text-slate-500 mt-2">26 December 2026</p>
+        <div class="flex flex-wrap gap-5 text-xs text-slate-600 mt-4 items-center">
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-6 h-4 border-2 border-slate-700 bg-white"></span> module</span>
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-8 border-t-2 border-dashed border-slate-500"></span> seam</span>
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-red-600"></span> leakage</span>
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-6 h-4 deep"></span> deep module</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-12">
+
+        <!-- Candidate 1 -->
+        <article id="c1" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">One owner for the player session delta</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">Worth exploring</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">in-process</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">crates/datamile-domain/src/session.rs · crates/datamile-server/src/api/websocket.rs · interfaces/web-app/src/modules/player.svelte.ts · interfaces/web-app/src/types.ts</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before: eleven fields, four lists</p>
+              <div class="grid grid-cols-4 gap-2 text-center">
+                <div class="border-2 border-red-300 bg-white rounded p-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-500">session.rs</p>
+                  <div class="field leading-tight mt-1">state volume repeat random single consume crossfade elapsed duration current items</div>
+                </div>
+                <div class="border-2 border-red-300 bg-white rounded p-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-500">websocket.rs</p>
+                  <div class="field leading-tight mt-1">state volume repeat random single consume crossfade elapsed duration current items</div>
+                </div>
+                <div class="border-2 border-red-300 bg-white rounded p-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-500">session.rs diff</p>
+                  <div class="field leading-tight mt-1">state volume repeat random single consume crossfade elapsed duration current items</div>
+                </div>
+                <div class="border-2 border-red-300 bg-white rounded p-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-500">player.svelte.ts</p>
+                  <div class="field leading-tight mt-1">state volume repeat random single consume crossfade elapsed duration current items</div>
+                </div>
+              </div>
+              <p class="text-[11px] text-red-700 mt-3">Add one field: edit four files in two languages. No compiler crosses the seam.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After: one field list, derived delta</p>
+              <div class="deep text-slate-100 rounded-lg p-4 h-[220px] flex flex-col justify-between">
+                <div>
+                  <p class="text-[10px] uppercase tracking-wider text-slate-300">player session module</p>
+                  <p class="field mt-2 text-slate-300">PlayerSession · one field list</p>
+                  <p class="field mt-1 text-slate-300">→ presence · diff · encode</p>
+                </div>
+                <div class="border-t border-dashed border-slate-500 pt-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-300">seam: frame wire shape</p>
+                  <p class="field mt-1 text-slate-400">web app: one merge table</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> The player session fields are spelled out in four places: the struct, the hand-written diff, the wire delta struct, and the web app merge.</p>
+            <p><span class="font-semibold">Solution:</span> The session module owns the field list and derives presence and diff; the web app keeps one merge table.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>Locality: delta rule in one module</li>
+              <li>One field list, not four</li>
+              <li>Addition touches one Rust module</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 2 -->
+        <article id="c2" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">Move the reload transaction behind LuaActor</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">Strong</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">in-process</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">crates/datamile-server/src/state.rs (451–541) · crates/datamile-server/src/lua_actor.rs (97–283, 402–527)</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: caller drives the staging token</p>
+              <pre class="mermaid">
+flowchart TB
+  C[state.rs reload_snapshot] --> P[prepare_reload]
+  C --> B[build_read_chunks_pending]
+  C --> E[evaluate_logic_batch_pending]
+  C --> A[apply_facet_values_pending]
+  C --> M[commit_reload]
+  C -.abort on error.-> X[abort_reload]
+  P --- L[LuaActor: 23 forwarders, token kept inside]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class C,X leak
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After: one operation, one seam</p>
+              <pre class="mermaid">
+flowchart TB
+  C[state.rs] --> R["LuaActor::reload"]
+  subgraph deep["LuaActor (deep module)"]
+    direction TB
+    S[prepare] --> B[chunks] --> E[evaluate] --> M[commit]
+    S -.error.-> X[abort]
+  end
+  R --> S
+  classDef deep fill:#0f172a,color:#e2e8f0,stroke:#0f172a;
+  class deep deep
+              </pre>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> The config reload is ordered in its caller; LuaActor keeps the staging token but not the sequence, so two error paths call <span class="font-mono text-xs">abort_reload</span> and 23 methods forward one command each.</p>
+            <p><span class="font-semibold">Solution:</span> LuaActor exposes whole operations; the staging token and the unwind belong to its implementation.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>Locality: unwind lives in one module</li>
+              <li>Interface shrinks from 23 methods</li>
+              <li>Tests cross one seam</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 3 -->
+        <article id="c3" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">One builder for the session object</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">Strong</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">in-process</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">crates/datamile-server/src/state.rs (628–661) · crates/datamile-server/src/mpd_bridge.rs (175–191) · crates/datamile/src/x.rs (29–50) · crates/datamile-domain/src/session.rs</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before: three copies, two rules</p>
+              <div class="space-y-2">
+                <div class="border-2 border-red-300 bg-white rounded p-2 text-xs">
+                  <span class="font-semibold">state.rs</span> · enabled → sample → base → build_session
+                  <div class="text-red-700">missing base: log + Unavailable</div>
+                </div>
+                <div class="border-2 border-red-300 bg-white rounded p-2 text-xs">
+                  <span class="font-semibold">mpd_bridge.rs</span> · enabled → sample → base → build_session
+                  <div class="text-red-700">missing base: error string</div>
+                </div>
+                <div class="border-2 border-red-300 bg-white rounded p-2 text-xs">
+                  <span class="font-semibold">x.rs</span> · sample → base → build_session
+                  <div class="text-red-700">no enabled check at all</div>
+                </div>
+              </div>
+              <p class="text-[11px] text-red-700 mt-3">d.mpd.session() and the socket frame can disagree.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After: one owner of the rule</p>
+              <div class="deep text-slate-100 rounded-lg p-4 h-[200px] flex flex-col justify-between">
+                <div>
+                  <p class="text-[10px] uppercase tracking-wider text-slate-300">session module</p>
+                  <p class="text-xs mt-2 text-slate-300">service view + owners → SessionObject</p>
+                  <p class="field mt-1 text-slate-400">disabled · unavailable · player</p>
+                </div>
+                <div class="grid grid-cols-3 gap-2 text-center">
+                  <div class="border border-slate-500 rounded py-1 text-[10px]">state.rs</div>
+                  <div class="border border-slate-500 rounded py-1 text-[10px]">mpd_bridge.rs</div>
+                  <div class="border border-slate-500 rounded py-1 text-[10px]">x.rs</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> Three callers each repeat enabled, latest sample, base, and <span class="font-mono text-xs">build_session</span>, and they answer a missing base differently.</p>
+            <p><span class="font-semibold">Solution:</span> One module turns an MPD service view and owners into a SessionObject; all three callers use it.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>One rule for lifecycle states</li>
+              <li>d.mpd and frames agree</li>
+              <li>Leverage: one interface, three call sites</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 4 -->
+        <article id="c4" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">Separate lock ownership from frame payloads in ServerState</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">Worth exploring</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">in-process</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">crates/datamile-server/src/state.rs (1094 lines) · crates/datamile-server/src/update/mod.rs (58, 493)</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: one file, two jobs</p>
+              <pre class="mermaid">
+flowchart LR
+  subgraph SS["ServerState (1094 lines)"]
+    L[6 locks + domain ops]
+    S[reload transaction]
+    J[JSON frame helpers]
+    E[error text helpers]
+  end
+  U[update::MediaUpdate] -.rewritten as.-> N[MediaUpdateNotice]
+  F[fail_queued text] -.rebuilt as.-> T[start_failure_lines]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class N,T leak
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After: lock owner plus frame module</p>
+              <pre class="mermaid">
+flowchart LR
+  SS["ServerState: locks + domain ops"] --> F["frame module: outcome → frames"]
+  U[update::MediaUpdate] --> F
+  F --> W[socket frames]
+  classDef deep fill:#0f172a,color:#e2e8f0,stroke:#0f172a;
+  class F deep
+              </pre>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> ServerState holds six private locks and domain operations, then also holds free functions that assemble JSON frames, error text, and target dedup; <span class="font-mono text-xs">MediaUpdateNotice</span> re-lists <span class="font-mono text-xs">MediaUpdate</span> field by field.</p>
+            <p><span class="font-semibold">Solution:</span> One module owns the pass outcome to frame mapping and reuses <span class="font-mono text-xs">MediaUpdate</span>; ServerState keeps the locks.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>Locality: lock discipline in one file</li>
+              <li>Delete duplicate notice type</li>
+              <li>Frame shape testable alone</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 5 -->
+        <article id="c5" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">Give the web app one socket-to-document reducer</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">Worth exploring</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">local-substitutable</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">interfaces/web-app/src/library/view.svelte.ts (747) · collection.svelte.ts · sync.svelte.ts · presets.ts</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: two subscribers, three jobs in one class</p>
+              <pre class="mermaid">
+flowchart LR
+  S[sync] --> C[collection store]
+  S --> V[view store]
+  C --> C1[INIT / CONFIG_UPDATE]
+  V --> V1[INIT / CONFIG_UPDATE]
+  V --> D[VIEW delta algebra]
+  V --> P[preset UI + bucket rules]
+  V --> R[4 request senders]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class V1,C1 leak
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After: one reducer, separate preset state</p>
+              <pre class="mermaid">
+flowchart LR
+  S[sync] --> C[collection module]
+  S --> D["view document module: frames → document"]
+  C --> P[preset state module]
+  D --> P
+  classDef deep fill:#0f172a,color:#e2e8f0,stroke:#0f172a;
+  class D,C deep
+              </pre>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> Both collection and view store handle INIT and CONFIG_UPDATE, and view.svelte.ts mixes frame reduction, preset UI rules, and request sending in one class.</p>
+            <p><span class="font-semibold">Solution:</span> One module reduces frames into the view document; preset state reads that document; CONFIG_UPDATE has one path.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>Frame algebra testable without UI</li>
+              <li>One CONFIG_UPDATE path</li>
+              <li>Preset rules in one module</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Candidate 6 -->
+        <article id="c6" class="rounded-xl border border-stone-300 bg-white p-6 space-y-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="font-serif text-2xl">One declaration per MPD command</h2>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-200 text-slate-800 border border-slate-300">Speculative</span>
+            <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300">in-process</span>
+          </div>
+          <p class="font-mono text-sm text-slate-700">crates/datamile-domain/src/mpd_action.rs (89–287) · crates/datamile-mpd/src/commands.rs (70–170)</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before: three tables, no check</p>
+              <pre class="mermaid">
+flowchart LR
+  L["mpd_action.rs: Lua name + args"] --> V[MpdCommand variant]
+  O["commands.rs: operation() string"] --> V
+  E["commands.rs: execute_command match"] --> V
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class L,O leak
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After: one command declaration</p>
+              <div class="deep text-slate-100 rounded-lg p-4 h-[200px] flex flex-col justify-center">
+                <p class="text-[10px] uppercase tracking-wider text-slate-300">MPD command module</p>
+                <p class="text-xs mt-2 text-slate-300">name · argument parse · operation label · execution</p>
+                <p class="field mt-2 text-slate-400">one row per command</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-1 text-sm">
+            <p><span class="font-semibold">Problem:</span> Each <span class="font-mono text-xs">d.mpd</span> command is listed as a Lua name and parser, a variant, an <span class="font-mono text-xs">operation()</span> string, and an execution arm; no check ties the Lua name to the error label.</p>
+            <p><span class="font-semibold">Solution:</span> One command declaration carries name, argument parse, and execution; the label derives from it.</p>
+            <ul class="list-disc pl-5 text-slate-700">
+              <li>Name and label cannot drift</li>
+              <li>One place to add a command</li>
+              <li>Deletion test: knowledge concentrates</li>
+            </ul>
+          </div>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation">
+        <div class="rounded-xl border-2 border-slate-800 bg-stone-100 p-6">
+          <h2 class="font-serif text-2xl">Top recommendation</h2>
+          <p class="mt-2">
+            <a href="#c3" class="font-semibold underline">One builder for the session object</a>.
+            It is the smallest change in the list, and it closes a real divergence: a missing music directory gives
+            <span class="font-mono text-xs">Unavailable</span> on the socket frame and an error through <span class="font-mono text-xs">d.mpd.session()</span>.
+            It also gives the session delta work a single seam to build on.
+          </p>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -91,8 +91,7 @@ describe("executeAction", () => {
         body: {
           name: "open_terminal",
           targets: [{ media: "album", id: "A", steps: [] }],
-          options: ["-f"],
-          execute: true
+          options: ["-f"]
         }
       }
     ]);
@@ -119,8 +118,7 @@ describe("executeAction", () => {
         body: {
           name: "open_config_in_terminal",
           targets: [],
-          options: null,
-          execute: true
+          options: null
         }
       }
     ]);

@@ -85,7 +85,7 @@ export async function executeAction(
   const response = await fetch("/api/x", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, targets, options, execute: true })
+    body: JSON.stringify({ name, targets, options })
   });
   return await responseJson(response, "Action request failed");
 }

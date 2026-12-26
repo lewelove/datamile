@@ -86,14 +86,12 @@ describe("action targets", () => {
       {
         name: "play_album",
         targets: [{ media: "album", id: "A", steps: [] }],
-        options: null,
-        execute: true
+        options: null
       },
       {
         name: "queue_album",
         targets: [{ media: "album", id: "A", steps: [] }],
-        options: null,
-        execute: true
+        options: null
       }
     ]);
   });
@@ -109,14 +107,12 @@ describe("action targets", () => {
       {
         name: "play_disc",
         targets: [{ media: "album", id: "A", steps: [] }],
-        options: ["2"],
-        execute: true
+        options: ["2"]
       },
       {
         name: "queue_disc",
         targets: [{ media: "album", id: "A", steps: [] }],
-        options: ["1"],
-        execute: true
+        options: ["1"]
       }
     ]);
   });
@@ -132,8 +128,7 @@ describe("action targets", () => {
       {
         name: "play_track",
         targets: [{ media: "album", id: "A", steps: ["nodes", "track", 4] }],
-        options: null,
-        execute: true
+        options: null
       }
     ]);
   });
@@ -154,8 +149,7 @@ describe("action targets", () => {
       {
         name: "play_track",
         targets: [{ media: "album", id: "B", steps: ["nodes", "tracks", 1] }],
-        options: null,
-        execute: true
+        options: null
       }
     ]);
   });
@@ -220,10 +214,10 @@ describe("action targets", () => {
     });
 
     expect(posted).toEqual([
-      { name: "toggle_pause", targets: [], options: null, execute: true },
-      { name: "next", targets: [], options: null, execute: true },
-      { name: "previous", targets: [], options: null, execute: true },
-      { name: "jump", targets: [], options: ["42"], execute: true }
+      { name: "toggle_pause", targets: [], options: null },
+      { name: "next", targets: [], options: null },
+      { name: "previous", targets: [], options: null },
+      { name: "jump", targets: [], options: ["42"] }
     ]);
   });
 
@@ -251,7 +245,7 @@ describe("action targets", () => {
     const posted = await captureAction(async () => {
       expect(runPlaybackShortcut("Space", [PLAYBACK_ACTIONS.togglePause], true)).toBe(true);
     });
-    expect(posted).toEqual([{ name: "toggle_pause", targets: [], options: null, execute: true }]);
+    expect(posted).toEqual([{ name: "toggle_pause", targets: [], options: null }]);
   });
 
   // Each ctrl or cmd key maps to its configured Action only when that Action

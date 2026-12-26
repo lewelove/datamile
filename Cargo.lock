@@ -813,6 +813,7 @@ dependencies = [
  "mpd_client",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

@@ -10,10 +10,10 @@ use mpd_client::commands::{
 use mpd_client::protocol::command::{
     Command as RawCommand, CommandList as RawCommandList,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The `single` modes exposed by `d.mpd.set_single`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SingleMode {
     Disabled,

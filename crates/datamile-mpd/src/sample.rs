@@ -9,7 +9,7 @@ use mpd_client::tag::Tag;
 use crate::commands::SingleMode;
 
 /// The player state carried by a session object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayerState {
     Playing,

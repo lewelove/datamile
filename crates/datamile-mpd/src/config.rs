@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -31,72 +32,99 @@ impl Default for MpdConfig {
 
 impl MpdConfig {
     /// `host:port`, the address the actor and one-shot queries connect to.
+    ///
+    /// An IPv6 literal is bracketed so the port stays separate.
     #[must_use]
     pub fn addr(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        match self.host.parse::<IpAddr>() {
+            Ok(IpAddr::V6(ip)) => format!("[{ip}]:{}", self.port),
+            _ => format!("{}:{}", self.host, self.port),
+        }
     }
 
-    /// Applies `MPD_HOST` / `MPD_PORT` overrides on top of the Lua config.
-    #[must_use]
-    pub fn with_env_overrides(mut self) -> Self {
-        if let Ok(host) = std::env::var("MPD_HOST")
-            && !host.is_empty()
-        {
-            self.host = host;
-        }
-        if let Ok(port) = std::env::var("MPD_PORT")
-            && let Ok(port) = port.parse()
-        {
-            self.port = port;
-        }
-        self
-    }
-
-    /// Checks the `mpd` block before a configuration load can finish.
+    /// Validates the block and stores the canonical music directory.
     ///
-    /// When MPD is enabled, `music_directory` is required and must be an
-    /// absolute path. When MPD is disabled, the value is optional and any
-    /// value is accepted.
-    pub fn validate(&self) -> Result<(), String> {
+    /// `host` is validated whether MPD is enabled or disabled. When MPD is
+    /// enabled, the stored path is canonical, so every later translation uses
+    /// the same base. A disabled MPD keeps its directory value unchanged.
+    pub fn canonicalize_music_directory(&mut self) -> Result<(), String> {
+        validate_host(&self.host)?;
+
         if !self.enabled {
             return Ok(());
         }
 
-        let Some(raw) = self.music_directory.as_deref() else {
-            return Err(
-                "mpd.music_directory is required when mpd.enabled is true".to_string()
-            );
-        };
+        let path = self.configured_music_directory()?.to_path_buf();
+        let canonical = resolve_music_directory(&path)?;
+        let text = canonical.to_str().ok_or_else(|| {
+            format!(
+                "mpd.music_directory is not valid UTF-8: {}",
+                canonical.display()
+            )
+        })?;
+        self.music_directory = Some(text.to_string());
 
-        if !Path::new(raw).is_absolute() {
+        Ok(())
+    }
+
+    /// The configured music directory as a canonical absolute path.
+    pub fn music_directory_path(&self) -> Result<PathBuf, String> {
+        let path = self.configured_music_directory()?;
+
+        resolve_music_directory(path)
+    }
+
+    fn configured_music_directory(&self) -> Result<&Path, String> {
+        let raw = self.music_directory.as_deref().ok_or_else(|| {
+            if self.enabled {
+                "mpd.music_directory is required when mpd.enabled is true".to_string()
+            } else {
+                "mpd.music_directory is not configured".to_string()
+            }
+        })?;
+
+        let path = Path::new(raw);
+        if !path.is_absolute() {
             return Err(format!(
                 "mpd.music_directory must be an absolute path, got '{raw}'"
             ));
         }
 
-        Ok(())
+        Ok(path)
+    }
+}
+
+/// Checks one MPD host name or address.
+fn validate_host(host: &str) -> Result<(), String> {
+    let valid_name = !host.is_empty()
+        && host
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.'));
+
+    if valid_name || host.parse::<IpAddr>().is_ok() {
+        return Ok(());
     }
 
-    /// The configured music directory as an absolute path.
-    ///
-    /// A canonical path is returned when the directory already exists, so a
-    /// configured path with `..` or a symlink compares equal to the canonical
-    /// Location paths the index stores. A missing directory keeps the
-    /// configured absolute path.
-    pub fn music_directory_path(&self) -> Result<PathBuf, String> {
-        let raw = self
-            .music_directory
-            .as_deref()
-            .ok_or_else(|| "mpd.music_directory is not configured".to_string())?;
-        let path = PathBuf::from(raw);
+    Err(format!(
+        "mpd.host '{host}' is not a non-empty hostname or IP address"
+    ))
+}
 
-        match path.canonicalize() {
-            Ok(canonical) => Ok(canonical),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
-            Err(error) => Err(format!(
-                "cannot resolve mpd.music_directory '{}': {error}",
-                path.display()
-            )),
-        }
+/// Canonicalizes one absolute music directory and names the key on failure.
+fn resolve_music_directory(path: &Path) -> Result<PathBuf, String> {
+    let canonical = path.canonicalize().map_err(|error| {
+        format!(
+            "mpd.music_directory '{}' cannot be resolved: {error}",
+            path.display()
+        )
+    })?;
+
+    if canonical.to_str().is_none() {
+        return Err(format!(
+            "mpd.music_directory is not valid UTF-8: {}",
+            canonical.display()
+        ));
     }
+
+    Ok(canonical)
 }

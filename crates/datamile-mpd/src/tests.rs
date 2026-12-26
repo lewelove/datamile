@@ -42,14 +42,21 @@ fn mpd_config_round_trips() {
     assert_eq!(config, back);
 }
 
-/// Enabled MPD requires an absolute music directory and the error names the key.
+/// Enabled MPD requires an existing absolute music directory and the error
+/// names the key and path.
 #[test]
 fn mpd_music_directory_validation_names_the_key() {
+    let root = tempfile::TempDir::new().expect("temp dir");
+    let dir = root.path().join("music");
+    std::fs::create_dir_all(&dir).expect("music dir");
+
     let missing = MpdConfig {
         enabled: true,
         ..MpdConfig::default()
     };
-    let error = missing.validate().expect_err("missing directory must fail");
+    let error = missing
+        .music_directory_path()
+        .expect_err("missing directory must fail");
     assert!(error.contains("mpd.music_directory"), "{error}");
 
     let relative = MpdConfig {
@@ -58,25 +65,85 @@ fn mpd_music_directory_validation_names_the_key() {
         ..MpdConfig::default()
     };
     let error = relative
-        .validate()
+        .music_directory_path()
         .expect_err("relative directory must fail");
     assert!(error.contains("mpd.music_directory"), "{error}");
     assert!(error.contains("../library"), "{error}");
 
-    let absolute = MpdConfig {
+    let absent = MpdConfig {
         enabled: true,
-        music_directory: Some("/music".to_string()),
+        music_directory: Some(root.path().join("gone").display().to_string()),
         ..MpdConfig::default()
     };
-    absolute.validate().expect("absolute directory must load");
+    let error = absent
+        .music_directory_path()
+        .expect_err("missing path must fail");
+    assert!(error.contains("mpd.music_directory"), "{error}");
+    assert!(error.contains("gone"), "{error}");
 
-    let disabled = MpdConfig {
+    let mut absolute = MpdConfig {
+        enabled: true,
+        music_directory: Some(dir.display().to_string()),
+        ..MpdConfig::default()
+    };
+    absolute
+        .canonicalize_music_directory()
+        .expect("canonical directory");
+    assert_eq!(
+        absolute.music_directory.as_deref(),
+        dir.canonicalize().expect("canonical").to_str()
+    );
+
+    let mut disabled = MpdConfig {
         music_directory: Some("../library".to_string()),
         ..MpdConfig::default()
     };
     disabled
-        .validate()
+        .canonicalize_music_directory()
         .expect("disabled MPD ignores the directory rule");
+}
+
+/// A malformed host is refused whether MPD is enabled or disabled, and names
+/// the host value.
+#[test]
+fn mpd_host_validation_always_runs() {
+    for enabled in [false, true] {
+        for host in ["", "bad host", "box_lan", "[::1]", "host:6600"] {
+            let mut config = MpdConfig {
+                enabled,
+                host: host.to_string(),
+                music_directory: (enabled).then(|| "/".to_string()),
+                ..MpdConfig::default()
+            };
+            let error = config
+                .canonicalize_music_directory()
+                .expect_err("bad host must fail");
+            assert!(error.contains("mpd.host"), "{error}");
+            assert!(error.contains(&format!("'{host}'")), "{error}");
+        }
+    }
+
+    for host in ["mpd.local", "127.0.0.1", "fd00::1"] {
+        let mut config = MpdConfig {
+            host: host.to_string(),
+            ..MpdConfig::default()
+        };
+        config
+            .canonicalize_music_directory()
+            .expect("valid host must pass");
+    }
+}
+
+/// An IPv6 host is bracketed in the dial address.
+#[test]
+fn an_ipv6_host_is_bracketed_in_the_dial_address() {
+    let config = MpdConfig {
+        host: "fd00::1".to_string(),
+        port: 6600,
+        ..MpdConfig::default()
+    };
+
+    assert_eq!(config.addr(), "[fd00::1]:6600");
 }
 
 /// A detached engine fails each command with the operation name.

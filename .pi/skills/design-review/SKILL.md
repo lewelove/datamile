@@ -15,7 +15,13 @@ ticket flow lives in `docs/agents/issue-tracker.md`.
 - Directly referenced design documents.
 - The base commit, supplied by the user.
 
-Design text is the decision record.
+Extract the total range diff into a file under `/tmp` before review starts,
+for example `/tmp/design-range.diff`. Keep that file as the shared input for
+every reviewer. Do not paste a different diff into each reviewer prompt.
+
+Design text is the decision record. Do not pass the codebase as a required
+review input. Current code can differ from the target design, so a reviewer
+does not use it to decide a finding.
 
 ## Rules
 
@@ -44,9 +50,9 @@ Forbidden findings:
 ## Reviewers
 
 Spawn `explorer` subagents in parallel to gather data. Start all three at once.
-Split them by review focus. Give each one the base commit, total range diff,
-current text of the changed documents, directly referenced documents, and one
-review focus:
+Split them by review focus. Give each explorer the base commit, the extracted
+range diff file path, the current text of the changed documents, directly
+referenced documents, and one review focus:
 
 - consistency and ownership: contradictions, conflicting decisions, missing or
   duplicate owners and seams, broken references;

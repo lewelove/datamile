@@ -76,6 +76,8 @@ async fn reload_adds_an_action_and_filter() -> Result<()> {
 /// previous configuration serving.
 #[tokio::test]
 async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
     let env = TestEnv::new("hot_reload")?;
     env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
@@ -101,12 +103,22 @@ async fn invalid_config_returns_500_and_keeps_the_old_config() -> Result<()> {
         "{body}"
     );
 
-    let identity: Value = server.get("/api/identity").await?.json().await?;
+    let stream = tokio::net::UnixStream::connect(env.control_socket_path()).await?;
+    let mut client = BufReader::new(stream);
+    let open = format!(
+        "{{\"method\":\"open_session\",\"version\":\"{}\"}}\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    client.get_mut().write_all(open.as_bytes()).await?;
+    let mut line = String::new();
+    client.read_line(&mut line).await?;
+    let answer: Value = serde_json::from_str(&line)?;
+    assert_eq!(answer["ok"], false, "{answer}");
     assert!(
-        identity["reload_error"]
+        answer["error"]
             .as_str()
-            .is_some_and(|error| !error.is_empty()),
-        "{identity}"
+            .is_some_and(|error| error.contains("reload_error")),
+        "{answer}"
     );
 
     assert_eq!(

@@ -1,5 +1,5 @@
-//! HTTP routes against a real daemon: the init snapshot, identity, reset,
-//! the NDJSON update stream, and the `Host`/`Origin`/CORS guard.
+//! HTTP routes against a real daemon: the init snapshot, reset, the NDJSON
+//! update stream, and the `Host`/`Origin`/CORS guard.
 
 use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, TestSocket};
@@ -63,30 +63,6 @@ async fn init_route_returns_the_snapshot() -> Result<()> {
         json!(["fail", "open_album", "open_folder", "record"])
     );
     assert!(body.get("type").is_none());
-
-    server.shutdown().await
-}
-
-/// `/api/identity` names the served config and its version, which is what the
-/// CLI compares before it delegates.
-#[tokio::test]
-async fn identity_reports_the_config_and_version() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    let mut server = TestServer::start(&env).await?;
-
-    let body: Value = server.get("/api/identity").await?.json().await?;
-    let expected = env.config_path().canonicalize()?;
-
-    assert_eq!(
-        body["config_path"].as_str().expect("config path"),
-        expected.to_string_lossy()
-    );
-    assert!(
-        body["version"]
-            .as_str()
-            .is_some_and(|version| !version.is_empty())
-    );
-    assert_eq!(body["reload_error"], json!(null));
 
     server.shutdown().await
 }

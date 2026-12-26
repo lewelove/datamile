@@ -7,7 +7,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const ALBUM_A: &str = "Artist - A";
-const ALBUM_B: &str = "Artist - B";
 
 /// One `POST /api/x` call, with its status and body.
 async fn run_action(server: &TestServer, body: &Value) -> Result<(StatusCode, Value)> {
@@ -23,7 +22,7 @@ fn root(id: &str) -> Value {
     json!({ "media": "album", "id": id, "steps": [] })
 }
 
-/// `execute: true` runs `run(ctx)` once over every target, and each target
+/// A request runs `run(ctx)` once over every target, and each target
 /// resolves against the stored lock. This catches a resolver that reads disk
 /// instead of the index, and a value walk that stops at the media envelope.
 #[tokio::test]
@@ -44,8 +43,7 @@ async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
                 { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"] },
                 { "media": "album", "id": ALBUM_A, "steps": ["objects", "info", "owned"] },
                 { "media": "album", "id": ALBUM_A, "steps": ["images", "main", 1] },
-            ],
-            "execute": true
+            ]
         }),
     )
     .await?;
@@ -80,8 +78,7 @@ async fn a_path_that_does_not_land_gives_nil() -> Result<()> {
             "targets": [
                 { "media": "album", "id": ALBUM_A, "steps": ["missing"] },
                 { "media": "album", "id": ALBUM_A, "steps": ["nodes", "track", 2] },
-            ],
-            "execute": true
+            ]
         }),
     )
     .await?;
@@ -204,17 +201,18 @@ async fn rejects_unknown_request_keys() -> Result<()> {
     server.shutdown().await
 }
 
-/// `execute: false` returns the same response with browser headers as without
-/// them.
+/// Every browser header combination reaches the same Action response.
+///
+/// This catches a route that answers a CORS or Origin variation differently
+/// from the plain request.
 #[tokio::test]
-async fn delegate_returns_the_same_response_to_every_caller() -> Result<()> {
+async fn browser_headers_reach_the_action_response() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     env.add_album("A", &["01.flac"])?;
     let mut server = TestServer::start(&env).await?;
     let body = json!({
         "name": "open_folder",
-        "targets": [root(ALBUM_A)],
-        "execute": false
+        "targets": [root(ALBUM_A)]
     });
 
     let (status, plain) = run_action(&server, &body).await?;
@@ -296,7 +294,7 @@ async fn a_raising_run_returns_500() -> Result<()> {
 
     let (status, body) = run_action(
         &server,
-        &json!({ "name": "fail", "targets": [root(ALBUM_A)], "execute": true }),
+        &json!({ "name": "fail", "targets": [root(ALBUM_A)] }),
     )
     .await?;
 
@@ -311,64 +309,16 @@ async fn a_raising_run_returns_500() -> Result<()> {
     server.shutdown().await
 }
 
-/// `execute: false` returns each referenced lock once, in first-reference
-/// order, and each target carries its request steps and lock index.
-#[tokio::test]
-async fn delegate_returns_deduplicated_locks_and_targets() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    env.add_album("B", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let (status, body) = run_action(
-        &server,
-        &json!({
-            "name": "open_folder",
-            "targets": [
-                { "media": "album", "id": ALBUM_A },
-                { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"] },
-                { "media": "album", "id": ALBUM_A, "steps": [] },
-                { "media": "album", "id": ALBUM_B, "steps": ["tags", "album"] },
-            ],
-            "execute": false
-        }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["locks"].as_array().expect("locks").len(), 2);
-    assert_eq!(body["locks"][0]["album"]["id"], json!(ALBUM_A));
-    assert_eq!(body["locks"][1]["album"]["id"], json!(ALBUM_B));
-    assert_eq!(
-        body["targets"],
-        json!([
-            { "media": "album", "id": ALBUM_A, "lock_index": 1 },
-            { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"], "lock_index": 1 },
-            { "media": "album", "id": ALBUM_A, "steps": [], "lock_index": 1 },
-            { "media": "album", "id": ALBUM_B, "steps": ["tags", "album"], "lock_index": 2 },
-        ])
-    );
-
-    server.shutdown().await
-}
-
-/// No targets runs the action once with an empty target list, and a delegated
-/// request returns empty lists.
+/// No targets runs the action once with an empty target list.
 #[tokio::test]
 async fn targetless_requests_run_once() -> Result<()> {
     let env = TestEnv::new("album_basic")?;
     let mut server = TestServer::start(&env).await?;
 
-    let (status, body) =
-        run_action(&server, &json!({ "name": "open_folder", "execute": true })).await?;
+    let (status, body) = run_action(&server, &json!({ "name": "open_folder" })).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "status": "ok" }));
     assert_eq!(env.marker("open_folder")?, "-|\n");
-
-    let (status, body) =
-        run_action(&server, &json!({ "name": "open_folder", "execute": false })).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "locks": [], "targets": [] }));
 
     server.shutdown().await
 }

@@ -62,7 +62,6 @@ async fn probe(server: &TestServer, names: &[&str]) -> Result<String> {
             &json!({
                 "name": "probe",
                 "targets": targets,
-                "execute": true,
             }),
         )
         .await?;
@@ -145,10 +144,7 @@ async fn a_config_reload_evaluates_the_config_once() -> Result<()> {
     server
         .wait_until(WAIT, || async {
             server
-                .post_json(
-                    "/api/x",
-                    &json!({ "name": "reload_probe", "execute": false }),
-                )
+                .post_json("/api/x", &json!({ "name": "reload_probe" }))
                 .await
                 .is_ok_and(|response| response.status() != reqwest::StatusCode::NOT_FOUND)
         })

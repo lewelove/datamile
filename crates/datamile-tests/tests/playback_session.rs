@@ -1,7 +1,10 @@
 //! Empty playback sessions, disabled MPD behavior, and update session frames
 //! at the socket seam.
 
+use std::ffi::OsString;
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::symlink;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -728,6 +731,70 @@ async fn failed_reload_keeps_mpd_run_and_sample() -> Result<()> {
     assert_eq!(sessions["mpd"]["volume"], json!(80));
 
     drop(socket);
+    server.shutdown().await?;
+    fake.abort();
+    Ok(())
+}
+
+/// A session build failure publishes the unavailable object in the socket
+/// frame, while a control `mpd_session` request raises the error naming the
+/// path.
+///
+/// This catches a failed build that drops the frame or hides the path.
+#[tokio::test]
+async fn failed_session_build_frame_and_control_error_name_the_path() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let env = TestEnv::new("album_basic")?;
+    env.add_album("A", &[])?;
+    let bad_target = env
+        .library()
+        .join(OsString::from_vec(b"bad\xff.flac".to_vec()));
+    std::fs::write(&bad_target, "audio")?;
+    symlink(&bad_target, env.library().join("A/01.flac"))?;
+    let (port, fake, sampled) = fake_mpd_server().await;
+    let config = std::fs::read_to_string(env.config_path())?.replace(
+        "mpd = { enabled = false, music_directory = \"../library\" }",
+        &format!(
+            "mpd = {{ enabled = true, host = \"127.0.0.1\", port = {port}, music_directory = \"{}\" }}",
+            env.library().display()
+        ),
+    );
+    env.write_config(&config)?;
+    let mut server = TestServer::start(&env).await?;
+    tokio::time::timeout(Duration::from_secs(5), sampled)
+        .await
+        .expect("fake MPD sample timeout")
+        .expect("fake MPD sample signal");
+
+    let TestHandshake { sessions, .. } = TestSocket::connect_with_frames(&server).await?;
+    assert_eq!(sessions["mpd"], json!({ "state": "unavailable" }));
+
+    let stream = tokio::net::UnixStream::connect(env.control_socket_path()).await?;
+    let mut client = BufReader::new(stream);
+    let version = env!("CARGO_PKG_VERSION");
+    let open = format!("{{\"method\":\"open_session\",\"version\":\"{version}\"}}\n");
+    client.get_mut().write_all(open.as_bytes()).await?;
+    let mut line = String::new();
+    client.read_line(&mut line).await?;
+    let open_answer: Value = serde_json::from_str(&line)?;
+    assert_eq!(open_answer["ok"], true, "{open_answer}");
+
+    client
+        .get_mut()
+        .write_all(b"{\"method\":\"mpd_session\"}\n")
+        .await?;
+    line.clear();
+    client.read_line(&mut line).await?;
+    let answer: Value = serde_json::from_str(&line)?;
+    assert_eq!(answer["ok"], false, "{answer}");
+    let error = answer["error"].as_str().expect("error text");
+    assert!(
+        error.contains(&bad_target.canonicalize()?.display().to_string()),
+        "{error}"
+    );
+
+    drop(client);
     server.shutdown().await?;
     fake.abort();
     Ok(())

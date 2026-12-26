@@ -29,6 +29,7 @@ pub struct TestEnv {
     root: TempDir,
     config: PathBuf,
     cache: PathBuf,
+    home: PathBuf,
 }
 
 impl TestEnv {
@@ -52,8 +53,9 @@ impl TestEnv {
         let library = root.path().join("library");
         let external = root.path().join("external");
         let cache = root.path().join("cache");
+        let home = root.path().join("home");
 
-        for dir in [&config, &library, &external, &cache] {
+        for dir in [&config, &library, &external, &cache, &home] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("create {}", dir.display()))?;
         }
@@ -68,12 +70,25 @@ impl TestEnv {
             root,
             config,
             cache,
+            home,
         })
     }
 
     #[must_use]
     pub fn config_path(&self) -> PathBuf {
         self.config.join("init.lua")
+    }
+
+    /// The isolated home directory for the daemon state and control socket.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The daemon control socket path inside this environment's home.
+    #[must_use]
+    pub fn control_socket_path(&self) -> PathBuf {
+        self.home.join(".local/state/datamile/control.sock")
     }
 
     #[must_use]
@@ -238,7 +253,7 @@ impl TestServer {
     /// `Server::load` completes the initial update pass before it returns, so
     /// the server is ready to answer as soon as `start` resolves.
     pub async fn start(env: &TestEnv) -> Result<Self> {
-        let server = Server::load(env.config_path()).await?;
+        let server = Server::load_under_home(env.config_path(), env.home()).await?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .context("bind loopback")?;
@@ -394,10 +409,7 @@ pub const WAIT: Duration = Duration::from_secs(5);
 /// The status of one generic action call, used to see a config reload.
 pub async fn action_status(server: &TestServer, name: &str) -> Result<StatusCode> {
     Ok(server
-        .post_json(
-            "/api/x",
-            &serde_json::json!({ "name": name, "execute": false }),
-        )
+        .post_json("/api/x", &serde_json::json!({ "name": name }))
         .await?
         .status())
 }

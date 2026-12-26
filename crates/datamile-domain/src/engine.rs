@@ -32,6 +32,8 @@ use crate::watcher::{WatchOutcome, resolve_watch};
 pub struct ConfigSnapshot {
     /// The `d.config` server block, with `port` already resolved.
     pub server: ServerConfig,
+    /// The digest of the committed configuration directory.
+    pub config_digest: String,
     /// Every file the config read, plus `init.lua` itself, watched for changes.
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
@@ -84,7 +86,7 @@ impl MediaEngine {
         let DiscoveredStandalone {
             vm,
             evaluated,
-            mut state,
+            state,
             dependencies,
         } = load_discovered(&config_path)?;
         let actions = evaluated.actions;
@@ -92,26 +94,13 @@ impl MediaEngine {
         let host = evaluated.config.server.host.clone();
         let port = default_port(evaluated.config.server.port);
 
-        // `GET /api/identity` reports this path and every CLI compares it, so
-        // the one canonical form is decided here, not on each request. The
-        // loaded state carries it, so nothing keeps a second copy.
-        state.config_path = match config_path.canonicalize() {
-            Ok(path) => path,
-            Err(error) => {
-                log::warn!(
-                    "failed to canonicalize '{}': {error}",
-                    config_path.display()
-                );
-                config_path.clone()
-            }
-        };
-
         let snapshot = ConfigSnapshot {
             server: ServerConfig {
                 host,
                 port,
                 allowed_origins: evaluated.config.server.allowed_origins,
             },
+            config_digest: evaluated.config_digest,
             dependencies,
             interfaces: evaluated.interfaces,
             actions,

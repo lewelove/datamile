@@ -4,6 +4,7 @@ mod bytecode;
 mod compiler;
 mod config;
 mod deps;
+mod digest;
 mod engine;
 mod evaluate;
 mod ingest;
@@ -36,20 +37,29 @@ pub use config::{
     ActionNames, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef, ServerConfig,
     available_threads, default_port, validate_jobs,
 };
+pub use digest::config_digest;
 pub use engine::{ConfigSnapshot, MediaEngine};
 pub use evaluate::{
     EvaluationRequest, evaluate_in_parallel, evaluate_on_vm, open_logic_vm,
 };
 pub use ingest::ParsedEntity;
-pub use load::{ConfigOnly, DiscoveredStandalone, load_config_only, load_discovered};
+pub use load::{
+    ConfigOnly, DiscoveredStandalone, load_config_only, load_config_only_matching_digest,
+    load_discovered,
+};
 pub use lua_vm::MediaVm;
-pub use mpd_action::{MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdActionHost};
+pub use mpd_action::{
+    MPD_COMMAND_METHOD, MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdCall, MpdHost,
+    ServiceState, run_mpd_call,
+};
 pub use resolve::resolve_config_path;
 pub use schema::{DiscoveredRoot, Discovery};
 pub use session::{
-    PlayerSession, SessionCurrent, SessionItem, SessionObject, build_session,
+    PlayerSession, SessionCurrent, SessionItem, SessionObject, SessionView, build_session,
 };
 
+#[cfg(test)]
+mod digest_tests;
 #[cfg(test)]
 mod session_tests;
 pub use stat::{FileStat, RootState, RootStates, load_state, save_state};

@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use datamile_logic::OwnerTarget;
 use datamile_mpd::{MpdSample, PlayerState, SingleMode};
 use serde::ser::SerializeStruct;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// One queue item in the session object sent to clients and `d.mpd.session()`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionItem {
     pub id: u64,
     pub position: usize,
@@ -20,14 +20,14 @@ pub struct SessionItem {
 }
 
 /// The current queue item pointer in the session object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCurrent {
     pub position: usize,
     pub id: u64,
 }
 
 /// The connected player fields of one session object.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSession {
     pub state: PlayerState,
     pub volume: u8,
@@ -113,15 +113,75 @@ impl Serialize for SessionObject {
     }
 }
 
-/// Builds one connected player session from the last raw sample and owners.
+#[derive(Deserialize)]
+struct LifecycleSession {
+    state: LifecycleState,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SessionObjectWire {
+    Player(PlayerSession),
+    Lifecycle(LifecycleSession),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LifecycleState {
+    Disabled,
+    Unavailable,
+}
+
+impl<'de> Deserialize<'de> for SessionObject {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match SessionObjectWire::deserialize(deserializer)? {
+            SessionObjectWire::Player(player) => Ok(Self::Player(player)),
+            SessionObjectWire::Lifecycle(LifecycleSession {
+                state: LifecycleState::Disabled,
+            }) => Ok(Self::Disabled),
+            SessionObjectWire::Lifecycle(LifecycleSession {
+                state: LifecycleState::Unavailable,
+            }) => Ok(Self::Unavailable),
+        }
+    }
+}
+
+/// The current MPD service view one session build uses.
+pub enum SessionView {
+    Off,
+    On {
+        base: PathBuf,
+        sample: Option<MpdSample>,
+    },
+}
+
+/// Builds the session object for one service view and owner lookup.
 ///
-/// `elapsed` is computed at `now`: playing adds the time since the sample and
-/// caps at a positive duration; paused uses the sampled elapsed; stopped is
-/// `0.0`. Local MPD URIs join `music_directory`; a remote URL stays as MPD
-/// reported it and has no owners.
+/// `Off` builds the disabled object, `On` with no sample builds the
+/// unavailable object, and `On` with a sample builds the player projection.
+/// The owner lookup is keyed by canonical local path and each owner list is
+/// sorted by Target identity.
 pub fn build_session(
+    view: &SessionView,
+    path_owners: &HashMap<PathBuf, Vec<OwnerTarget>>,
+    now: Instant,
+) -> Result<SessionObject> {
+    match view {
+        SessionView::Off => Ok(SessionObject::Disabled),
+        SessionView::On { sample: None, .. } => Ok(SessionObject::Unavailable),
+        SessionView::On {
+            base,
+            sample: Some(sample),
+        } => build_player_session(sample, base, now, path_owners),
+    }
+}
+
+fn build_player_session(
     sample: &MpdSample,
-    music_directory: &Path,
+    base: &Path,
     now: Instant,
     path_owners: &HashMap<PathBuf, Vec<OwnerTarget>>,
 ) -> Result<SessionObject> {
@@ -129,17 +189,7 @@ pub fn build_session(
     let mut items = Vec::with_capacity(sample.items.len());
 
     for item in &sample.items {
-        let (path, owners) = if is_remote_url(&item.file) {
-            (item.file.clone(), Vec::new())
-        } else {
-            let local = mpd_file_path(&item.file, music_directory);
-            let owners = path_owners.get(&local).cloned().unwrap_or_default();
-            let path = local
-                .to_str()
-                .with_context(|| format!("MPD path is not UTF-8: '{}'", local.display()))?
-                .to_string();
-            (path, owners)
-        };
+        let (path, owners) = read_item_path(&item.file, base, path_owners)?;
 
         items.push(SessionItem {
             id: item.id,
@@ -169,6 +219,82 @@ pub fn build_session(
     }))
 }
 
+fn read_item_path(
+    file: &str,
+    base: &Path,
+    path_owners: &HashMap<PathBuf, Vec<OwnerTarget>>,
+) -> Result<(String, Vec<OwnerTarget>)> {
+    if is_remote_url(file) {
+        return Ok((file.to_string(), Vec::new()));
+    }
+
+    let raw = Path::new(file);
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        base.join(raw)
+    };
+    let normalized = lexical_normalize(&candidate);
+    if !normalized.starts_with(base) {
+        return Ok((path_string(&normalized)?, Vec::new()));
+    }
+
+    match normalized.canonicalize() {
+        Ok(canonical) => {
+            let path = path_string(&canonical)?;
+            let owners = if canonical.starts_with(base) {
+                sorted_owners(path_owners.get(&canonical))
+            } else {
+                Vec::new()
+            };
+            Ok((path, owners))
+        }
+        Err(error) => {
+            log::debug!(
+                "Cannot canonicalize MPD item path {}: {error}",
+                normalized.display()
+            );
+            Ok((path_string(&normalized)?, Vec::new()))
+        }
+    }
+}
+
+fn sorted_owners(owners: Option<&Vec<OwnerTarget>>) -> Vec<OwnerTarget> {
+    let mut owners = owners.cloned().unwrap_or_default();
+    owners.sort_by(|left, right| {
+        left.media
+            .cmp(&right.media)
+            .then_with(|| left.id.cmp(&right.id))
+            .then_with(|| left.steps.cmp(&right.steps))
+    });
+    owners
+}
+
+fn path_string(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("MPD path is not valid UTF-8: '{}'", path.display()))
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) => {
+                normalized.push(component.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    normalized
+}
+
 fn session_elapsed(sample: &MpdSample, now: Instant) -> f64 {
     let sampled = sample.elapsed.unwrap_or(0.0);
 
@@ -189,11 +315,6 @@ fn session_elapsed(sample: &MpdSample, now: Instant) -> f64 {
             }
         }
     }
-}
-
-/// Joins one MPD file URI with the configured music directory.
-pub(crate) fn mpd_file_path(file: &str, music_directory: &Path) -> PathBuf {
-    music_directory.join(file)
 }
 
 /// Whether the MPD file value is a remote URL rather than a local path.

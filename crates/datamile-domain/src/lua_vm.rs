@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use datamile_lock::Step;
 use datamile_logic::{
     BytecodeChunk, EvaluatedEntity, LogicManifest, PresetDef, PresetRegistry, SortKey,
@@ -14,7 +14,8 @@ use serde::de::DeserializeOwned;
 use crate::action::{ActionInput, ActionLock};
 use crate::config::{ActionNames, DomainConfig, InterfaceDef};
 use crate::lua_state::{CompileGuard, EngineState};
-use crate::mpd_action::{MpdActionHost, build_mpd_table};
+use crate::mpd_action::{MpdHost, clear_mpd_host, install_mpd_host};
+use crate::resolve::canonical_config_path;
 
 const LUA_CORE: &str = include_str!("core.lua");
 const LUA_CONFIG: &str = include_str!("config.lua");
@@ -28,16 +29,18 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 pub struct MediaVm {
     pub(crate) lua: Lua,
     pub(crate) manifest: Option<LogicManifest>,
-    pub(crate) mpd: Option<datamile_mpd::MpdConfig>,
 }
 
 #[derive(Debug)]
 pub(crate) struct EvaluatedDomainData {
     pub config: DomainConfig,
+    pub config_path: PathBuf,
+    pub config_digest: String,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionNames,
     pub dependencies: Vec<PathBuf>,
     pub manifest: LogicManifest,
+    pub compiler_jobs: Option<usize>,
 }
 
 /// One `d.action` declaration as the Lua registry reports it.
@@ -62,7 +65,6 @@ impl MediaVm {
         let vm = Self {
             lua,
             manifest: None,
-            mpd: None,
         };
 
         for (name, script) in [
@@ -86,26 +88,63 @@ impl MediaVm {
     }
 
     pub(crate) fn evaluate_config(&mut self, path: &Path) -> Result<EvaluatedDomainData> {
-        let content = std::fs::read_to_string(path)
-            .context(format!("Failed to read {}", path.display()))?;
+        self.evaluate_config_with_expected(path, None)
+    }
 
-        if let Some(parent) = path.parent() {
-            self.append_package_path(parent)?;
-            self.registry()?
-                .set("config_dir", parent.to_string_lossy().to_string())?;
+    pub(crate) fn evaluate_config_matching_digest(
+        &mut self,
+        path: &Path,
+        expected_digest: &str,
+    ) -> Result<EvaluatedDomainData> {
+        self.evaluate_config_with_expected(path, Some(expected_digest))
+    }
+
+    fn evaluate_config_with_expected(
+        &mut self,
+        path: &Path,
+        expected_digest: Option<&str>,
+    ) -> Result<EvaluatedDomainData> {
+        let config_path = canonical_config_path(path)?;
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        let config_digest = crate::config_digest(config_dir)
+            .context("Failed to compute the configuration digest")?;
+
+        if let Some(expected) = expected_digest
+            && config_digest != expected
+        {
+            anyhow::bail!(
+                "configuration digest mismatch for {}",
+                config_path.display()
+            );
         }
 
-        let name = path.to_string_lossy();
-        self.exec_user_chunk(&content, &name)
+        let content = std::fs::read_to_string(&config_path)
+            .context(format!("Failed to read {}", config_path.display()))?;
+
+        let config_dir_text = config_dir.to_str().ok_or_else(|| {
+            anyhow!(
+                "config directory is not valid UTF-8: {}",
+                config_dir.display()
+            )
+        })?;
+        self.append_package_path(config_dir)?;
+        self.registry()?
+            .set("config_dir", config_dir_text.to_string())?;
+
+        let config_path_text = config_path.to_str().ok_or_else(|| {
+            anyhow!("config path is not valid UTF-8: {}", config_path.display())
+        })?;
+        self.exec_user_chunk(&content, config_path_text)
             .context("Failed to execute init.lua")?;
 
         let mut config: DomainConfig = self.call_global("__DATAMILE_GET_CONFIG")?;
-        config.mpd = config.mpd.with_env_overrides();
         config.server.validate().map_err(anyhow::Error::msg)?;
-        config.mpd.validate().map_err(anyhow::Error::msg)?;
-        config.compiler.validate().map_err(anyhow::Error::msg)?;
+        config
+            .mpd
+            .canonicalize_music_directory()
+            .map_err(anyhow::Error::msg)?;
+        let compiler_jobs = config.compiler.validate().map_err(anyhow::Error::msg)?;
 
-        let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
         self.set_cache_root(config.storage.cache_root(config_dir));
 
         let interfaces: HashMap<String, InterfaceDef> =
@@ -129,14 +168,16 @@ impl MediaVm {
         // a global by accident can be told apart from the config's own globals.
         self.config_loaded()?;
         self.manifest = Some(manifest.clone());
-        self.mpd = Some(config.mpd.clone());
 
         Ok(EvaluatedDomainData {
             config,
+            config_path,
+            config_digest,
             interfaces,
             actions,
             dependencies,
             manifest,
+            compiler_jobs,
         })
     }
 
@@ -186,20 +227,17 @@ impl MediaVm {
         &self,
         name: &str,
         input: &ActionInput,
-        host: Option<&Arc<dyn MpdActionHost>>,
+        host: Option<&Arc<dyn MpdHost>>,
     ) -> Result<()> {
         self.clear_entity_env()?;
         let run_fn = self.run_function("actions", "Action", name)?;
         let ctx = self.action_context(input)?;
-        let config = self
-            .mpd
-            .clone()
-            .context("the configuration has no MPD settings")?;
-        let mpd_table = build_mpd_table(&self.lua, &config, host)?;
-        let datamile: Table = self.lua.globals().get("datamile")?;
-        datamile.set("mpd", mpd_table)?;
+        let host = host
+            .cloned()
+            .unwrap_or_else(crate::mpd_action::disabled_host);
+        install_mpd_host(&self.lua, &host)?;
         let result = run_fn.call::<()>(ctx);
-        datamile.set("mpd", mlua::Value::Nil)?;
+        clear_mpd_host(&self.lua)?;
 
         result.with_context(|| format!("Error executing action '{name}'"))?;
 
@@ -370,10 +408,12 @@ impl MediaVm {
         media_type: &str,
         init: &Path,
     ) -> Result<Vec<String>> {
+        let init = init.to_str().ok_or_else(|| {
+            anyhow!("media root is not valid UTF-8: {}", init.display())
+        })?;
         let select_fn: mlua::Function =
             self.lua.globals().get("__DATAMILE_MEDIA_SELECT")?;
-        let selected: mlua::Value =
-            select_fn.call((media_type, init.to_string_lossy()))?;
+        let selected: mlua::Value = select_fn.call((media_type, init))?;
 
         self.decode(selected)
             .context("select must return a list of paths")
@@ -459,6 +499,16 @@ impl MediaVm {
 
     pub(crate) fn decode<T: DeserializeOwned>(&self, value: mlua::Value) -> Result<T> {
         Ok(self.lua.from_value(value)?)
+    }
+
+    /// Runs one Lua statement chunk in the loaded configuration VM with the
+    /// host `d.mpd` uses for this eval run.
+    ///
+    /// The chunk sees the promoted configuration baseline and the module path
+    /// from the configuration load. Return values are discarded.
+    pub fn execute_eval(&self, code: &str, host: &Arc<dyn MpdHost>) -> Result<()> {
+        install_mpd_host(&self.lua, host)?;
+        self.exec_user_chunk(code, "eval")
     }
 
     pub(crate) fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {

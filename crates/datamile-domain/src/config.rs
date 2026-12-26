@@ -261,7 +261,7 @@ impl Default for StorageConfig {
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompilerConfig {
-    pub jobs: Option<usize>,
+    pub jobs: Option<i64>,
 }
 
 impl CompilerConfig {
@@ -271,7 +271,7 @@ impl CompilerConfig {
     /// would run at the machine's limit while the config says otherwise, and
     /// nothing would report the difference. Rejecting it keeps the config and
     /// the run in agreement.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<Option<usize>, String> {
         validate_jobs(self.jobs)
     }
 }
@@ -285,26 +285,28 @@ pub fn available_threads() -> usize {
 /// Rejects a requested worker count that this machine cannot run.
 ///
 /// The config and every command-line override go through this one rule, so a
-/// count is either runnable or reported, never quietly reduced.
-pub fn validate_jobs(jobs: Option<usize>) -> Result<(), String> {
+/// count is either runnable or reported, never quietly reduced. The returned
+/// value is the validated thread count.
+pub fn validate_jobs(jobs: Option<i64>) -> Result<Option<usize>, String> {
     let Some(jobs) = jobs else {
-        return Ok(());
+        return Ok(None);
     };
 
     let available = available_threads();
-    if jobs == 0 {
+    if jobs < 1 {
         return Err(format!(
-            "jobs is 0, but a pass needs at least 1 of this machine's {available} threads"
+            "jobs is {jobs}, but a pass needs at least 1 of this machine's {available} threads"
         ));
     }
 
-    if jobs > available {
+    let available_count = i64::try_from(available).unwrap_or(i64::MAX);
+    if jobs > available_count {
         return Err(format!(
             "jobs is {jobs}, but this machine runs {available} threads at once"
         ));
     }
 
-    Ok(())
+    Ok(Some(jobs as usize))
 }
 
 /// Every declared Action name.

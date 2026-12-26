@@ -1,69 +1,139 @@
 //! Locates the `init.lua` a run should use.
 //!
-//! Only three sources are accepted: the `--config` directory, the
-//! `DATAMILE_CONFIG_PATH` directory, and `~/.config/datamile`. There is no
-//! working-directory search, so running a command inside an unrelated tree
-//! never picks up an unintended `init.lua`.
+//! Only two sources are accepted: the `--config` directory and
+//! `~/.config/datamile`. There is no working-directory search, so running a
+//! command inside an unrelated tree never picks up an unintended `init.lua`.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[cfg(test)]
 mod tests;
 
-/// Checks that `dir` holds an `init.lua` and returns it.
-fn init_lua_in(dir: &Path) -> Result<PathBuf> {
-    if !dir.exists() {
-        anyhow::bail!("config directory does not exist: {}", dir.display());
-    }
+const DEFAULT_HINT: &str =
+    "could not locate init.lua: pass --config or create ~/.config/datamile/init.lua";
 
-    if !dir.is_dir() {
+/// Finds the `init.lua` to run from the command line or the home default.
+///
+/// `flag_dir` is the `--config` directory from the command line, if any. The
+/// caller resolves the path once and passes it down as a value, so no global
+/// static holds it.
+pub fn resolve_config_path(flag_dir: Option<&Path>) -> Result<PathBuf> {
+    let home_dir = dirs::home_dir().map(|home| home.join(".config/datamile"));
+
+    resolve_config(flag_dir, home_dir.as_deref())
+}
+
+/// Where the configuration path came from.
+#[derive(Clone, Copy)]
+enum ConfigSource {
+    Explicit,
+    Default,
+}
+
+/// Resolves the configuration path for one source.
+///
+/// The selected directory is canonicalized. The final `init.lua` symlink is
+/// not resolved, so the configuration path always ends in `init.lua`.
+pub(crate) fn resolve_config(
+    flag_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    let (dir, source) = match flag_dir {
+        Some(dir) => (dir, ConfigSource::Explicit),
+        None => (
+            home_dir.ok_or_else(|| anyhow::anyhow!(DEFAULT_HINT))?,
+            ConfigSource::Default,
+        ),
+    };
+
+    let metadata = match std::fs::metadata(dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(missing_directory_error(dir, source));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("cannot read config directory '{}'", dir.display())
+            });
+        }
+    };
+
+    if !metadata.is_dir() {
         anyhow::bail!(
             "config path must be a directory containing init.lua, got a file: {}",
             dir.display()
         );
     }
 
-    let init = dir.join("init.lua");
-    if !init.is_file() {
-        anyhow::bail!("no init.lua in config directory: {}", dir.display());
+    let canonical = dir.canonicalize().with_context(|| {
+        format!("cannot resolve config directory '{}'", dir.display())
+    })?;
+    ensure_utf8(&canonical, "config directory")?;
+
+    let init = canonical.join("init.lua");
+    ensure_utf8(&init, "config path")?;
+
+    let init_metadata = match std::fs::metadata(&init) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(missing_init_error(dir, source));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("cannot read config path '{}'", init.display())
+            });
+        }
+    };
+
+    if !init_metadata.is_file() {
+        return Err(missing_init_error(dir, source));
     }
 
     Ok(init)
 }
 
-/// Explicit override, then `DATAMILE_CONFIG_PATH`, then `~/.config/datamile`.
-///
-/// An explicit override that does not resolve is an error, never a silent
-/// fallback: running against a different config than the one asked for is worse
-/// than not running at all.
-pub(crate) fn resolve_config(
-    flag_dir: Option<&Path>,
-    env_dir: Option<&Path>,
-    home_dir: Option<&Path>,
-) -> Result<PathBuf> {
-    let dir = [flag_dir, env_dir, home_dir]
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "could not locate init.lua: pass --config, set DATAMILE_CONFIG_PATH, or create ~/.config/datamile/init.lua"
-            )
-        })?;
-
-    init_lua_in(dir)
+fn missing_directory_error(dir: &Path, source: ConfigSource) -> anyhow::Error {
+    missing_config_error(dir, source, "config directory does not exist")
 }
 
-/// Finds the `init.lua` to run from the command line and the environment.
-///
-/// `flag_dir` is the `--config` directory from the command line, if any. The
-/// caller resolves the path once and passes it down as a value, so no global
-/// static holds it.
-pub fn resolve_config_path(flag_dir: Option<&Path>) -> Result<PathBuf> {
-    let env_dir = std::env::var_os("DATAMILE_CONFIG_PATH").map(PathBuf::from);
-    let home_dir = dirs::home_dir().map(|home| home.join(".config/datamile"));
+fn missing_init_error(dir: &Path, source: ConfigSource) -> anyhow::Error {
+    missing_config_error(dir, source, "no init.lua in config directory")
+}
 
-    resolve_config(flag_dir, env_dir.as_deref(), home_dir.as_deref())
+fn missing_config_error(
+    dir: &Path,
+    source: ConfigSource,
+    message: &str,
+) -> anyhow::Error {
+    match source {
+        ConfigSource::Explicit => anyhow::anyhow!("{message}: {}", dir.display()),
+        ConfigSource::Default => anyhow::anyhow!(DEFAULT_HINT),
+    }
+}
+
+fn ensure_utf8(path: &Path, label: &str) -> Result<()> {
+    if path.to_str().is_none() {
+        anyhow::bail!("{label} is not valid UTF-8: {}", path.display());
+    }
+
+    Ok(())
+}
+
+/// Canonicalizes the parent of `path` while keeping the final file name.
+pub(crate) fn canonical_config_path(path: &Path) -> Result<PathBuf> {
+    ensure_utf8(path, "config path")?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        anyhow::anyhow!("config path has no file name: {}", path.display())
+    })?;
+    let canonical_parent = parent.canonicalize().with_context(|| {
+        format!("cannot resolve config directory '{}'", parent.display())
+    })?;
+    ensure_utf8(&canonical_parent, "config directory")?;
+    let config_path = canonical_parent.join(name);
+    ensure_utf8(&config_path, "config path")?;
+
+    Ok(config_path)
 }

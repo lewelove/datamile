@@ -45,11 +45,30 @@ pub fn load_config_only(config_path: &Path) -> Result<ConfigOnly> {
     let mut vm = MediaVm::new()?;
     let evaluated = vm.evaluate_config(config_path)?;
 
-    Ok(ConfigOnly {
+    Ok(config_only(vm, evaluated))
+}
+
+/// Loads `init.lua` only and fails unless the directory digest matches.
+///
+/// The digest computed at the start of the load is the same value compared
+/// with `expected_digest`, so no file can change between the check and the
+/// configuration evaluation that reuses it.
+pub fn load_config_only_matching_digest(
+    config_path: &Path,
+    expected_digest: &str,
+) -> Result<ConfigOnly> {
+    let mut vm = MediaVm::new()?;
+    let evaluated = vm.evaluate_config_matching_digest(config_path, expected_digest)?;
+
+    Ok(config_only(vm, evaluated))
+}
+
+fn config_only(vm: MediaVm, evaluated: EvaluatedDomainData) -> ConfigOnly {
+    ConfigOnly {
         vm,
         config: evaluated.config,
         interfaces: evaluated.interfaces,
-    })
+    }
 }
 
 impl DiscoveredStandalone {
@@ -60,7 +79,7 @@ impl DiscoveredStandalone {
     pub fn run_update(
         &self,
         force: ForceMode,
-        jobs: Option<usize>,
+        jobs: Option<i64>,
         sink: &dyn UpdateSink,
     ) -> Result<PassResult> {
         let shared = Arc::new(MediaShared::default());
@@ -75,13 +94,13 @@ impl DiscoveredStandalone {
 /// It touches no shared lock, so a reload can run it inside a blocking task
 /// before it swaps anything.
 pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
+    let mut vm = MediaVm::new()?;
+    let evaluated = vm.evaluate_config(config_path)?;
+    let config_path = evaluated.config_path.clone();
     let config_dir = config_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-
-    let mut vm = MediaVm::new()?;
-    let evaluated = vm.evaluate_config(config_path)?;
     let media = read_media_manifest(&vm)?;
     validate_media_schema(&media)?;
 
@@ -100,13 +119,13 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
     })?);
 
     let state = MediaState {
-        config_path: config_path.to_path_buf(),
+        config_path: config_path.clone(),
         config_dir,
         cache_root,
         media,
         roots: discovery.roots,
         mpd: evaluated.config.mpd.clone(),
-        compiler_jobs: evaluated.config.compiler.jobs,
+        compiler_jobs: evaluated.compiler_jobs,
     };
 
     Ok(DiscoveredStandalone {

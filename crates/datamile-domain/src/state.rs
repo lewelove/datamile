@@ -44,7 +44,7 @@ impl MediaState {
         &self.media.roots_order
     }
 
-    /// `mpd`, with its environment overrides already applied.
+    /// `mpd`, with its music directory canonicalized at load.
     #[must_use]
     pub fn mpd(&self) -> &MpdConfig {
         &self.mpd

@@ -1578,3 +1578,32 @@ fn ingest_refuses_a_missing_schema_before_the_first_record() {
         "{error}"
     );
 }
+
+/// A configuration-only load skips Media schema validation and discovery,
+/// while a discovered load runs both after the configuration sequence.
+///
+/// This catches a config-only command that walks media roots or rejects a
+/// schema it never uses.
+#[test]
+fn config_only_load_skips_media_schema_and_discovery() {
+    let dir = TempDir::new().expect("temp dir");
+    let config = dir.path().join("init.lua");
+    write(
+        &config,
+        r#"
+        d.config({ mpd = { enabled = false } })
+        d.media("album", {
+            init = "missing-directory",
+            id = function() return "x" end,
+        })
+        "#,
+    );
+
+    crate::load::load_config_only(&config)
+        .expect("config-only load ignores media schema");
+
+    let error = crate::load::load_discovered(&config)
+        .err()
+        .expect("discovered load validates the media schema");
+    assert!(error.to_string().contains("select"), "{error}");
+}

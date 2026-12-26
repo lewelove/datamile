@@ -141,7 +141,10 @@ fn compile_worker(
     let mut engine: Option<MediaVm> = None;
     let mut compiled = Vec::new();
 
-    while let Some(entity) = entities.get(next.fetch_add(1, Ordering::Relaxed)) {
+    while !sink.stopped() {
+        let Some(entity) = entities.get(next.fetch_add(1, Ordering::Relaxed)) else {
+            break;
+        };
         let vm = match engine.take() {
             Some(vm) => vm,
             None => match open_engine(state) {

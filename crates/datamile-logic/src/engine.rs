@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use datamile_lock::{EntityKey, Step, Steps};
 use roaring::RoaringBitmap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{BytecodeChunk, EntityChunks, LogicManifest, SortKey};
 
@@ -53,7 +53,7 @@ pub struct LocationOwner {
 
 /// One owner of a canonical path: the target identity and the steps to the
 /// owning Entity or Node.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerTarget {
     pub media: String,
     pub id: String,

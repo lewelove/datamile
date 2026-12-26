@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use datamile_lock::{LockFile, Step};
 use datamile_logic::{BytecodeChunk, SortKey};
-use datamile_mpd::MpdCommand;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -17,7 +16,7 @@ use crate::action::{ActionInput, ActionLock, ResolvedActionTarget};
 use crate::config::AllowedOrigin;
 use crate::evaluate::{EvaluationRequest, evaluate_in_parallel};
 use crate::lua_vm::MediaVm;
-use crate::mpd_action::MpdActionHost;
+use crate::mpd_action::{MpdCall, MpdHost, Switch};
 use crate::worker_pool::PoolCost;
 
 /// Reads a global from the isolated config environment.
@@ -96,6 +95,40 @@ fn setup(init: &str) -> (TempDir, MediaVm, PathBuf) {
 
     let engine = MediaVm::new().expect("engine");
     (dir, engine, path)
+}
+
+/// One VM whose config refers to an existing canonical music directory.
+struct MusicSetup {
+    _dir: TempDir,
+    engine: MediaVm,
+    path: PathBuf,
+    music: String,
+}
+
+/// Writes `init.lua` with `$MUSIC` replaced by a fresh music directory.
+///
+/// Tests that enable MPD need an existing absolute directory so the load can
+/// canonicalize it. Without the directory the load fails before the action
+/// runs, which would hide the behavior under test.
+fn setup_music(init: &str) -> MusicSetup {
+    let dir = TempDir::new().expect("temp dir");
+    let music = dir.path().join("music");
+    fs::create_dir_all(&music).expect("music dir");
+    let music = music
+        .canonicalize()
+        .expect("canonical music dir")
+        .to_string_lossy()
+        .into_owned();
+    let path = dir.path().join("init.lua");
+    fs::write(&path, init.replace("$MUSIC", &music)).expect("write init.lua");
+
+    let engine = MediaVm::new().expect("engine");
+    MusicSetup {
+        _dir: dir,
+        engine,
+        path,
+        music,
+    }
 }
 
 /// `d.fs.read_json` and `d.fs.read_toml` use the reader's format, not the
@@ -192,6 +225,64 @@ fn a_worker_count_of_zero_fails_config_load() {
         message.contains(&crate::config::available_threads().to_string()),
         "{message}"
     );
+}
+
+/// A negative worker count fails with the same jobs rule as zero.
+///
+/// This catches a boundary that parses the value as unsigned and reports a
+/// parser error instead of the shared jobs message.
+#[test]
+fn a_negative_worker_count_fails_config_load() {
+    let (_dir, mut engine, path) =
+        setup("datamile.config({ mpd = { enabled = false }, compiler = { jobs = -2 } })");
+
+    let err = engine
+        .evaluate_config(&path)
+        .err()
+        .unwrap_or_else(|| panic!("jobs = -2 must fail"));
+    let message = format!("{err:#}");
+
+    assert!(message.contains("jobs is -2"), "{message}");
+    assert!(
+        message.contains(&crate::config::available_threads().to_string()),
+        "{message}"
+    );
+}
+
+/// A bad MPD host fails the config load even when MPD is disabled.
+///
+/// This catches a host check that only runs when the connection is enabled.
+#[test]
+fn malformed_mpd_host_fails_config_load_even_when_disabled() {
+    for (host, name) in [
+        ("", "''"),
+        ("bad host", "bad host"),
+        ("mpd_host", "mpd_host"),
+        ("[fd00::1]", "[fd00::1]"),
+        ("127.0.0.1:6600", "127.0.0.1:6600"),
+    ] {
+        let (_dir, mut engine, path) = setup(&format!(
+            "d.config({{ mpd = {{ enabled = false, host = \"{host}\" }} }})"
+        ));
+
+        let err = engine
+            .evaluate_config(&path)
+            .err()
+            .unwrap_or_else(|| panic!("mpd.host '{host}' must be rejected"));
+
+        let message = format!("{err:#}");
+        assert!(message.contains("mpd.host"), "{message}");
+        assert!(message.contains(name), "{message}");
+    }
+
+    for host in ["mpd.local", "127.0.0.1", "fd00::1"] {
+        let (_dir, mut engine, path) = setup(&format!(
+            "d.config({{ mpd = {{ enabled = false, host = \"{host}\" }} }})"
+        ));
+        engine
+            .evaluate_config(&path)
+            .unwrap_or_else(|err| panic!("mpd.host '{host}' must load: {err}"));
+    }
 }
 
 /// `d.config` is closed: an option it does not declare is a typo, and the whole
@@ -1270,12 +1361,16 @@ fn config_reads_the_mpd_block() {
     assert_eq!(eval.config.mpd.music_directory.as_deref(), Some("/music"));
 }
 
-/// Enabled MPD requires an absolute music directory; disabled MPD accepts any value.
+/// Enabled MPD requires an existing canonical music directory; disabled MPD
+/// accepts any value and leaves it unused.
+///
+/// This catches a load that stores a relative path or accepts a missing dir.
 #[test]
 fn mpd_music_directory_is_required_and_absolute_when_enabled() {
     for declaration in [
         "mpd = { enabled = true }",
         "mpd = { enabled = true, music_directory = \"../library\" }",
+        "mpd = { enabled = true, music_directory = \"/does-not-exist/datamile\" }",
     ] {
         let (_dir, mut engine, path) = setup(&format!("d.config({{ {declaration} }})"));
         let error = engine
@@ -1285,15 +1380,23 @@ fn mpd_music_directory_is_required_and_absolute_when_enabled() {
         assert!(message.contains("mpd.music_directory"), "{message}");
     }
 
-    let (_dir, mut engine, path) = setup(
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         "#,
     );
     let eval = engine
         .evaluate_config(&path)
         .expect("absolute directory loads");
-    assert_eq!(eval.config.mpd.music_directory.as_deref(), Some("/music"));
+    assert_eq!(
+        eval.config.mpd.music_directory.as_deref(),
+        Some(music.as_str())
+    );
 
     for declaration in [
         "mpd = { enabled = false }",
@@ -2565,7 +2668,7 @@ fn preset_cycles_fail_the_load() {
 }
 
 struct RecordingHost {
-    commands: Mutex<Vec<MpdCommand>>,
+    calls: Mutex<Vec<MpdCall>>,
     fail: Option<String>,
     session: Option<crate::SessionObject>,
 }
@@ -2585,14 +2688,14 @@ impl RecordingHost {
 
     fn with(fail: Option<String>, session: Option<crate::SessionObject>) -> Arc<Self> {
         Arc::new(Self {
-            commands: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
             fail,
             session,
         })
     }
 }
 
-impl MpdActionHost for RecordingHost {
+impl MpdHost for RecordingHost {
     fn session(&self) -> Result<crate::SessionObject, String> {
         if let Some(session) = &self.session {
             return Ok(session.clone());
@@ -2603,18 +2706,11 @@ impl MpdActionHost for RecordingHost {
             .unwrap_or_else(|| "MPD connection is down".to_string()))
     }
 
-    fn ready(&self) -> Result<(), String> {
+    fn call(&self, call: MpdCall) -> Result<(), String> {
         if let Some(error) = &self.fail {
             return Err(error.clone());
         }
-        Ok(())
-    }
-
-    fn execute(&self, command: MpdCommand) -> Result<(), String> {
-        if let Some(error) = &self.fail {
-            return Err(error.clone());
-        }
-        self.commands.lock().expect("commands lock").push(command);
+        self.calls.lock().expect("calls lock").push(call);
         Ok(())
     }
 }
@@ -2628,21 +2724,26 @@ fn empty_action_input() -> ActionInput {
     }
 }
 
-fn as_host(host: &Arc<RecordingHost>) -> Arc<dyn MpdActionHost> {
+fn as_host(host: &Arc<RecordingHost>) -> Arc<dyn MpdHost> {
     host.clone()
 }
 
-/// `d.mpd` exists only during an Action and maps queue functions to commands
-/// with translated URIs.
+/// `d.mpd` exists only during an Action and sends one named call per function.
+/// This catches a missing field, a wrong function name, or a table leak.
 #[test]
-fn action_mpd_queue_commands_translate_paths() {
-    let (_dir, mut engine, path) = setup(
+fn action_mpd_queue_commands_send_named_calls() {
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         d.action("probe", {
             run = function(_ctx)
-                d.mpd.replace({ "/music/A/01.flac", "https://remote/x.flac" }, { start = 2 })
-                d.mpd.add({ "/music/A/02.flac", "/music/A/01.flac", "/music/A/02.flac" }, { at = 3 })
+                d.mpd.replace({ "$MUSIC/A/01.flac", "https://remote/x.flac" }, { start = 2 })
+                d.mpd.add({ "$MUSIC/A/02.flac", "$MUSIC/A/01.flac", "$MUSIC/A/02.flac" }, { at = 3 })
                 d.mpd.remove(7)
                 d.mpd.move(7, 4)
                 d.mpd.clear()
@@ -2660,47 +2761,50 @@ fn action_mpd_queue_commands_translate_paths() {
         .expect("action runs");
     assert!(!env_value::<bool>(&engine, "(d.mpd ~= nil)"));
 
-    let commands = host.commands.lock().expect("commands lock");
-    assert_mpd_queue_commands(&commands);
+    let calls = host.calls.lock().expect("calls lock");
+    assert_queue_calls(&calls, &music);
 }
 
-fn assert_mpd_queue_commands(commands: &[MpdCommand]) {
-    assert!(matches!(
-        &commands[0],
-        MpdCommand::Replace { uris, start: 2 }
-            if uris == &vec!["A/01.flac".to_string(), "https://remote/x.flac".to_string()]
-    ));
-    assert!(matches!(
-        &commands[1],
-        MpdCommand::Add { uris, at: Some(3) }
-            if uris == &vec!["A/02.flac".to_string(), "A/01.flac".to_string(), "A/02.flac".to_string()]
-    ));
-    assert!(matches!(&commands[2], MpdCommand::Remove { id: 7 }));
-    assert!(matches!(
-        &commands[3],
-        MpdCommand::Move { id: 7, position: 4 }
-    ));
-    assert!(matches!(&commands[4], MpdCommand::Clear));
-    assert!(matches!(&commands[5], MpdCommand::Shuffle));
+fn assert_queue_calls(calls: &[MpdCall], music: &str) {
+    assert_eq!(calls.len(), 6);
+    assert_eq!(calls[0].function, "replace");
+    assert_eq!(
+        calls[0].paths,
+        Some(vec![
+            format!("{music}/A/01.flac"),
+            "https://remote/x.flac".to_string(),
+        ])
+    );
+    assert_eq!(calls[0].start, Some(2));
+    assert_eq!(calls[1].function, "add");
+    assert_eq!(
+        calls[1].paths,
+        Some(vec![
+            format!("{music}/A/02.flac"),
+            format!("{music}/A/01.flac"),
+            format!("{music}/A/02.flac"),
+        ])
+    );
+    assert_eq!(calls[1].at, Some(3));
+    assert_eq!(calls[2].function, "remove");
+    assert_eq!(calls[2].id, Some(7));
+    assert_eq!(calls[3].function, "move");
+    assert_eq!(calls[3].id, Some(7));
+    assert_eq!(calls[3].position, Some(4));
+    assert_eq!(calls[4].function, "clear");
+    assert_eq!(calls[5].function, "shuffle");
 }
 
-/// An outside path and a bad argument fail before any command is sent.
+/// Bad arguments fail before the host receives any call.
+/// This catches an argument check that happens after the seam call.
 #[test]
-fn action_mpd_rejects_outside_paths_and_bad_arguments() {
+fn action_mpd_rejects_bad_arguments_before_call() {
     for (call, expected) in [
-        (
-            "d.mpd.replace({ \"/elsewhere/01.flac\" }, { start = 0 })",
-            "/elsewhere/01.flac",
-        ),
-        (
-            "d.mpd.replace({ \"/music/../secret.flac\" }, { start = 0 })",
-            "/music/../secret.flac",
-        ),
         ("d.mpd.remove(\"x\")", "id"),
         ("d.mpd.move(7, -1)", "position"),
     ] {
         let (_dir, mut engine, path) = setup(&format!(
-            "d.config({{ mpd = {{ enabled = true, music_directory = \"/music\" }} }})
+            "d.config({{ mpd = {{ enabled = false }} }})
              d.action(\"probe\", {{ run = function(_ctx) {call} end }})"
         ));
         engine.evaluate_config(&path).expect("evaluate config");
@@ -2716,7 +2820,7 @@ fn action_mpd_rejects_outside_paths_and_bad_arguments() {
         assert!(message.contains("d.mpd."), "{message}");
         assert!(message.contains(expected), "{message}");
         assert!(
-            host.commands.lock().expect("commands lock").is_empty(),
+            host.calls.lock().expect("calls lock").is_empty(),
             "a failed call must send nothing"
         );
     }
@@ -2739,9 +2843,14 @@ fn action_mpd_reports_disabled_and_connection_down() {
     assert!(message.contains("MPD is disabled"), "{message}");
     assert!(message.contains("d.mpd.clear"), "{message}");
 
-    let (_dir, mut engine, path) = setup(
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music: _,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         d.action("probe", { run = function(_ctx) d.mpd.clear() end })
         "#,
     );
@@ -2778,9 +2887,14 @@ fn action_mpd_session_reports_disabled() {
 /// This catches a session reader that hides the no-sample state.
 #[test]
 fn action_mpd_session_reports_unavailable() {
-    let (_dir, mut engine, path) = setup(
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music: _,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         d.action("probe", { run = function(_ctx) PROBE = d.mpd.session().state end })
         "#,
     );
@@ -2819,9 +2933,14 @@ fn action_mpd_argument_error_precedes_disabled_error() {
 /// This catches a missing function, a wrong unit, or a swapped mode string.
 #[test]
 fn action_mpd_player_and_settings_commands() {
-    let (_dir, mut engine, path) = setup(
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music: _,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         d.action("probe", {
             run = function(_ctx)
                 d.mpd.play()
@@ -2852,8 +2971,8 @@ fn action_mpd_player_and_settings_commands() {
         .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
         .expect("action runs");
 
-    let commands = host.commands.lock().expect("commands lock");
-    let names: Vec<&str> = commands.iter().map(MpdCommand::operation).collect();
+    let calls = host.calls.lock().expect("calls lock");
+    let names: Vec<&str> = calls.iter().map(|call| call.function.as_str()).collect();
     assert_eq!(
         names,
         [
@@ -2877,67 +2996,44 @@ fn action_mpd_player_and_settings_commands() {
             "set_replay_gain",
         ]
     );
-    assert_all_mpd_player_commands(&commands);
+    assert_all_mpd_player_calls(&calls);
 }
 
-fn assert_mpd_player_commands(commands: &[MpdCommand]) {
-    assert!(matches!(&commands[1], MpdCommand::Jump { id: 7 }));
-    assert!(matches!(
-        &commands[7],
-        MpdCommand::Seek { absolute } if *absolute == std::time::Duration::from_secs_f64(5.5)
-    ));
-    assert!(matches!(
-        &commands[8],
-        MpdCommand::SeekBy {
-            direction: datamile_mpd::SeekDirection::Forward,
-            amount,
-        } if *amount == std::time::Duration::from_secs(2)
-    ));
-    assert!(matches!(
-        &commands[9],
-        MpdCommand::SeekBy {
-            direction: datamile_mpd::SeekDirection::Backward,
-            amount,
-        } if *amount == std::time::Duration::from_secs(3)
-    ));
-    assert!(matches!(
-        &commands[10],
-        MpdCommand::SeekId { id: 7, absolute }
-            if *absolute == std::time::Duration::from_secs(4)
-    ));
+fn assert_mpd_player_calls(calls: &[MpdCall]) {
+    assert_eq!(calls[1].id, Some(7));
+    assert_eq!(calls[7].seconds, Some(5.5));
+    assert_eq!(calls[8].seconds, Some(2.0));
+    assert_eq!(calls[9].seconds, Some(-3.0));
+    assert_eq!(calls[10].id, Some(7));
+    assert_eq!(calls[10].seconds, Some(4.0));
 }
 
-fn assert_mpd_setting_commands(commands: &[MpdCommand]) {
-    assert!(matches!(
-        &commands[11],
-        MpdCommand::SetVolume { percent: 80 }
-    ));
-    assert!(matches!(
-        &commands[14],
-        MpdCommand::SetSingle {
-            mode: datamile_mpd::SingleMode::Oneshot
-        }
-    ));
-    assert!(matches!(
-        &commands[17],
-        MpdCommand::SetReplayGain {
-            mode: datamile_mpd::ReplayGainMode::Album
-        }
-    ));
+fn assert_mpd_setting_calls(calls: &[MpdCall]) {
+    assert_eq!(calls[11].percent, Some(80));
+    assert_eq!(calls[12].on, Some(Switch::On));
+    assert_eq!(calls[13].on, Some(Switch::Off));
+    assert_eq!(calls[14].mode.as_deref(), Some("oneshot"));
+    assert_eq!(calls[15].on, Some(Switch::On));
+    assert_eq!(calls[17].mode.as_deref(), Some("album"));
 }
 
-fn assert_all_mpd_player_commands(commands: &[MpdCommand]) {
-    assert_mpd_player_commands(commands);
-    assert_mpd_setting_commands(commands);
+fn assert_all_mpd_player_calls(calls: &[MpdCall]) {
+    assert_mpd_player_calls(calls);
+    assert_mpd_setting_calls(calls);
 }
 
 /// `d.mpd.session()` returns the session object from the host at call time.
 /// This catches a session call that queries MPD or returns a different shape.
 #[test]
 fn action_mpd_session_returns_the_host_session() {
-    let (_dir, mut engine, path) = setup(
+    let MusicSetup {
+        _dir,
+        mut engine,
+        path,
+        music: _,
+    } = setup_music(
         r#"
-        d.config({ mpd = { enabled = true, music_directory = "/music" } })
+        d.config({ mpd = { enabled = true, music_directory = "$MUSIC" } })
         d.action("probe", {
             run = function(_ctx)
                 local s = d.mpd.session()
@@ -2996,8 +3092,13 @@ fn action_mpd_rejects_bad_player_arguments() {
         ("d.mpd.set_single(\"bad\")", "mode"),
         ("d.mpd.set_replay_gain(\"bad\")", "mode"),
     ] {
-        let (_dir, mut engine, path) = setup(&format!(
-            "d.config({{ mpd = {{ enabled = true, music_directory = \"/music\" }} }})
+        let MusicSetup {
+            _dir,
+            mut engine,
+            path,
+            music: _,
+        } = setup_music(&format!(
+            "d.config({{ mpd = {{ enabled = true, music_directory = \"$MUSIC\" }} }})
              d.action(\"probe\", {{ run = function(_ctx) {call} end }})"
         ));
         engine.evaluate_config(&path).expect("evaluate config");
@@ -3013,7 +3114,7 @@ fn action_mpd_rejects_bad_player_arguments() {
         assert!(message.contains("d.mpd."), "{message}");
         assert!(message.contains(argument), "{message}");
         assert!(
-            host.commands.lock().expect("commands lock").is_empty(),
+            host.calls.lock().expect("calls lock").is_empty(),
             "a failed call must send nothing"
         );
     }

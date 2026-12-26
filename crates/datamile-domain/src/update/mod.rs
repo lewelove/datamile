@@ -124,6 +124,11 @@ impl std::fmt::Display for UpdateEvent {
 /// Anything that receives every event of a pass.
 pub trait UpdateSink: Send + Sync {
     fn event(&self, event: &UpdateEvent);
+
+    /// Whether the consumer has stopped, so work can end early.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Writes every event to the logger at its own level.
@@ -385,10 +390,10 @@ pub(crate) fn run_discovered(
 pub fn run_local(
     shared: &Arc<MediaShared>,
     force: ForceMode,
-    jobs: Option<usize>,
+    jobs: Option<i64>,
     sink: &dyn UpdateSink,
 ) -> Result<PassResult> {
-    crate::config::validate_jobs(jobs).map_err(anyhow::Error::msg)?;
+    let jobs = crate::config::validate_jobs(jobs).map_err(anyhow::Error::msg)?;
 
     let state = loaded_state(shared)?;
     let discovery = Discovery {

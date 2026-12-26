@@ -17,13 +17,22 @@ When trade-offs arise across any language in this repository, optimize for:
 
 No Rust, Bun, or Node tool is in the ambient PATH. Run every command through
 `devenv shell -- <command>`. Use the CLI commands directly instead of one
-wrapper script for a full gate. This keeps a scoped run cheap.
+wrapper script for a full gate. This keeps a scoped run cheap. While
+iterating, scope one check to the touched crate or package.
+
+### Change gate
+
+Before finishing a change:
+
+1. Format the changed code.
+2. Run all lint checks together. Do not leave out a language or a guard.
+3. Run the scoped tests.
+4. Commit the change.
+5. Run `devenv shell -- build`.
+
+A finished change leaves a fresh build behind.
 
 ### Lints
-
-Keep lints aggregated. Run all lint checks together at the end of a change and
-before the final build. Do not leave out a language or a guard. While
-iterating, scope one check to the touched crate or package.
 
 Run these commands from the repository root:
 
@@ -36,7 +45,7 @@ devenv shell -- bun check -p benchmarks/tsconfig.json --no-script
 devenv shell -- lint-guards
 ```
 
-While iterating, scope clippy with
+Scoped clippy for one crate:
 `devenv shell -- cargo clippy -p <crate> --all-targets -- --deny warnings`.
 The web lint script runs svelte-check, eslint, and stylelint. The format check
 uses `bun fmt`. The benchmark check uses `bun check`. The `lint-guards` script
@@ -44,7 +53,6 @@ owns every custom `rg` rule for this repository and fails with a clear message.
 
 ### Format
 
-Format at the end of a change, after all code edits and before the final build.
 Run the raw formatters:
 
 ```sh
@@ -52,9 +60,8 @@ devenv shell -- cargo fmt --all
 devenv shell -- bun --cwd interfaces/web-app run format
 ```
 
-Do not format on every edit loop. After formatting, run the lint checks above.
-The Rust formatter covers the workspace. The web formatter runs
-`bun fmt src tests`.
+Do not format on every edit loop. The Rust formatter covers the workspace. The
+web formatter runs `bun fmt src tests`.
 
 ### Tests
 
@@ -80,15 +87,13 @@ devenv shell -- bun --cwd interfaces/web-app run check
 devenv shell -- bun --cwd interfaces/web-app run lint:logic
 ```
 
-While iterating, scope the Rust check with
+Scoped Rust check for one crate:
 `devenv shell -- cargo check -p <crate>`.
 
 ### Build
 
 `devenv shell -- build` builds the artifacts and the web app. It runs no
-checks. After all work is finalized, code is committed, and the lint checks
-and scoped tests pass, run `devenv shell -- build`. This step is mandatory: a
-finished change must leave a fresh build behind.
+checks.
 
 ### Tooling decisions
 
@@ -108,29 +113,20 @@ finished change must leave a fresh build behind.
 
 ## Design, specs, notes, and exp
 
-Work is split by time.
+Current code shows what exists. Design shows the target. Specs show the move.
+Notes and experiments record dated findings and how to rerun a measurement.
 
-Code branches are the present. They hold the codebase as it exists now, including its tests, `GLOSSARY.md`, user docs, and ADRs.
+Change workflow and spec/ticket rules: `docs/agents/issue-tracker.md`.
 
-`design/` is the target model of the whole codebase. It holds the maintained plaintext model we intend to build, detailed enough for an agent to work from. It records the target state for every part of the repository, including the crates, `interfaces/`, and `actions/`. Only a design change edits it. A design document states what the thing is: its purpose, shape, fields, inputs, outputs, invariants, and behavior. It does not define the thing by what it lacks or what it replaced. It cross-references another document where a related concept is defined. `design/README.md` owns the document index and the coverage gap list.
+`design/`, `specs/`, `notes/`, and `exp/` are four branches with no shared
+history with the code branches. They hold documents and experiment code, never
+product code. Each one is a git worktree inside the repo root: the folder on
+disk is the branch, and a path in the branch is the same path inside that
+folder.
 
-`specs/` holds one folder per change with `spec.md`. The user picks one spec and runs `/to-tickets`. `tickets/` is a local Git-ignored folder holding that work set. Tickets stay until the change has landed and passed review. The spec stays as the review reference until the user asks to remove it. Specs describe actual differences between two concrete shapes, so they may name current fields, shapes, routes, and behavior that the change adds, changes, or removes.
-
-`notes/` and `exp/` hold findings and measurements. They are records tied to the date and the code they were written against.
-
-The gap between the code and `design/` is an actual difference, not stateful negation. The current code states what exists today. The design states the target shape. A spec states the concrete changes in that gap for its scope: additions, changes, and removals. A field that is absent from the design does not by itself order a change. The spec and tickets name the removal inside their scope.
-
-A change lands when the code reaches the design for its scope. The spec stays as the review reference until the user asks to remove its `specs/<change>/` folder from the branch tip. Git history keeps it. A design document is not disposable. Edit it when the user agrees the target changes.
-
-Code and design must agree when a change lands. Design is the target model, so it cannot be out of date with the code. Code that differs from design is unfinished relative to the target. When implementation shows that the design is unclear, contradictory, or impractical, stop and discuss the conflict with the user. Do not edit `design/` to match the implementation.
-
-The work flow is discussion, then `design/`, then `specs/`, then `tickets/`, then code. The discussion settles the target. Commit the design change on the `design` branch before writing or updating any spec. The spec states the concrete change from the current code to that design. The user picks one spec and runs `/to-tickets` to write the local ticket set. Code changes follow the ticket workflow in `docs/agents/issue-tracker.md`. `GLOSSARY.md`, the user docs, and the ADRs move in the landing commit.
-
-`design/`, `specs/`, `notes/`, and `exp/` are four branches with no shared history with the code branches. They hold documents and experiment code, never product code. Each one is checked out as a git worktree (a second working directory that git links to the same repository) inside the repo root. The folder on disk is the branch.
-
-The code branch ignores all four folders (see `.gitignore`). A commit on a code branch never includes a document or a harness. Each worktree keeps the full branch history, and you push it to `origin` like any other branch.
-
-The branch root maps to the folder. A path in the branch is the same path inside the worktree folder.
+The code branch ignores all four folders (see `.gitignore`). Each worktree
+keeps the full branch history, and you push it to `origin` like any other
+branch.
 
 `design` and `exp` are orphan branches. `design` was created with `git worktree add --orphan -b design design`, and `exp` with the same command. Neither has a parent commit, so there is nothing to merge. After the first push each behaves like the other two.
 
@@ -157,7 +153,7 @@ git commit -m "docs(design): ..."
 git push origin design
 ```
 
-`cd specs` works the same way with the `specs` branch, and so do `cd notes` and `cd exp`.
+Run the same git commands inside any other worktree folder.
 
 ### Research harnesses in `exp`
 
@@ -166,25 +162,25 @@ A harness measures the real code, so it depends on the real crates by path and i
 - Every harness `Cargo.toml` needs an empty `[workspace]` table. Without it cargo walks up from `exp/` into the repo workspace and refuses to build.
 - A harness builds offline, so it needs the workspace `Cargo.lock`. Copy it in rather than committing it; `exp/.gitignore` already ignores `Cargo.lock` and `target/`.
 
-Because the harnesses sit outside the workspace, the lint checks and scoped tests above do not see them. A research folder records how it was run, so a reader can reproduce the numbers without guessing the command.
+Because the harnesses sit outside the workspace, the lint checks and scoped
+tests above do not see them.
 
 ### Rules
 
-- Commit a document on the branch that owns its folder. Do not copy it into a code branch.
-- Do not merge `design`, `specs`, `notes`, or `exp` into a code branch. They share no history with it, so a merge moves the whole document history into the code branch.
-- Keep the `.gitignore` lines that name `design/`, `specs/`, `notes/`, `exp/`, and `spec.md`. They keep the code branch clean.
-- Run `git worktree remove design` to drop a worktree and keep its branch. The same works for `specs`, `notes`, and `exp`.
-- A finding is not a spec. `exp` records what was measured and what it suggests. A durable design decision belongs in `design/` or `docs/adr/`. A change decision belongs in its change spec.
+- Commit a document on the branch that owns its folder. Never commit a document
+  or harness to a code branch.
+- Do not merge `design`, `specs`, `notes`, or `exp` into a code branch.
+- Keep the `.gitignore` lines that name `design/`, `specs/`, `notes/`, and
+  `exp/`. They keep the code branch clean.
+- Run `git worktree remove <name>` to drop a worktree and keep its branch.
+- A finding is not a spec. Put a durable design decision in `design/` or
+  `docs/adr/`, and a change decision in its change spec.
 
 ## Agent skills
 
 ### Inline documentation & comments
 
 `/simple-english` is mandatory before writing or editing any inline documentation (`///`, `//!`) or inline code comments.
-
-### Issue tracker
-
-None configured yet; change specs and tickets live locally in `specs/<change>/`. See `docs/agents/issue-tracker.md` for the file layout and flow, and `Design, specs, notes, and exp` above for the git setup.
 
 ### Domain docs
 

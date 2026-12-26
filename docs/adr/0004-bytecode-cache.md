@@ -13,4 +13,4 @@ Logic evaluation and Actions need a fresh Lua value for each read of each Entity
 - The direct JSON-to-Lua conversion stays where it is the right path, including the build of the chunks and any read that has no cached chunk.
 - A changed Lock text replaces the full-lock chunk and every read chunk for that Entity. A reload that changes only a hook body keeps the read set and reuses the chunks. A reload that changes the read set adds chunks for new reads and drops removed ones.
 - The chunks are immutable bytes and are safe to share across worker VMs. Each call builds a fresh Lua value, so a hook cannot poison another run.
-- `EntityRecord` gains the full-lock chunk and the read chunks. The runtime lifecycle and evaluation rules live in `specs/logic-runtime`.
+- `EntityRecord` gains the full-lock chunk and the read chunks.

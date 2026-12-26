@@ -43,7 +43,8 @@ Forbidden findings:
 
 ## Reviewers
 
-Spawn explorers in parallel. Give each one the base commit, total range diff,
+Spawn `explorer` subagents in parallel to gather data. Start all three at once.
+Split them by review focus. Give each one the base commit, total range diff,
 current text of the changed documents, directly referenced documents, and one
 review focus:
 
@@ -54,9 +55,11 @@ review focus:
 - diff completeness and references: deleted rules, stale names across
   `design/`, and limits in other documents that depend on changed sections.
 
-Each explorer returns blockers plus at most two notes.
-
-Deduplicate findings across explorers before triage.
+Each explorer returns candidate findings. You assess the gathered data,
+deduplicate findings across explorers, and apply judgment to decide which
+findings are real blockers. Present the real blockers to the user. Notes are not
+blockers, but they may provide useful data for `/to-spec`. Assess them
+separately.
 
 ## Output
 

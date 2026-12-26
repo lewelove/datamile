@@ -80,10 +80,10 @@ impl Fixture {
     /// arguments.
     fn compile(&self, path: &Path, extra: &[&str]) -> Output {
         Command::new(BIN)
-            .arg("--config")
-            .arg(&self.config_dir)
             .arg("--silent")
             .arg("compile")
+            .arg("--config")
+            .arg(&self.config_dir)
             .arg(path)
             .args(extra)
             .env("HOME", &self.home)
@@ -96,10 +96,10 @@ impl Fixture {
     /// Starts `compile` with a pipe on every standard descriptor.
     fn spawn_compile(&self, extra: &[&str]) -> std::process::Child {
         Command::new(BIN)
-            .arg("--config")
-            .arg(&self.config_dir)
             .arg("--silent")
             .arg("compile")
+            .arg("--config")
+            .arg(&self.config_dir)
             .arg(&self.library)
             .args(extra)
             .env("HOME", &self.home)
@@ -503,6 +503,7 @@ fn compile_reports_a_bad_mpd_music_directory() {
     for declaration in [
         "d.config({ mpd = { enabled = true } })",
         "d.config({ mpd = { enabled = true, music_directory = \"../library\" } })",
+        "d.config({ mpd = { enabled = true, music_directory = \"/does-not-exist/datamile\" } })",
     ] {
         let fixture = Fixture::new(&["A"]);
         write(&fixture.config_dir.join("init.lua"), declaration);
@@ -516,4 +517,27 @@ fn compile_reports_a_bad_mpd_music_directory() {
             "unexpected stderr: {error}"
         );
     }
+}
+
+/// The home default locates compile without `--config`.
+///
+/// This catches a resolver that misses the home default configuration.
+#[test]
+fn compile_uses_the_home_default_config() {
+    let fixture = Fixture::new(&["Alpha"]);
+    let default_dir = fixture.home.join(".config");
+    std::fs::create_dir_all(&default_dir).expect("home config parent");
+    std::os::unix::fs::symlink(&fixture.config_dir, default_dir.join("datamile"))
+        .expect("home config link");
+
+    let output = Command::new(BIN)
+        .arg("--silent")
+        .arg("compile")
+        .arg(&fixture.library)
+        .env("HOME", &fixture.home)
+        .output()
+        .expect("run compile with the default config");
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(ids(&output), ["Alpha"]);
 }

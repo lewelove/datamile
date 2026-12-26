@@ -59,6 +59,10 @@ impl Fixture {
             &config_dir.join("init.lua"),
             &config(root.path(), &lib, port, types),
         );
+        let home_config = home.join(".config");
+        std::fs::create_dir_all(&home_config).expect("home config parent");
+        std::os::unix::fs::symlink(&config_dir, home_config.join("datamile"))
+            .expect("home config link");
 
         Self {
             root,
@@ -96,8 +100,6 @@ impl Fixture {
     async fn x_in(&self, cwd: &Path, args: &[&str]) -> Output {
         let mut command = tokio::process::Command::new(BIN);
         command
-            .arg("--config")
-            .arg(&self.config_dir)
             .arg("x")
             .args(args)
             .current_dir(cwd)
@@ -112,10 +114,10 @@ impl Fixture {
     /// type are indexed, so no test races the first compile pass.
     async fn start_daemon(&self) -> Daemon {
         let child = tokio::process::Command::new(BIN)
-            .arg("--config")
-            .arg(&self.config_dir)
             .arg("--silent")
             .arg("server")
+            .arg("--config")
+            .arg(&self.config_dir)
             .env("HOME", &self.home)
             .env_remove("DATAMILE_CONFIG_PATH")
             .stdin(Stdio::null())
@@ -549,7 +551,7 @@ async fn a_forged_lock_id_fails_at_the_server() {
 
     assert!(!output.status.success(), "expected a non-zero exit");
     let error = stderr(&output);
-    assert!(error.contains("404"), "{error}");
+    assert!(error.contains("not indexed"), "{error}");
     assert!(error.contains("forged"), "{error}");
     assert!(
         stdout(&output).is_empty(),

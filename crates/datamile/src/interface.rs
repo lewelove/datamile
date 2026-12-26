@@ -1,14 +1,16 @@
 //! The `interface` subcommand: run one declared interface in this process.
 
-use std::path::Path;
-
 use anyhow::Result;
 use clap::Args;
 use datamile_domain::load_config_only;
 use serde_json::json;
 
+use crate::ConfigOption;
+
 #[derive(Args)]
 pub(crate) struct InterfaceArgs {
+    #[command(flatten)]
+    config: ConfigOption,
     /// Interface name. A `-` and a `_` name the same interface.
     #[arg(value_name = "NAME")]
     name: Option<String>,
@@ -17,13 +19,14 @@ pub(crate) struct InterfaceArgs {
 impl InterfaceArgs {
     /// Loads the config only, because an interface does not need the entity
     /// index. A `-` in the name becomes `_` before the lookup, as `x` does.
-    pub(crate) fn run(self, config_path: &Path) -> Result<()> {
+    pub(crate) fn run(self) -> Result<()> {
+        let config_path = self.config.resolve()?;
         let name = self
             .name
             .unwrap_or_else(|| "default".to_string())
             .replace('-', "_");
 
-        let loaded = load_config_only(config_path)?;
+        let loaded = load_config_only(&config_path)?;
         if !loaded.interfaces.contains_key(&name) {
             anyhow::bail!("Interface '{name}' is not declared in configuration.");
         }

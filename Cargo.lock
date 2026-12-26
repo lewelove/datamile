@@ -704,6 +704,7 @@ dependencies = [
  "datamile-lock",
  "datamile-mpd",
  "datamile-server",
+ "libc",
  "log",
  "reqwest 0.13.5",
  "serde",

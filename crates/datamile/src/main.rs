@@ -2,7 +2,9 @@
 //! each subcommand to its own module.
 
 mod compile;
-mod daemon_client;
+mod control_client;
+mod control_host;
+mod eval;
 mod interface;
 mod update;
 mod x;
@@ -26,10 +28,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
-    /// Config directory containing init.lua, which is also the root for
-    /// `require` and relative storage paths. Default: ~/.config/datamile
-    #[arg(long, global = true, value_name = "DIR")]
-    config: Option<PathBuf>,
     /// Raise the log filter to debug, which makes `Unchanged` visible.
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
@@ -40,12 +38,52 @@ struct Cli {
     command: Commands,
 }
 
+/// Whether command output lines go to the terminal.
+#[derive(Clone, Copy)]
+pub(crate) enum OutputMode {
+    Print,
+    Silent,
+}
+
+impl OutputMode {
+    #[must_use]
+    pub(crate) fn prints(self) -> bool {
+        matches!(self, Self::Print)
+    }
+}
+
+/// One shared `--config <DIR>` option for commands that select a
+/// configuration.
+#[derive(Args)]
+pub(crate) struct ConfigOption {
+    /// Configuration directory containing init.lua. Default: ~/.config/datamile
+    #[arg(long, value_name = "DIR")]
+    config: Option<PathBuf>,
+}
+
+impl ConfigOption {
+    pub(crate) fn resolve(&self) -> Result<PathBuf> {
+        datamile_domain::resolve_config_path(self.config.as_deref())
+    }
+
+    pub(crate) fn explicit_resolved(&self) -> Result<Option<PathBuf>> {
+        match &self.config {
+            Some(path) => Ok(Some(datamile_domain::resolve_config_path(Some(path))?)),
+            None => Ok(None),
+        }
+    }
+}
+
 /// One daemon per user: the instance lock is taken before anything binds.
 #[derive(Args)]
-struct ServerArgs {}
+struct ServerArgs {
+    #[command(flatten)]
+    config: ConfigOption,
+}
 
 impl ServerArgs {
-    async fn run(self, config_path: PathBuf) -> Result<()> {
+    async fn run(self) -> Result<()> {
+        let config_path = self.config.resolve()?;
         let _lock = InstanceLock::acquire().map_err(|e| anyhow::anyhow!("{e}"))?;
 
         datamile_server::run(config_path).await
@@ -58,42 +96,44 @@ enum Commands {
     Interface(interface::InterfaceArgs),
     Compile(compile::CompileArgs),
     Update(update::UpdateArgs),
+    Eval(eval::EvalArgs),
     X(x::XArgs),
 }
 
 impl Commands {
-    /// Runs one subcommand against `config_path`.
+    /// Runs one subcommand and chooses its exit code.
     ///
     /// Only `update` and `x` can report a failed run while still succeeding as
     /// commands, so only they choose an exit code. Every command returns through
     /// `main`, and nothing terminates the process mid-stack.
     async fn execute(
         self,
-        config_path: PathBuf,
         x_matches: Option<ArgMatches>,
+        output: OutputMode,
     ) -> Result<ExitCode> {
         match self {
             Self::Server(cmd) => {
-                cmd.run(config_path).await?;
+                cmd.run().await?;
 
                 Ok(ExitCode::SUCCESS)
             }
             Self::Interface(cmd) => {
-                cmd.run(&config_path)?;
+                cmd.run()?;
 
                 Ok(ExitCode::SUCCESS)
             }
             Self::Compile(cmd) => {
-                cmd.run(&config_path)?;
+                cmd.run()?;
 
                 Ok(ExitCode::SUCCESS)
             }
-            Self::Update(cmd) => cmd.run(config_path).await,
+            Self::Update(cmd) => cmd.run(output).await,
+            Self::Eval(cmd) => cmd.run().await,
             Self::X(cmd) => {
                 let matches =
                     x_matches.context("the x subcommand is missing its arguments")?;
 
-                cmd.run(config_path, &matches).await
+                cmd.run(&matches).await
             }
         }
     }
@@ -105,7 +145,6 @@ fn init_logger(level: log::LevelFilter) {
         .with_module_level("mpd_protocol", log::LevelFilter::Warn)
         .with_module_level("mpd_client", log::LevelFilter::Warn)
         .with_module_level("tracing", log::LevelFilter::Warn)
-        .env()
         .init()
         .ok();
 }
@@ -124,18 +163,14 @@ async fn main() -> ExitCode {
     };
     init_logger(level);
 
-    // The config path is resolved once and passed down as a value. No global
-    // static holds it, so every command loads exactly the path it was given.
-    let config_path = match datamile_domain::resolve_config_path(cli.config.as_deref())
-        .context("Failed to resolve init.lua")
-    {
-        Ok(path) => path,
-        Err(err) => return report_error(&err),
-    };
-
     let x_matches = matches.subcommand_matches("x").cloned();
 
-    match cli.command.execute(config_path, x_matches).await {
+    let output = if cli.silent {
+        OutputMode::Silent
+    } else {
+        OutputMode::Print
+    };
+    match cli.command.execute(x_matches, output).await {
         Ok(code) => code,
         Err(err) => report_error(&err),
     }

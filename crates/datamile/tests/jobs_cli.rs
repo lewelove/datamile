@@ -37,10 +37,13 @@ fn config_dir() -> TempDir {
 }
 
 fn run(config: &Path, args: &[&str]) -> Output {
+    let (subcommand, rest) = args.split_first().expect("subcommand");
+
     Command::new(BIN)
+        .arg(subcommand)
         .arg("--config")
         .arg(config)
-        .args(args)
+        .args(rest)
         .output()
         .expect("run datamile")
 }
@@ -78,4 +81,32 @@ fn update_refuses_a_worker_count_this_machine_cannot_run() {
 
     assert!(!output.status.success(), "jobs above the limit must fail");
     assert!(stderr(&output).contains(&too_many), "{}", stderr(&output));
+}
+
+/// A zero or negative worker count fails with the shared jobs rule naming the
+/// value and the available thread count.
+#[test]
+fn compile_and_update_refuse_count_below_one() {
+    let config = config_dir();
+    let available =
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    for value in ["0", "-2"] {
+        for (subcommand, extra) in [("compile", Some(".")), ("update", None)] {
+            let mut args = vec![subcommand, "-j", value];
+            if let Some(path) = extra {
+                args.push(path);
+            }
+
+            let output = run(config.path(), &args);
+            assert!(
+                !output.status.success(),
+                "{subcommand} -j {value} must fail"
+            );
+
+            let error = stderr(&output);
+            assert!(error.contains(&format!("jobs is {value}")), "{error}");
+            assert!(error.contains(&available.to_string()), "{error}");
+        }
+    }
 }

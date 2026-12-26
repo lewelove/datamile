@@ -5,54 +5,21 @@
 //! Entity id, and it runs the action in its own process so interactive actions
 //! keep the caller's terminal and working directory.
 
-use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Args};
 use datamile_domain::{
-    ActionInput, ActionLock, ActionTarget, MPD_CONNECTION_DOWN_ERROR, MpdActionHost,
-    SessionObject, build_session, load_config_only,
+    ActionInput, ActionLock, ActionTarget, MpdHost, load_config_only_matching_digest,
 };
 use datamile_fs::expand_path;
 use datamile_lock::{LockFile, expand_locator, is_lock_file};
-use datamile_mpd::{MpdCommand, MpdEngine};
-use datamile_server::XRequest;
 
-use crate::daemon_client::DaemonClient;
-
-/// The CLI's local MPD service host for `d.mpd` calls in one Action run.
-struct CliMpdHost {
-    engine: MpdEngine,
-    base: PathBuf,
-}
-
-impl MpdActionHost for CliMpdHost {
-    fn session(&self) -> std::result::Result<SessionObject, String> {
-        let Some(sample) = self.engine.latest_sample() else {
-            return Ok(SessionObject::Unavailable);
-        };
-        // The CLI process has no Entity index, so item owner lists stay empty.
-        let owners = HashMap::new();
-        build_session(&sample, &self.base, Instant::now(), &owners)
-            .map_err(|error| format!("{error:#}"))
-    }
-
-    fn ready(&self) -> std::result::Result<(), String> {
-        if self.engine.latest_sample().is_none() {
-            return Err(MPD_CONNECTION_DOWN_ERROR.to_string());
-        }
-        Ok(())
-    }
-
-    fn execute(&self, command: MpdCommand) -> std::result::Result<(), String> {
-        self.engine.execute(command)
-    }
-}
+use crate::control_client::ControlClient;
+use crate::control_host::ControlMpdHost;
 
 #[derive(Args)]
 pub(crate) struct XArgs {
@@ -109,35 +76,19 @@ impl XArgs {
     /// The daemon resolves targets because it owns the entity index; the run
     /// itself happens here so interactive actions keep the caller's terminal
     /// and working directory.
-    ///
-    /// A Lua VM is not `Send`, so it cannot cross an `.await` on a Tokio worker.
-    /// The whole sequence runs on one blocking thread instead: the VM is built,
-    /// `init.lua` runs once, and the HTTP calls are driven with `block_on` on
-    /// that same thread. The VM therefore stays on one stack for its whole life.
-    pub(crate) async fn run(
-        self,
-        config_path: PathBuf,
-        matches: &ArgMatches,
-    ) -> Result<ExitCode> {
+    pub(crate) async fn run(self, matches: &ArgMatches) -> Result<ExitCode> {
         let matches = matches.clone();
-        let handle = tokio::runtime::Handle::current();
 
         tokio::task::spawn_blocking(move || {
-            let loaded = load_config_only(&config_path)?;
-            let server = &loaded.config.server;
-            let client = DaemonClient::at(&server.host, server.port);
-
-            handle.block_on(client.require_daemon(&config_path))?;
+            let mut client = ControlClient::connect()?;
+            let session = client.open_session()?;
+            let config_path = PathBuf::from(&session.config_path);
+            let loaded =
+                load_config_only_matching_digest(&config_path, &session.config_digest)?;
 
             let targets = Self::targets(&matches)?;
             let name = self.name.replace('-', "_");
-            let request = XRequest {
-                name: name.clone(),
-                targets,
-                options: Some(self.options.clone()),
-                execute: false,
-            };
-            let resolved = handle.block_on(client.fetch_targets(&request))?;
+            let resolved = client.resolve_targets(&name, &targets)?;
 
             let input = ActionInput {
                 locks: resolved.locks.into_iter().map(ActionLock::Lock).collect(),
@@ -146,30 +97,10 @@ impl XArgs {
                 isatty: std::io::stdin().is_terminal(),
             };
 
-            let mpd_host = if loaded.config.mpd.enabled {
-                let base = loaded
-                    .config
-                    .mpd
-                    .music_directory_path()
-                    .map_err(anyhow::Error::msg)?;
-                let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-                let _runtime = handle.enter();
-                let (engine, _samples) =
-                    datamile_mpd::start_actor(loaded.config.mpd.addr(), shutdown_rx);
-                Some((
-                    Arc::new(CliMpdHost { engine, base }) as Arc<dyn MpdActionHost>,
-                    shutdown_tx,
-                ))
-            } else {
-                None
-            };
-            let host = mpd_host.as_ref().map(|(host, _)| Arc::clone(host));
+            let host: Arc<dyn MpdHost> = ControlMpdHost::new(client);
             let result = loaded
                 .vm
-                .execute_action_with_host(&name, &input, host.as_ref());
-            if let Some((_, shutdown)) = mpd_host {
-                let _ = shutdown.send(true);
-            }
+                .execute_action_with_host(&name, &input, Some(&host));
             if let Err(error) = result {
                 eprintln!("error: {error:#}");
                 return Ok(ExitCode::FAILURE);

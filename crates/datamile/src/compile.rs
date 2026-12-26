@@ -14,16 +14,20 @@ use datamile_domain::{
 use datamile_fs::expand_path;
 use serde_json::Value;
 
+use crate::ConfigOption;
+
 #[derive(Args)]
 pub(crate) struct CompileArgs {
+    #[command(flatten)]
+    config: ConfigOption,
     #[arg(value_name = "PATH", required = true)]
     path: String,
     #[arg(long = "type", value_name = "MEDIA_TYPE")]
     media_type: Option<String>,
     /// Number of workers. Default: `compiler.jobs`, then the available
     /// parallelism.
-    #[arg(long, short = 'j', value_name = "JOBS")]
-    jobs: Option<usize>,
+    #[arg(long, short = 'j', value_name = "JOBS", allow_negative_numbers = true)]
+    jobs: Option<i64>,
     /// End each Lock with a NUL byte instead of a newline, for `xargs -0`.
     #[arg(short = '0')]
     null: bool,
@@ -53,12 +57,13 @@ struct OutputFormat {
 
 impl CompileArgs {
     /// Renders locks and prints them. Nothing is written in the roots.
-    pub(crate) fn run(self, config_path: &Path) -> Result<()> {
+    pub(crate) fn run(self) -> Result<()> {
         // A request that can never run should fail before the config is loaded
         // and the library is walked.
-        validate_jobs(self.jobs).map_err(anyhow::Error::msg)?;
+        let jobs = validate_jobs(self.jobs).map_err(anyhow::Error::msg)?;
+        let config_path = self.config.resolve()?;
 
-        let loaded = load_discovered(config_path)?;
+        let loaded = load_discovered(&config_path)?;
         let expanded = expand_path(&self.path);
         // A path that does not exist yet has no canonical form. Keep the
         // expanded path so the root match below can still report the miss.
@@ -82,15 +87,13 @@ impl CompileArgs {
             },
         };
         let stream = OrderedLocks::new(format);
-        let workers = worker_pool::thread_count(
-            self.jobs.or(loaded.state.compiler_jobs()),
-            roots.len(),
-        );
+        let workers =
+            worker_pool::thread_count(jobs.or(loaded.state.compiler_jobs()), roots.len());
 
         if workers == 1 {
             render_serially(&loaded, &roots, &stream);
         } else {
-            render_in_parallel(config_path, &loaded, &roots, workers, &stream)?;
+            render_in_parallel(&config_path, &loaded, &roots, workers, &stream)?;
         }
 
         stream.finish()

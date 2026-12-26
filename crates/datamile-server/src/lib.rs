@@ -1,4 +1,5 @@
 mod api;
+mod control;
 mod evaluate;
 mod instance;
 mod lua_actor;
@@ -17,12 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-pub use api::x::{XRequest, XResponse};
+pub use api::x::XRequest;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+pub use control::{
+    ControlUpdateRequest, ErrorResponse, MAX_CONTROL_LINE, MpdCommandResponse,
+    MpdSessionRequest, MpdSessionResponse, OpenSessionRequest, OpenSessionResponse,
+    ResolveTargetsRequest, ResolveTargetsResponse, socket_path as control_socket_path,
+};
 use datamile_domain::worker_pool::PoolCost;
 pub use datamile_domain::{
     ActionInput, ActionLock, ActionNames, ActionTarget, ActionTargets, ConfigSnapshot,
@@ -31,13 +37,11 @@ pub use datamile_domain::{
 use datamile_domain::{AllowedOrigin, ParsedEntity};
 pub use datamile_lock::{EntityKey, Step};
 use datamile_logic::LogicEngine;
-pub(crate) use instance::VERSION;
-pub use instance::{Identity, InstanceError, InstanceLock};
+pub use instance::{InstanceError, InstanceLock};
 use lua_actor::LuaActor;
 use serde_json::json;
 pub use state::ShutdownSignal;
 use state::{ServerState, mpd_translation_base};
-pub use update::UpdateRequest;
 
 /// The `host:port` every client dials for a daemon bound to `host`.
 ///
@@ -84,6 +88,7 @@ fn create_directories(cache_root: &Path) {
 pub struct Server {
     state: Arc<ServerState>,
     mpd_launch: Option<mpd_bridge::MpdLaunch>,
+    control: Option<control::ControlSocket>,
 }
 
 /// What the blocking startup task hands back to the async side.
@@ -100,6 +105,16 @@ impl Server {
     /// Loads the config and media state, starts the watcher and completes the
     /// initial update pass.
     pub async fn load(config_path: PathBuf) -> Result<Self> {
+        let home = dirs::home_dir().context("cannot locate the home directory")?;
+
+        Self::load_under_home(config_path, &home).await
+    }
+
+    /// Loads the server with the control socket under one explicit home.
+    ///
+    /// Tests use one temporary home per server, so control sockets never
+    /// collide while integration tests run in parallel.
+    pub async fn load_under_home(config_path: PathBuf, home: &Path) -> Result<Self> {
         let media = Arc::new(MediaEngine::new(config_path));
         let actor = LuaActor::start(Arc::clone(&media))?;
 
@@ -166,15 +181,22 @@ impl Server {
         )
         .await
         {
-            Ok(outcome) => state.broadcast_update(outcome).await,
+            Ok(_) => {}
             Err(e) => log::error!("Startup auto-update error: {e}"),
         }
 
         watcher::start(Arc::clone(&state)).await;
+        let control_path = control::socket_path_under(home);
+        let control = tokio::task::spawn_blocking(move || {
+            control::ControlSocket::bind(&control_path)
+        })
+        .await
+        .context("the control socket bind task panicked")??;
 
         Ok(Self {
             state,
             mpd_launch: launch,
+            control: Some(control),
         })
     }
 
@@ -203,10 +225,19 @@ impl Server {
         }
         let app = secured_router(Arc::clone(&self.state));
         log::info!("Datamile Server listening on http://{addr}");
+        let control = self
+            .control
+            .take()
+            .context("the control socket is not bound")?;
+        let running_control =
+            control.start(Arc::clone(&self.state), self.state.shutdown.clone());
 
         let served = serve(listener, app, self.state.shutdown.clone()).await;
+        let control_result = running_control.finish().await;
+        self.state.wait_work_idle().await;
         self.state.retire_mpd();
         served?;
+        control_result?;
         log::info!("Datamile Server stopped");
 
         Ok(())

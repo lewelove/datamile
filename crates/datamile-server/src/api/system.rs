@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::{JsonStatus, json_body};
 use crate::state::ServerState;
-use crate::{Identity, UpdateRequest, VERSION};
+use crate::update::UpdateRequest;
 
 /// `POST /api/update`: one serialized event per line, consumed only by the CLI.
 pub(crate) async fn trigger_update(
@@ -46,22 +46,6 @@ pub(crate) async fn trigger_update(
 pub(crate) async fn init(State(state): State<Arc<ServerState>>) -> Response {
     let revision = state.revision();
     Json(state.snapshot_payload(None, revision).await).into_response()
-}
-
-/// `GET /api/identity`: what a CLI compares before it delegates anything.
-pub(crate) async fn identity(State(state): State<Arc<ServerState>>) -> Response {
-    // Already canonical: the config load resolved it once, so this handler does
-    // no filesystem work.
-    let config = state.config_snapshot().await;
-    let config_path = config.state.config_path.clone();
-    let reload_error = state.reload_error().await;
-
-    Json(Identity {
-        config_path: config_path.to_string_lossy().into_owned(),
-        version: VERSION.to_string(),
-        reload_error,
-    })
-    .into_response()
 }
 
 /// `POST /api/reload`: reload the configuration and Logic manifest on demand.

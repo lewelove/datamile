@@ -1,7 +1,7 @@
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -12,7 +12,8 @@ mod tests;
 /// The daemon's version, compared by a CLI before it delegates anything.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const LOCK_DIR_MODE: u32 = 0o700;
+const STATE_DIR_MODE: u32 = 0o700;
+const LOCK_FILE_MODE: u32 = 0o600;
 
 #[derive(Debug, Error)]
 pub enum InstanceError {
@@ -60,12 +61,18 @@ impl InstanceLock {
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
+            .mode(LOCK_FILE_MODE)
             .open(path)
             .map_err(|source| InstanceError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
+        std::fs::set_permissions(path, Permissions::from_mode(LOCK_FILE_MODE)).map_err(
+            |source| InstanceError::Io {
+                path: path.to_path_buf(),
+                source,
+            },
+        )?;
 
         // SAFETY: `flock` only touches the fd we own for the life of `file`.
         let locked =
@@ -120,13 +127,19 @@ fn create_dir(lock: &Path) -> Result<(), InstanceError> {
         return Ok(());
     };
 
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    builder.mode(LOCK_DIR_MODE);
-    builder.create(dir).map_err(|source| InstanceError::Io {
+    create_state_dir(dir).map_err(|source| InstanceError::Io {
         path: dir.to_path_buf(),
         source,
     })
+}
+
+/// Makes sure the daemon state directory exists with mode `0700`.
+pub(crate) fn create_state_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    builder.mode(STATE_DIR_MODE);
+    builder.create(dir)?;
+    std::fs::set_permissions(dir, Permissions::from_mode(STATE_DIR_MODE))
 }
 
 fn read_pid(path: &Path) -> Option<u32> {
@@ -141,58 +154,4 @@ fn holder_description(path: &Path) -> String {
         || format!("an unknown process holding {}", path.display()),
         |pid| format!("pid {pid}"),
     )
-}
-
-/// What a daemon says about itself at `GET /api/identity`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Identity {
-    pub config_path: String,
-    pub version: String,
-    pub reload_error: Option<String>,
-}
-
-/// Why a daemon may not serve this CLI.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum IdentityMismatch {
-    #[error("the daemon serves a different config ({0}); refusing to delegate")]
-    Config(String),
-
-    #[error(
-        "the daemon runs version {running}, this CLI is {mine}; refusing to delegate"
-    )]
-    Version { running: String, mine: String },
-
-    #[error("the daemon failed its last config reload: {0}; refusing to delegate")]
-    Reload(String),
-}
-
-impl Identity {
-    /// The match rule: canonical config path equal, version exactly equal, and
-    /// no reload error.
-    pub fn check(
-        &self,
-        config_path: &Path,
-        version: &str,
-    ) -> Result<(), IdentityMismatch> {
-        let canonical = config_path
-            .canonicalize()
-            .unwrap_or_else(|_| config_path.to_path_buf());
-
-        if canonical != Path::new(&self.config_path) {
-            return Err(IdentityMismatch::Config(self.config_path.clone()));
-        }
-
-        if self.version != version {
-            return Err(IdentityMismatch::Version {
-                running: self.version.clone(),
-                mine: version.to_string(),
-            });
-        }
-
-        if let Some(error) = &self.reload_error {
-            return Err(IdentityMismatch::Reload(error.clone()));
-        }
-
-        Ok(())
-    }
 }

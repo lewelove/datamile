@@ -6,7 +6,7 @@
 //! here.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow};
@@ -18,6 +18,7 @@ use datamile_lock::EntityKey;
 use datamile_logic::{EvaluatedEntity, LogicEngine};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Sender;
+use tokio::sync::oneshot;
 
 use crate::lua_actor::LuaActor;
 use crate::state::ServerState;
@@ -32,18 +33,7 @@ pub struct UpdateRequest {
     #[serde(default)]
     pub force: bool,
     #[serde(default)]
-    pub jobs: Option<usize>,
-}
-
-impl UpdateRequest {
-    /// Builds one update request from the CLI fields.
-    #[must_use]
-    pub fn new(force: ForceMode, jobs: Option<usize>) -> Self {
-        Self {
-            force: force == ForceMode::Force,
-            jobs,
-        }
-    }
+    pub jobs: Option<i64>,
 }
 
 /// What one caller must broadcast after a pass.
@@ -196,22 +186,75 @@ impl UpdateQueue {
     }
 }
 
+/// One control update waiting for a pass start to check its generation.
+pub(crate) struct PendingControlUpdate {
+    pub(crate) force: bool,
+    pub(crate) jobs: Option<usize>,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) event_tx: Sender<String>,
+    pub(crate) reply: oneshot::Sender<Result<(), String>>,
+}
+
 pub(crate) struct PendingUpdate {
-    scope: UpdateScope,
+    /// The merged scope of requests that need no pass-start check.
+    scope: Option<UpdateScope>,
     force: bool,
     jobs: Option<usize>,
     /// One serialized event stream per attached client.
     event_txs: Vec<Sender<String>>,
+    /// Control requests checked under the commit gate at pass start.
+    controls: Vec<PendingControlUpdate>,
 }
 
 impl PendingUpdate {
+    fn new_base(
+        scope: UpdateScope,
+        force: ForceMode,
+        jobs: Option<usize>,
+        event_txs: Vec<Sender<String>>,
+    ) -> Self {
+        Self {
+            scope: Some(scope),
+            force: force == ForceMode::Force,
+            jobs,
+            event_txs,
+            controls: Vec::new(),
+        }
+    }
+
+    pub(crate) fn new_control(control: PendingControlUpdate) -> Self {
+        Self {
+            scope: None,
+            force: false,
+            jobs: None,
+            event_txs: Vec::new(),
+            controls: vec![control],
+        }
+    }
+
     /// Folds a request that arrived during the pass into this one.
     fn merge(&mut self, next: Self) {
-        self.scope.merge(next.scope);
+        self.scope = match (self.scope.take(), next.scope) {
+            (Some(mut left), Some(right)) => {
+                left.merge(right);
+                Some(left)
+            }
+            (Some(left), None) => Some(left),
+            (None, right) => right,
+        };
         self.force |= next.force;
         self.jobs = next.jobs.or(self.jobs);
         self.event_txs.extend(next.event_txs);
+        self.controls.extend(next.controls);
     }
+}
+
+/// The checked pass input after control requests contribute or fail.
+struct PreparedUpdate {
+    scope: UpdateScope,
+    force: bool,
+    jobs: Option<usize>,
+    event_txs: Vec<Sender<String>>,
 }
 
 /// One media type's changed Entity ids and the ids that left the index.
@@ -311,42 +354,87 @@ pub(crate) async fn run_scope_update(
     state: &Arc<ServerState>,
     scope: UpdateScope,
     force: ForceMode,
-    jobs: Option<usize>,
+    jobs: Option<i64>,
     event_txs: Vec<Sender<String>>,
 ) -> Result<UpdateOutcome> {
-    validate_jobs(jobs).map_err(anyhow::Error::msg)?;
-
-    let pending = PendingUpdate {
-        scope,
-        force: force == ForceMode::Force,
-        jobs,
-        event_txs,
+    let jobs = match validate_jobs(jobs) {
+        Ok(jobs) => jobs,
+        Err(message) => {
+            send_failure_lines(&event_txs, &message).await;
+            return Err(anyhow!(message));
+        }
     };
 
-    let Some(mut pending) = state.update_queue.begin(pending)? else {
+    let pending = PendingUpdate::new_base(scope, force, jobs, event_txs);
+
+    let Some(started) = state.update_queue.begin(pending)? else {
         return Ok(UpdateOutcome::default());
     };
 
+    run_queue_loop(state, started).await
+}
+
+/// Submits one checked control request to the queue.
+///
+/// When the queue is idle this starts a background pass loop. The caller keeps
+/// its reply and event receivers until the pass starts or fails.
+pub(crate) fn submit_control_update(
+    state: &Arc<ServerState>,
+    control: PendingControlUpdate,
+) -> Result<()> {
+    let pending = PendingUpdate::new_control(control);
+    let Some(started) = state.update_queue.begin(pending)? else {
+        return Ok(());
+    };
+
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if let Err(error) = run_queue_loop(&state, started).await {
+            log::error!("Control update pass failed: {error}");
+        }
+    });
+
+    Ok(())
+}
+
+/// Runs every pass the queue hands back, validating control requests under
+/// the commit gate read side held for the pass life.
+async fn run_queue_loop(
+    state: &Arc<ServerState>,
+    mut pending: PendingUpdate,
+) -> Result<UpdateOutcome> {
+    let _work = state.track_work();
     let mut combined = UpdateOutcome::default();
+
     loop {
-        let outcome = match run_update_pass(state, pending).await {
+        let gate = state.commit_read().await;
+        let Some(prepared) = prepare_pending(state, pending).await else {
+            drop(gate);
+            let Some(next) = state.update_queue.finish()? else {
+                break;
+            };
+            pending = next;
+            continue;
+        };
+        let stream_txs = prepared.event_txs.clone();
+        let outcome = match run_update_pass(state, prepared).await {
             Ok(outcome) => outcome,
-            Err(e) => {
-                // A failed pass must not leave the queue marked as running, or
-                // every later update would sit in `pending` forever. A queued
-                // request still gets its `Failed` and `Finished` lines, so an
-                // HTTP stream ends instead of hanging.
+            Err(error) => {
+                drop(gate);
+                send_failure_lines(&stream_txs, &error.to_string()).await;
                 match state.update_queue.fail() {
-                    Ok(Some(queued)) => fail_queued(queued, &e),
+                    Ok(Some(queued)) => fail_queued(queued, &error),
                     Ok(None) => {}
                     Err(lock) => log::error!("{lock}"),
                 }
-                return Err(e);
+                return Err(error);
             }
         };
+        state.broadcast_update(&outcome).await;
         combined.result = outcome.result;
         combined.updates.extend(outcome.updates);
         combined.logic_changed |= outcome.logic_changed;
+        drop(gate);
 
         let Some(next) = state.update_queue.finish()? else {
             break;
@@ -357,12 +445,88 @@ pub(crate) async fn run_scope_update(
     Ok(combined)
 }
 
+/// Checks each pending control request under the commit gate read side.
+///
+/// Failed requests receive one error reply and contribute nothing. Returns
+/// `None` when no request contributes and no pass should run.
+async fn prepare_pending(
+    state: &Arc<ServerState>,
+    pending: PendingUpdate,
+) -> Option<PreparedUpdate> {
+    let PendingUpdate {
+        mut scope,
+        mut force,
+        mut jobs,
+        mut event_txs,
+        controls,
+    } = pending;
+
+    if controls.is_empty() {
+        return scope.map(|scope| PreparedUpdate {
+            scope,
+            force,
+            jobs,
+            event_txs,
+        });
+    }
+
+    let reload_error = state.reload_error().await;
+    let committed_path = state.config_snapshot().await.state.config_path.clone();
+
+    for control in controls {
+        let failure = if let Some(error) = &reload_error {
+            Some(format!("reload_error: {error}"))
+        } else if let Some(request_path) = &control.config_path
+            && request_path != &committed_path
+        {
+            Some(format!(
+                "config_path mismatch: daemon {}, request {}",
+                committed_path.display(),
+                request_path.display()
+            ))
+        } else {
+            None
+        };
+
+        if let Some(message) = failure {
+            let _ = control.reply.send(Err(message));
+            continue;
+        }
+        if control.reply.send(Ok(())).is_err() {
+            continue;
+        }
+
+        scope = Some(UpdateScope::All);
+        force |= control.force;
+        if let Some(value) = control.jobs {
+            jobs = Some(value);
+        }
+        event_txs.push(control.event_tx);
+    }
+
+    scope.map(|scope| PreparedUpdate {
+        scope,
+        force,
+        jobs,
+        event_txs,
+    })
+}
+
+async fn send_failure_lines(event_txs: &[Sender<String>], error: &str) {
+    let lines = crate::state::start_failure_lines(error);
+    for tx in event_txs {
+        for line in &lines {
+            let _ = tx.send(line.clone()).await;
+        }
+    }
+}
+
 /// Runs one pass and ingests its records.
 async fn run_update_pass(
     state: &Arc<ServerState>,
-    pending: PendingUpdate,
+    pending: PreparedUpdate,
 ) -> Result<UpdateOutcome> {
-    let PendingUpdate {
+    let PreparedUpdate {
         scope,
         force,
         jobs,
@@ -525,8 +689,12 @@ pub(crate) fn ingest_outcome(
 /// Ends every stream that queued behind the failed pass. Without this, a
 /// second `POST /api/update` would wait forever for a `Finished` line.
 fn fail_queued(pending: PendingUpdate, error: &anyhow::Error) {
-    let sinks: Vec<Arc<dyn UpdateSink>> = pending
-        .event_txs
+    let mut event_txs = pending.event_txs;
+    for control in pending.controls {
+        let _ = control.reply.send(Ok(()));
+        event_txs.push(control.event_tx);
+    }
+    let sinks: Vec<Arc<dyn UpdateSink>> = event_txs
         .into_iter()
         .map(|tx| Arc::new(StreamSink::new(tx)) as Arc<dyn UpdateSink>)
         .collect();

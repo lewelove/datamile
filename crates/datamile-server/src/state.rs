@@ -17,8 +17,8 @@ use anyhow::{Context, Result};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
-    ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, UpdateScope,
-    UpdateSink, build_session,
+    ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, SessionView,
+    UpdateScope, UpdateSink, build_session,
 };
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
@@ -37,9 +37,12 @@ use crate::update::{
 };
 use crate::{AllowList, Startup};
 
+const UPDATE_HINT: &str = "run 'datamile update'";
+
 /// Why one action target could not resolve.
 #[derive(Debug)]
 pub(crate) enum ActionTargetError {
+    UnknownAction(String),
     InvalidTarget(String),
     UnknownMedia(String),
     MissingEntity {
@@ -54,23 +57,36 @@ pub(crate) enum ActionTargetError {
     Task(String),
 }
 
-/// Which lock source one action resolution needs.
-#[derive(Clone, Copy)]
-pub(crate) enum ActionMode {
-    Delegate,
-    Execute,
+impl ActionTargetError {
+    /// The error text shared by the HTTP route and the control socket.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::UnknownAction(name) => {
+                format!("Action '{name}' is not registered.")
+            }
+            Self::InvalidTarget(message) => message.clone(),
+            Self::UnknownMedia(media) => {
+                format!("Media type '{media}' is not registered.")
+            }
+            Self::MissingEntity { media, id } => {
+                format!("Entity ('{media}', '{id}') is not indexed; {UPDATE_HINT}")
+            }
+            Self::CorruptLock { media, id, message } => {
+                format!(
+                    "The stored lock for ('{media}', '{id}') is unreadable: {message}"
+                )
+            }
+            Self::Task(message) => {
+                format!("target resolution failed: {message}")
+            }
+        }
+    }
 }
 
 /// The deduplicated chunks and coordinates one executing action needs.
 pub(crate) struct ResolvedActionChunks {
     pub(crate) locks: Vec<ActionLock>,
     pub(crate) targets: Vec<ResolvedActionTarget>,
-}
-
-/// The resolved locks and coordinates for one action request.
-pub(crate) enum ActionResolution {
-    Delegated(ActionTargets),
-    Executing(ResolvedActionChunks),
 }
 
 /// The validated targets in request order plus the distinct Entities.
@@ -193,6 +209,50 @@ impl ShutdownSignal {
     }
 }
 
+/// Tracks in-flight update work so shutdown can wait for it.
+pub(crate) struct WorkTracker {
+    count: watch::Sender<usize>,
+}
+
+/// Keeps one update task counted until it drops.
+pub(crate) struct WorkGuard {
+    tracker: Arc<WorkTracker>,
+}
+
+impl WorkTracker {
+    fn new() -> Self {
+        let (count, _receiver) = watch::channel(0usize);
+        Self { count }
+    }
+
+    fn start(self: &Arc<Self>) -> WorkGuard {
+        self.count.send_modify(|count| *count += 1);
+        WorkGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    async fn wait_idle(&self) {
+        let mut receiver = self.count.subscribe();
+        loop {
+            if *receiver.borrow_and_update() == 0 {
+                return;
+            }
+            if receiver.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        self.tracker
+            .count
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
 /// The result of rebuilding the index from the lock files on disk.
 pub(crate) struct Rescan {
     pub(crate) count: usize,
@@ -281,13 +341,13 @@ pub struct ServerState {
     config: RwLock<Arc<ConfigSnapshot>>,
     /// The `Host`/`Origin` allowlist the guard and the CORS policy read.
     allow: std::sync::RwLock<AllowList>,
-    /// Why the last config reload failed, if it did. `/api/identity` reports it
-    /// so a CLI refuses to delegate to a daemon with a stale config.
+    /// Why the last config reload failed, if it did. Control sessions report
+    /// it so a CLI does not load a stale configuration.
     last_reload_error: RwLock<Option<String>>,
     /// One config reload at a time, so a second caller waits for the first.
     reload_lock: tokio::sync::Mutex<()>,
     /// Orders Action runs with reload commits.
-    commit_gate: tokio::sync::RwLock<()>,
+    commit_gate: Arc<tokio::sync::RwLock<()>>,
     /// The last published session object, and the lock that serializes
     /// revision assignment with session building and publishing.
     published_session: tokio::sync::Mutex<Option<SessionObject>>,
@@ -295,6 +355,8 @@ pub struct ServerState {
     pub(crate) events: broadcast::Sender<StatePublish>,
     /// The MPD service that owns the active run and translation base.
     pub(crate) mpd: MpdService,
+    /// The one host every Action and control MPD call uses.
+    pub(crate) mpd_host: Arc<ServerMpdHost>,
     /// One in-flight image task per path.
     pub(crate) images: Arc<ImageTaskRegistry>,
     /// Bounds how many derivative renders run at once. A cold burst of image
@@ -315,6 +377,8 @@ pub struct ServerState {
     logic_cost: Arc<PoolCost>,
     /// Monotonic revision of the committed server state.
     revision: AtomicU64,
+    /// In-flight update passes that shutdown waits for.
+    work: Arc<WorkTracker>,
 }
 
 impl ServerState {
@@ -331,7 +395,7 @@ impl ServerState {
         let mpd = MpdService::new(shutdown.clone());
         let logic = Arc::new(RwLock::new(logic));
         let host = Arc::new(ServerMpdHost::new(Arc::clone(&logic), mpd.clone()));
-        actor.set_mpd_host(host)?;
+        actor.set_mpd_host(Arc::clone(&host) as Arc<dyn datamile_domain::MpdHost>)?;
         let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
             &config.server.host,
@@ -345,10 +409,11 @@ impl ServerState {
             allow,
             last_reload_error: RwLock::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
-            commit_gate: tokio::sync::RwLock::new(()),
+            commit_gate: Arc::new(tokio::sync::RwLock::new(())),
             published_session: tokio::sync::Mutex::new(Some(SessionObject::Disabled)),
             events,
             mpd,
+            mpd_host: host,
             images: Arc::new(ImageTaskRegistry::default()),
             image_renders: Arc::new(Semaphore::new(render_jobs)),
             shutdown,
@@ -357,6 +422,7 @@ impl ServerState {
             update_queue: UpdateQueue::default(),
             logic_cost,
             revision: AtomicU64::new(0),
+            work: Arc::new(WorkTracker::new()),
         })
     }
 
@@ -416,20 +482,34 @@ impl ServerState {
         (config.server.host.clone(), config.server.port)
     }
 
+    /// Counts one update task until its guard drops.
+    pub(crate) fn track_work(&self) -> WorkGuard {
+        self.work.start()
+    }
+
+    /// Waits until every tracked update task ends.
+    pub(crate) async fn wait_work_idle(&self) {
+        self.work.wait_idle().await;
+    }
+
     /// Holds one Action run against a reload commit.
-    pub(crate) async fn commit_read(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
-        self.commit_gate.read().await
+    pub(crate) async fn commit_read(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.commit_gate).read_owned().await
+    }
+
+    /// Holds one reload commit against Actions and open control sessions.
+    pub(crate) async fn commit_write(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        Arc::clone(&self.commit_gate).write_owned().await
     }
 
     /// Re-reads `init.lua`, swaps the Lua VM and the config snapshot, then
     /// tells every client the new manifest.
     ///
-    /// A failed configuration load keeps the old config and VM, and is remembered for
-    /// `GET /api/identity`, so a CLI refuses to delegate to a daemon that
-    /// serves a config the disk no longer has.
+    /// A failed configuration load keeps the old config and VM and records the
+    /// error for control sessions.
     pub(crate) async fn reload_config(self: &Arc<Self>) -> Result<Arc<ConfigSnapshot>> {
         let _reload = self.reload_lock.lock().await;
-        let _commit = self.commit_gate.write().await;
+        let _commit = self.commit_write().await;
         let result = match self.reload_snapshot().await {
             Ok((snapshot, base)) => {
                 let launch = self.replace_config(Arc::clone(&snapshot), base).await;
@@ -579,7 +659,7 @@ impl ServerState {
         launch
     }
 
-    /// Why the last config reload failed, as `/api/identity` reports it.
+    /// Why the last config reload failed, for control sessions.
     pub(crate) async fn reload_error(&self) -> Option<String> {
         self.last_reload_error.read().await.clone()
     }
@@ -606,15 +686,11 @@ impl ServerState {
         self.allow.read().expect("allowlist lock poisoned")
     }
 
-    /// Builds one session object from `sample`, a base, and the current index.
-    async fn session_from_sample_base(
-        &self,
-        sample: &MpdSample,
-        base: &std::path::Path,
-    ) -> Result<SessionObject> {
+    /// Builds one session object from one service view and the current index.
+    async fn session_from_view(&self, view: &SessionView) -> Result<SessionObject> {
         let logic = self.logic.read().await;
 
-        build_session(sample, base, Instant::now(), &logic.path_owners)
+        build_session(view, &logic.path_owners, Instant::now())
     }
 
     /// Records the current session as the publish baseline without sending a
@@ -624,26 +700,31 @@ impl ServerState {
         *self.published_session.lock().await = Some(session);
     }
 
-    /// The current tagged session object.
-    pub(crate) async fn session_object(&self) -> SessionObject {
-        let view = self.mpd.view();
-        if !view.enabled {
-            return SessionObject::Disabled;
-        }
-        let Some(sample) = view.engine.latest_sample() else {
-            return SessionObject::Unavailable;
-        };
-        let Some(base) = view.base else {
-            log::error!("MPD music directory is not configured");
-            return SessionObject::Unavailable;
-        };
-        match self.session_from_sample_base(&sample, &base).await {
+    /// Builds one session object and falls back to `unavailable` on failure.
+    async fn session_or_unavailable(&self, view: &SessionView) -> SessionObject {
+        match self.session_from_view(view).await {
             Ok(session) => session,
             Err(error) => {
                 log::error!("Failed to build MPD session: {error:#}");
                 SessionObject::Unavailable
             }
         }
+    }
+
+    /// The current tagged session object.
+    ///
+    /// A failed build logs the error and uses the `unavailable` object, so
+    /// every frame still carries a valid session.
+    pub(crate) async fn session_object(&self) -> SessionObject {
+        let view = match self.mpd.session_view() {
+            Ok(view) => view,
+            Err(error) => {
+                log::error!("Failed to build MPD session: {error}");
+                return SessionObject::Unavailable;
+            }
+        };
+
+        self.session_or_unavailable(&view).await
     }
 
     /// Publishes one new raw MPD sample when its run is still active.
@@ -668,19 +749,38 @@ impl ServerState {
         }
         let (rebuilt, is_sample) = match update {
             RunPublish::Sample(sample) => {
-                let Some(base) = view.base else {
-                    log::error!("MPD music directory is not configured");
-                    return;
-                };
-                match self.session_from_sample_base(sample, &base).await {
-                    Ok(session) => (session, true),
-                    Err(error) => {
-                        log::error!("Failed to build MPD session: {error:#}");
-                        return;
+                if let Some(base) = view.base {
+                    let session_view = SessionView::On {
+                        base,
+                        sample: Some(sample.clone()),
+                    };
+                    match self.session_from_view(&session_view).await {
+                        Ok(session) => (session, true),
+                        Err(error) => {
+                            log::error!("Failed to build MPD session: {error:#}");
+                            (SessionObject::Unavailable, false)
+                        }
                     }
+                } else {
+                    log::error!(
+                        "Failed to build MPD session: mpd.music_directory is not configured"
+                    );
+                    (SessionObject::Unavailable, false)
                 }
             }
-            RunPublish::Unavailable => (SessionObject::Unavailable, false),
+            RunPublish::Unavailable => {
+                let session_view =
+                    view.base.map(|base| SessionView::On { base, sample: None });
+                let session = if let Some(session_view) = &session_view {
+                    self.session_or_unavailable(session_view).await
+                } else {
+                    log::error!(
+                        "Failed to build MPD session: mpd.music_directory is not configured"
+                    );
+                    SessionObject::Unavailable
+                };
+                (session, false)
+            }
         };
         let session = if is_sample {
             record_published_session(&mut last_published, rebuilt)
@@ -748,26 +848,16 @@ impl ServerState {
         self.logic.blocking_read().entity_keys()
     }
 
-    /// Resolves targets for one action call from the in-memory index.
-    ///
-    /// A delegated call parses each distinct stored lock from `raw_json` and
-    /// loads no bytecode or Lua. An executing call hands each distinct Entity's
-    /// full-lock chunk to the Lua actor. Both paths keep request order and
-    /// duplicates, and deduplicate locks by `(media, id)` in first-reference
-    /// order.
+    /// Resolves targets for one named Action to its deduplicated locks.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn resolve_action(
+    pub(crate) fn resolve_named_locks(
         &self,
+        name: &str,
         targets: &[ActionTarget],
-        mode: ActionMode,
-    ) -> Result<ActionResolution, ActionTargetError> {
-        let config = self.config.blocking_read();
-        let declared = config.state.media_types();
-        let logic = self.logic.blocking_read();
-        let plan = plan_targets(declared, &logic, targets)?;
-        let mut delegated_locks = Vec::new();
-        let mut chunk_locks = Vec::new();
+    ) -> Result<ActionTargets, ActionTargetError> {
+        let (plan, logic) = self.action_target_plan(name, targets)?;
+        let mut locks = Vec::with_capacity(plan.entities.len());
 
         for (media, id) in &plan.entities {
             let Some(record) = logic.entity_record(media, id) else {
@@ -776,37 +866,68 @@ impl ServerState {
                     id: id.clone(),
                 });
             };
-
-            match mode {
-                ActionMode::Delegate => {
-                    let lock = LockFile::from_json_str(media, &record.raw_json).map_err(
-                        |error| ActionTargetError::CorruptLock {
-                            media: media.clone(),
-                            id: id.clone(),
-                            message: error.to_string(),
-                        },
-                    )?;
-                    delegated_locks.push(lock);
-                }
-                ActionMode::Execute => {
-                    chunk_locks
-                        .push(ActionLock::Bytecode(record.chunks.full_lock.clone()));
-                }
-            }
+            let lock =
+                LockFile::from_json_str(media, &record.raw_json).map_err(|error| {
+                    ActionTargetError::CorruptLock {
+                        media: media.clone(),
+                        id: id.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+            locks.push(lock);
         }
 
-        match mode {
-            ActionMode::Delegate => Ok(ActionResolution::Delegated(ActionTargets {
-                locks: delegated_locks,
-                targets: plan.targets,
-            })),
-            ActionMode::Execute => {
-                Ok(ActionResolution::Executing(ResolvedActionChunks {
-                    locks: chunk_locks,
-                    targets: plan.targets,
-                }))
-            }
+        Ok(ActionTargets {
+            locks,
+            targets: plan.targets,
+        })
+    }
+
+    /// Resolves targets for one named Action to the full-lock chunks that run
+    /// in the Lua actor.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
+    pub(crate) fn resolve_named_execution(
+        &self,
+        name: &str,
+        targets: &[ActionTarget],
+    ) -> Result<ResolvedActionChunks, ActionTargetError> {
+        let (plan, logic) = self.action_target_plan(name, targets)?;
+        let mut locks = Vec::with_capacity(plan.entities.len());
+
+        for (media, id) in &plan.entities {
+            let Some(record) = logic.entity_record(media, id) else {
+                return Err(ActionTargetError::MissingEntity {
+                    media: media.clone(),
+                    id: id.clone(),
+                });
+            };
+            locks.push(ActionLock::Bytecode(record.chunks.full_lock.clone()));
         }
+
+        Ok(ResolvedActionChunks {
+            locks,
+            targets: plan.targets,
+        })
+    }
+
+    fn action_target_plan(
+        &self,
+        name: &str,
+        targets: &[ActionTarget],
+    ) -> Result<
+        (TargetPlan, tokio::sync::RwLockReadGuard<'_, LogicEngine>),
+        ActionTargetError,
+    > {
+        let config = self.config.blocking_read();
+        if !config.actions.contains(name) {
+            return Err(ActionTargetError::UnknownAction(name.to_string()));
+        }
+        let declared = config.state.media_types();
+        let logic = self.logic.blocking_read();
+        let plan = plan_targets(declared, &logic, targets)?;
+
+        Ok((plan, logic))
     }
 
     /// Rebuilds the whole entity index from the lock files on disk.
@@ -895,22 +1016,14 @@ impl ServerState {
         event_txs: Vec<Sender<String>>,
     ) {
         let state = Arc::clone(self);
-        let stream_txs = event_txs.clone();
         let force = ForceMode::from(request.force);
         let jobs = request.jobs;
         tokio::spawn(async move {
             let scope = UpdateScope::All;
 
-            match run_scope_update(&state, scope, force, jobs, event_txs).await {
-                Ok(outcome) => state.broadcast_update(outcome).await,
-                Err(e) => {
-                    log::error!("Server update failed: {e}");
-                    for tx in stream_txs {
-                        for line in start_failure_lines(&e.to_string()) {
-                            let _ = tx.send(line).await;
-                        }
-                    }
-                }
+            if let Err(e) = run_scope_update(&state, scope, force, jobs, event_txs).await
+            {
+                log::error!("Server update failed: {e}");
             }
         });
     }
@@ -918,22 +1031,22 @@ impl ServerState {
     /// Sends one state publish with the config flag and one `MEDIA_UPDATE`
     /// notice per changed Media type. The engine only returns the data; the
     /// broadcast lives here so the lower layer stays blind to WebSocket frames.
-    pub(crate) async fn broadcast_update(&self, outcome: UpdateOutcome) {
+    pub(crate) async fn broadcast_update(&self, outcome: &UpdateOutcome) {
         if !outcome.logic_changed && outcome.updates.is_empty() {
             return;
         }
 
         let mut media_updates: Vec<MediaUpdateNotice> = outcome
             .updates
-            .into_iter()
+            .iter()
             .filter_map(|update| {
-                let changed = sorted_ids(update.changed);
-                let removed = sorted_ids(update.removed);
+                let changed = sorted_ids(update.changed.clone());
+                let removed = sorted_ids(update.removed.clone());
                 if changed.is_empty() && removed.is_empty() {
                     return None;
                 }
                 Some(MediaUpdateNotice {
-                    media_type: update.media_type,
+                    media_type: update.media_type.clone(),
                     changed,
                     removed,
                 })
@@ -1017,7 +1130,7 @@ pub(crate) fn presets_payload(manifest: &LogicManifest) -> Value {
 
 /// The two lines that keep the update stream contract when a pass cannot even
 /// start: a `Failed` event, then `Finished` with one failure.
-fn start_failure_lines(error: &str) -> [String; 2] {
+pub(crate) fn start_failure_lines(error: &str) -> [String; 2] {
     let failed = json!({
         "event": "failed",
         "media_type": "-",

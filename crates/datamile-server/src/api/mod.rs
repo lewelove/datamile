@@ -72,7 +72,6 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
         // wire for it.
         .route("/api/images/{file}", get(images::image))
         .route("/api/update", post(system::trigger_update))
-        .route("/api/identity", get(system::identity))
         .route("/api/reload", post(system::trigger_reload))
         .route("/api/reset", post(system::trigger_reset))
         .with_state(state)

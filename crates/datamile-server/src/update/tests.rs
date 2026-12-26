@@ -16,10 +16,11 @@ fn added() -> UpdateEvent {
 
 fn pending() -> PendingUpdate {
     PendingUpdate {
-        scope: UpdateScope::All,
+        scope: Some(UpdateScope::All),
         force: false,
         jobs: None,
         event_txs: Vec::new(),
+        controls: Vec::new(),
     }
 }
 

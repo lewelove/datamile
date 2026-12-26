@@ -4,10 +4,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use datamile_domain::{
-    MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdActionHost, SessionObject,
-    build_session,
+    MpdCall, MpdHost, ServiceState, SessionObject, SessionView, build_session,
+    run_mpd_call,
 };
-use datamile_mpd::{MpdCommand, MpdEngine, MpdEvent, MpdPrepared};
+use datamile_mpd::{MpdEngine, MpdEvent, MpdPrepared};
 use tokio::sync::broadcast;
 
 use crate::state::{ServerState, ShutdownSignal};
@@ -76,6 +76,20 @@ impl MpdService {
             engine: current.engine.clone(),
             run_id: current.run_id,
         }
+    }
+
+    pub(crate) fn session_view(&self) -> std::result::Result<SessionView, String> {
+        let view = self.view();
+        if !view.enabled {
+            return Ok(SessionView::Off);
+        }
+        let base = view
+            .base
+            .ok_or_else(|| "mpd.music_directory is not configured".to_string())?;
+        Ok(SessionView::On {
+            base,
+            sample: view.engine.latest_sample(),
+        })
     }
 
     pub(crate) fn update_base(&self, base: Option<PathBuf>) {
@@ -162,45 +176,24 @@ impl ServerMpdHost {
     }
 }
 
-impl ServerMpdHost {
-    fn enabled_view(&self) -> std::result::Result<MpdView, String> {
-        let view = self.service.view();
-        if !view.enabled {
-            return Err(MPD_DISABLED_ERROR.to_string());
-        }
-        Ok(view)
-    }
-}
-
-impl MpdActionHost for ServerMpdHost {
+impl MpdHost for ServerMpdHost {
     fn session(&self) -> std::result::Result<SessionObject, String> {
-        let view = self.service.view();
-        if !view.enabled {
-            return Ok(SessionObject::Disabled);
-        }
-        let Some(sample) = view.engine.latest_sample() else {
-            return Ok(SessionObject::Unavailable);
-        };
-        let base = view
-            .base
-            .ok_or_else(|| "mpd.music_directory is not configured".to_string())?;
+        let view = self.service.session_view()?;
         let logic = self.logic.blocking_read();
 
-        build_session(&sample, &base, Instant::now(), &logic.path_owners)
+        build_session(&view, &logic.path_owners, Instant::now())
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn ready(&self) -> std::result::Result<(), String> {
-        let view = self.enabled_view()?;
-        if view.engine.latest_sample().is_none() {
-            return Err(MPD_CONNECTION_DOWN_ERROR.to_string());
-        }
-        Ok(())
-    }
+    fn call(&self, call: MpdCall) -> std::result::Result<(), String> {
+        let view = self.service.view();
+        let service = if view.enabled {
+            ServiceState::On
+        } else {
+            ServiceState::Off
+        };
 
-    fn execute(&self, command: MpdCommand) -> std::result::Result<(), String> {
-        let view = self.enabled_view()?;
-        view.engine.execute(command)
+        run_mpd_call(&call, service, &view.engine, view.base.as_deref())
     }
 }
 

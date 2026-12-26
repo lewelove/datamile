@@ -179,9 +179,8 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
                 Vec::new(),
             )
             .await;
-            match result {
-                Ok(outcome) => state.broadcast_update(outcome).await,
-                Err(e) => log::error!("Watcher update failed: {e}"),
+            if let Err(e) = result {
+                log::error!("Watcher update failed: {e}");
             }
         }
         Ok(Err(e)) => log::error!("Watcher resolution failed: {e}"),

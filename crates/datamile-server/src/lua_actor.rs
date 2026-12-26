@@ -16,7 +16,7 @@ use std::sync::{Arc, RwLock};
 use anyhow::{Context, Result};
 use datamile_domain::{
     ActionInput, ConfigSnapshot, Discovery, EvaluationRequest, MediaEngine, MediaState,
-    MediaVm, MpdActionHost, ParsedEntity, WatchOutcome, evaluate_on_vm,
+    MediaVm, MpdHost, ParsedEntity, WatchOutcome, evaluate_on_vm,
 };
 use datamile_lock::EntityKey;
 use datamile_logic::{BytecodeChunk, EvaluatedEntity, LogicEngine, ReadChunkJob};
@@ -99,7 +99,7 @@ pub struct LuaActor {
     mpd_host: MpdHostSlot,
 }
 
-type MpdHostSlot = Arc<RwLock<Option<Arc<dyn MpdActionHost>>>>;
+type MpdHostSlot = Arc<RwLock<Option<Arc<dyn MpdHost>>>>;
 
 impl LuaActor {
     /// Starts the one VM thread for `media`.
@@ -270,7 +270,7 @@ impl LuaActor {
     }
 
     /// Sets the MPD host that `d.mpd` uses on this actor.
-    pub fn set_mpd_host(&self, host: Arc<dyn MpdActionHost>) -> Result<()> {
+    pub fn set_mpd_host(&self, host: Arc<dyn MpdHost>) -> Result<()> {
         let mut slot = self
             .mpd_host
             .write()

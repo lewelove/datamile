@@ -1,5 +1,5 @@
-//! `POST /api/x`: resolve action targets against the in-memory index, then
-//! either run the action here or hand the locks and coordinates to a CLI.
+//! `POST /api/x`: resolve action targets against the in-memory index and run
+//! the action in the daemon's Lua VM.
 
 use std::sync::Arc;
 
@@ -8,18 +8,15 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use datamile_domain::{ActionInput, ActionTarget, ActionTargets};
-use serde::{Deserialize, Serialize};
+use datamile_domain::{ActionInput, ActionTarget};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{JsonStatus, error_response, json_body};
-use crate::state::{ActionMode, ActionResolution, ActionTargetError, ServerState};
+use crate::state::{ActionTargetError, ResolvedActionChunks, ServerState};
 
-const UPDATE_HINT: &str = "run 'datamile update'";
-
-/// The body of `POST /api/x`: which action to run, on which targets, and
-/// whether this process runs it or only resolves it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The body of `POST /api/x`: which action to run, on which targets.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XRequest {
     pub name: String,
@@ -28,21 +25,10 @@ pub struct XRequest {
     /// `null` and an omitted field both mean no options.
     #[serde(default)]
     pub options: Option<Vec<String>>,
-    #[serde(default = "default_true")]
-    pub execute: bool,
 }
-
-const fn default_true() -> bool {
-    true
-}
-
-/// The answer when `execute` is false: the locks and the coordinates a caller
-/// needs to run the action in its own process.
-pub type XResponse = ActionTargets;
 
 /// `POST /api/x`: resolve every target against the daemon's in-memory index and
-/// either run the action here (`execute: true`) or return the resolved locks
-/// (`execute: false`).
+/// run the action here.
 pub(crate) async fn run(
     State(state): State<Arc<ServerState>>,
     payload: Result<Json<XRequest>, JsonRejection>,
@@ -53,32 +39,11 @@ pub(crate) async fn run(
     };
 
     let _commit = state.commit_read().await;
-    let config = state.config_snapshot().await;
-    let known = config.actions.contains(&request.name);
-    drop(config);
-
-    if !known {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            &format!("Action '{}' is not registered.", request.name),
-        );
-    }
-
-    let mode = if request.execute {
-        ActionMode::Execute
-    } else {
-        ActionMode::Delegate
-    };
-    let resolution = resolve_in_background(&state, &request.targets, mode).await;
-    let resolution = match resolution {
-        Ok(resolution) => resolution,
-        Err(error) => return target_error_response(error),
-    };
-
-    let resolved = match resolution {
-        ActionResolution::Delegated(targets) => return Json(targets).into_response(),
-        ActionResolution::Executing(resolved) => resolved,
-    };
+    let resolved =
+        match resolve_in_background(&state, &request.name, &request.targets).await {
+            Ok(resolved) => resolved,
+            Err(error) => return target_error_response(&error),
+        };
 
     let input = ActionInput {
         locks: resolved.locks,
@@ -114,37 +79,31 @@ pub(crate) async fn run(
 /// across an await.
 async fn resolve_in_background(
     state: &Arc<ServerState>,
+    name: &str,
     targets: &[ActionTarget],
-    mode: ActionMode,
-) -> Result<ActionResolution, ActionTargetError> {
+) -> Result<ResolvedActionChunks, ActionTargetError> {
     let state = Arc::clone(state);
+    let name = name.to_string();
     let targets = targets.to_vec();
 
-    tokio::task::spawn_blocking(move || state.resolve_action(&targets, mode))
+    tokio::task::spawn_blocking(move || state.resolve_named_execution(&name, &targets))
         .await
         .map_err(|error| ActionTargetError::Task(error.to_string()))?
 }
 
-fn target_error_response(error: ActionTargetError) -> Response {
-    match error {
-        ActionTargetError::InvalidTarget(message) => {
-            error_response(StatusCode::BAD_REQUEST, &message)
+/// Maps one resolution failure to the route's status and JSON error text.
+fn target_error_response(error: &ActionTargetError) -> Response {
+    let status = match &error {
+        ActionTargetError::UnknownAction(_) | ActionTargetError::MissingEntity { .. } => {
+            StatusCode::NOT_FOUND
         }
-        ActionTargetError::UnknownMedia(media) => error_response(
-            StatusCode::BAD_REQUEST,
-            &format!("Media type '{media}' is not registered."),
-        ),
-        ActionTargetError::MissingEntity { media, id } => error_response(
-            StatusCode::NOT_FOUND,
-            &format!("Entity ('{media}', '{id}') is not indexed; {UPDATE_HINT}"),
-        ),
-        ActionTargetError::CorruptLock { media, id, message } => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("The stored lock for ('{media}', '{id}') is unreadable: {message}"),
-        ),
-        ActionTargetError::Task(message) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("target resolution failed: {message}"),
-        ),
-    }
+        ActionTargetError::InvalidTarget(_) | ActionTargetError::UnknownMedia(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        ActionTargetError::CorruptLock { .. } | ActionTargetError::Task(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+
+    error_response(status, &error.message())
 }

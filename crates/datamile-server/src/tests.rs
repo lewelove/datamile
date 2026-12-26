@@ -11,8 +11,7 @@ use std::time::Duration;
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionInput, ActionLock, ActionTarget, ConfigSnapshot, EvaluationRequest,
-    MediaEngine, MpdActionHost, PlayerSession, SessionCurrent, SessionItem,
-    SessionObject,
+    MediaEngine, MpdHost, PlayerSession, SessionCurrent, SessionItem, SessionObject,
 };
 use datamile_logic::{
     BytecodeChunk, EntityChunks, EntityRecord, EvaluatedEntity, LocationOwner,
@@ -22,7 +21,7 @@ use datamile_mpd::{MpdConfig, PlayerState, SingleMode};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
-use crate::state::{ActionMode, ImageClaim, ImageTaskRegistry, ServerState};
+use crate::state::{ImageClaim, ImageTaskRegistry, ServerState};
 
 const ALBUM: &str = "album";
 const BOOK: &str = "book";
@@ -270,11 +269,8 @@ fn action_targets_resolve_from_the_index_only() {
     };
 
     let resolved = state
-        .resolve_action(std::slice::from_ref(&target), ActionMode::Delegate)
+        .resolve_named_locks("open_folder", std::slice::from_ref(&target))
         .expect("resolve from the index");
-    let crate::state::ActionResolution::Delegated(resolved) = resolved else {
-        panic!("a delegated call must return locks");
-    };
 
     assert_eq!(resolved.locks.len(), 1);
     assert_eq!(resolved.locks[0].entity.id, "A");
@@ -282,16 +278,47 @@ fn action_targets_resolve_from_the_index_only() {
     assert!(resolved.targets[0].steps.is_none());
 
     let chunks = state
-        .resolve_action(&[target], ActionMode::Execute)
+        .resolve_named_execution("open_folder", &[target])
         .expect("resolve chunks from the index");
-    let crate::state::ActionResolution::Executing(chunks) = chunks else {
-        panic!("an executing call must return chunks");
-    };
     assert_eq!(chunks.locks.len(), 1);
     let ActionLock::Bytecode(chunk) = &chunks.locks[0] else {
         panic!("an executing action must use the full-lock chunk");
     };
     assert_eq!(chunk.bytes(), b"full-lock");
+}
+
+/// A stored lock that is no longer valid JSON fails the resolution naming the
+/// Media type and Entity id.
+///
+/// This catches a resolver that drops a corrupt Lock or reports a generic
+/// error.
+#[test]
+fn corrupt_stored_lock_names_the_entity() {
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    let mut broken = record(
+        ALBUM,
+        "A",
+        &lock_json(ALBUM, "A", &[("/lib/a/01.flac", json!({}))]),
+    );
+    broken.raw_json = Arc::from("not json");
+    engine
+        .upsert_entity(broken, Vec::new(), album_eval())
+        .expect("entity ingests");
+    engine.build_cache();
+    let state = test_state(engine);
+    let target = ActionTarget {
+        media: ALBUM.to_string(),
+        id: "A".to_string(),
+        steps: None,
+    };
+
+    let error = state
+        .resolve_named_locks("open_folder", &[target])
+        .expect_err("corrupt lock must fail");
+    let message = error.message();
+    assert!(message.contains("unreadable"), "{message}");
+    assert!(message.contains(ALBUM), "{message}");
+    assert!(message.contains('A'), "{message}");
 }
 
 /// One broadcast subscriber receives a publish sent after it subscribes.
@@ -737,11 +764,12 @@ fn mpd_action_host_returns_the_disabled_session() {
 #[tokio::test]
 async fn shutdown_retires_the_active_mpd_run() {
     let state = test_state(engine_with(&[]));
+    let music = tempfile::TempDir::new().expect("music dir");
     let mpd = MpdConfig {
         enabled: true,
         host: "127.0.0.1".to_string(),
         port: 6600,
-        music_directory: Some("/music".to_string()),
+        music_directory: Some(music.path().display().to_string()),
     };
     let base = crate::state::mpd_translation_base(&mpd).expect("MPD base");
     let launch = state.state.reconcile_mpd(&mpd, base).expect("MPD launch");
@@ -761,9 +789,13 @@ async fn shutdown_retires_the_active_mpd_run() {
 /// catches a publish that sends a session frame for unchanged owners.
 #[tokio::test]
 async fn index_publish_sends_no_session_frame_without_owner_change() {
+    let music = tempfile::TempDir::new().expect("music dir");
     let config = TEST_CONFIG.replace(
         "mpd = { enabled = false }",
-        "mpd = { enabled = true, music_directory = \"/music\" }",
+        &format!(
+            "mpd = {{ enabled = true, music_directory = \"{}\" }}",
+            music.path().display()
+        ),
     );
     let state = test_state_with_config(engine_with(&[]), &config);
     let mut events = state.events.subscribe();

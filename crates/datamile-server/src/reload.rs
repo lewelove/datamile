@@ -11,8 +11,8 @@ use crate::state::ServerState;
 /// Reloads the config and manifest, then stops the server when the bound
 /// address moved.
 ///
-/// A failed configuration load keeps the old config and VM, and `ServerState` stores the
-/// error for `GET /api/identity`.
+/// A failed configuration load keeps the old config and VM and records the
+/// error for control sessions.
 pub(crate) async fn reload_config(server: &Arc<ServerState>) -> Result<()> {
     let (old_host, old_port) = server.bind_address().await;
     let snapshot = server.reload_config().await?;

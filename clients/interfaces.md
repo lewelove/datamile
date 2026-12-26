@@ -27,8 +27,9 @@ d.interface("default", {
 
 ## Launch
 
-`datamile interface [NAME]` calls one interface. `NAME` defaults to
-`default`, and every `-` becomes `_` before lookup; see `clients/cli.md`.
+`datamile interface [--config <DIR>] [NAME]` calls one interface. `NAME`
+defaults to `default`, and every `-` becomes `_` before lookup; see
+`clients/cli.md`.
 
 The declaration resolves from the configuration only: the launch loads the
 configuration without discovery or an Entity index, takes no instance

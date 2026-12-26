@@ -16,7 +16,7 @@ design document is unfinished relative to the target.
 | `design/` | The target system | What must be true |
 | `docs/generated/` | Reading material for a user | How to use it |
 | `docs/adr/` | Numbered decisions | Why we chose this |
-| `specs/` | One change from today's code to design | What moves now |
+| `specs/` | One domain move from today's code to design | What moves now |
 | `notes/`, `exp/` | Dated findings and measurements | What we measured |
 
 A design document never mentions a build status, a plan, a retired name, or a
@@ -60,20 +60,22 @@ Code homes: <path>, <path>
    constrains behavior at a boundary, for example "a hook cannot change the
    value another run receives". State the positive rule next to it wherever one
    exists. Never name a retired route, a former field, or a build status.
-4. **Exact contracts.** Pin these byte for byte: wire frames and messages, route
-   paths, status codes and error body keys, snapshot keys, file formats on disk
-   (Lock, instance file, cache layout), configuration DSL names and fields, CLI
-   commands and flags, Lua API names with argument and return shapes.
+4. **Exact contracts.** Pin every contract from "What is a contract" byte for
+   byte: wire frames and messages, route paths, status codes and error body
+   keys, snapshot keys, file formats on disk (Lock, instance file, cache
+   layout), configuration DSL names and fields, CLI commands and flags, Lua API
+   names with argument and return shapes.
 5. **Exact rules.** Pin these exactly, independent of code shape: order, dedup,
    tie-breaks, validation conditions, which error fires first, failure
    behavior, atomicity, state ownership, precedence, and missing-data rules.
-6. **Implementation shape is a requirement.** Design names the module layout
+6. **Implementation shape is an owner seam.** Design names the module layout
    inside a crate (which module owns what), the names of types and functions
    that cross a module seam or that a lint or DAG guard sees, the dependency
    direction between crates and modules, and any data structure choice that
-   determines observable behavior. Field names of a record that crosses a
-   boundary belong to its contract. Private helper names, local loop and
-   algorithm structure, and line-level code stay in code.
+   determines observable behavior. For example, a digest function called by two
+   crates has one name in design. Field names of a record that crosses a
+   boundary belong to its contract. Local flow, algorithms, helper names, and
+   line-level code stay out; see "Out of design".
 7. **Measured numbers go elsewhere.** A constant that a caller observes or
    that guards behavior is a requirement, such as the 16 open View cap or the
    `2^53 - 1` index limit. A measured cost (timing, size, gate constant from a
@@ -92,10 +94,52 @@ Code homes: <path>, <path>
     ADR, and the document names it. A document does not argue its rules at
     length.
 
+## What is a contract
+
+Design states a fact when another process, client, config author, Lua author, or
+an independent implementation that does not share the owner code must produce,
+parse, or rely on it.
+
+- Accepted values, grammar, validation conditions, and the error identifier
+  that fires are contract when a config or Lua author can supply the value.
+- A value computed by both sides through one shared owner states the owner,
+  inputs, and observable equality in design; its algorithm or encoding stays in
+  code.
+- Caller-visible completion, failure, and close behavior are contract. Internal
+  drain order, retry loops, and task choreography stay in code or spec.
+
+## Out of design
+
+These belong to the spec or code:
+
+- local algorithms, loop order, state-machine mechanics, retry and drain steps;
+- helper names, private fields, internal type layouts;
+- test harnesses, fixtures, and run counts;
+- error message prose when only the identifier is contract;
+- migration steps, rejected alternatives, accepted trade-offs, and out-of-scope
+  items;
+- pre-existing design debt that no changed fact names or depends on; debt a
+  changed fact names or touches is in scope and blocks the session.
+
+Design states what must be true for a caller or reviewer. Code names, local
+flow, and test mechanics live where they are implemented.
+
 ## Changing design
 
 - Only a design change edits `design/`. The change is a commit on the `design`
   branch.
+- A design session is a range of commits on `design/` since the last design
+  commit a spec covered. `/to-spec` reads the total diff of that range. Commit
+  as you work; the range is read as a whole, not one commit at a time.
+- A design session ends at a commit pinned by the user after design review.
+  `/to-spec` uses that pinned range. If implementation changes a target fact,
+  reopen design, re-pin it, and close review before continuing.
+- Replace a changed rule in place. Do not write history, a "previously" note,
+  or a retired name. Delete the old line. The deleted line is the record that
+  the target removed that rule; `/to-spec` reads it as a removal order.
+- Update every document that states the same fact or links to the changed
+  section in the same session. The session ends with no stale mention in
+  `design/`.
 - When implementation shows that the design is unclear, contradictory, or
   impractical, stop and discuss the conflict with the user. Do not edit design
   to match the implementation.
@@ -105,22 +149,23 @@ Code homes: <path>, <path>
 
 ## Code-home map
 
-Every code home in the repository has one row. The owner column names the
-design documents that cover it. `gap` marks a code home with no owner document
-yet. `none` marks a code home with no behavior of its own.
+Every code home in the repository has one row. The owner column lists the
+documents whose `Code homes:` line names that home. `gap` marks a code home
+with no owner document yet. `none` marks a code home with no behavior of its
+own.
 
 | Code home | Owner documents |
 | --- | --- |
-| `crates/datamile` | `clients/cli.md`, `clients/interfaces.md` |
-| `crates/datamile-cache` | `library/storage.md`, `config/stdlib.md` |
-| `crates/datamile-domain` | `model/locator.md`, `model/locations.md`, `library/discovery.md`, `library/compile.md`, `library/images.md`, `library/storage.md`, `engine/logic.md`, `engine/runtime.md`, `engine/update.md`, `config/config.md`, `config/stdlib.md`, `playback/playback.md`, `playback/mpd.md` |
+| `crates/datamile` | `clients/cli.md`, `clients/interfaces.md`, `config/actions.md`, `wire/control.md` |
+| `crates/datamile-cache` | `library/storage.md` |
+| `crates/datamile-domain` | `model/locator.md`, `model/locations.md`, `library/discovery.md`, `library/compile.md`, `library/images.md`, `engine/logic.md`, `engine/runtime.md`, `engine/update.md`, `config/actions.md`, `config/config.md`, `playback/playback.md`, `wire/control.md` |
 | `crates/datamile-fs` | `library/storage.md` |
 | `crates/datamile-images` | `library/images.md` |
-| `crates/datamile-lock` | `model/lock.md`, `model/locator.md`, `model/locations.md`, `library/compile.md` |
-| `crates/datamile-logic` | `engine/logic.md`, `engine/runtime.md`, `engine/view.md`, `engine/update.md`, `model/locations.md`, `library/images.md`, `config/presets.md` |
+| `crates/datamile-lock` | `model/lock.md`, `model/locator.md`, `model/locations.md` |
+| `crates/datamile-logic` | `engine/logic.md`, `engine/runtime.md`, `engine/view.md`, `model/locations.md`, `config/presets.md` |
 | `crates/datamile-mpd` | `playback/playback.md`, `playback/mpd.md` |
-| `crates/datamile-server` | `wire/http.md`, `wire/ws.md`, `wire/system.md`, `engine/view.md`, `engine/update.md`, `engine/runtime.md`, `model/locations.md`, `library/images.md`, `config/actions.md`, `config/presets.md`, `playback/playback.md`, `playback/mpd.md` |
-| `crates/datamile-stdlib` | `config/stdlib.md`, `model/locator.md`, `library/images.md` |
+| `crates/datamile-server` | `wire/http.md`, `wire/ws.md`, `wire/system.md`, `wire/control.md`, `engine/view.md`, `engine/update.md`, `engine/runtime.md`, `model/locations.md`, `library/images.md`, `config/actions.md`, `config/presets.md`, `playback/playback.md`, `playback/mpd.md` |
+| `crates/datamile-stdlib` | `config/stdlib.md` |
 | `crates/datamile-tests` | none |
 | `interfaces/web-app` | `clients/web-app/view.md`, `clients/web-app/ui.md`, `clients/interfaces.md` |
 | `actions/python` | `actions/programs.md` |

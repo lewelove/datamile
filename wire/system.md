@@ -3,10 +3,10 @@
 Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, and watcher classification.
 Code homes: crates/datamile-server
 
-The daemon loads the configuration, indexes Entities, serves HTTP and the
-socket, and watches the filesystem. This document owns the process
-lifecycle, the mutating HTTP routes, the request guard, update streams,
-and the watcher.
+The daemon loads the configuration, indexes Entities, serves HTTP, `/ws`,
+and the local control socket, and watches the filesystem. This document owns
+the process lifecycle, the mutating HTTP routes, the request guard, update
+streams, and the watcher.
 
 ## Startup
 
@@ -20,10 +20,12 @@ and the watcher.
 5. Run one full update pass (`UpdateScope::All`, `ForceMode::Preserve`).
    A pass error logs `Startup auto-update error` and startup continues.
 6. Start the watcher and complete its initial watch sync.
-7. Bind the listener, start the MPD session bridge, and begin serving.
+7. Create the control socket (`wire/control.md`), bind the HTTP listener,
+   and begin serving.
 
-The listener accepts only after the index is built, the first update pass
-has run, the MPD service is installed, and the watches are active.
+The HTTP listener accepts only after the index is built, the first update
+pass has run, the MPD service is installed, and the watches are active. The
+control socket serves requests after the same steps complete.
 
 The bind address is `server.host` and `default_port(server.port)`, so a
 configured port `0` binds port 8000.
@@ -33,13 +35,14 @@ graceful end, `Datamile Server stopped`.
 
 ## Instance lock
 
-One daemon per machine holds the instance lock at:
+One daemon per machine and user holds the instance lock at:
 
 ```
 $HOME/.local/state/datamile/instance.lock
 ```
 
-- The parent directory is created with mode `0700`.
+- The parent directory is owned by the daemon user and has mode `0700`. The
+  daemon creates it when missing and applies mode `0700`.
 - The file is opened read/write/create with mode `0600` and taken with an
   exclusive non-blocking file lock.
 - On acquisition the file is truncated and holds the process id as decimal
@@ -48,16 +51,18 @@ $HOME/.local/state/datamile/instance.lock
   <holder>`, where the holder is `pid <n>` or `an unknown process holding
   <path>`.
 
-The instance lock is also the presence check for the daemon. A client
-reads the holder and compares the server identity as described in
-`clients/cli.md`.
+The instance lock is the one-daemon rule. The daemon opens the local control
+socket defined in `wire/control.md` after acquiring the lock, for local CLI
+requests.
 
 ## Shutdown
 
-The server ends on its shutdown signal. Shutdown makes the active MPD run
-inactive, requests its stop signal, and ends the watcher and MPD tasks. A
-graceful end returns success and releases the instance lock and publishes no
-session frame.
+The server ends on its shutdown signal. Shutdown stops accepting new HTTP and
+control connections and stops the watcher. It closes every open control
+connection and waits for in-flight HTTP requests, control requests, Actions,
+reload, and update work to end. It then unlinks the control socket, stops the active MPD
+run and MPD tasks, releases the instance lock last, and returns success. A
+graceful end publishes no session frame.
 When a configuration reload resolves a different bind address, the server
 logs `bound address changed from <old> to <new>; stopping so the next
 start binds it` and requests shutdown.
@@ -127,19 +132,24 @@ Reloads the configuration. No request body is read.
   View frames, and a session frame when the session changed, and answer 200
   `{"status": "ok"}`.
 - On failure: keep the previous configuration, VM, index, MPD run, sample,
-  and session active, record the reload error in the server identity, log it,
-  and answer 500 with the error text.
+  and session active, record the reload error for the control-session check,
+  log it, and answer 500 with the error text.
 - A changed bind address requests shutdown after the response.
 
 A reload runs no update pass.
 
 ### Server commit gate
 
-One server commit gate orders Actions and reload commits. An Action holds the
-read side for its whole run. A reload holds the write side while it installs
-the new configuration, VM, Logic state, Entity index, and MPD service state,
-and while it builds the publish payload. An Action therefore sees one
-configuration and its matching MPD service from start to end. A failed reload
+One server commit gate orders Actions, control sessions, update passes, and
+reload commits. An Action, an open control session, and an update pass hold
+the read side for their whole life. A control `update` request waits in the
+update queue until its pass starts; the pass then holds the read side for its
+reload-error and `config_path` checks and its whole run. A reload holds the
+write side while it installs the new configuration, VM, Logic state, Entity
+index, and MPD service state, and while it builds the publish payload. An
+Action therefore sees one configuration and its matching MPD service from
+start to end. An update pass checks reload error and `config_path` and runs on
+one configuration and VM from its start through its publish. A failed reload
 releases the gate with the previous state intact. Applying the MPD reconcile
 rule changes no Entity record or Lock. A `music_directory` change updates only
 the MPD service translation base.
@@ -156,40 +166,25 @@ revision, sends `CONFIG_UPDATE` to every socket, and answers 200
 `{"status": "ok"}`. No request body is read. A rebuild failure answers
 500.
 
-### `GET /api/identity`
-
-Answers 200 with:
-
-```json
-{
-  "config_path": "/home/user/.config/datamile/init.lua",
-  "version": "0.1.0",
-  "reload_error": null
-}
-```
-
-`config_path` is the canonical configuration path. `version` is the
-server crate version. `reload_error` is present after a failed reload and
-cleared by the next successful reload.
-
 ## Update request stream
 
 An update pass processes one request at a time in a single task. An HTTP
-request submits an all scope. The watcher submits an Entity key scope for
-changed roots, or a removal scope carrying the vanished paths and the
-affected Entity directories. A request that arrives during a pass becomes
-one pending request:
+request or a control-socket `update` request submits an all scope. The
+watcher submits an Entity key scope for changed roots, or a removal scope
+carrying the vanished paths and the affected Entity directories. A request
+that arrives during a pass becomes one pending request:
 
 - Entity scopes union their keys.
 - Removal scopes union their directories.
 - An all scope absorbs every other scope.
 - A removal scope combined with an Entity scope widens to an all scope.
 - `force` is true when either request forces.
-- A present `jobs` replaces the pending value.
+- A present valid `jobs` replaces the pending value.
 - Streams attach to the pending pass.
 
-A queued request answers 200 immediately; its stream stays open until it
-runs.
+A queued HTTP request answers 200 immediately; its stream stays open until it
+runs. A queued control-socket `update` keeps its connection and event stream
+open until it runs.
 
 Each event is one JSON line tagged by `event`:
 
@@ -209,8 +204,9 @@ Each event is one JSON line tagged by `event`:
   `{"event":"failed","media_type":"-","dir":null,"error":"<error>"}`
   then a zero-count `finished` line with `failed: 1`.
 - A stream whose consumer stops reading is detached and ends.
-- A pass whose `jobs` is invalid fails in the spawned task; the stream
-  still receives the two failure lines.
+- A request whose integer `jobs` is out of range joins no pending request,
+  changes no pending field, and starts no pass. Its stream receives the failure
+  lines above: `failed` then a zero-count `finished` with `failed: 1`.
 
 When a pass changes the index or a Facet value list, the server advances
 the revision and publishes the socket update frames; see `wire/ws.md`.
@@ -259,8 +255,9 @@ A reload runs the same path as `POST /api/reload`. An update pass runs with
 - `engine/update.md` owns pass scope, dirty selection, and atomic publish.
 - `library/compile.md` owns the state files and the dirty predicate.
 - `library/storage.md` owns atomic writes and the self-write set.
-- `clients/cli.md` owns the CLI commands and the client-side identity
-  check.
+- `clients/cli.md` owns the CLI commands.
+- `wire/control.md` owns the control socket, the configuration session
+  lease, the configuration digest, and the control RPC methods.
 - `playback/mpd.md` owns the MPD service, runs, and reconcile rule. This
   document owns the commit gate and the server startup, reload, and shutdown
   steps that apply the rule.

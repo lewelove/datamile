@@ -1,6 +1,6 @@
 # Actions
 
-Owns: Action declaration, targets, context, resolution, /api/x, and the CLI caller.
+Owns: Action declaration, targets, context, resolution, and /api/x.
 Code homes: crates/datamile-domain, crates/datamile-server, crates/datamile
 
 An Action is a configured side-effecting command over an ordered list of Targets. The resolver maps request targets against the in-memory Entity index, then `run(ctx)` is called once with every Target in `ctx.targets`. Actions are the only way a configuration performs side effects such as playback changes.
@@ -87,32 +87,36 @@ Resolution runs against the in-memory Entity index.
 2. Check `media` is a declared Media type.
 3. `id` must be non-empty.
 4. Steps are syntax-checked: each step is a non-empty key or a 1-based index at most `2^53 - 1`. An empty list is valid. Data schema belongs to the Lock.
-5. An unknown Entity id fails the whole request with `404`.
+5. An unknown Entity id fails resolution naming the Entity id.
 6. A well-formed `steps` path that lands nowhere gives `value = nil`. The target stays in the request.
 7. Each request target produces one context target in order. Duplicate targets each produce an entry.
 8. When the request executes, the full-Lock bytecode chunk is loaded and called once per distinct `(media, id)`. Every target of that Entity shares the resulting table. See `engine/runtime.md`.
 
-Action names are exact in the request. A near-miss name fails as unknown instead of matching another action. The CLI accepts the hyphen spelling and normalizes it to `_` before sending; see "CLI caller".
+Action names are exact in the request. A near-miss name fails as unknown instead of matching another action. The CLI accepts the hyphen spelling and normalizes it to `_` before sending; see `clients/cli.md`.
 
 ## `POST /api/x`
 
 ```
-{ "name": "play", "targets": [ ... ], "options": [ ... ], "execute": true }
+{ "name": "play", "targets": [ ... ], "options": [ ... ] }
 ```
 
 - `name` is required.
 - `targets` defaults to `[]`. It is a list of targets as above.
 - `options` is a list of strings or `null` and defaults to `[]`.
-- `execute` is a boolean and defaults to `true`.
 - Unknown fields are rejected.
 
 Responses:
 
 - Unknown action: `404` with `{"error": "Action '<name>' is not registered."}`.
-- `execute: true`: resolve, run `run(ctx)` once with every target, then answer `{ "status": "ok" }`. An action error is `500` with `{"error": "<message>"}`.
+- Success: resolve, run `run(ctx)` once with every target, then answer `{ "status": "ok" }`. An action error is `500` with `{"error": "<message>"}`.
 - Request JSON errors: a missing or non-JSON content type is 415, a type or missing-field error is 400, and malformed JSON syntax is 422. Every error body is `{"error": "<message>"}`.
 - Target errors: an invalid target or an undeclared Media type is 400 naming the field or Media type; an unindexed Entity is 404; a corrupt stored Lock or a failed resolution task is 500.
-- `execute: false`: resolve and return `ActionTargets` before Lua execution:
+
+## Target resolution result
+
+Target resolution against the committed generation returns one result. The
+control socket `resolve_targets` answer carries this result in its `locks`
+and `targets` fields (`wire/control.md`):
 
 ```json
 {
@@ -144,24 +148,18 @@ An empty target list resolves to an empty target list and still lets the action 
 
 ## CLI caller
 
-```
-datamile x NAME [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
-```
-
-- `NAME` comes first, so `-l`'s optional value is unambiguous.
-- `-t LOCATOR ID` names a target. The locator is lock-rooted; `expand_locator` gives `media` and `steps`. `-t album <id>` omits `steps`; `-t album.tags.genre <id>` gives that path.
-- `-l FILE [LOCATOR]` reads a Lock file. The Media type comes from the envelope and the id from the Lock. Without a locator it omits `steps`. A locator whose steps are empty omits `steps`; a locator with steps gives that path. A locator whose Media type differs from the envelope fails in the CLI before the request.
-- With neither flag, one `*.lock.json` in the working directory becomes the target. None means an empty target list. Several are ambiguous and fail.
-- Repeated `-t` and `-l` keep their written order and duplicates.
-- The CLI sends `execute: false`, receives the resolved Locks and target coordinates, and runs the action once in its own process. The action keeps the caller's terminal and working directory. A failure exits non-zero.
-- The CLI requires a running daemon and checks its identity before the request; see `clients/cli.md`.
-- The CLI builds each context target as `lock = locks[lock_index - 1]`, `value = d.get(lock[media], steps)`, and passes through `media`, `id`, and `steps`.
+`datamile x` resolves targets and runs the action through the local control
+session (`wire/control.md`). `clients/cli.md` owns the command, target flags,
+local Lock file inputs, and session flow. The CLI uses the daemon's committed
+configuration from the session and builds each context target as
+`lock = locks[lock_index - 1]`, `value = d.get(lock[media], steps)`, passing
+through `media`, `id`, and `steps`.
 
 ## Cost
 
 - One request target costs one entry in `ctx.targets`.
 - Each distinct `(media, id)` costs one full-Lock chunk load and one Lua table. All duplicate targets for that Entity share the table.
-- `execute: false` resolves stored Lock data before Lua execution.
+- Resolving stored Lock data happens before Lua execution.
 - A View produces rows in sequence order; a client sends those rows as action targets to preserve sequence. The action receives the target order the caller wrote.
 
 ## Boundaries
@@ -170,6 +168,9 @@ datamile x NAME [-t LOCATOR ID]... [-l FILE [LOCATOR]]... [-- OPTION...]
 - Target duplicates stay in request order because queue actions may enqueue the same media twice.
 - A step path names one exact chain. To select a whole list, name the list.
 - Steps are syntax-checked only.
-- A View produces the ordered target list first. The client sends that list to `/api/x`.
+- A View produces the ordered target list first. The client sends that list to
+  `/api/x`. The CLI sends its flag-built target list to the control socket
+  `resolve_targets` method (`clients/cli.md`).
 - `targets` entries name one Entity and optional steps inside it. A target needs `media` and `id`.
 - Actions, their names, and their side effects belong to configuration. Playback actions are declared configuration that calls `d.mpd` (see `playback/playback.md`).
+- `wire/control.md` owns the control socket `resolve_targets` method and its session.

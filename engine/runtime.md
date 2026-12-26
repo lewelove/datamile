@@ -44,7 +44,7 @@ Thread count rule:
 
 - An omitted count uses the machine's available parallelism.
 - The helper caps the thread count at the number of work items, with a minimum of one thread.
-- Each boundary validates its count: zero or above available parallelism is an error naming both numbers.
+- Each boundary validates its count: a value below 1 or above available parallelism is an error naming both numbers.
 - The four boundaries that accept a count are configuration load (`compiler.jobs`), the `compile` subcommand `--jobs`, the local Update pass, and the server update request.
 
 Compile uses the shared helper with lazy VM opening, a shared cursor, and a rule to drop the VM after a failed compile.

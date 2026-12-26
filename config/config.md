@@ -11,21 +11,31 @@ interfaces, and sets the engine configuration table.
 
 The configuration directory is resolved in this order:
 
-1. The global `--config <DIR>` flag.
-2. The `DATAMILE_CONFIG_PATH` environment variable.
-3. `~/.config/datamile`.
+1. The `--config <DIR>` flag on a command that selects a configuration
+   (`clients/cli.md`).
+2. `~/.config/datamile`.
 
-The first present source must be an existing directory containing a
-regular file `init.lua`. A bad explicit source never falls back to a
-later source. Failures:
+`x` and `eval` do not run this resolution. Their configuration path and
+directory come from the control session (`wire/control.md`, `clients/cli.md`).
 
-- `config directory does not exist: <dir>`
-- `config path must be a directory containing init.lua, got a file: <dir>`
-- `no init.lua in config directory: <dir>`
-- `could not locate init.lua: pass --config, set DATAMILE_CONFIG_PATH, or
-  create ~/.config/datamile/init.lua`
+The `--config <DIR>` source is validated directly. Without the flag the
+source is `~/.config/datamile`. The selected directory must exist and contain
+`init.lua` as a regular file or a symlink to a regular file. The selected
+directory is canonicalized; that canonical path is the configuration
+directory, called `<dir>` below. The configuration path is `<dir>/init.lua`;
+the final `init.lua` symlink is not resolved.
 
-The configuration path is always `<dir>/init.lua`.
+Failures:
+
+- With `--config <DIR>`: `config directory does not exist: <dir>`, `config
+  path must be a directory containing init.lua, got a file: <dir>`, or
+  `no init.lua in config directory: <dir>`.
+- With the default source: a missing directory, missing `init.lua`, or
+  unresolved home fails `could not locate init.lua: pass --config or create
+  ~/.config/datamile/init.lua`; a non-directory default path fails `config
+  path must be a directory containing init.lua, got a file: <dir>`.
+- A canonicalization or read error on the configuration directory or path, or a
+  configuration path that is not valid UTF-8, fails naming the path.
 
 ### Evaluation environment
 
@@ -148,9 +158,9 @@ Matching and the guard rule are in `wire/system.md`.
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | Selects whether the MPD connection runs. |
-| `host` | string | `127.0.0.1` | A non-empty `MPD_HOST` environment variable overrides it. |
-| `port` | integer 0..65535 | `6600` | A parseable `MPD_PORT` environment variable overrides it. |
-| `music_directory` | string | absent | Required and absolute when MPD is enabled. See `playback/playback.md`. |
+| `host` | string | `127.0.0.1` | Non-empty hostname of ASCII letters, digits, `-`, or `.`, or an IPv4 or IPv6 address. Port is separate. |
+| `port` | integer 0..65535 | `6600` | MPD port. |
+| `music_directory` | string | absent | Required, absolute, and canonicalized when MPD is enabled. See `playback/playback.md`. |
 
 ### `compiler`
 
@@ -160,8 +170,8 @@ Matching and the guard rule are in `wire/system.md`.
 
 `jobs` validates where it enters:
 
-- `0` fails `jobs is 0, but a pass needs at least 1 of this machine's
-  <available> threads`.
+- A value below 1 fails `jobs is <n>, but a pass needs at least 1 of this
+  machine's <available> threads`.
 - A value above available parallelism fails `jobs is <n>, but this
   machine runs <available> threads at once`.
 
@@ -173,13 +183,16 @@ see `engine/runtime.md`.
 A configuration load performs these steps in order. The first failure
 stops the load.
 
-1. Read `init.lua`; append `<dir>/?.lua` to `package.path`.
-2. Evaluate `init.lua` in the isolated environment. Declaration name and
+1. Compute the configuration directory digest defined in `wire/control.md`.
+2. Read `init.lua`; append `<dir>/?.lua` to `package.path`.
+3. Evaluate `init.lua` in the isolated environment. Declaration name and
    duplicate errors surface here.
-3. Decode the `d.config` table into the engine configuration, rejecting
+4. Decode the `d.config` table into the engine configuration, rejecting
    unknown keys.
-4. Apply the `MPD_HOST` and `MPD_PORT` environment overrides.
-5. Validate `server.host`, `mpd.music_directory`, and `compiler.jobs`.
+5. Validate `server.host`, `server.allowed_origins`, `mpd.host`,
+   `mpd.music_directory`, and `compiler.jobs`. `mpd.host` validates whether
+   MPD is enabled or disabled. `mpd.music_directory` validates only when MPD
+   is enabled; when disabled it is optional and unused.
 6. Set the Lua cache root from `storage.cache`.
 7. Read the interface declarations.
 8. Read the Action names.
@@ -191,10 +204,9 @@ stops the load.
 14. Record the sorted configuration dependency list.
 15. Promote `init.lua` globals to the configuration baseline.
 
-A configuration-only load stops after step 9's prerequisites and skips
-Media schema validation and discovery. A discovered load runs the Media
-schema check and root discovery after this sequence; see
-`library/discovery.md`.
+A configuration-only load ends after this sequence and skips Media schema
+validation and discovery. A discovered load runs the Media schema check and
+root discovery after this sequence; see `library/discovery.md`.
 
 ## Load failure behavior
 
@@ -210,10 +222,12 @@ are in `config/stdlib.md`.
 
 | Failure | Identifier |
 | --- | --- |
-| Configuration path | the four resolution errors above |
+| Configuration path | the resolution errors above |
 | Server host | `server.host '<host>' is not an IP address` |
 | Allowed origins | `server.allowed_origins entry '<entry>' is not a hostname or ip/prefix CIDR` |
-| Jobs | the two `jobs is ...` errors above |
+| MPD host | `mpd.host '<host>' is not a non-empty hostname or IP address` |
+| MPD music directory | `mpd.music_directory` and the offending path |
+| Jobs | the `jobs is ...` errors above |
 | Declaration name | the four name-rule errors above |
 | Interface | `interface '<name>': expected table, got <type>`, `interface '<name>': missing 'run' function`, `Interface '<name>' is not declared in configuration.`, `Interface '<name>' has no run function.` |
 | Action | `action '<name>': ...`, `Action '<name>' is not declared in configuration.`, `Action '<name>' has no run function.` |
@@ -231,6 +245,7 @@ are in `config/stdlib.md`.
 - `library/storage.md` owns `resolve_path` and `expand_path`.
 - `playback/playback.md` owns MPD configuration use and `d.mpd`.
 - `wire/system.md` owns the HTTP guard that consumes `allowed_origins`
-  and `server.host`. `server.port` binds in `clients/cli.md`.
+  and `server.host`, and the bind of `server.host:server.port`.
+- `wire/control.md` owns the configuration digest.
 - `engine/runtime.md` owns the VM that evaluates the configuration and the
   reload swap that keeps the previous configuration on failure.

@@ -10,7 +10,8 @@ carries that object in its session frames. There is no playback read route.
 
 ## `d.mpd` namespace
 
-`d.mpd` exists in every Action VM.
+`d.mpd` exists in every Action VM and in the `eval` VM
+(`clients/cli.md`).
 
 - `d.mpd.session()` returns the current session object, including the
   `disabled` and `unavailable` lifecycle states. It reads the service state
@@ -23,6 +24,20 @@ carries that object in its session frames. There is no playback read route.
   `d.mpd.play: MPD is disabled` or `d.mpd.play: MPD connection is down`. An
   Action uses `pcall` or checks `session.state` when it wants its own handler.
 
+Every `d.mpd` command in any VM goes through one host seam in
+`crates/datamile-domain`: trait `MpdHost` with
+`session(&self) -> Result<SessionObject, String>` and
+`call(&self, call: MpdCall) -> Result<(), String>`. `MpdCall` carries the
+named fields of one `mpd_command` request (`wire/control.md`).
+`install_mpd_host(lua, host)` in `crates/datamile-domain` binds one
+`Arc<dyn MpdHost>` to the VM's `d.mpd` table for one Action or `eval` run.
+The Lua layer checks argument types and ranges first. The daemon service
+checks enabled and connection state, translates absolute paths with the
+committed `music_directory`, then executes the command. The daemon host runs
+a call in process; the CLI host sends it as one `mpd_command` request and maps
+the returned cause to the Lua error. `d.mpd.session()` returns the session
+object built in the daemon.
+
 ### Argument types
 
 The function set maps one `d.mpd` call to `mpd_client 1.4.1` types and
@@ -32,7 +47,7 @@ commands. Lua values convert directly:
 | --- | --- | --- |
 | `id` | `SongId(u64)` | Integer `0..=2^53-1` |
 | `position`, `start`, `at` | `SongPosition(usize)` | Integer `0..=2^53-1`, 0-based |
-| `seconds` | `Duration` | Finite number, `0` or more |
+| `seconds` | `Duration` | Finite number; `0` or more except `seek_by`, which accepts a negative value for backward. |
 | `percent` | `u8` | Integer `0..=100` |
 | `single` mode | `SingleMode` | `"disabled"`, `"enabled"`, or `"oneshot"` |
 | `replay_gain` mode | `ReplayGainMode` | `"off"`, `"track"`, `"album"`, or `"auto"` |
@@ -59,7 +74,7 @@ and the argument.
 | `d.mpd.next()` | `Next` | Skips to the next item. |
 | `d.mpd.previous()` | `Previous` | Goes to the previous item. |
 | `d.mpd.seek(seconds)` | `Seek(SeekMode::Absolute(Duration))` | Seeks the current item to an absolute time. |
-| `d.mpd.seek_by(seconds)` | `Seek(SeekMode::Forward(Duration))` or `SeekMode::Backward(Duration)` | Seeks forward for a positive value, backward for a negative value. |
+| `d.mpd.seek_by(seconds)` | `Seek(SeekMode::Forward(Duration))` or `SeekMode::Backward(Duration)` | Seeks forward for zero or a positive value, backward for a negative value. |
 | `d.mpd.seek_id(id, seconds)` | `SeekTo(Song::Id(SongId), Duration)` | Seeks one queue item to an absolute time. |
 | `d.mpd.set_volume(percent)` | `SetVolume(u8)` | Sets volume 0 to 100. |
 | `d.mpd.set_repeat(on)` | `SetRepeat(bool)` | Turns repeat on or off. |
@@ -77,34 +92,59 @@ Rules:
   list, so input order holds. An `at` past the queue length appends. Without
   `at`, the paths append in order.
 - `replace` sends one command list, so the clear, the adds, and the start apply
-  as one MPD unit.
-- `seek_by` uses the `Forward` variant for a positive value and `Backward` for
-  a negative value.
+  as one MPD unit. After the service readiness check, an empty `paths` list
+  still clears the queue and plays `start`.
+- After the service readiness check, `add` with an empty `paths` list sends no
+  MPD command and succeeds.
+- `seek_by` uses `Forward` for `seconds >= 0`, including `0` and `-0.0`, and
+  `Backward` for `seconds < 0`.
 - `session()` returns the same object as the full `SESSIONS` frame `mpd`
-  field, built at call time from the committed service view and current Entity
-  index. Its `state` is `disabled` when MPD is off, `unavailable` when MPD is on
-  with no sample, and a player state when a sample exists.
+  field when the build succeeds, built at call time from the committed service
+  view and current Entity index. Its `state` is `disabled` when MPD is off,
+  `unavailable` when MPD is on with no sample, and a player state when a
+  sample exists. A failed build raises the build error; the frame uses the
+  `unavailable` object (`One state pipeline`).
 
 ## Paths and `music_directory`
 
-Every path passed to `d.mpd` is an absolute path from `location.path`. Rust
-subtracts the configured `mpd.music_directory` before it sends an MPD URI. On
-read, Rust joins an MPD `file` URI with `mpd.music_directory` and returns the
-absolute path.
+`mpd.music_directory` is required when MPD is enabled, must be an absolute
+directory path, and is canonicalized at configuration load. A missing,
+relative, or unresolvable value fails configuration load naming
+`mpd.music_directory` and the path.
 
-- `mpd.music_directory` is required when MPD is enabled and must be an absolute
-  directory path. A missing or relative value fails configuration load.
-- A path outside `music_directory` fails before send with an error naming the
-  path.
-- A remote URL stays as MPD reports it and resolves to an empty owner list.
-- Clients use absolute paths from `location.path` and providers such as the
-  MPD URI translation stay inside the server.
+Every path passed to `d.mpd` is an absolute path from `location.path`. The Lua
+layer checks argument types and ranges. The daemon translation step runs
+these checks in order:
+
+1. A path that is not absolute fails naming the path.
+2. Normalize the path lexically: drop `.` segments and resolve `..` segments.
+3. The normalized path must equal the canonical base or start with the base
+   followed by a path separator. Otherwise it fails naming the path and
+   `mpd.music_directory`.
+4. Subtract the base and send the MPD URI. Symlinks are not resolved by this
+   check.
+
+- A remote URL is an MPD `file` value with a non-empty scheme of ASCII letters,
+  digits, `+`, `-`, or `.` immediately before the first `://`. It stays as MPD
+  reports it and resolves to an empty owner list.
+- Clients use absolute paths from `location.path`; MPD URI translation stays
+  inside the daemon.
+- On read, the daemon applies the remote URL rule first. For a local `file`
+  value, it joins the value with the canonical `mpd.music_directory` and
+  normalizes the result lexically; an absolute value replaces the base at the
+  join. When the normalized path is outside the base, the item `path` is that
+  normalized absolute path, the item skips canonicalization, and `owners` is
+  `[]`. When the normalized path is inside the base, the session builder
+  canonicalizes it for the item `path` and owner lookup (`Session object`);
+  when canonicalization fails, the item `path` is the normalized absolute
+  path and `owners` is `[]`.
 
 ## Session object
 
-A session object always exists. One session object is the `mpd` field of a full
-`SESSIONS` frame and the value of `d.mpd.session()`. Its `state` tag selects the
-shape. The lifecycle states carry only `state`:
+A session object, written `SessionObject` in Rust code, always exists. One
+session object is the `mpd` field of a full `SESSIONS` frame and the value of
+`d.mpd.session()`. Its `state` tag selects the shape. The lifecycle states
+carry only `state`:
 
 ```json
 { "state": "disabled" }
@@ -125,7 +165,7 @@ complete object:
   "random": false,
   "single": "disabled",
   "consume": false,
-  "crossfade": 0,
+  "crossfade": 0.0,
   "elapsed": 12.5,
   "duration": 294.0,
   "current": { "position": 0, "id": 7 },
@@ -170,17 +210,20 @@ An item:
 | --- | --- | --- |
 | `id` | integer | MPD `SongId`. Stable while the item stays in the queue. |
 | `position` | integer | 0-based queue position. |
-| `path` | string | Absolute path after `music_directory` translation, or a remote URL. |
+| `path` | string | Canonical absolute path inside `mpd.music_directory`, the normalized absolute path when outside the base or canonicalization fails, or a remote URL. |
 | `duration` | seconds number or `null` | `null` when MPD reports no song duration. |
 | `tags` | object | MPD song tags: tag name to a list of string values. |
 | `owners` | array | Owner targets for `path` from the current Entity index. |
 
 Owner rules:
 
-- `owners` is the list of Targets whose `location.path` equals `path`, sorted
-  by Target identity. The owner uniqueness rule in `model/locations.md` makes
-  the Media type unique inside one owner list.
-- An unindexed path and a remote URL have `owners: []`.
+- For a local item, the item `path` and owner lookup key follow the read rule
+  in "Paths and `music_directory`".
+- `owners` is the derived canonical owner lookup entry for `path` when the
+  item has a canonical contained path, sorted by Target identity. The owner
+  uniqueness rule makes the Media type unique inside one owner list.
+- An outside-base path, a failed canonicalization, an unindexed path, and a
+  remote URL have `owners: []`.
 - A client joins a queue item or the current item to Entity data by its
   `owners` `(media, id)` pair. The Entity tags, objects, images, and nodes come
   from a View. Raw item `tags` stay on the session object and are not Entity
@@ -192,13 +235,15 @@ types; `playback/mpd.md` owns the source table.
 ### Lifecycle states
 
 A session object always exists. `disabled` means `mpd.enabled` is false.
-`unavailable` means MPD is enabled and the active run has no sample yet, or
-the connection is down and retrying. Both lifecycle states carry only `state`.
+`unavailable` means MPD is enabled and the active run has no sample yet, the
+connection is down and retrying, or a session build fails. Both lifecycle
+states carry only `state`.
 
 The session object leaves `disabled` or `unavailable` when the active run has
-a sample. It enters `unavailable` when the connection drops or an address
-change clears the sample, and enters `disabled` when MPD is disabled. A frame
-always carries this object in its `mpd` field.
+a sample and the build succeeds. It enters `unavailable` when the connection
+drops, an address change clears the sample, or a session build fails, and
+enters `disabled` when MPD is disabled. A frame always carries this object in
+its `mpd` field.
 
 ## Elapsed time
 
@@ -222,11 +267,35 @@ frames.
 
 ## One state pipeline
 
-All playback state goes through one builder. It takes one service view of the
-active sample or its absence and the translation base, plus the current Entity
-owner lookup. The resulting state is `disabled`, `unavailable`, or a player
-state projection. One build uses one service view, so a base change and a
-sample cannot mix inside one object.
+All playback state goes through one builder, `build_session`, in
+`crates/datamile-domain`. Its view is `SessionView`:
+
+```rust
+pub enum SessionView {
+    Off,
+    On { base: PathBuf, sample: Option<MpdSample> },
+}
+
+pub fn build_session(
+    view: &SessionView,
+    owners: &HashMap<PathBuf, Vec<OwnerTarget>>,
+    now: Instant,
+) -> Result<SessionObject>
+```
+
+- `Off` builds the `disabled` session object.
+- `On` with no sample builds the `unavailable` session object.
+- `On` with a sample builds the player projection from that sample and the
+  current Entity owner lookup at `now`.
+- A local path that is not valid UTF-8 fails the build with an error naming
+  the path. `d.mpd.session()` raises that error; the daemon session frame
+  builder logs it and uses the `unavailable` session object.
+
+The builder takes one `SessionView`, the current Entity owner lookup, and the
+build time. The daemon projects its committed service view into
+`SessionView`: `Off` when MPD is disabled, and `On` with the service
+translation base and active sample when MPD is enabled. One build uses one
+view, so a base change and a sample cannot mix inside one object.
 
 - A new active sample publishes one session frame.
 - Connection loss clears the active sample. The session state becomes
@@ -234,20 +303,19 @@ sample cannot mix inside one object.
   `{"state": "unavailable"}`.
 - The first sample after a reconnect publishes a full `SESSIONS` frame.
 - A session change publishes one session frame. A session change is a new
-  sample, a lifecycle state change, a reload rebuild that differs from the
-  last published session outside elapsed, or an index publish whose rebuilt
-  owners differ from the last published owners. A publish with no session
-  change sends no session frame.
+  sample, a lifecycle state change, or a reload or index publish rebuild that
+  differs from the last published session outside elapsed. A publish with no
+  session change sends no session frame.
 - A `SESSIONS_DELTA` applies only between two player states. A change between
   a lifecycle state and a player state uses a full `SESSIONS` frame.
 - A reload rebuilds the session from the active sample, the translation base
   of the committed configuration, and the current Entity owners. A
   `music_directory` change keeps the sample and updates only that base. Entity
   records and Locks do not change.
-- An Entity index publish rebuilds each item `owners` from the current index.
-  The other item fields stay from the sample. An unindexed path keeps
-  `owners: []`. The session item and its queue row stay present, and the
-  builder never invents an owner or a fake player state.
+- An Entity index publish rebuilds the session through `build_session` with
+  the current Entity owners. The same sample supplies the other item fields.
+  An unindexed path keeps `owners: []`. The session item and its queue row
+  stay present, and the builder never invents an owner or a fake player state.
 - A new socket gets `INIT` then one full `SESSIONS` frame built from the current
   state, both at the current revision. A connect requests no MPD sample. The
   active run keeps the current sample.
@@ -271,8 +339,9 @@ the one call shape; there is no fixed playback route.
   control names, target shapes, and option values.
 - Targets keep written order and duplicates. The same file may enter the queue
   twice.
-- `execute: false` returns Locks and target coordinates. A CLI Action runs the
-  same Lua with the same `d.mpd` namespace and configuration.
+- A CLI Action resolves targets and calls `d.mpd` through its control session.
+  It runs the same Lua with the same `d.mpd` namespace and committed
+  configuration (`wire/control.md`, `clients/cli.md`).
 
 Example Actions:
 
@@ -383,3 +452,6 @@ The web app's fixed control names, target payloads, and option values are in
 - `model/locations.md` owns owner uniqueness and owner sorting.
 - `clients/web-app/view.md` owns the web app control names, target building,
   and queue View updates.
+- `wire/control.md` owns the control session and its `mpd_session` and
+  `mpd_command` requests.
+- `clients/cli.md` owns `eval` and the CLI Action caller.

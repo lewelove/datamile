@@ -54,7 +54,7 @@ The affected Media types are built into the complete new index view before it is
 
 ## Derived owner lookup
 
-The server derives a lookup from canonical path to owner Targets from the current Entity index. An owner is a Target `{ media, id, steps }`:
+The server derives a lookup from canonical path to owner Targets from the current Entity index. An owner, written `OwnerTarget` in Rust code, is a Target `{ media, id, steps }`:
 
 - An Entity root owner omits `steps`.
 - A Node owner carries the steps from the Entity root to the Node, for example `["nodes", "track", 1]`.

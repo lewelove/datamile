@@ -46,12 +46,11 @@ state.
 | --- | --- | --- |
 | `GET /api/init` | This document | The snapshot above. |
 | `POST /api/view` | `engine/view.md` | View query and Entity data read. |
-| `POST /api/x` | `config/actions.md` | Action resolution and execution. |
+| `POST /api/x` | `config/actions.md` | Action execution. |
 | `GET /api/images/{file}` | `library/images.md` | Image derivative read. |
 | `POST /api/update` | `wire/system.md` | Runs an update pass and streams its events. |
 | `POST /api/reload` | `wire/system.md` | Reloads the configuration. |
 | `POST /api/reset` | `wire/system.md` | Rebuilds the Entity index from disk Locks. |
-| `GET /api/identity` | `wire/system.md` | Server identity for client checks. |
 
 `CONFIG_UPDATE` on `/ws` tells a client to call `GET /api/init`. `MEDIA_UPDATE`
 tells a client to call `POST /api/view`. Playback state has no HTTP read route:

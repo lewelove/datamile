@@ -9,8 +9,8 @@ built from a sample is defined in `playback/playback.md`.
 
 ## Configuration
 
-`d.config` declares MPD keys under `mpd`; keys, defaults, and the
-`MPD_HOST` / `MPD_PORT` overrides are in `config/config.md`.
+`d.config` declares MPD keys under `mpd`; keys and defaults are in
+`config/config.md`.
 `mpd.music_directory` is required and absolute when MPD is enabled; the path
 translation rule is in `playback/playback.md`.
 
@@ -19,7 +19,8 @@ translation rule is in `playback/playback.md`.
 The committed configuration gives the service one target:
 
 - Off when `mpd.enabled` is false.
-- On with address `host:port` when `mpd.enabled` is true.
+- On with address `host:port` when `mpd.enabled` is true. An IPv6 host is
+  bracketed as `[addr]:port`.
 
 `mpd.music_directory` is the translation base. It is not part of the target
 and it does not select a run.
@@ -31,7 +32,9 @@ publishes nothing.
 
 The action host and the session builder read the current service on every
 call. A service view holds the active run id, the translation base, and the
-active sample.
+active sample. A control session's `mpd_session` and `mpd_command` requests
+read this service under the session's pinned generation
+(`wire/control.md`).
 
 ### Reconcile rule
 
@@ -90,13 +93,15 @@ rule inside the server commit gate in `wire/system.md`.
 - Retiring a run stops its actor and sample bridge. A sample carries its run
   id. The server accepts a sample only when that run id is active and drops all
   other samples. Retiring a run drops its sample store.
-- One actor serializes MPD commands: two Actions never send overlapping MPD
-  commands.
+- One actor serializes MPD commands. Every daemon Action command and every
+  control-session `mpd_command` request reaches the active run through that
+  actor.
 
 ## Raw sample
 
-One sample is one `client.command_list((Status, Queue))` response:
-`(Status, Vec<SongInQueue>)`, plus the monotonic time the response arrived.
+One raw sample, written `MpdSample` in Rust code, is one
+`client.command_list((Status, Queue))` response: `(Status, Vec<SongInQueue>)`,
+plus the monotonic time the response arrived.
 
 - No `CurrentSong` command is sent. `Status.current_song` is
   `Option<(SongPosition, SongId)>` and names the current queue item.
@@ -153,8 +158,7 @@ These `SongInQueue` and `Song` fields are not projected: `range`, `priority`,
 - `playback/playback.md` owns the `d.mpd` function set, argument rules, the
   session object shape and rules, the elapsed time rule, the state pipeline,
   and playback Actions.
-- `config/config.md` owns the `mpd` configuration keys and environment
-  overrides.
+- `config/config.md` owns the `mpd` configuration keys and defaults.
 - `wire/ws.md` owns the session frames, `base`, merge rules, revision, and
   order.
 - `model/locations.md` owns owner uniqueness and owner sorting.

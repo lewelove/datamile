@@ -1,6 +1,6 @@
 # Standard library
 
-Owns: the d.* function set with argument and return contracts, host install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
+Owns: the d.* function set with argument and return contracts, its three install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
 Code homes: crates/datamile-stdlib
 
 The standard library is the `d` table installed into every Lua VM. It
@@ -9,7 +9,8 @@ conversion, filesystem reads, and process execution.
 
 ## Install seams
 
-A host uses any of three independent seams.
+A host uses any of three independent seams. The MPD host seam for `d.mpd`
+is owned by `playback/playback.md`.
 
 1. `build_table(lua)` builds a fresh `d` table. `install(lua)` also binds
    `_G.d` and `_G.datamile` to that same table. Module registration order
@@ -319,6 +320,7 @@ Any other descriptor fails `isatty: unsupported descriptor N`.
 - `library/storage.md` owns the disk object cache that sits behind the
   Rust readers.
 - `library/images.md` owns `d.fs.read_image` and the image probe.
+- `playback/playback.md` owns the `d.mpd` host seam.
 - `playback/mpd.md` owns the MPD connection; `d.fs.read_audio` probes
 audio tags locally and needs no MPD connection.
 - `clients/web-app/view.md` shows how the browser consumes `d.*` values

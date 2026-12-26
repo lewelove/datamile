@@ -1,0 +1,83 @@
+---
+name: design-review
+description: Review design changes for contradictions, missing decisions, external contract gaps, and owner/seam gaps. Use before `/to-spec` after design edits.
+---
+
+# Design review
+
+Owns design review. Content boundaries live in `design/README.md`; spec and
+ticket flow lives in `docs/agents/issue-tracker.md`.
+
+## Inputs
+
+- The total range diff on `design/` from the base commit to the head commit.
+- The current text of every changed design document.
+- Directly referenced design documents.
+- The base commit, supplied by the user.
+
+Design text is the decision record.
+
+## Rules
+
+- Report findings in the changed documents, their direct references, and any
+  design document that names a changed or deleted identifier.
+- Use `design/README.md` for the contract definition, what stays out of design,
+  and implementation seam names. Do not restate those boundaries here.
+- A blocker must meet one test:
+  - two changed or directly referenced documents contradict, or one changed
+    document contradicts itself;
+  - a deleted rule has no replacement and no other changed rule covers its
+    behavior;
+  - a retired or deleted name still appears in a design document;
+  - documented caller-visible behavior is unclear or missing;
+  - two reasonable external callers or independent implementations would
+    disagree on an observable result;
+  - an owner or seam is missing, including a new type, function, module, or
+    crate dependency that crosses a seam and has no name in design.
+
+Forbidden findings:
+
+- local algorithms, helper names, and test harnesses;
+- error message prose;
+- a row without `file:line` or a concrete fix.
+
+## Reviewers
+
+Spawn explorers in parallel. Give each one the base commit, total range diff,
+current text of the changed documents, directly referenced documents, and one
+review focus:
+
+- consistency and ownership: contradictions, conflicting decisions, missing or
+  duplicate owners and seams, broken references;
+- external contracts: wire, config, CLI, Lua, and file formats, validation,
+  caller-visible ordering, and error identifiers;
+- diff completeness and references: deleted rules, stale names across
+  `design/`, and limits in other documents that depend on changed sections.
+
+Each explorer returns blockers plus at most two notes.
+
+Deduplicate findings across explorers before triage.
+
+## Output
+
+| Class | File:line | Issue | Fix |
+| --- | --- | --- | --- |
+
+Classes:
+
+- **blocker**: meets one blocker test in Rules.
+- **spec-note**: belongs in the change spec, trade-offs, or test seams.
+- **code-note**: belongs in implementation or tickets.
+
+Mark each row as added, changed, or deleted. For added or changed text, cite the
+line in the current design file. For a deleted rule, quote the deleted text from
+the range diff and name the file it was deleted from.
+
+Blockers return to design edits. Spec and code notes go to the spec or tickets.
+A review round ends when its findings are classified. After a blocker fix, run
+one closure review over the closed blockers and the fix diff only. Do not start
+a new audit of unchanged text. The design is ready for
+`/to-spec` when no blocker remains and every deleted line in the range is either
+replaced by a target rule or recorded as an intended removal. Design edits may
+be reviewed again while the design is changing. Freezing the design for
+`/to-spec` is the user's decision.

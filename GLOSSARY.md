@@ -33,7 +33,7 @@ _Avoid_: branch media, leaf media
 Where an **Entity** or **Node** lives on disk; absent for virtual **Nodes**.
 
 **Tag**:
-A scalar or list field on an **Entity** or **Node**, produced at **Compile** time.
+A non-empty text string or non-empty list of non-empty text strings on an **Entity** or **Node**, produced at **Compile** time.
 
 **Info**:
 A typed scalar or homogeneous scalar list field on an **Entity** or **Node**, produced at **Compile** time. Its name matches `[a-z0-9_]+` and contains a lowercase letter or underscore. Empty values, nested tables, mixed lists, non-finite numbers, and integers outside signed 64 bits fail.

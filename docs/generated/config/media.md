@@ -201,23 +201,22 @@ directory no longer exists.
 
 ### `tag`
 
-The hook returns one tag value or `nil`.
+The hook returns one text tag value or `nil`.
 
 | Return | Result |
 | --- | --- |
-| a string, number, or boolean | one scalar tag |
-| a list of scalars | one list tag |
+| a non-empty string | one scalar tag |
+| a non-empty list of non-empty strings | one list tag |
 | `nil` | the tag is left out |
-| `""` or `{}` | the tag is left out |
 
 Rules:
 
-- A list must hold one kind of scalar. A mixed list such as `{ "a", 1 }` fails
-  the compile.
-- Integers and floats count as one kind, so `{ 1, 2.5 }` is valid.
-- A nested table fails the compile.
-- A non-finite number fails the compile.
-- An empty string inside a list is left out.
+- An empty string, an empty list, an empty object, or `null` fails the compile
+  with `tag values must not be empty`.
+- A number, a boolean, a non-empty object, or a list item that is not a string
+  fails the compile with `tag values must be strings or string lists`.
+- A one-item list stays a list in the Lock.
+- The error names the declaring owner and the `tags.<name>` field.
 
 ```lua
 album.tag("genre", function(ctx)
@@ -259,7 +258,7 @@ The hook returns any value that the shared value conversion accepts. `nil`
 leaves the object out.
 
 ```lua
-album.object("info", function(_ctx) return { owned = true } end)
+album.object("meta", function(_ctx) return { owned = true } end)
 ```
 
 - The hook result converts through the standard Lua-to-JSON value conversion
@@ -383,8 +382,10 @@ Returns the tags and the stream facts of one audio file.
 
 - A tag name is lowercased. Every run of characters outside `a-z` and `0-9`
   becomes one `_`, and the ends are trimmed.
-- One tag value is a string. A repeated tag with distinct values becomes a list
-  of strings.
+- An empty or whitespace-only tag value is skipped. A key with no remaining
+  value is absent.
+- One tag value is a non-empty string. A repeated tag with distinct values
+  becomes a non-empty list of non-empty strings.
 - A missing file, an unreadable file, and a file that is not audio raise an
   error.
 - The result is cached per file.

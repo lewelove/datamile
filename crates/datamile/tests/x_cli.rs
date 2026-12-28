@@ -226,8 +226,8 @@ local function album_like(name)
     root.tag("name", function(ctx)
         return d.fs.read_toml(ctx.path .. "/album.toml").name
     end)
-    root.object("info", function(_ctx)
-        return {{ owned = true }}
+    root.info("owned", function(_ctx)
+        return true
     end)
 
     return root
@@ -423,7 +423,7 @@ async fn target_paths_name_any_lock_subsection() {
             "album.nodes.track.1",
             "Alpha",
             "-t",
-            "album.objects.info.owned",
+            "album.info.owned",
             "Alpha",
             "-t",
             "album.missing",
@@ -438,7 +438,7 @@ async fn target_paths_name_any_lock_subsection() {
             "album:nil:table",
             "album:tags.name:string",
             "album:nodes.track.1:table",
-            "album:objects.info.owned:boolean",
+            "album:info.owned:boolean",
             "album:missing:nil",
         ]
     );

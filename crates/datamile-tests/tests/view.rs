@@ -18,13 +18,13 @@ local track = d.node("track", {
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
     sort = function(ctx)
-        return { ctx.tags.tracknumber }
+        return { ctx.info.tracknumber }
     end,
 })
 track.tag("title", function(ctx)
     return ctx.location.path
 end)
-track.tag("tracknumber", function(ctx)
+track.info("tracknumber", function(ctx)
     return d.str.leading_int(ctx.location.path)
 end)
 
@@ -46,9 +46,6 @@ album.tag("albumartist", function(ctx)
 end)
 album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
-end)
-album.tag("year", function(ctx)
-    return tonumber(d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).year)
 end)
 album.info("year", function(ctx)
     return tonumber(d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).year)
@@ -100,7 +97,7 @@ d.facet("genre", {
     end,
 })
 d.facet("year", {
-    reads = "album.tags.year",
+    reads = "album.info.year",
     select = function(year)
         return year and string.format("%d", year)
     end,

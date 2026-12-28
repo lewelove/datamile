@@ -82,7 +82,7 @@ async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
                 { "media": "album", "id": ALBUM_A, "steps": [] },
                 { "media": "album", "id": ALBUM_A, "steps": ["nodes", "track", 1] },
                 { "media": "album", "id": ALBUM_A, "steps": ["tags", "album"] },
-                { "media": "album", "id": ALBUM_A, "steps": ["objects", "info", "owned"] },
+                { "media": "album", "id": ALBUM_A, "steps": ["info", "owned"] },
                 { "media": "album", "id": ALBUM_A, "steps": ["images", "main", 1] },
             ]
         }),
@@ -97,7 +97,7 @@ async fn runs_once_over_root_node_tag_object_and_image_targets() -> Result<()> {
          album|Artist - A||true\n\
          album|Artist - A|nodes.track.1|true\n\
          album|Artist - A|tags.album|true\n\
-         album|Artist - A|objects.info.owned|true\n\
+         album|Artist - A|info.owned|true\n\
          album|Artist - A|images.main.1|true\n"
     );
 

@@ -38,6 +38,13 @@ pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
 
     install_pairs_metamethod(lua)?;
 
+    let check_tag_fn = lua.create_function(
+        |lua, (owner, name, value): (String, String, mlua::Value)| {
+            check_tag_value(lua, &owner, &name, &value)
+        },
+    )?;
+    lua.globals().set("__DATAMILE_CHECK_TAG", check_tag_fn)?;
+
     let check_info_name_fn =
         lua.create_function(|_, (owner, name): (String, String)| {
             check_info_name(&owner, &name)
@@ -140,6 +147,39 @@ fn install_pairs_metamethod(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set("pairs", pairs_fn)?;
 
     Ok(())
+}
+
+/// Checks one tag hook value through the shared Lock Tags rule and names the
+/// owner and field on failure.
+fn check_tag_value(
+    lua: &Lua,
+    owner: &str,
+    name: &str,
+    value: &mlua::Value,
+) -> mlua::Result<()> {
+    let json: serde_json::Value = lua
+        .from_value(value.clone())
+        .map_err(|error| mlua::Error::runtime(format!("{owner} tags.{name}: {error}")))?;
+    let non_finite = first_number_error(value, non_finite_tag_number)?.is_some();
+    let reason = match datamile_lock::tag_value_error(&json) {
+        Some(datamile_lock::TagValueError::Empty) if non_finite => {
+            Some(datamile_lock::TagValueError::Kind)
+        }
+        other => other,
+    };
+
+    if let Some(reason) = reason {
+        return Err(mlua::Error::runtime(format!(
+            "{owner} tags.{name}: {}",
+            reason.reason()
+        )));
+    }
+
+    Ok(())
+}
+
+fn non_finite_tag_number(number: f64) -> Option<&'static str> {
+    (!number.is_finite()).then_some("non-finite tag number")
 }
 
 /// Checks one Info name with the shared rule and names the owner on failure.

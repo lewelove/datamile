@@ -14,8 +14,8 @@ mod tests;
 
 pub use entity::{
     EntityKey, EntityLocation, EntityLock, ImageEdit, ImageEntry, ImageSource,
-    ImageSourceFile, Images, Info, Location, NodeLock, Nodes, Objects, Tags,
-    info_name_error, info_number_error,
+    ImageSourceFile, Images, Info, Location, NodeLock, Nodes, Objects, TagValueError,
+    Tags, info_name_error, info_number_error, tag_value_error,
 };
 pub use error::LockError;
 pub use lock_file::{LOCK_SUFFIX, LockFile, WriteOutcome, is_lock_file, lock_path};

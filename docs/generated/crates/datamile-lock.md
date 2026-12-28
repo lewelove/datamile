@@ -206,38 +206,33 @@ user to recompile.
 
 ## `Tags`
 
-Every tag of one entity or node, keyed by name. A tag value is one scalar or a
-list of scalars.
+Every tag of one entity or node, keyed by name. A tag value is one non-empty
+string or one non-empty list of non-empty strings. A one-item list stays a
+list.
 
 ```rust
 impl Tags {
     pub fn text(&self, name: &str) -> Option<String>;
-    pub fn number(&self, name: &str) -> Option<u64>;
 }
 ```
 
-- `text` returns the tag as text only when it is a string or a number. A list
-  and a boolean have no single text, so the call returns `None` instead of a
-  guess. `7` becomes `"7"` and `2.5` stays `"2.5"`.
-- `number` returns the tag as a whole number. A numeric string counts, so a
-  hand-written lock still reads. A float, a boolean, and a list do not, because
-  rounding one changes the track number a client sees.
+- `text` returns the scalar string. A list has no single text, so the call
+  returns `None` instead of a guess.
 
 ### Parse rules
 
-A tag parse fails loudly in these cases:
+A tag parse fails as `Shape` in these cases:
 
 | Input | Result |
 | --- | --- |
-| `nil`, `""`, `{}` | the tag is dropped |
-| `{ 1, 2.5 }` | kept: integers and floats share one kind |
-| `{ "a", 1 }` | error: tag lists must be homogeneous |
-| `{ nested = 1 }` | error: nested tables are not tag values |
-| a number above the `i64` range | error |
-| `NaN` or an infinity | error: tag numbers must be finite |
+| `""`, `[]`, `{}`, `null` | error: tag values must not be empty |
+| a number, a boolean, or a non-empty object | error: tag values must be strings or string lists |
+| a list with a non-string item | error: tag values must be strings or string lists |
+| a list containing an empty string or value | error: tag values must not be empty |
 
-The error names the tag and the bad value, for example `tag 'genre': tag lists
-must be homogeneous, got [1,"a"]`.
+The empty rule fires before the type rule. The error names the map, field, and
+bad value, for example `tags.genre: tag values must be strings or string lists,
+got [1,"a"]`.
 
 ## `Objects`
 
@@ -318,8 +313,8 @@ impl Nodes {
 `from_map` prunes an empty node and drops a namespace it emptied. The order
 inside each list is kept: it is the order that `select` or `sort` decided.
 
-`Nodes` and `NodeLock` implement `PartialEq` but not `Eq`, because a tag float
-is not `Eq`.
+`Nodes` and `NodeLock` implement `PartialEq`, so a stored node can compare with
+its parsed form.
 
 ## `LockError`
 

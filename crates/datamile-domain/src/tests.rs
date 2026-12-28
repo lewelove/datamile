@@ -82,12 +82,10 @@ local track = d.node("track", {{
     end,
 }})
 track.tag("title", function(ctx) return ctx.location.path end)
-track.tag("tracknumber", function(ctx)
+track.info("tracknumber", function(ctx)
     return d.str.leading_int(ctx.location.path)
 end)
-track.object("info", function(_ctx)
-    return {{ duration_milliseconds = 60000, duration_formatted = d.fmt.duration(60000) }}
-end)
+track.info("duration_ms", function(_ctx) return 60000 end)
 
 local bonus = d.node("bonus", {{
     select = function(_ctx) return {{ {{ title = "Virtual" }} }} end,
@@ -110,7 +108,7 @@ album.tag("genre", function(ctx)
     local ext = d.fs.read_toml("{external}/genre.toml")
     return ext and ext.genre
 end)
-album.object("info", function(_ctx) return {{ owned = true }} end)
+album.info("owned", function(_ctx) return true end)
 album.image("main", function(ctx)
     return {{
         edit = {{ fit = {{ "crop", 32, 32 }}, filter = "lanczos" }},

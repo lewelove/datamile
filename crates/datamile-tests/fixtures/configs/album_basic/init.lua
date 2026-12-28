@@ -19,18 +19,16 @@ local track = d.node("track", {
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
     sort = function(ctx)
-        return { ctx.tags.tracknumber }
+        return { ctx.info.tracknumber }
     end,
 })
 track.tag("title", function(ctx)
     return ctx.location.path
 end)
-track.tag("tracknumber", function(ctx)
+track.info("tracknumber", function(ctx)
     return d.str.leading_int(ctx.location.path)
 end)
-track.object("info", function(_ctx)
-    return { duration_milliseconds = 60000, duration_formatted = d.fmt.duration(60000) }
-end)
+track.info("duration_ms", function(_ctx) return 60000 end)
 
 local bonus = d.node("bonus", {
     select = function(_ctx)
@@ -63,8 +61,8 @@ album.tag("genre", function(_ctx)
         d.fs.joinpath(REGISTRY.config_dir, "../external/genre.toml"))
     return external and external.genre
 end)
-album.object("info", function(_ctx)
-    return { owned = true }
+album.info("owned", function(_ctx)
+    return true
 end)
 album.image("main", function(ctx)
     return {
@@ -74,9 +72,9 @@ album.image("main", function(ctx)
 end)
 
 d.filter("owned", {
-    reads = "album.objects.info",
-    match = function(info)
-        return info.owned
+    reads = "album.info.owned",
+    match = function(owned)
+        return owned
     end,
 })
 d.facet("genre", {

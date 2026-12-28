@@ -140,7 +140,9 @@ local function make_field_map(owner, ctx, map_name, defs, stack)
         end
 
         local result = call_field_hook(defs, name, ctx, stack, field_id)
-        if map_name == MAP_INFO and result ~= nil then
+        if map_name == MAP_TAGS and result ~= nil then
+            __DATAMILE_CHECK_TAG(owner, name, result)
+        elseif map_name == MAP_INFO and result ~= nil then
             __DATAMILE_CHECK_INFO(owner, name, result)
         elseif map_name == MAP_OBJECTS and result ~= nil then
             result = __DATAMILE_CONVERT_OBJECT(owner, name, result)

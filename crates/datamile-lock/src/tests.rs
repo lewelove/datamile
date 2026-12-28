@@ -409,7 +409,7 @@ fn invalid_lock_shape_names_the_field_and_bad_value() {
         ),
         (
             r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"tags":{"genre":[1,"a"]}}}"#,
-            vec!["genre", "homogeneous", "[1,\"a\"]"],
+            vec!["tags.genre", "strings or string lists", "[1,\"a\"]"],
         ),
     ];
 
@@ -465,93 +465,81 @@ fn lock_io_failures_keep_their_error_class() {
     );
 }
 
-/// Scalars and scalar lists pass; empty values are dropped, not serialized.
+/// Tags hold text strings and text string lists, and a one item list keeps its
+/// list shape.
+///
+/// This catches a parser that flattens a one item list or drops text.
 #[test]
-fn tags_accept_scalars_and_lists_and_omit_empty_values() {
+fn tags_accept_text_and_string_lists_and_keep_one_item_lists() {
     let raw = r#"{"album":{
         "id":"x",
         "location":{"kind":"dir","path":"/lib/A"},
         "tags":{
-            "s":"a","i":3,"f":1.5,"b":true,
-            "text":["a","b"],"nums":[1,2],"mixed_numbers":[1,2.5],
-            "empty":"","none":null,"list":[],"map":{}
+            "s":"a","one":["solo"],"text":["a","b"]
         }
     }}"#;
 
     let lock = parse(raw).expect("valid tags");
     let tags = serde_json::to_value(&lock.entity.tags).expect("json");
 
-    // The four empty tags are dropped, and an integer beside a float stays one
-    // numeric list.
     assert_eq!(
         tags,
         json!({
             "s": "a",
-            "i": 3,
-            "f": 1.5,
-            "b": true,
-            "text": ["a", "b"],
-            "nums": [1, 2],
-            "mixed_numbers": [1, 2.5]
+            "one": ["solo"],
+            "text": ["a", "b"]
         })
     );
 }
 
-/// One scalar tag reads as text and as a whole number, so a caller never has
-/// to serialize the tag map to probe a field.
+/// Tags.text returns a scalar text tag and is absent on a list or missing tag.
 ///
-/// A list and a boolean have no single value for these reads, so they return
-/// `None`. This catches an accessor that guesses a value out of a list.
+/// This catches a reader that guesses one value out of a list.
 #[test]
-fn tags_read_as_text_and_whole_numbers() {
+fn tags_text_reads_only_scalar_text() {
     let raw = r#"{"album":{
         "id":"x",
         "location":{"kind":"dir","path":"/lib/A"},
-        "tags":{
-            "text":"Ambient",
-            "num":7,
-            "float":2.5,
-            "list":["a","b"],
-            "flag":true,
-            "numeric_text":"12"
-        }
+        "tags":{"text":"Ambient","list":["a","b"]}
     }}"#;
     let tags = parse(raw).expect("valid tags").entity.tags;
 
     assert_eq!(tags.text("text"), Some("Ambient".to_string()));
-    assert_eq!(tags.text("num"), Some("7".to_string()));
-    assert_eq!(tags.text("float"), Some("2.5".to_string()));
     assert_eq!(tags.text("list"), None);
-    assert_eq!(tags.text("flag"), None);
     assert_eq!(tags.text("missing"), None);
-
-    assert_eq!(tags.number("num"), Some(7));
-    assert_eq!(tags.number("numeric_text"), Some(12));
-    assert_eq!(tags.number("float"), None);
-    assert_eq!(tags.number("list"), None);
-    assert_eq!(tags.number("missing"), None);
 }
 
-/// A tag is a scalar or a homogeneous scalar list; anything else is refused.
+/// Empty tag values and wrong tag kinds fail as Shape errors with the field
+/// name, rule reason, and bad value. The empty rule fires before the type rule.
+///
+/// This catches a parser that drops bad values, accepts mixed types, or hides
+/// the field and value.
 #[test]
-fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {
+fn tags_reject_empty_and_wrong_kind_values() {
     let cases = [
-        (r#"{"a":1}"#, "tag 'bad'"),
-        (r#"[1,"a"]"#, "homogeneous"),
-        (r"[[1]]", "scalars or scalar lists"),
+        (r#""""#, "tag values must not be empty"),
+        (r"[]", "tag values must not be empty"),
+        (r"{}", "tag values must not be empty"),
+        (r"null", "tag values must not be empty"),
+        (r#"["a",""]"#, "tag values must not be empty"),
+        (r#"{"a":""}"#, "tag values must not be empty"),
+        (r"1", "tag values must be strings or string lists"),
+        (r"true", "tag values must be strings or string lists"),
+        (r#"{"a":1}"#, "tag values must be strings or string lists"),
+        (r"[1]", "tag values must be strings or string lists"),
+        (r#"[1,"a"]"#, "tag values must be strings or string lists"),
     ];
 
-    for (bad, expected) in cases {
+    for (bad, reason) in cases {
         let raw = format!(
             r#"{{"album":{{"id":"x","location":{{"kind":"dir","path":"/lib/A"}},"tags":{{"bad":{bad}}}}}}}"#
         );
         let error = parse(&raw).expect_err("an invalid tag must fail");
         assert!(matches!(error, LockError::Shape(_)), "{bad}: {error:?}");
         let message = error.to_string();
-        assert!(
-            expected.is_empty() || message.contains(expected),
-            "{bad}: unexpected error: {message}"
-        );
+        assert!(message.contains("tags.bad"), "{bad}: {message}");
+        assert!(message.contains(reason), "{bad}: {message}");
+        assert!(message.contains(bad), "{bad}: {message}");
     }
 }
 

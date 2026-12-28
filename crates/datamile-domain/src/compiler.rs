@@ -167,50 +167,6 @@ fn sort_node_list(name: &str, items: &mlua::Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// serde turns a non-finite float into `null`, which would silently drop the
-/// tag. Reject it on the Lua side before the tree crosses into JSON.
-fn reject_non_finite_tags(entity: &mlua::Table) -> mlua::Result<()> {
-    if let Some(tags) = entity.get::<Option<mlua::Table>>("tags")? {
-        reject_non_finite_tag_table(&tags)?;
-    }
-
-    let Some(nodes) = entity.get::<Option<mlua::Table>>("nodes")? else {
-        return Ok(());
-    };
-    for pair in nodes.pairs::<String, mlua::Table>() {
-        let (_, items) = pair?;
-        for item in items.sequence_values::<mlua::Table>() {
-            reject_non_finite_tags(&item?)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn reject_non_finite_tag_table(tags: &mlua::Table) -> mlua::Result<()> {
-    for pair in tags.pairs::<String, mlua::Value>() {
-        let (name, value) = pair?;
-        reject_non_finite_tag_value(&name, &value)?;
-    }
-
-    Ok(())
-}
-
-fn reject_non_finite_tag_value(name: &str, value: &mlua::Value) -> mlua::Result<()> {
-    match value {
-        mlua::Value::Number(number) if !number.is_finite() => Err(mlua::Error::runtime(
-            format!("tag '{name}': numbers must be finite"),
-        )),
-        mlua::Value::Table(list) => {
-            for item in list.sequence_values::<mlua::Value>() {
-                reject_non_finite_tag_value(name, &item?)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
 /// Compiles one root directory in a single Lua pass.
 pub fn compile_root(
     engine: &MediaVm,
@@ -274,7 +230,6 @@ fn compile_root_impl(
     })?;
     let image_tree = if let mlua::Value::Table(root) = &lua_value {
         apply_node_sorts(root)?;
-        reject_non_finite_tags(root)?;
         let owner = format!("d.media '{media_type}'");
         take_images(root, &owner).context("Compiled root is not a valid lock entity")?
     } else {

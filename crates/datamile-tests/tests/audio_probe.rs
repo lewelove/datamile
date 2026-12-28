@@ -27,10 +27,10 @@ fn audio_run() -> Result<TestEnv> {
             return d.fs.read_audio(ctx.path .. "/sample.mp3")
         end
         album.tag("artist", function(ctx) return audio(ctx).tags.artist end)
-        album.tag("sample_rate", function(ctx) return audio(ctx).physics.sample_rate end)
-        album.tag("channels", function(ctx) return audio(ctx).physics.channels end)
+        album.info("sample_rate", function(ctx) return audio(ctx).physics.sample_rate end)
+        album.info("channels", function(ctx) return audio(ctx).physics.channels end)
         album.tag("format", function(ctx) return audio(ctx).physics.format end)
-        album.tag("duration_ms", function(ctx) return audio(ctx).physics.duration_ms end)
+        album.info("duration_ms", function(ctx) return audio(ctx).physics.duration_ms end)
         "#,
         cache = env.cache().display(),
         lib = env.library().display(),
@@ -44,14 +44,15 @@ fn read_audio_reports_tags_and_physics() -> Result<()> {
     let env = audio_run()?;
     let lock: Value = media::preview_lock(&env, "album", &env.library().join("A"))?;
     let tags = &lock["album"]["tags"];
+    let info = &lock["album"]["info"];
 
     assert_eq!(tags["artist"], json!("Foo artist"));
-    assert_eq!(tags["sample_rate"], json!(48_000));
-    assert_eq!(tags["channels"], json!(2));
     assert_eq!(tags["format"], json!("Mpeg"));
+    assert_eq!(info["sample_rate"], json!(48_000));
+    assert_eq!(info["channels"], json!(2));
     assert!(
-        tags["duration_ms"].as_u64().unwrap_or(0) > 0,
-        "duration must be positive: {tags:?}"
+        info["duration_ms"].as_u64().unwrap_or(0) > 0,
+        "duration must be positive: {info:?}"
     );
 
     Ok(())

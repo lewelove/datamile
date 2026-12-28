@@ -198,12 +198,12 @@ fn lock_orders_root_and_node_primitives_first() -> Result<()> {
 
     assert_eq!(
         keys(&lock["album"]),
-        ["id", "location", "tags", "objects", "images", "nodes"]
+        ["id", "location", "tags", "info", "images", "nodes"]
     );
     assert_eq!(keys(&lock["album"]["location"]), ["kind", "path"]);
     assert_eq!(
         keys(&lock["album"]["nodes"]["track"][0]),
-        ["location", "tags", "objects"]
+        ["location", "tags", "info"]
     );
     assert_eq!(
         keys(&lock["album"]["nodes"]["track"][0]["location"]),
@@ -224,32 +224,81 @@ fn lock_orders_root_and_node_primitives_first() -> Result<()> {
     Ok(())
 }
 
-/// A tag is a scalar or a scalar list. A nested table must fail the compile
-/// instead of leaking into the lock.
+/// Tag hook results must be non-empty text strings or non-empty string lists.
+/// The error names the media owner, tag field, and broken rule.
+///
+/// This catches a compile that accepts empty or mixed scalar tags or reports a
+/// vague shape error.
 #[test]
-fn compile_rejects_a_nested_tag() -> Result<()> {
-    let env = album_run(r#"album.tag("bad", function() return { a = 1 } end)"#)?;
-    let err = compile_lock(&env).expect_err("a nested tag must fail");
+fn compile_rejects_bad_tag_values_naming_owner_and_field() -> Result<()> {
+    let cases = [
+        (r#"return """#, "tag values must not be empty"),
+        (r"return {}", "tag values must not be empty"),
+        (r"return d.tbl.empty_dict()", "tag values must not be empty"),
+        (r#"return { "a", "" }"#, "tag values must not be empty"),
+        (r"return 1", "tag values must be strings or string lists"),
+        (r"return true", "tag values must be strings or string lists"),
+        (
+            r"return { a = 1 }",
+            "tag values must be strings or string lists",
+        ),
+        (
+            r#"return { 1, "two" }"#,
+            "tag values must be strings or string lists",
+        ),
+        (
+            r"return 0 / 0",
+            "tag values must be strings or string lists",
+        ),
+    ];
 
+    for (body, reason) in cases {
+        let env = album_run(&format!(r#"album.tag("bad", function() {body} end)"#))?;
+        let error = compile_lock(&env).expect_err("bad tag must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("d.media 'album'"), "{body}: {message}");
+        assert!(message.contains("tags.bad"), "{body}: {message}");
+        assert!(message.contains(reason), "{body}: {message}");
+    }
+
+    Ok(())
+}
+
+/// A bad tag value on a node names the node owner and tag field.
+///
+/// This catches a node tag check that reports only the media root or no field.
+#[test]
+fn compile_rejects_bad_node_tag_naming_node_owner() -> Result<()> {
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+        })
+        item.tag("bad", function() return 1 end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("bad node tag must fail");
+    let message = format!("{error:#}");
+
+    assert!(message.contains("d.node 'item'"), "{message}");
+    assert!(message.contains("tags.bad"), "{message}");
     assert!(
-        format!("{err:#}").contains("tag 'bad'"),
-        "unexpected: {err:#}"
+        message.contains("tag values must be strings or string lists"),
+        "{message}"
     );
 
     Ok(())
 }
 
-/// A list mixing scalars is not a tag list: the compile fails loudly.
+/// A one-item tag list from a hook stays a list in the Lock.
+///
+/// This catches a compile step that flattens one-item lists to scalar text.
 #[test]
-fn compile_rejects_a_mixed_tag_list() -> Result<()> {
-    let env = album_run(r#"album.tag("bad", function() return { 1, "two" } end)"#)?;
-    let err = compile_lock(&env).expect_err("a mixed list must fail");
-    let message = format!("{err:#}");
+fn compile_keeps_a_one_item_tag_list() -> Result<()> {
+    let env = album_run(r#"album.tag("solo", function() return { "only" } end)"#)?;
+    let lock = compile_lock(&env)?;
 
-    assert!(
-        message.contains("tag 'bad'") && message.contains("homogeneous"),
-        "unexpected: {message}"
-    );
+    assert_eq!(lock["album"]["tags"]["solo"], json!(["only"]));
 
     Ok(())
 }
@@ -414,7 +463,7 @@ fn compile_field_hooks_run_once_and_cache_nil() -> Result<()> {
         local counts = { once = 0, missing = 0 }
         album.tag("once", function()
             counts.once = counts.once + 1
-            return counts.once
+            return tostring(counts.once)
         end)
         album.tag("reader", function(ctx)
             return tostring(ctx.tags.once) .. ":" .. tostring(ctx.tags.once)
@@ -432,7 +481,7 @@ fn compile_field_hooks_run_once_and_cache_nil() -> Result<()> {
     let lock = compile_lock(&env)?;
     let tags = &lock["album"]["tags"];
 
-    assert_eq!(tags["once"], json!(1));
+    assert_eq!(tags["once"], json!("1"));
     assert_eq!(tags["reader"], json!("1:1"));
     assert_eq!(tags["nil_reader"], json!("nil:nil:1"));
     assert!(tags.get("missing").is_none());
@@ -953,22 +1002,6 @@ fn compile_rejects_bad_node_info_naming_node_owner() -> Result<()> {
     Ok(())
 }
 
-/// serde turns a non-finite float into `null`, so compile refuses it before the
-/// tag silently disappears.
-#[test]
-fn compile_rejects_a_non_finite_tag() -> Result<()> {
-    let env = album_run(r#"album.tag("bad", function() return 0 / 0 end)"#)?;
-    let err = compile_lock(&env).expect_err("a non-finite tag must fail");
-    let message = format!("{err:#}");
-
-    assert!(
-        message.contains("tag 'bad'") && message.contains("finite"),
-        "unexpected: {message}"
-    );
-
-    Ok(())
-}
-
 /// `ctx` body hooks run before tags/id and expose parent state to children.
 #[test]
 fn ctx_hooks_populate_the_compilation_context() -> Result<()> {
@@ -1203,8 +1236,8 @@ fn read_toml_is_not_cached_across_compiles() -> Result<()> {
     Ok(())
 }
 
-/// A numeric scalar key orders nodes by value, and `sort` sees both the tags
-/// and the lazy objects computed before it runs.
+/// A numeric info key orders nodes by value, and `sort` sees both the info and
+/// the lazy objects computed before it runs.
 #[test]
 fn node_sort_orders_numeric_scalars() -> Result<()> {
     let env = node_sort_run(
@@ -1213,11 +1246,11 @@ fn node_sort_orders_numeric_scalars() -> Result<()> {
             select = function(_ctx)
                 return { { n = 2 }, { n = 10 }, { n = 1 } }
             end,
-            sort = function(ctx) return ctx.objects.info.rank end,
+            sort = function(ctx) return ctx.objects.meta.rank end,
         })
         item.tag("title", function(ctx) return tostring(ctx.item.n) end)
-        item.tag("n", function(ctx) return ctx.item.n end)
-        item.object("info", function(ctx) return { rank = ctx.tags.n } end)
+        item.info("n", function(ctx) return ctx.item.n end)
+        item.object("meta", function(ctx) return { rank = ctx.info.n } end)
         "#,
     )?;
 
@@ -1260,8 +1293,13 @@ fn node_sort_places_null_last() -> Result<()> {
             end,
             sort = function(ctx) return ctx.item.t end,
         })
-        item.tag("title", function(ctx) return ctx.item.t end)
-        item.object("info", function(_ctx) return { seen = true } end)
+        item.tag("title", function(ctx)
+            if type(ctx.item.t) == "string" then
+                return ctx.item.t
+            end
+            return nil
+        end)
+        item.object("meta", function(_ctx) return { seen = true } end)
         "#,
     )?;
 

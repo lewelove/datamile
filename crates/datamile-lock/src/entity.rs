@@ -169,124 +169,93 @@ pub enum Location {
     },
 }
 
-/// One tag value: a single scalar or a homogeneous list of scalars.
+/// Why one tag value fails its shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagValueError {
+    Empty,
+    Kind,
+}
+
+impl TagValueError {
+    /// The documented reason for this tag shape failure.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "tag values must not be empty",
+            Self::Kind => "tag values must be strings or string lists",
+        }
+    }
+}
+
+/// One tag value: one non-empty text string or a non-empty list of non-empty
+/// text strings.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum TagValue {
-    Scalar(TagScalar),
-    List(Vec<TagScalar>),
+    Text(String),
+    List(Vec<String>),
 }
 
 impl TagValue {
-    /// `None` means the value is empty and must be omitted, not rejected.
-    fn try_from_value(value: Value) -> Result<Option<Self>, String> {
-        match value {
-            Value::Array(items) => {
-                let mut scalars = Vec::with_capacity(items.len());
-                for item in items {
-                    if let Some(scalar) = TagScalar::try_from_value(item)? {
-                        scalars.push(scalar);
-                    }
-                }
-                if scalars.is_empty() {
-                    return Ok(None);
-                }
-                if !same_kind(&scalars) {
-                    return Err("tag lists must be homogeneous".to_string());
-                }
-
-                Ok(Some(Self::List(scalars)))
-            }
-            Value::Object(map) if map.is_empty() => Ok(None),
-            Value::Object(_) => Err("nested tables are not tag values".to_string()),
-            scalar => Ok(TagScalar::try_from_value(scalar)?.map(Self::Scalar)),
-        }
-    }
-}
-
-/// One scalar a tag may hold.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub(crate) enum TagScalar {
-    String(String),
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-}
-
-impl TagScalar {
-    fn text(&self) -> String {
+    fn text(&self) -> Option<&str> {
         match self {
-            Self::String(text) => text.clone(),
-            Self::Int(number) => number.to_string(),
-            Self::Float(number) => {
-                // The JSON form keeps a whole float as `"2.0"` instead of `"2"`.
-                serde_json::Number::from_f64(*number)
-                    .expect("a parsed tag float is finite")
-                    .to_string()
+            Self::Text(text) => Some(text),
+            Self::List(_) => None,
+        }
+    }
+}
+
+/// Whether one JSON value holds an empty tag value at any depth.
+fn tag_value_is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty() || items.iter().any(tag_value_is_empty),
+        Value::Object(map) => map.is_empty() || map.values().any(tag_value_is_empty),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Returns the reason a tag value fails its rule, or `None` when it fits.
+#[must_use]
+pub fn tag_value_error(value: &Value) -> Option<TagValueError> {
+    if tag_value_is_empty(value) {
+        return Some(TagValueError::Empty);
+    }
+
+    match value {
+        Value::String(_) => None,
+        Value::Array(items) => {
+            if items.iter().all(|item| matches!(item, Value::String(_))) {
+                None
+            } else {
+                Some(TagValueError::Kind)
             }
-            Self::Bool(flag) => flag.to_string(),
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => {
+            Some(TagValueError::Kind)
         }
     }
+}
 
-    /// `None` for a value that is dropped from a list: `nil` and `""`.
-    fn try_from_value(value: Value) -> Result<Option<Self>, String> {
-        match value {
-            Value::Null => Ok(None),
-            Value::String(text) if text.is_empty() => Ok(None),
-            Value::String(text) => Ok(Some(Self::String(text))),
-            Value::Bool(flag) => Ok(Some(Self::Bool(flag))),
-            Value::Number(number) => number_to_scalar(&number).map(Some),
-            Value::Array(_) | Value::Object(_) => {
-                Err("tag values must be scalars or scalar lists".to_string())
+fn tag_value_from_json(value: Value) -> Result<TagValue, TagValueError> {
+    if tag_value_is_empty(&value) {
+        return Err(TagValueError::Empty);
+    }
+
+    match value {
+        Value::String(text) => Ok(TagValue::Text(text)),
+        Value::Array(items) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) => list.push(text),
+                    _ => return Err(TagValueError::Kind),
+                }
             }
+            Ok(TagValue::List(list))
         }
-    }
-}
-
-fn number_to_scalar(number: &serde_json::Number) -> Result<TagScalar, String> {
-    if let Some(int) = number.as_i64() {
-        return Ok(TagScalar::Int(int));
-    }
-    if number.as_u64().is_some() {
-        return Err("integer tag exceeds the i64 range".to_string());
-    }
-
-    let Some(float) = number.as_f64() else {
-        return Err("tag number is neither an integer nor a float".to_string());
-    };
-    if !float.is_finite() {
-        return Err("tag numbers must be finite".to_string());
-    }
-
-    Ok(TagScalar::Float(float))
-}
-
-fn same_kind(scalars: &[TagScalar]) -> bool {
-    let Some(first) = scalars.first() else {
-        return true;
-    };
-    let kind = first.kind();
-
-    scalars.iter().all(|scalar| scalar.kind() == kind)
-}
-
-/// Lua has one number type, so integer and float share a kind here: `{ 1, 2.5 }`
-/// is a numeric list, not a mixed one. Text and booleans stay separate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScalarKind {
-    Number,
-    Text,
-    Bool,
-}
-
-impl TagScalar {
-    const fn kind(&self) -> ScalarKind {
-        match self {
-            Self::Int(_) | Self::Float(_) => ScalarKind::Number,
-            Self::String(_) => ScalarKind::Text,
-            Self::Bool(_) => ScalarKind::Bool,
-        }
+        _ => Err(TagValueError::Kind),
     }
 }
 
@@ -300,40 +269,11 @@ impl Tags {
         self.0.is_empty()
     }
 
-    /// The tag's single scalar as text, or `None` when it is absent, a list or
-    /// a boolean.
-    ///
-    /// A list and a boolean have no one text, so a caller that needs one value
-    /// gets none instead of a guess. Numbers render the way they do on the
-    /// wire: `7` becomes `"7"` and `2.5` stays `"2.5"`.
+    /// The tag's single scalar text, or `None` when the tag is absent or a
+    /// list.
     #[must_use]
     pub fn text(&self, name: &str) -> Option<String> {
-        let TagValue::Scalar(scalar) = self.0.get(name)? else {
-            return None;
-        };
-
-        match scalar {
-            TagScalar::Bool(_) => None,
-            TagScalar::String(_) | TagScalar::Int(_) | TagScalar::Float(_) => {
-                Some(scalar.text())
-            }
-        }
-    }
-
-    /// The tag's whole non-negative number, or `None` when it is absent or not
-    /// one.
-    ///
-    /// A numeric string counts, so a hand-written lock still reads. A float, a
-    /// boolean and a list do not: rounding one would change the track number a
-    /// client sees.
-    #[must_use]
-    pub fn number(&self, name: &str) -> Option<u64> {
-        match self.0.get(name)? {
-            TagValue::Scalar(TagScalar::Int(number)) => u64::try_from(*number).ok(),
-            TagValue::Scalar(TagScalar::String(text)) => text.parse().ok(),
-            TagValue::Scalar(TagScalar::Float(_) | TagScalar::Bool(_))
-            | TagValue::List(_) => None,
-        }
+        self.0.get(name)?.text().map(str::to_string)
     }
 }
 
@@ -350,14 +290,14 @@ impl<'de> Deserialize<'de> for Tags {
 
         for (name, value) in raw {
             let bad_value = value.to_string();
-            match TagValue::try_from_value(value) {
-                Ok(Some(tag)) => {
+            match tag_value_from_json(value) {
+                Ok(tag) => {
                     tags.insert(name, tag);
                 }
-                Ok(None) => {}
                 Err(reason) => {
                     return Err(de::Error::custom(format!(
-                        "tag '{name}': {reason}, got {bad_value}"
+                        "tags.{name}: {}, got {bad_value}",
+                        reason.reason()
                     )));
                 }
             }

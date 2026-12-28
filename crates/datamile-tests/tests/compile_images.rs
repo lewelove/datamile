@@ -236,7 +236,7 @@ fn read_image_returns_the_header_and_reuses_the_probe_cache() -> Result<()> {
             local info = d.fs.read_image(ctx.path .. "/cover.png")
             return info and info.width .. "x" .. info.height .. " " .. info.format
         end)
-        album.tag("alias", function(ctx)
+        album.info("alias", function(ctx)
             return datamile.fs.read_image(ctx.path .. "/cover.png").width
         end)
         album.tag("photo", function(ctx)
@@ -248,7 +248,7 @@ fn read_image_returns_the_header_and_reuses_the_probe_cache() -> Result<()> {
 
     let lock = album_lock(&env)?;
     assert_eq!(lock["album"]["tags"]["probe"], json!("8x8 png"));
-    assert_eq!(lock["album"]["tags"]["alias"], json!(8));
+    assert_eq!(lock["album"]["info"]["alias"], json!(8));
     assert_eq!(media::object_count(env.cache())?, 1, "one probe file");
 
     let cover = env.library().join("A/cover.png");
@@ -377,7 +377,7 @@ fn read_image_returns_nil_for_anything_that_is_not_an_image() -> Result<()> {
 #[test]
 fn read_image_is_reprobed_on_the_next_compile() -> Result<()> {
     let env = image_run(
-        r#"album.tag("width", function(ctx)
+        r#"album.info("width", function(ctx)
             return d.fs.read_image(ctx.path .. "/cover.png").width
         end)"#,
     )?;
@@ -385,12 +385,12 @@ fn read_image_is_reprobed_on_the_next_compile() -> Result<()> {
     let loaded = datamile_domain::load_config_only(&env.config_path())?;
 
     let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
-    assert_eq!(lock["album"]["tags"]["width"], json!(8));
+    assert_eq!(lock["album"]["info"]["width"], json!(8));
 
     env.copy_image("wide_10x3.png", "library/A/cover.png")?;
 
     let lock = media::preview_lock_on(&loaded, &env, "album", &root)?;
-    assert_eq!(lock["album"]["tags"]["width"], json!(10));
+    assert_eq!(lock["album"]["info"]["width"], json!(10));
 
     Ok(())
 }

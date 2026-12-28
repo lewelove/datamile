@@ -28,7 +28,7 @@ Every Filter, Facet, and Order declares `reads`. A read is a lock-rooted
 locator whose first step names a Media type.
 
 ```lua
-d.filter("owned", { reads = "album.objects.info", match = ... })
+d.filter("owned", { reads = "album.info.owned", match = ... })
 d.facet("genre", { reads = { "album.tags.genre", "book.tags.genre" }, select = ... })
 d.order("alpha", { reads = { "album.tags.album", "book.tags.title" }, sort = ... })
 ```
@@ -50,8 +50,8 @@ fails the load.
 
 ```lua
 d.filter("owned", {
-    reads = "album.objects.info",
-    match = function(info) return info.owned end,
+    reads = "album.info.owned",
+    match = function(owned) return owned end,
 })
 ```
 

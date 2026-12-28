@@ -52,7 +52,7 @@ An Action carries a name and a `run` function. Presets carry Action labels, desc
 
 ## One run, every target
 
-The resolver maps every request target to one context target and calls `run(ctx)` once.
+The resolver maps every request target to one context target and calls `run(ctx)` once. A daemon Action runs with the execution working directory set to the canonical configuration directory. The CLI `x` command sets it to its own working directory (`clients/cli.md`).
 
 - Request order is preserved.
 - Duplicate targets keep their positions.

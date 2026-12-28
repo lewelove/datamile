@@ -22,7 +22,7 @@ local album = d.media("album", {
 
 album.image("main", function(ctx)
   return {
-    sources = d.fs.joinpath(ctx.path, "cover.png"),
+    sources = d.fs.abspath("cover.png"),
     edit = { fit = { "crop", 500, 500 } },
   }
 end)
@@ -65,10 +65,12 @@ Example spec with a filter:
 
 ## Source resolution
 
-A non-empty source path is absolute or a `~/...` path. A relative source
-fails the compile and names the owner, the image namespace, and the source
-path. Empty strings are skipped. The absolute path canonicalizes; `~user`
-is not expanded.
+Image hooks run in the Entity compile working directory, so a relative
+`d.fs` path inside the hook resolves from the Entity root. A source path is
+an output path: a non-empty source is absolute after expanding a leading
+`~` or `~/...`. A relative source fails the compile and names the owner,
+the image namespace, and the source path. Empty strings are skipped. The
+absolute path canonicalizes; `~user` is not expanded.
 
 - A source that is missing or not a regular file is skipped; it produces
   no image entry. A source that fails decode or read is also skipped.

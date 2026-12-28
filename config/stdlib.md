@@ -1,6 +1,6 @@
 # Standard library
 
-Owns: the d.* function set with argument and return contracts, its three install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
+Owns: the d.* function set with argument and return contracts, the execution working directory, its four install seams, the per-VM read memo, the isolated environment runtime, and Lua-to-JSON value conversion.
 Code homes: crates/datamile-stdlib
 
 The standard library is the `d` table installed into every Lua VM. It
@@ -24,6 +24,10 @@ is owned by `playback/playback.md`.
    call Lua.
 3. `install_isolated_env(lua, hooks)` installs the user environment and
    the `on_load` hook called for every loaded script path.
+4. `set_working_dir(lua, dir)` sets the VM execution working directory.
+   `dir` is an absolute canonical path. A new VM starts with the host
+   process working directory. The host sets the directory for each
+   execution scope and restores the previous value after a nested scope.
 
 A VM without `install_isolated_env` fails `exec_in_env` with
 `install_isolated_env has not run on this VM`.
@@ -52,12 +56,13 @@ it. Entries are keyed by `(kind, canonical path)` and hold a copy of the
 Lua value. Kinds used by the library are `json`, `toml`, `audio`, and
 `image`.
 
-`read_memoized(lua, kind, path, compute)` expands a leading `~`, requires
-an absolute path, canonicalizes it, calls `on_read` with the canonical path,
-returns the memo value on a hit, and otherwise computes, converts, stores
-in the memo, and returns. The `on_read` hook runs before the memo lookup so a compile guard
-can refuse a cached path. Without `enable_memo`, nothing is stored and
-every read computes.
+`read_memoized(lua, kind, path, compute)` resolves the path through the
+`d.fs` path rule, calls `on_read` with the resolved absolute path, returns
+the memo value on a hit, and otherwise computes, converts, stores in the
+memo, and returns. An existing file uses its canonical path as the memo
+key. The `on_read` hook runs before the memo lookup so a compile guard can
+refuse a cached path. Without `enable_memo`, nothing is stored and every
+read computes.
 
 The memo belongs to one VM and dies with it. It is separate from the
 `d.get` path memo described in `engine/runtime.md`.
@@ -221,36 +226,67 @@ Path functions:
 | `d.fs.dirname(file)` | Drops the last component; a relative bare name returns `.`. |
 | `d.fs.joinpath(...)` | Joins non-`nil` string parts with `/`, collapsing repeats; `nil` and `""` parts are skipped. All empty yields `""`. |
 | `d.fs.normalize(path, [opts])` | `opts.expand_env` defaults true. Expands `$VAR`, `${VAR}`, and `~`, then collapses `.` and `..` lexically. |
-| `d.fs.abspath(path, [opts])` | Resolves `path` against the process working directory; `opts.cwd` sets the base. |
+| `d.fs.abspath(path, [opts])` | Resolves `path` against the execution working directory; `opts.cwd` sets the base. |
 | `d.fs.relpath(base, target)` | The relative path when `target` is under `base` (`.` for equal), else `nil`. Never returns `..`. |
-| `d.fs.parents(start)` | Iterator over parent directories up to the root. |
+| `d.fs.parents(start)` | Resolves `start` against the execution working directory and iterates its absolute parent directories up to the root. |
 
-Path-taking `d.fs` I/O calls require an absolute path or a `~/...` path:
-`exists`, `read`, `read_lines`, `read_dotenv`, `read_json`, `read_toml`,
-`read_audio`, `read_image`, `files`, `dirs`, and the `dir` argument of
-`roots`. A non-empty relative path fails and names the call and the path.
-An empty path keeps the missing rule of that call. The engine expands a
-leading `~` or `~/...`, requires an absolute path, and canonicalizes it
-before the call. `joinpath`, `basename`, `dirname`, `normalize`, `abspath`,
-and `relpath` are string tools and accept relative text. `abspath` is the
-explicit way to resolve a relative path against the working directory.
+### Execution working directory
+
+A Lua VM has one execution working directory. The host sets it through
+`set_working_dir` for the current execution scope. Relative paths passed
+to `d.fs` resolve against it, and the host process working directory is
+not consulted after the host sets it.
+
+A `d.fs` path argument resolves in this order:
+
+1. Expand a leading `~` or `~/...` to the home directory. `~user` is not
+   expanded.
+2. Join a relative path to the execution working directory.
+3. Normalize `.` and `..` lexically, so the result is an absolute path.
+4. Canonicalize the longest existing prefix and append the missing suffix.
+   An existing path therefore resolves symlinks, and a missing path still
+   has an absolute resolved path.
+
+The resolved path is passed to `on_read`, recorded as a dependency path,
+and used as the memo key when the file exists. A missing path follows the
+call's missing rule: `exists` returns false, readers return `nil`, and
+traversal returns an empty list. An absent or blank path does not enter
+these steps; the call applies its own absent or blank rule.
+
+With working directory `/music/SAW 85-92`:
+
+```lua
+d.fs.read_audio("01.flac")            -- reads /music/SAW 85-92/01.flac
+d.fs.exists("../covers/x.jpg")        -- resolves /music/covers/x.jpg
+d.fs.files(".", { paths_only = true }) -- absolute entries under /music/SAW 85-92
+d.fs.abspath("cover.png")             -- /music/SAW 85-92/cover.png
+```
+
+`d.fs.joinpath`, `basename`, `dirname`, `normalize`, and `relpath` are
+string tools. They do not read the execution working directory. `abspath`
+uses it when `opts.cwd` is absent.
+
+### Traversal
 
 Traversal functions share one result shape. `files(dir, [opts])` lists
 files and `dirs(dir, [opts])` lists subdirectories. Options: `recursive`,
 `paths_only`, and for files `ext` (a string or list of extensions).
 Extensions match the file extension case-insensitively without a leading
 dot; an empty list matches every file. A missing directory or a
-non-directory returns an empty list. Entries sort
+non-directory returns an empty list. `files` and `dirs` resolve `dir`
+through the `d.fs` path rule and return absolute entry paths. Entries sort
 in natural string order. Without `paths_only`, a file entry carries
 `path`, `name`, `mtime`, `stem`, `ext`, `byte_size`; a directory entry
 carries `path`, `name`, `mtime`. Traversal calls `allow_entry` on each
 entry; a refused directory hides its whole subtree.
 
-`roots(dir, marker, [opts])` returns the canonical directories below `dir`
-that hold `marker`. `marker` is a non-empty relative marker string or a
+`roots(dir, marker, [opts])` resolves `dir` through the `d.fs` path rule
+and returns the canonical directories below `dir` that hold `marker`. `marker` is a non-empty relative marker string or a
 non-empty flat list; a leading `/` or a `.` or `..` part fails. Results
 sort in natural string order and hold no repeats. `opts.prune = true` does
 not walk below a matched directory. Marker comparison is exact.
+
+### Domain readers
 
 The domain adds two readers to the installed `d.fs` table after the
 standard library installs: `d.fs.read_audio` and `d.fs.read_image`. Both
@@ -258,7 +294,7 @@ return `nil` for an absent path.
 
 | Call | Rule |
 | --- | --- |
-| `d.fs.exists(path)` | Absent or blank returns false. Otherwise expands `~`, calls `on_read`, and tests existence. |
+| `d.fs.exists(path)` | Absent or blank returns false. Otherwise resolves the path through the execution working directory, calls `on_read` with the resolved path, and tests existence. |
 | `d.fs.read(path)` | Absent or blank returns `nil`. Missing file returns `nil`. Other read errors propagate. |
 | `d.fs.read_lines(path)` | Reads text, trims each line, drops empty lines and lines starting with `#`. Missing returns an empty list. |
 | `d.fs.read_dotenv(path)` | Parses a `.env` file into a string map. Missing returns `nil`. |
@@ -283,7 +319,7 @@ program).
 `opts` keys: `cwd`, `env`, `clear_env`, `stdin`, `stdin_mode`, `stdio`,
 `stdout`, `stderr`, `timeout`, `detach`. An unknown key fails.
 
-- `cwd` expands `~`. `env` merges into the child environment;
+- `cwd` defaults to the execution working directory and expands `~`. `env` merges into the child environment;
   `clear_env = true` starts empty.
 - `stdio`, `stdout`, and `stderr` accept `"pipe"`, `"inherit"`, `"null"`,
   or `true` (pipe) and `false` (null). Synchronous defaults: stdout and

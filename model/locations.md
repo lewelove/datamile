@@ -13,9 +13,10 @@ Media types, the same path may have one owner in each type.
 
 ## Path admission
 
-A path admitted to compile or a Lock is absolute after expanding a leading
-`~` or `~/...`. `~user` is not expanded. A relative path fails and names the
-owner, the field or hook, and the raw path.
+A path that a hook returns for a Location or a Lock source is absolute
+after expanding a leading `~` or `~/...`. `~user` is not expanded. A
+relative path fails and names the owner, the field or hook, and the raw
+path.
 
 The engine canonicalizes the absolute path, resolving `.`, `..`, and
 symlinks, before storing it or passing it to another hook. The canonical
@@ -28,6 +29,10 @@ sources, and Locks.
 - Stored Lock paths are canonical absolute paths. The Lock parser refuses
   relative and `~` paths. Index ingest canonicalizes an absolute stored
   path before keeping it in the Entity record.
+
+A `d.fs` call resolves its path argument against the execution working
+directory; see `config/stdlib.md`. A path returned by `d.fs` becomes an
+admitted path only when a hook returns it for a Location or Lock source.
 
 ## Absolute paths
 

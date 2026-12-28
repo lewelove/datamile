@@ -20,6 +20,22 @@ set to the context of the parent Entity or Node. The `ctx` hook runs first.
 A write to a reserved name fails and names the owner and the reserved name.
 The three computed maps are absent while the `ctx` hook runs.
 
+While an Entity compiles, the execution working directory is its canonical
+Entity root directory. It stays the same for the root Entity and every Node
+in its tree. A relative `d.fs` path resolves from the Entity root. Output
+paths returned by hooks still follow `model/locations.md`.
+
+```lua
+local track = d.node("track", {
+  select = function(ctx)
+    return d.fs.files(".", { ext = "flac", paths_only = true })
+  end,
+})
+track.tag("note", function(_ctx)
+  return d.fs.read("notes.txt") -- reads <Entity root>/notes.txt
+end)
+```
+
 After the `ctx` hook, the engine installs the three computed maps. Reading
 a field name runs that field hook on first read. The result is checked
 against the shape rules in `model/lock.md`, then cached, including `nil`.
@@ -85,11 +101,11 @@ For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 
 - A table result is a list: its array entries are the items, in order.
   A single non-nil non-table value is one item. `nil` produces no node.
-- A string item is a path. It is absolute or a `~/...` path. A relative
-  item fails and names the node owner, `select`, and the raw path. The
-  absolute path canonicalizes and records the canonical location. An
-  absolute path that does not exist fails `node select returned a missing
-  path: <raw>`.
+- A string item is a path that is absolute after expanding a leading `~`
+  or `~/...`. A relative item fails and names the node owner, `select`,
+  and the raw path. The absolute path canonicalizes and records the
+  canonical location. An absolute path that does not exist fails `node
+  select returned a missing path: <raw>`.
 - A table item becomes a virtual node. The table is `ctx.item`, and the
   node inherits the parent path.
 - Any other type fails `node select returned <type>, expected a path or a

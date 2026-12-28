@@ -201,7 +201,9 @@ their argv position relative to each other, duplicates included:
    Locks, targets, the `--` options, and `isatty` set from whether stdin is
    a terminal. Every `d.mpd` call goes to the daemon MPD service through the
    session (`playback/playback.md`). The Action keeps the caller's terminal
-   and working directory.
+   and working directory. The VM execution working directory is the CLI
+   process working directory, so a relative `d.fs` path reads from the
+   caller directory.
 4. An Action error prints `error: <error chain>` and exits 1. Success exits
    0. Closing the connection ends the session.
 
@@ -225,7 +227,10 @@ option; its configuration is the daemon's committed configuration.
 3. The command runs `CODE` in that configuration VM after global promotion.
    The loaded declarations, `init.lua` globals, and `<dir>/?.lua` on
    `package.path` are visible. It compiles `CODE` verbatim as a Lua statement
-   chunk and runs it once. No `return` is prepended.
+   chunk and runs it once. No `return` is prepended. Before `CODE` runs, the
+   VM execution working directory is the CLI process working directory, so
+   `d.fs.read_audio("01.flac")` reads from the directory that ran the
+   command.
 4. The command itself prints nothing. `print()` writes to stdout. A
    `d.system` child writes where its `stdio` option sends it. Return values are
    discarded. Values are not converted to JSON or strings.

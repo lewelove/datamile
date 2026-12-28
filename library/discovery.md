@@ -17,7 +17,7 @@ A Media root definition is a table. These fields carry a fixed meaning:
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `init` | string | Required, non-empty. Absolute path, or `~/...` path, of the directory the root scans. |
+| `init` | string | Required, non-empty. Absolute path, or a `~` or `~/...` path, of the directory the root scans. |
 | `select` | function | Required. Takes the `init` path, returns the Entity root directories. |
 | `id` | function | Required. Takes the entity `ctx`, returns the Entity id. |
 | `ctx` | function | Optional. Takes and mutates the entity `ctx` before computed fields and `id`. |
@@ -93,7 +93,9 @@ For every Media root, in declaration order:
    be an absolute path: <init>`. A value that is not an existing directory
    fails `d.media '<name>' init is not a directory: <init>`.
 2. Call `select(canonical_init)` in Lua. It returns a list of paths. A
-   non-list return fails `select must return a list of paths`.
+   non-list return fails `select must return a list of paths`. While
+   `select` runs, the execution working directory is `canonical_init`; a
+   relative `d.fs` path inside `select` resolves from it.
 3. Admit each returned path: expand a leading `~` or `~/...`, require an
    absolute path, and canonicalize it. A relative path fails and names
    `d.media '<media_type>'`, `select`, and the raw path. A path that

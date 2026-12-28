@@ -51,6 +51,9 @@ Failures:
 - Two globals exist: `datamile` and `d`, the same table. `REGISTRY` is a
   table with named fields for the declarations and holds `config_dir`, the
   configuration directory path.
+- While `init.lua` and the chunks it loads run, the execution working
+  directory is the canonical configuration directory. A relative `d.fs`
+  path in configuration code resolves from it.
 - After `init.lua` finishes, its globals are promoted to the configuration
   baseline. Entity hooks see them but do not overwrite them.
 

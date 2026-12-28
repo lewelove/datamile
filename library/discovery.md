@@ -29,13 +29,12 @@ optional, and `init` and `id` unused. `sort`, when present, must be a
 function.
 
 The `tag`, `info`, and `object` methods take a name and a function. A `tag`
-or `object` name is a non-empty string. An `info` name matches `[a-z0-9_]+`
-and is not all digits (the character rule from `config/config.md`). A name
-may repeat across methods, and each map keeps its own hook. A bad name or
-hook fails and names the owner (`d.media '<name>'` or `d.node '<name>'`),
-the method, and the name. A second call for the same method and name
-replaces the earlier hook. The `image` method and its namespace rules are in
-`library/images.md`.
+or `object` name is a non-empty string. An `info` name follows the Info
+name rule in `model/lock.md`. A name may repeat across methods, and each
+map keeps its own hook. A bad name or hook fails and names the owner
+(`d.media '<name>'` or `d.node '<name>'`), the method, and the name. A
+second call for the same method and name replaces the earlier hook. The
+`image` method and its namespace rules are in `library/images.md`.
 
 ```lua
 d.media("album", {

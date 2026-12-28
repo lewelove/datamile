@@ -129,7 +129,8 @@ Example:
 ## Info
 
 Info is a JSON object of info name to info value. Names serialize in byte
-string order.
+string order. An info name is a non-empty string matching `[a-z0-9_]+` that
+is not all digits.
 
 - An info value is a scalar or a non-empty list of scalars of one kind.
   A scalar is a string, an integer, a finite float, or a boolean. Integer
@@ -150,7 +151,7 @@ The `Info` value has two readers:
 | Call | Result |
 | --- | --- |
 | `text(name)` | A string unchanged, an integer as decimal text, or a float in JSON number form (`1.0` stays `1.0`). Absent on a boolean or list. |
-| `number(name)` | A non-negative integer from an integer or a string of ASCII digits (`"007"` reads as 7). Absent on a negative integer, float, boolean, list, or other string. |
+| `number(name)` | A non-negative integer from an integer or a string of ASCII digits (`"007"` reads as 7). A digit string above `2^63 - 1` is absent. Absent on a negative integer, float, boolean, list, or other string. |
 
 A boolean or a list is read directly from the Lock.
 
@@ -165,8 +166,11 @@ Example:
 Objects is a JSON object of object name to any JSON value. Object keys
 serialize in recursive byte string order.
 
-- A value stays as the hook returned it. Empty strings, `null`, empty
-  arrays, and empty objects are values and stay in place.
+- An object hook result converts to its JSON tree through the value
+  conversion in `config/stdlib.md`. The cached value and the Lock value are
+  that JSON tree.
+- Empty strings, `null`, empty arrays, and empty objects are values and
+  stay in place.
 - A `nil` object hook result leaves that object name absent.
 - A non-finite number in an object hook result fails with `object numbers
   must be finite` and names the field.
@@ -233,19 +237,21 @@ way for every Entity.
 ## Error identifiers
 
 The lock error set is `Read`, `RelativeLocation`, `RelativeNodeLocation`,
-`Json`, `MediaTypeMismatch`, `InvalidTargetPath`, `ReadOnly`, and `Write`.
-A message names the path, the Media type, the Entity id, and the bad value
-where each applies. The JSON parse error from `Json` carries the parser
-message for a malformed file. The Tags and Info rules run on a hook result,
-on a compiled Lock, and on a stored Lock read. A stored Lock that breaks
-one fails with `Json` and names the map, field, and value.
+`Parse`, `Shape`, `MediaTypeMismatch`, `InvalidTargetPath`, `ReadOnly`, and
+`Write`. A message names the path, the Media type, the Entity id, and the
+bad value where each applies. `Parse` means the file is not valid JSON
+text. Its message carries the parser error with line and column. `Shape`
+means the file is valid JSON but a value or field breaks a rule in this
+document. Its message names the map or field and the bad value. The Tags
+and Info rules run on a hook result, on a compiled Lock, and on a stored
+Lock read. A stored Lock that breaks one fails with `Shape`.
 
 ## Boundaries
 
 - `model/locator.md` owns the step and locator syntax and the
   lock-rooted split.
-- `model/locations.md` owns absolute Location paths, canonicalization, and
-  path owner uniqueness.
+- `model/locations.md` owns path admission, absolute Location paths,
+  canonicalization, and path owner uniqueness.
 - `library/compile.md` owns how a compile produces the Lock and its
   source files.
 - `library/images.md` owns image addresses and master rendering.

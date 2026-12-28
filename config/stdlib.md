@@ -250,8 +250,10 @@ A `d.fs` path argument resolves in this order:
 The resolved path is passed to `on_read`, recorded as a dependency path,
 and used as the memo key when the file exists. A missing path follows the
 call's missing rule: `exists` returns false, readers return `nil`, and
-traversal returns an empty list. An absent or blank path does not enter
-these steps; the call applies its own absent or blank rule.
+traversal returns an empty list. A blank path is `nil`, an empty string, or
+a whitespace-only string. A blank path does not enter these steps; the call
+applies its own absent or blank rule. Any other relative path goes through
+the steps.
 
 With working directory `/music/SAW 85-92`:
 

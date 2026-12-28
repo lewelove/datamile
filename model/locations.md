@@ -5,9 +5,8 @@ Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-logic,
 
 A Location is the path from the Lock to the outside world. Every non-virtual
 Location stores a canonical absolute path. The Lock parser checks that a path
-is absolute; the compiler and index ingest canonicalize it. Owner entries
-store the canonical path for lookup; the Entity record keeps the location path
-as the Lock holds it. Within one Media
+is absolute. The compiler and index ingest canonicalize it before it enters
+the Entity record and the owner lookup. Within one Media
 type, one canonical path has at most one non-virtual owner Target. Across
 Media types, the same path may have one owner in each type.
 
@@ -92,10 +91,6 @@ An unknown path and a remote URL both have an empty owner list. Locations cover 
 ## Path lookup
 
 The Entity index derives the owner lookup directly. A path lookup returns every owner, one per Media type, and the client chooses the owner for its own Media type. Actions resolve targets through the same owner uniqueness rule.
-
-## Relative path rejection
-
-The lock parser refuses a relative Node Location path. The error names the Media type, the Entity id, the relative path, and says that the Lock must be recompiled. Running Compile writes every non-virtual Location as a canonical absolute path.
 
 ## Boundaries
 

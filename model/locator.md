@@ -67,7 +67,7 @@ A well-formed read that lands nowhere gives `nil` at runtime. For example, `albu
 - The Locator owns locator and step syntax and the pure `expand_locator` split.
 - `engine/view.md` owns the `branches` projection and the `tree` value.
 - `config/actions.md` owns the action target `{ media, id, steps? }` and the action context.
-- `model/locations.md` owns Location paths, canonicalization, and owner uniqueness.
+- `model/locations.md` owns path admission, Location paths, canonicalization, and owner uniqueness.
 - A locator names one exact path. To apply a rule to every element of a list, name the list itself.
 - Steps are syntax-checked. Values are read from the Lock shape. A missing value stays absent or `nil`.
 - An index of `0` or above `2^53 - 1` is always an error. A leading zero in an index is an error.

@@ -121,7 +121,7 @@ These belong to the spec or code:
 - error message prose when only the identifier is contract;
 - migration steps, rejected alternatives, accepted trade-offs, and out-of-scope
   items;
-- pre-existing design debt that no changed fact names or depends on.
+- pre-existing design debt that no changed fact names or touches.
 
 Design states what must be true for a caller or reviewer. Code names, local
 flow, and test mechanics live where they are implemented.

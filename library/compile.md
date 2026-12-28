@@ -60,10 +60,11 @@ and a later read returns `nil` from the cache.
   yields copies of the values that are present.
 
 A tag hook result is `nil` or a value in the Tags shape. An info hook result
-is `nil` or a value in the Info shape. An object hook result is `nil` or any
-JSON value. Its value is cached as returned, so a reader and the Lock see
-the same value. A hook result outside its shape fails the compile when its
-hook runs and names the owner and the field.
+is `nil` or a value in the Info shape. An object hook result is `nil` or a
+Lua value. The value conversion in `config/stdlib.md` produces its JSON
+tree, which is cached before any read, so a reader and the Lock see the
+same tree. A hook result outside its shape fails the compile when its hook
+runs and names the owner and the field.
 
 ## Entity compile
 
@@ -251,7 +252,7 @@ After a compile, the result enters the Entity index:
 - `library/discovery.md` owns the Entity root list, `select` at root
   level, and the `id`/`select` presence checks.
 - `model/lock.md` owns the Lock fields, value rules, and write contract.
-- `model/locations.md` owns owner uniqueness and canonical paths.
+- `model/locations.md` owns path admission, owner uniqueness, and canonical paths.
 - `library/images.md` owns the image hook result shape, master rendering,
   and address rule.
 - `library/storage.md` owns `FileStat` and `FileStamp`, path expansion and

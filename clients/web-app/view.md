@@ -235,7 +235,8 @@ session frame arrives, the app shows no placeholder. An item whose `owners`
 list is empty shows the placeholder `—` in each Entity display field. An item
 with at least one owner reads each Entity display field from its matching
 tree entry and track fields. When the tree entry or field is absent, that
-field is empty until a later View update supplies the value. Session item
+field is empty until a later View update supplies the value. A `null` value
+in a tree field displays as empty, the same as an absent field. Session item
 `tags` are never rendered as Entity data.
 
 The app sends a new `"queue"` request only when the set of owned album ids

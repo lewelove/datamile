@@ -27,6 +27,9 @@ does not use it to decide a finding.
 
 - Report findings in the changed documents, their direct references, and any
   design document that names a changed or deleted identifier.
+- Every review uses the total range diff from the fixed base commit to the
+  current head. All commits since the base are read as one diff. Never scope a
+  review to the latest commit or to a subset of the range commits.
 - Use `design/README.md` for the contract definition, what stays out of design,
   and implementation seam names. Do not restate those boundaries here.
 - A blocker must meet one test:
@@ -69,23 +72,29 @@ separately.
 
 ## Output
 
-| Class | File:line | Issue | Fix |
-| --- | --- | --- | --- |
-
 Classes:
 
 - **blocker**: meets one blocker test in Rules.
 - **spec-note**: belongs in the change spec, trade-offs, or test seams.
 - **code-note**: belongs in implementation or tickets.
 
-Mark each row as added, changed, or deleted. For added or changed text, cite the
-line in the current design file. For a deleted rule, quote the deleted text from
-the range diff and name the file it was deleted from.
+Present each blocker to the user as a numbered item in this shape:
+
+| Finding | Why is it a real blocker |
+| --- | --- |
+| file:line and added, changed, or deleted. For a deleted rule, quote the deleted text from the range diff and name the file. | the blocker test from Rules that it meets. |
+
+Concrete example: a JSON, Lua, or wire example that shows the conflict or
+missing behavior and the differing results.
+
+Fix: the concrete change that closes it.
+
+Report spec notes and code notes separately. They are not blockers.
 
 Blockers return to design edits. Spec and code notes go to the spec or tickets.
 A review round ends when its findings are classified. After a blocker fix, run
-one closure review over the closed blockers and the fix diff only. Do not start
-a new audit of unchanged text. The design is ready for
+one closure review that checks the closed blockers against the total range diff
+only. Do not start a new audit of unchanged text. The design is ready for
 `/to-spec` when no blocker remains and every deleted line in the range is either
 replaced by a target rule or recorded as an intended removal. Design edits may
 be reviewed again while the design is changing. Freezing the design for

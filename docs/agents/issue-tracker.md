@@ -19,8 +19,8 @@ setup and the `Change gate`.
   change-specific decisions, test seams, and out of scope. It points at the
   design sections it moves instead of copying the model.
 - `tickets/` is a local Git-ignored folder holding the `/to-tickets` work set
-  for one picked spec: one file per vertical slice, numbered from `01` in
-  dependency order.
+  for one or more selected specs: one file per vertical slice, numbered from
+  `01` in dependency order.
 
 The spec stays on the `specs` branch as the review reference until the user asks
 to remove it; Git history keeps it after removal. Local ticket files are deleted
@@ -35,8 +35,9 @@ The normal flow moves in one direction:
 2. A design session edits the target under `design/`.
 3. The user pins a design head after design review.
 4. `/to-spec` writes `specs/<change>.md` for that pinned range.
-5. The user picks one spec.
-6. `/to-tickets` writes local tickets for that spec.
+5. The user selects one or more specs.
+6. `/to-tickets` writes local tickets for the selected specs. Several specs
+   can share one ticket set when their changes have dependencies.
 7. `/implement` lands code commits on a code branch, and `/code-review`
    checks them.
 8. Landed code becomes the new starting point.
@@ -61,16 +62,18 @@ design. Tickets drive code changes and review.
   each covers its own domain.
 - A rule deleted by the design diff orders a removal inside the spec's scope. A
   value the design never stated does not order a change.
-- `/to-tickets`: the user picks one spec under `specs/` and runs the skill. The
-  skill quizzes the user, then writes one local file per vertical slice in
-  dependency order: `tickets/01-<slug>.md` through `tickets/<NN>-<slug>.md`.
-  Reading the code is required. Use the `/to-tickets` local template.
+- `/to-tickets`: the user selects one or more specs under `specs/` and runs
+  the skill. The skill quizzes the user, then writes one local file per
+  vertical slice in dependency order: `tickets/01-<slug>.md` through
+  `tickets/<NN>-<slug>.md`. Tickets for several selected specs can be written
+  together in one dependency order. Reading the code is required. Use the
+  `/to-tickets` local template.
 - `/implement` works one ready ticket on a code branch in a fresh context.
   Every ticket follows `CODING_STANDARDS.md`, writes failing tests first, and
   closes with `/code-review`. `/implement-spec` may work the full ticket
   frontier when requested.
-- `/code-review` checks the diff against the picked spec, the design, and the
-  coding standards. It does not read local tickets. Run it after each ticket.
+- `/code-review` checks the diff against the selected spec or specs, the
+  design, and the coding standards. It does not read local tickets. Run it after each ticket.
   The final review checks the whole change before landing.
 
 When implementation shows that the design is unclear, contradictory, or
@@ -84,8 +87,8 @@ updates follow the ticket flow. Code must not silently diverge from `design/`.
 
 For `tickets/<NN>-<slug>.md`:
 
-1. Read the picked `specs/<change>.md` and the `design/` sections it
-   references.
+1. Read the selected `specs/<change>.md` or specs and the `design/` sections
+   they reference.
 2. Read the local ticket file.
 3. Check that every `Blocked by:` dependency is done before starting.
 
@@ -111,8 +114,8 @@ Every ticket follows `CODING_STANDARDS.md` and the values in `AGENTS.md`:
 1. Write failing tests first and observe them failing.
 2. Run `/code-review` after the ticket.
 3. Mark the local ticket done after its acceptance criteria pass.
-4. Follow the `AGENTS.md` `Change gate`. Run its aggregated lint checks and
-   scoped tests after the last ticket, not per ticket.
+4. Follow the `AGENTS.md` `Change gate`. Run all its lint checks between
+   tickets. Run scoped checks often while you work.
 
 Treat `/code-review` findings that contradict the natural ticket flow as noise
 while moving between tickets. Weigh them fully when finalizing the spec and the

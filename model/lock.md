@@ -1,6 +1,6 @@
 # Lock
 
-Owns: the Lock envelope, entity and node fields, tag, info, and object normalization, image and node entry shapes, locator re-exports, the lock write contract, and lock error identifiers.
+Owns: the Lock envelope, entity and node fields, tag, info, and object value rules, image and node entry shapes, locator re-exports, the lock write contract, and lock error identifiers.
 Code homes: crates/datamile-lock
 
 A Lock is the compiled plain-JSON record of one Entity. It is the only
@@ -162,16 +162,14 @@ Example:
 
 ## Objects
 
-Objects is a JSON object of object name to any JSON value. Keys sort
-recursively in byte string order. This normalization runs on write and on
-read:
+Objects is a JSON object of object name to any JSON value. Object keys
+serialize in recursive byte string order.
 
-- Empty strings, `null`, empty objects, and empty arrays are removed from
-  objects and arrays.
-- An object entry that becomes empty is dropped.
-
-A non-finite number in an object hook result fails with `object numbers
-must be finite` and names the field.
+- A value stays as the hook returned it. Empty strings, `null`, empty
+  arrays, and empty objects are values and stay in place.
+- A `nil` object hook result leaves that object name absent.
+- A non-finite number in an object hook result fails with `object numbers
+  must be finite` and names the field.
 
 ## Images
 

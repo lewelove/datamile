@@ -21,8 +21,8 @@ A write to a reserved name fails and names the owner and the reserved name.
 The three computed maps are absent while the `ctx` hook runs.
 
 After the `ctx` hook, the engine installs the three computed maps. Reading
-a field name runs that field hook on first read. The result is validated
-and normalized as `model/lock.md` states, then cached, including `nil`.
+a field name runs that field hook on first read. The result is checked
+against the shape rules in `model/lock.md`, then cached, including `nil`.
 Each hook runs at most once per Entity or Node. A later read returns the
 cached value. A `nil` hook result leaves that field absent from the Lock,
 and a later read returns `nil` from the cache.
@@ -45,10 +45,9 @@ and a later read returns `nil` from the cache.
 
 A tag hook result is `nil` or a value in the Tags shape. An info hook result
 is `nil` or a value in the Info shape. An object hook result is `nil` or any
-JSON value; the Objects normalization in `model/lock.md` runs before the
-value is cached, so a reader and the Lock see the same normalized value.
-A hook result outside its shape fails the compile when its hook runs and
-names the owner and the field.
+JSON value. Its value is cached as returned, so a reader and the Lock see
+the same value. A hook result outside its shape fails the compile when its
+hook runs and names the owner and the field.
 
 ## Entity compile
 
@@ -231,7 +230,7 @@ After a compile, the result enters the Entity index:
 
 - `library/discovery.md` owns the Entity root list, `select` at root
   level, and the `id`/`select` presence checks.
-- `model/lock.md` owns the Lock fields, normalization, and write contract.
+- `model/lock.md` owns the Lock fields, value rules, and write contract.
 - `model/locations.md` owns owner uniqueness and canonical paths.
 - `library/images.md` owns the image hook result shape, master rendering,
   and address rule.

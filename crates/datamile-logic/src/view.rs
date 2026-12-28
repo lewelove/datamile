@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 use datamile_lock::{Locator, Step, Steps, parse_locator};
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::engine::{EntityRecord, LogicEngine};
@@ -22,28 +22,25 @@ use crate::predicate::{
 /// One branch list: a list of `Steps` paths inside the Entity.
 pub type BranchList = Vec<Steps>;
 
-/// The branches of a View request: one list for every target, or one list per
-/// Media type.
+/// The branches of a View request: one branch list per Media type.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Branches {
-    All(BranchList),
-    PerMedia(BTreeMap<String, BranchList>),
+pub struct Branches(BTreeMap<String, BranchList>);
+
+impl Branches {
+    fn get(&self, media: &str) -> Option<&BranchList> {
+        self.0.get(media)
+    }
 }
 
 /// One View request over the one universe `U`.
 ///
 /// An omitted `predicate` means `true`, and an omitted `sequence` means the
 /// builtin identity sequence over `(media_type, id)`.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default)]
 pub struct ViewRequest {
-    #[serde(default)]
     pub predicate: PredicateExpr,
-    #[serde(default)]
     pub sequence: Sequence,
-    #[serde(default)]
     pub split: Option<Split>,
-    #[serde(default)]
     pub branches: Option<Branches>,
 }
 
@@ -113,38 +110,44 @@ impl std::fmt::Display for ViewError {
 
 impl std::error::Error for ViewError {}
 
-impl<'de> Deserialize<'de> for Branches {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = Value::deserialize(deserializer)?;
-        parse_branches(&value).map_err(D::Error::custom)
-    }
+fn request_object(value: &Value) -> Result<&Map<String, Value>> {
+    let Value::Object(map) = value else {
+        bail!("request body: expected an object, got {}", json_type(value));
+    };
+    Ok(map)
 }
 
-fn parse_branches(value: &Value) -> Result<Branches> {
-    match value {
-        Value::Array(items) => Ok(Branches::All(parse_branch_list(items, "branches")?)),
-        Value::Object(map) => {
-            let mut per_media = BTreeMap::new();
-            for (media, paths) in map {
-                let field = field_path("branches", media);
-                let Value::Array(items) = paths else {
-                    bail!(
-                        "{field}: expected a list of steps lists, got {}",
-                        json_type(paths)
-                    );
-                };
-                per_media.insert(media.clone(), parse_branch_list(items, &field)?);
-            }
-            Ok(Branches::PerMedia(per_media))
-        }
-        other => bail!(
-            "branches: expected a list or an object, got {}",
-            json_type(other)
-        ),
+fn reject_unknown_top_level_keys(map: &Map<String, Value>) -> Result<()> {
+    let mut unknown: Vec<&String> = map
+        .keys()
+        .filter(|key| {
+            !matches!(
+                key.as_str(),
+                "predicate" | "sequence" | "split" | "branches"
+            )
+        })
+        .collect();
+    unknown.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    if let Some(key) = unknown.first() {
+        bail!("unknown field `{key}`");
     }
+    Ok(())
+}
+
+fn parse_map_field<T: DeserializeOwned>(
+    map: &Map<String, Value>,
+    field: &str,
+) -> Result<Option<T>> {
+    let Some(value) = map.get(field) else {
+        return Ok(None);
+    };
+    T::deserialize(value).map(Some).map_err(anyhow::Error::from)
+}
+
+fn sorted_branch_entries(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+    entries.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    entries
 }
 
 fn parse_branch_list(items: &[Value], field: &str) -> Result<BranchList> {
@@ -196,6 +199,73 @@ fn parse_steps(value: &Value, field: &str) -> Result<Steps> {
 }
 
 impl LogicEngine {
+    /// Parses one View request from JSON and checks every field against the
+    /// manifest in the documented order.
+    pub fn parse_view_request(
+        &self,
+        value: &Value,
+    ) -> std::result::Result<ViewRequest, ViewError> {
+        let map = request_object(value).map_err(|error| ViewError::invalid(&error))?;
+        reject_unknown_top_level_keys(map).map_err(|error| ViewError::invalid(&error))?;
+
+        let predicate = parse_map_field(map, "predicate")
+            .map_err(|error| ViewError::invalid(&error))?;
+        let predicate = predicate.unwrap_or_default();
+        self.validate_predicate(&predicate)
+            .map_err(|error| ViewError::invalid(&error))?;
+
+        let sequence = parse_map_field(map, "sequence")
+            .map_err(|error| ViewError::invalid(&error))?;
+        let sequence = sequence.unwrap_or_default();
+        self.validate_sequence(&sequence)
+            .map_err(|error| ViewError::invalid(&error))?;
+
+        let split =
+            parse_map_field(map, "split").map_err(|error| ViewError::invalid(&error))?;
+        if let Some(split) = &split {
+            self.validate_split(split)?;
+        }
+
+        let branches = match map.get("branches") {
+            Some(value) => Some(self.parse_branches_checked(value)?),
+            None => None,
+        };
+
+        Ok(ViewRequest {
+            predicate,
+            sequence,
+            split,
+            branches,
+        })
+    }
+
+    fn parse_branches_checked(
+        &self,
+        value: &Value,
+    ) -> std::result::Result<Branches, ViewError> {
+        let Value::Object(map) = value else {
+            return Err(ViewError::Invalid(format!(
+                "branches: expected an object, got {}",
+                json_type(value)
+            )));
+        };
+        let mut branches = BTreeMap::new();
+        for (media, paths) in sorted_branch_entries(map) {
+            let field = field_path("branches", media);
+            self.ensure_declared_branch_media(media)?;
+            let Value::Array(items) = paths else {
+                return Err(ViewError::Invalid(format!(
+                    "{field}: expected a list of steps lists, got {}",
+                    json_type(paths)
+                )));
+            };
+            let list = parse_branch_list(items, &field)
+                .map_err(|error| ViewError::invalid(&error))?;
+            branches.insert(media.clone(), list);
+        }
+        Ok(Branches(branches))
+    }
+
     /// Evaluates one View over the one universe `U`.
     ///
     /// Every name and shape is checked before any Entity is read, so a bad
@@ -254,16 +324,22 @@ impl LogicEngine {
         &self,
         branches: &Branches,
     ) -> std::result::Result<(), ViewError> {
-        if let Branches::PerMedia(map) = branches {
-            for media in map.keys() {
-                if !self.media_type_is_declared(media) {
-                    return Err(ViewError::Invalid(format!(
-                        "branches: unknown media type '{media}'"
-                    )));
-                }
-            }
+        for media in branches.0.keys() {
+            self.ensure_declared_branch_media(media)?;
         }
         Ok(())
+    }
+
+    fn ensure_declared_branch_media(
+        &self,
+        media: &str,
+    ) -> std::result::Result<(), ViewError> {
+        if self.media_type_is_declared(media) {
+            return Ok(());
+        }
+        Err(ViewError::Invalid(format!(
+            "branches: unknown media type '{media}'"
+        )))
     }
 
     fn target_for(&self, uid: u32) -> ViewTarget {
@@ -386,14 +462,8 @@ fn row_tree(
     record: &EntityRecord,
     branches: &Branches,
 ) -> std::result::Result<Option<Value>, ViewError> {
-    let list = match branches {
-        Branches::All(list) => list,
-        Branches::PerMedia(map) => {
-            let Some(list) = map.get(&record.media_type) else {
-                return Ok(None);
-            };
-            list
-        }
+    let Some(list) = branches.get(&record.media_type) else {
+        return Ok(None);
     };
 
     let lock: Value =
@@ -405,8 +475,8 @@ fn row_tree(
             }
         })?;
 
-    // `branches: []` has no paths, so the row keeps the full Lock envelope
-    // without a thinning walk.
+    // An empty branch list has no paths, so the row keeps the full Lock
+    // envelope without a thinning walk.
     if list.is_empty() {
         return Ok(Some(lock));
     }

@@ -314,7 +314,10 @@ fn apply_evaluations_drops_stale_results() {
     engine.apply_evaluations(&PathBuf::from("/config/next.lua"), manifest(), results);
 
     let response = engine
-        .view(&parse_view(json!({ "predicate": { "filter": "owned" } })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "predicate": { "filter": "owned" } }),
+        ))
         .expect("view");
     assert_eq!(
         row_identities(&response),
@@ -346,7 +349,10 @@ fn apply_evaluations_isolates_one_failed_entity() {
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest(), results);
 
     let response = engine
-        .view(&parse_view(json!({ "predicate": { "filter": "owned" } })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "predicate": { "filter": "owned" } }),
+        ))
         .expect("view");
     assert_eq!(
         row_identities(&response),
@@ -391,7 +397,10 @@ fn tied_order_views(key: &SortKey) -> (Vec<String>, Vec<String>) {
 
     let ordered_ids = |engine: &LogicEngine| -> Vec<String> {
         engine
-            .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+            .view(&parse_view(
+                engine,
+                &json!({ "sequence": { "order": "alpha" } }),
+            ))
             .expect("view")
             .targets
             .into_iter()
@@ -803,7 +812,10 @@ fn order_places_null_keys_last() {
     engine.build_cache();
 
     let response = engine
-        .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "sequence": { "order": "alpha" } }),
+        ))
         .expect("view");
     assert_eq!(
         response
@@ -859,7 +871,10 @@ fn set_facet_values_orders_view_buckets_and_manifest() {
         engine.set_facet_values(HashMap::from([("genre".to_string(), values.clone(),)]))
     );
     let response = engine
-        .view(&parse_view(json!({ "split": [{ "facet": "genre" }] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "split": [{ "facet": "genre" }] }),
+        ))
         .expect("view");
     let buckets = response.buckets.expect("buckets");
     let ordered: Vec<&str> = buckets.iter().map(|bucket| bucket.value.as_str()).collect();
@@ -1226,7 +1241,10 @@ fn an_entity_without_an_evaluation_joins_the_keyless_tail() {
     engine.apply_evaluations(&PathBuf::from("/config/init.lua"), manifest, results);
 
     let response = engine
-        .view(&parse_view(json!({ "sequence": { "order": "alpha" } })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "sequence": { "order": "alpha" } }),
+        ))
         .expect("view");
     assert_eq!(
         response
@@ -1683,8 +1701,10 @@ fn multi_media_manifest() -> LogicManifest {
     manifest
 }
 
-fn parse_view(value: Value) -> ViewRequest {
-    serde_json::from_value(value).expect("view request parses")
+fn parse_view(engine: &LogicEngine, value: &Value) -> ViewRequest {
+    engine
+        .parse_view_request(value)
+        .expect("view request parses")
 }
 
 fn row_identities(response: &crate::ViewResponse) -> Vec<(String, String)> {
@@ -1805,16 +1825,19 @@ fn view_returns_ordered_rows_from_predicate_and_sequence() {
     let engine = engine_with_order_keys(multi_media_manifest(), &entries);
 
     assert_eq!(
-        row_identities(&engine.view(&parse_view(json!({}))).expect("view")),
+        row_identities(&engine.view(&parse_view(&engine, &json!({}))).expect("view")),
         identities(&[(ALBUM, "a"), (ALBUM, "b"), (BOOK, "c")])
     );
     assert_eq!(
         row_identities(
             &engine
-                .view(&parse_view(json!({
-                    "predicate": { "media": "album" },
-                    "sequence": { "order": "alpha" }
-                })))
+                .view(&parse_view(
+                    &engine,
+                    &json!({
+                        "predicate": { "media": "album" },
+                        "sequence": { "order": "alpha" }
+                    })
+                ))
                 .expect("view")
         ),
         identities(&[(ALBUM, "b"), (ALBUM, "a")])
@@ -1822,7 +1845,10 @@ fn view_returns_ordered_rows_from_predicate_and_sequence() {
     assert_eq!(
         row_identities(
             &engine
-                .view(&parse_view(json!({ "sequence": { "reverse": false } })))
+                .view(&parse_view(
+                    &engine,
+                    &json!({ "sequence": { "reverse": false } })
+                ))
                 .expect("view")
         ),
         identities(&[(ALBUM, "a"), (ALBUM, "b"), (BOOK, "c")])
@@ -1830,7 +1856,10 @@ fn view_returns_ordered_rows_from_predicate_and_sequence() {
     assert_eq!(
         row_identities(
             &engine
-                .view(&parse_view(json!({ "sequence": { "reverse": true } })))
+                .view(&parse_view(
+                    &engine,
+                    &json!({ "sequence": { "reverse": true } })
+                ))
                 .expect("view")
         ),
         identities(&[(BOOK, "c"), (ALBUM, "b"), (ALBUM, "a")])
@@ -1839,7 +1868,8 @@ fn view_returns_ordered_rows_from_predicate_and_sequence() {
         row_identities(
             &engine
                 .view(&parse_view(
-                    json!({ "predicate": { "media": "album", "id": "missing" } })
+                    &engine,
+                    &json!({ "predicate": { "media": "album", "id": "missing" } })
                 ))
                 .expect("view")
         ),
@@ -1890,10 +1920,24 @@ fn view_errors_name_the_field() {
             json!({ "branches": { "film": [] } }),
             "branches: unknown media type 'film'",
         ),
-        (json!({ "branches": [[""]] }), "an empty key step"),
-        (json!({ "branches": [[0]] }), "index 0; indexes start at 1"),
         (
-            json!({ "branches": [[1]] }),
+            json!({ "branches": [["tags"]] }),
+            "branches: expected an object",
+        ),
+        (
+            json!({ "branches": { "album": "tags" } }),
+            "branches.album: expected a list of steps lists",
+        ),
+        (
+            json!({ "branches": { "album": [[""]] } }),
+            "an empty key step",
+        ),
+        (
+            json!({ "branches": { "album": [[0]] } }),
+            "index 0; indexes start at 1",
+        ),
+        (
+            json!({ "branches": { "album": [[1]] } }),
             "a branch must start with a key",
         ),
         (
@@ -1905,51 +1949,82 @@ fn view_errors_name_the_field() {
             "unknown field `set`",
         ),
     ] {
-        let outcome = serde_json::from_value::<ViewRequest>(value)
-            .map_err(|error| error.to_string())
-            .and_then(|request| {
-                engine
-                    .view(&request)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            });
+        let outcome = engine
+            .parse_view_request(&value)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
 
         let error = outcome.expect_err("a bad View request must fail");
         assert!(error.contains(expected), "expected '{expected}' in {error}");
     }
 }
 
-/// `branches` projects one tree per target under the `trees` section:
-/// prefixes combine, a prefix wins, a missing key stays absent, arrays keep
-/// their source length with null gaps, and the empty forms return the full
-/// envelope or whole entity.
-/// This catches a projection that invents keys or drops array positions.
+/// A full envelope branch, a whole entity branch, and a zero step branch
+/// return the documented tree roots.
+/// This catches a projection that treats a zero step path as a narrower path.
 #[test]
-fn view_branches_project_the_entity_tree() {
+fn view_branches_project_the_two_roots() {
     let engine = engine_with_trees();
 
     let full = engine
-        .view(&parse_view(json!({ "branches": [] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [] } }),
+        ))
         .expect("view");
     let envelope = target_tree(&full, ALBUM, "a").expect("tree");
     assert_eq!(envelope["album"]["id"], json!("a"));
 
     let whole = engine
-        .view(&parse_view(json!({ "branches": [[]] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [[]] } }),
+        ))
         .expect("view");
     let entity = target_tree(&whole, ALBUM, "a").expect("tree");
     assert_eq!(entity["id"], json!("a"));
     assert_eq!(entity["tags"]["album"], json!("Alpha"));
 
+    let zero_step_wins = engine
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "branches": { "album": [[], ["tags", "album"]] }
+            }),
+        ))
+        .expect("view");
+    assert_eq!(
+        target_tree(&zero_step_wins, ALBUM, "a"),
+        Some(&json!({
+            "id": "a",
+            "location": { "kind": "dir", "path": "/library/a" },
+            "tags": { "album": "Alpha", "albumartist": "Artist", "genre": "Rock" },
+            "objects": { "list": [], "meta": { "none": null, "value": 1 } },
+            "images": { "main": [ { "address": "one" }, { "address": "two" } ] },
+            "nodes": { "track": [ { "tags": { "title": "One" } }, { "tags": { "title": "Two" } } ] }
+        }))
+    );
+}
+
+/// Branch paths overlay by prefix, keep missing keys absent, and keep arrays
+/// at source length with null gaps.
+/// This catches a projection that invents keys or drops array positions.
+#[test]
+fn view_branches_overlay_paths_and_keep_array_gaps() {
+    let engine = engine_with_trees();
+
     let list = engine
-        .view(&parse_view(json!({
-            "branches": [
-                ["tags", "album"],
-                ["tags", "albumartist"],
-                ["images", "main", 2, "address"],
-                ["tags", "missing"]
-            ]
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "branches": { "album": [
+                    ["tags", "album"],
+                    ["tags", "albumartist"],
+                    ["images", "main", 2, "address"],
+                    ["tags", "missing"]
+                ] }
+            }),
+        ))
         .expect("view");
     let tree = target_tree(&list, ALBUM, "a").expect("tree");
     assert_eq!(
@@ -1963,31 +2038,51 @@ fn view_branches_project_the_entity_tree() {
     assert!(tree.get("objects").is_none());
 
     let prefix = engine
-        .view(&parse_view(json!({
-            "branches": [["tags"], ["tags", "album"]]
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "branches": { "album": [["tags"], ["tags", "album"]] }
+            }),
+        ))
         .expect("view");
     let tree = target_tree(&prefix, ALBUM, "a").expect("tree");
     assert_eq!(tree["tags"]["album"], json!("Alpha"));
     assert_eq!(tree["tags"]["genre"], json!("Rock"));
 
     let array_end = engine
-        .view(&parse_view(json!({ "branches": [["images", "main"]] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [["images", "main"]] } }),
+        ))
         .expect("view");
     let tree = target_tree(&array_end, ALBUM, "a").expect("tree");
     assert_eq!(tree["images"]["main"].as_array().expect("array").len(), 2);
     assert_eq!(tree["images"]["main"][0]["address"], json!("one"));
 
     let empty = engine
-        .view(&parse_view(json!({ "branches": [["objects", "list", 1]] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [["objects", "list", 1]] } }),
+        ))
         .expect("view");
     let tree = target_tree(&empty, ALBUM, "a").expect("tree");
     assert_eq!(tree["objects"]["list"], json!([]));
+}
+
+/// An absent Media key gets no tree, an empty map returns empty trees, and an
+/// omitted branches field returns no trees section.
+/// This catches a projection that always writes a trees section.
+#[test]
+fn view_branches_trees_presence_follows_the_map() {
+    let engine = engine_with_trees();
 
     let map = engine
-        .view(&parse_view(json!({
-            "branches": { "album": [["tags", "album"]] }
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "branches": { "album": [["tags", "album"]] }
+            }),
+        ))
         .expect("view");
     assert_eq!(
         target_tree(&map, ALBUM, "a"),
@@ -1998,8 +2093,86 @@ fn view_branches_project_the_entity_tree() {
         "book has no map entry"
     );
 
-    let no_branches = engine.view(&parse_view(json!({}))).expect("view");
+    let empty_map = engine
+        .view(&parse_view(&engine, &json!({ "branches": {} })))
+        .expect("view");
+    assert_eq!(empty_map.trees, Some(BTreeMap::new()));
+
+    let no_branches = engine.view(&parse_view(&engine, &json!({}))).expect("view");
     assert!(no_branches.trees.is_none());
+}
+
+/// A View request validates body shape, top-level keys, predicate, sequence,
+/// split, and branches in that fixed order, and branch keys in byte order
+/// check the declared Media type before the branch list.
+/// This catches a request whose first reported error depends on JSON key
+/// order or on branch value order.
+#[test]
+fn view_validation_order_is_fixed() {
+    let engine = engine_with_trees();
+
+    let error = engine
+        .parse_view_request(&json!([]))
+        .expect_err("array body must fail");
+    assert!(error.to_string().contains("expected an object"), "{error}");
+
+    let error = engine
+        .parse_view_request(&json!({ "zzz": true, "predicate": 5 }))
+        .expect_err("unknown key must win");
+    assert!(error.to_string().contains("unknown field `zzz`"), "{error}");
+
+    let error = engine
+        .parse_view_request(&json!({
+            "predicate": { "filter": "missing" },
+            "sequence": {}
+        }))
+        .expect_err("predicate must win");
+    assert!(
+        error.to_string().contains("unknown filter 'missing'"),
+        "{error}"
+    );
+
+    let error = engine
+        .parse_view_request(&json!({
+            "sequence": { "order": "missing" },
+            "split": 5
+        }))
+        .expect_err("sequence must win");
+    assert!(
+        error.to_string().contains("unknown order 'missing'"),
+        "{error}"
+    );
+
+    let error = engine
+        .parse_view_request(&json!({
+            "split": [{ "facet": "missing" }],
+            "branches": 5
+        }))
+        .expect_err("split must win");
+    assert!(
+        error.to_string().contains("unknown facet 'missing'"),
+        "{error}"
+    );
+
+    let error = engine
+        .parse_view_request(&json!({ "branches": { "film": 5 } }))
+        .expect_err("unknown branch key must win over its value");
+    assert!(
+        error.to_string().contains("unknown media type 'film'"),
+        "{error}"
+    );
+
+    let error = engine
+        .parse_view_request(&json!({
+            "branches": { "book": 5, "album": 5 }
+        }))
+        .expect_err("branch keys must check in byte order");
+    assert!(
+        error
+            .to_string()
+            .contains("branches.album: expected a list"),
+        "{error}"
+    );
 }
 
 /// A View tree keeps stored object null values unchanged.
@@ -2010,13 +2183,19 @@ fn view_tree_preserves_stored_object_nulls() {
     let engine = engine_with_trees();
 
     let whole = engine
-        .view(&parse_view(json!({ "branches": [[]] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [[]] } }),
+        ))
         .expect("view");
     let entity = target_tree(&whole, ALBUM, "a").expect("tree");
     assert_eq!(entity["objects"]["meta"]["none"], Value::Null);
 
     let projected = engine
-        .view(&parse_view(json!({ "branches": [["objects", "meta"]] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "branches": { "album": [["objects", "meta"]] } }),
+        ))
         .expect("view");
     let tree = target_tree(&projected, ALBUM, "a").expect("tree");
     assert_eq!(tree["objects"]["meta"]["none"], Value::Null);
@@ -2030,11 +2209,14 @@ fn view_tree_preserves_stored_object_nulls() {
 fn view_split_buckets_order_and_overlap() {
     let engine = engine_with_trees();
 
-    let none = engine.view(&parse_view(json!({}))).expect("view");
+    let none = engine.view(&parse_view(&engine, &json!({}))).expect("view");
     assert!(none.buckets.is_none());
 
     let flat = engine
-        .view(&parse_view(json!({ "split": [{ "facet": "genre" }] })))
+        .view(&parse_view(
+            &engine,
+            &json!({ "split": [{ "facet": "genre" }] }),
+        ))
         .expect("view");
     assert_eq!(
         flat.buckets.clone().expect("buckets"),
@@ -2067,11 +2249,14 @@ fn view_split_buckets_order_and_overlap() {
     );
 
     let reversed = engine
-        .view(&parse_view(json!({
-            "predicate": { "media": "album" },
-            "sequence": { "reverse": true },
-            "split": [{ "facet": "genre" }]
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "predicate": { "media": "album" },
+                "sequence": { "reverse": true },
+                "split": [{ "facet": "genre" }]
+            }),
+        ))
         .expect("view");
     assert_eq!(
         reversed.buckets.expect("buckets")[0].targets,
@@ -2082,9 +2267,12 @@ fn view_split_buckets_order_and_overlap() {
     );
 
     let chain = engine
-        .view(&parse_view(json!({
-            "split": [{ "facet": "genre" }, { "facet": "mood" }]
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "split": [{ "facet": "genre" }, { "facet": "mood" }]
+            }),
+        ))
         .expect("view");
     let buckets = chain.buckets.clone().expect("buckets");
     assert_eq!(buckets[0].facet, "genre");
@@ -2134,9 +2322,12 @@ fn nested_bucket_keeps_a_target_without_a_child_value() {
     engine.build_cache();
 
     let response = engine
-        .view(&parse_view(json!({
-            "split": [{ "facet": "genre" }, { "facet": "mood" }]
-        })))
+        .view(&parse_view(
+            &engine,
+            &json!({
+                "split": [{ "facet": "genre" }, { "facet": "mood" }]
+            }),
+        ))
         .expect("view");
     let jazz = &response.buckets.expect("buckets")[0];
     assert!(

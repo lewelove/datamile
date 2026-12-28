@@ -272,8 +272,8 @@ export type Split = FacetLeaf[];
 /** One list of entity-rooted `Steps` paths. */
 export type BranchList = PathStep[][];
 
-/** The tree projection: one path list for all targets, or one per Media type. */
-export type Branches = BranchList | Record<string, BranchList>;
+/** The tree projection: one path list per Media type. */
+export type Branches = Record<string, BranchList>;
 
 /** One Preset identity: `[role, name]`. */
 export type PresetRef = [string, string];

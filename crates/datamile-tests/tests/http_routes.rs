@@ -359,7 +359,7 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
     let album = server
         .post_view(&json!({
             "predicate": { "media": "album", "id": "Dune" },
-            "branches": []
+            "branches": { "album": [] }
         }))
         .await?;
     assert_eq!(
@@ -370,7 +370,7 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
     let book = server
         .post_view(&json!({
             "predicate": { "media": "book", "id": "Dune" },
-            "branches": []
+            "branches": { "book": [] }
         }))
         .await?;
     assert_eq!(book["trees"]["book"]["Dune"]["book"]["id"], json!("Dune"));

@@ -10,7 +10,9 @@ split buckets in one response.
   "predicate": { "and": [ { "media": "album" }, { "filter": "owned" } ] },
   "sequence": { "order": "year" },
   "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
-  "branches": [["tags"], ["images"], ["objects"]]
+  "branches": {
+    "album": [["tags"], ["info"], ["images"], ["objects"]]
+  }
 }
 ```
 
@@ -19,7 +21,7 @@ split buckets in one response.
 | `predicate` | `true` | The boolean condition choosing targets over `U`. |
 | `sequence` | `{ "reverse": false }` | The Order to walk, or the builtin identity sequence. |
 | `split` | absent | The ordered non-empty list of Facet leaves that nests buckets. |
-| `branches` | absent | The Lock projection paths that produce each target's tree. |
+| `branches` | absent | The Media type map of Lock projection paths that produce each target's tree. |
 
 The body is closed: any other top-level key is a `400`.
 
@@ -58,18 +60,26 @@ the field path. The list order is the bucket nesting order.
 
 ### `branches`
 
-A branch is an Entity-rooted `Steps` path. Its first step is a key inside the
-Entity; the server prepends the Media type and reads the full Lock.
+`branches` is an object keyed by a declared Media type. Each value is a branch
+list of Entity-rooted `Steps` paths. The server prepends the Media type to read
+the path from the full Lock. A branch is a list of string keys and positive
+indexes; a locator string is rejected.
 
-- A list applies to every target.
-- A map applies to the targets of the named Media types. A target whose Media
-  type is absent from the map has no tree entry.
-- Paths overlay by shared prefix. A path that is a prefix of another wins.
+- `branches: {}` requests no trees and returns `trees: {}`.
+- A target whose Media type is absent from the map has no tree entry.
+- `{ "album": [] }` returns the full Lock envelope as the tree root for album
+  targets.
+- `{ "album": [[]] }` returns the whole Entity object as the tree root.
+- Paths overlay by shared prefix. A path that is a prefix of another wins, and
+  an empty `Steps` path wins over every path.
 - A key the Lock does not hold stays absent.
 - An array in the tree keeps its source length. An unselected position is
   `null`. A path that ends at an array returns the whole array unchanged.
-- `branches: []` returns the full Lock envelope as the tree root.
-- `branches: [[]]` returns the whole Entity object as the tree root.
+- An unknown Media type key, non-object `branches`, non-list branch value, or
+  malformed `Steps` list is a `400` before any Entity is read.
+- Request validation checks body shape, top-level keys, `predicate`, `sequence`,
+  `split`, and `branches` in that order. Branch keys are checked in byte-string
+  order, and each key is checked as a declared Media type before its value.
 
 ## Response
 
@@ -80,7 +90,10 @@ Entity; the server prepends the Media type and reads the full Lock.
   ],
   "trees": {
     "album": {
-      "AFX - 2005": { "tags": { "album": "AFX - 2005" } }
+      "AFX - 2005": {
+        "tags": { "album": "AFX - 2005" },
+        "info": { "total_discs": 1 }
+      }
     }
   },
   "buckets": [
@@ -127,8 +140,8 @@ level, `buckets`.
   `targets` at that level.
 
 A focused Entity read is a View with `predicate: { media, id }`,
-`branches: [[]]`, and omitted `sequence` and `split`. A full Lock read uses
-`branches: []`.
+`branches: { "<media>": [[]] }`, and omitted `sequence` and `split`. A full Lock
+read uses `branches: { "<media>": [] }`.
 
 ## Errors
 

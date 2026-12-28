@@ -2,6 +2,7 @@ import type {
   AlbumCardItem,
   AlbumObjects,
   AlbumTags,
+  Branches,
   BranchList,
   BucketFilter,
   BucketTreeNode,
@@ -21,8 +22,17 @@ import type {
   WsMessage
 } from "../types.ts";
 
-/** The branches the grid and the drawer read for every target. */
-export const ROW_BRANCHES: BranchList = [["tags"], ["images"], ["objects"]];
+/** The row branches each Media type receives in the grid View. */
+export const ROW_BRANCHES: BranchList = [["tags"], ["info"], ["images"], ["objects"]];
+
+/** The grid branch map over the snapshot's declared Media types. */
+export function gridBranches(media: string[]): Branches {
+  const branches: Branches = {};
+  for (const mediaType of media) {
+    branches[mediaType] = ROW_BRANCHES;
+  }
+  return branches;
+}
 
 /** The `presets` map from an `INIT` frame, or `null` for other frames. */
 export function presetsFromMessage(message: WsMessage): PresetMap | null {
@@ -188,34 +198,39 @@ export function normalizePresetState(
 export function entityViewRequest(media: string, id: string): ViewRequest {
   return {
     predicate: { media, id },
-    branches: [[]]
+    branches: { [media]: [[]] }
   };
 }
 
 /** The persistent `focus` View request for the open drawer or its closed state. */
 export function focusViewRequest(media: string | null, id: string | null): ViewRequest {
   if (!media || !id) {
-    return { predicate: false, branches: [[]] };
+    return { predicate: false, branches: {} };
   }
   return entityViewRequest(media, id);
 }
 
 /** The persistent `queue` View request for the unique album owner ids. */
-export function queueViewRequest(albumIds: string[]): ViewRequest {
-  if (albumIds.length === 0) {
-    return { predicate: false, branches: [[]] };
+export function queueViewRequest(albumIds: string[], media: string[]): ViewRequest {
+  if (!media.includes("album")) {
+    return { predicate: false, branches: {} };
   }
+  const predicate: PredicateExpr =
+    albumIds.length === 0 ? false : { or: albumIds.map((id) => ({ media: "album", id })) };
   return {
-    predicate: { or: albumIds.map((id) => ({ media: "album", id })) },
-    branches: [[]]
+    predicate,
+    branches: { album: [[]] }
   };
 }
 
 /** The persistent `covers` View request for every album cover address. */
-export function coversViewRequest(predicate: PredicateExpr): ViewRequest {
+export function coversViewRequest(media: string[]): ViewRequest {
+  if (!media.includes("album")) {
+    return { predicate: false, branches: {} };
+  }
   return {
-    predicate,
-    branches: [["images", "main", 1, "address"]]
+    predicate: { media: "album" },
+    branches: { album: [["images", "main", 1, "address"]] }
   };
 }
 
@@ -270,9 +285,10 @@ function composeSplit(
 export function viewRequest(
   presets: PresetMap,
   preset: PresetDef | null,
-  state: PresetUiState
+  state: PresetUiState,
+  media: string[]
 ): ViewRequest {
-  const request: ViewRequest = { branches: ROW_BRANCHES };
+  const request: ViewRequest = { branches: gridBranches(media) };
   const predicate = composePredicate(presets, preset, state.filter);
   if (predicate !== undefined) {
     request.predicate = predicate;

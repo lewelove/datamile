@@ -831,7 +831,7 @@ impl ServerState {
             .expect("the image render semaphore is never closed")
     }
 
-    /// Evaluates one `POST /api/view` query against the current index.
+    /// Evaluates one typed View query against the current index.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
     pub(crate) fn view_query(
@@ -839,6 +839,20 @@ impl ServerState {
         request: &ViewQueryRequest,
     ) -> std::result::Result<ViewResponse, ViewError> {
         self.logic.blocking_read().view(request)
+    }
+
+    /// Parses and evaluates one JSON View request in the documented field order.
+    ///
+    /// Blocks the calling thread, so call it from a blocking task.
+    pub(crate) fn view_query_value(
+        &self,
+        value: &Value,
+    ) -> std::result::Result<(ViewQueryRequest, ViewResponse), ViewError> {
+        let logic = self.logic.blocking_read();
+        let request = logic.parse_view_request(value)?;
+        let response = logic.view(&request)?;
+
+        Ok((request, response))
     }
 
     /// Every indexed entity key.

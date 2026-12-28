@@ -136,25 +136,25 @@ describe("grid View lifecycle", () => {
         type: "VIEW_REQUEST",
         view: "grid",
         predicate: { media: "album" },
-        branches: ROW_BRANCHES
+        branches: { album: ROW_BRANCHES }
       },
       {
         type: "VIEW_REQUEST",
         view: "focus",
         predicate: false,
-        branches: [[]]
+        branches: {}
       },
       {
         type: "VIEW_REQUEST",
         view: "queue",
         predicate: false,
-        branches: [[]]
+        branches: { album: [[]] }
       },
       {
         type: "VIEW_REQUEST",
         view: "covers",
         predicate: { media: "album" },
-        branches: [["images", "main", 1, "address"]]
+        branches: { album: [["images", "main", 1, "address"]] }
       }
     ]);
   });
@@ -235,13 +235,18 @@ describe("grid View lifecycle", () => {
     sync.isReady = true;
     await view.handleMessage({ type: "INIT", ...initial });
 
-    const expected = viewRequest(initial.presets, initial.presets.library.all, {
-      filter: "f1",
-      order: null,
-      reverse: null,
-      group: null,
-      bucket: { group: null, value: null }
-    });
+    const expected = viewRequest(
+      initial.presets,
+      initial.presets.library.all,
+      {
+        filter: "f1",
+        order: null,
+        reverse: null,
+        group: null,
+        bucket: { group: null, value: null }
+      },
+      initial.media
+    );
     expect(sent[0]).toEqual({ type: "VIEW_REQUEST", view: "grid", ...expected });
     expect(sent.length).toBe(4);
 
@@ -275,7 +280,7 @@ describe("grid View lifecycle", () => {
       type: "VIEW_REQUEST",
       view: "grid",
       predicate: { media: "album" },
-      branches: ROW_BRANCHES
+      branches: { album: ROW_BRANCHES }
     });
   });
 
@@ -395,7 +400,7 @@ describe("focus and queue Views", () => {
     const focusRequests = () => sent.filter((frame) => frame["view"] === "focus");
 
     expect(focusRequests()).toEqual([
-      { type: "VIEW_REQUEST", view: "focus", predicate: false, branches: [[]] }
+      { type: "VIEW_REQUEST", view: "focus", predicate: false, branches: {} }
     ]);
 
     await view.setFocus({ media: "album", id: "A" });
@@ -403,7 +408,7 @@ describe("focus and queue Views", () => {
       type: "VIEW_REQUEST",
       view: "focus",
       predicate: { media: "album", id: "A" },
-      branches: [[]]
+      branches: { album: [[]] }
     });
 
     await view.handleMessage(
@@ -428,7 +433,7 @@ describe("focus and queue Views", () => {
       type: "VIEW_REQUEST",
       view: "focus",
       predicate: false,
-      branches: [[]]
+      branches: {}
     });
   });
 
@@ -439,7 +444,7 @@ describe("focus and queue Views", () => {
     await view.handleMessage(initMessage());
     const queueRequests = () => sent.filter((frame) => frame["view"] === "queue");
     expect(queueRequests()).toEqual([
-      { type: "VIEW_REQUEST", view: "queue", predicate: false, branches: [[]] }
+      { type: "VIEW_REQUEST", view: "queue", predicate: false, branches: { album: [[]] } }
     ]);
 
     const ownerA = [{ media: "album", id: "album-a", steps: ["nodes", "track", 1] }];
@@ -478,7 +483,7 @@ describe("focus and queue Views", () => {
           { media: "album", id: "album-b" }
         ]
       },
-      branches: [[]]
+      branches: { album: [[]] }
     });
     const count = queueRequests().length;
 
@@ -515,7 +520,7 @@ describe("focus and queue Views", () => {
       type: "VIEW_REQUEST",
       view: "queue",
       predicate: false,
-      branches: [[]]
+      branches: { album: [[]] }
     });
   });
 
@@ -630,7 +635,7 @@ describe("covers View and summary map", () => {
         type: "VIEW_REQUEST",
         view: "covers",
         predicate: false,
-        branches: [["images", "main", 1, "address"]]
+        branches: {}
       }
     ]);
   });
@@ -803,12 +808,11 @@ describe("covers View and summary map", () => {
     expect(view.focusedTarget).toBeNull();
     expect(view.focusedAlbum).toBeNull();
     const last = (viewId: string) => sent.filter((frame) => frame["view"] === viewId).at(-1);
-    expect(last("focus")).toMatchObject({ predicate: false, branches: [[]] });
-    expect(last("queue")).toMatchObject({ predicate: false, branches: [[]] });
-    expect(last("covers")).toMatchObject({
-      predicate: false,
-      branches: [["images", "main", 1, "address"]]
-    });
+    expect(last("grid")?.["branches"]).toEqual({ book: ROW_BRANCHES });
+    expect(last("grid")?.["branches"]).not.toHaveProperty("album");
+    expect(last("focus")).toMatchObject({ predicate: false, branches: {} });
+    expect(last("queue")).toMatchObject({ predicate: false, branches: {} });
+    expect(last("covers")).toMatchObject({ predicate: false, branches: {} });
   });
 });
 

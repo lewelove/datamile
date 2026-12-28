@@ -85,7 +85,7 @@ async fn assert_http_view_has_genre(
             "/api/view",
             &json!({
                 "predicate": { "or": predicate },
-                "branches": [["tags", "genre"]]
+                "branches": { "album": [["tags", "genre"]] }
             }),
         )
         .await?;
@@ -243,7 +243,7 @@ async fn view_open_replace_and_silent_close() -> Result<()> {
                 "predicate": { "media": "album" },
                 "sequence": { "order": "alpha" },
                 "split": [{ "facet": "genre" }],
-                "branches": [["tags", "album"]]
+                "branches": { "album": [["tags", "album"]] }
             }),
         ),
     )
@@ -260,7 +260,10 @@ async fn view_open_replace_and_silent_close() -> Result<()> {
 
     send_json(
         &mut socket,
-        view_request("grid", json!({ "predicate": false, "branches": [[]] })),
+        view_request(
+            "grid",
+            json!({ "predicate": false, "branches": { "album": [[]] } }),
+        ),
     )
     .await?;
     let replaced = next_json(&mut socket).await?;
@@ -365,7 +368,7 @@ async fn update_frames_share_revision_and_views_delta() -> Result<()> {
             "albums",
             json!({
                 "predicate": { "media": "album" },
-                "branches": [["tags", "genre"]]
+                "branches": { "album": [["tags", "genre"]] }
             }),
         ),
     )
@@ -378,7 +381,7 @@ async fn update_frames_share_revision_and_views_delta() -> Result<()> {
         &mut socket,
         view_request(
             "albums",
-            json!({ "split": [{ "facet": "nope" }], "branches": [["tags"]] }),
+            json!({ "split": [{ "facet": "nope" }], "branches": { "album": [["tags"]] } }),
         ),
     )
     .await?;
@@ -480,6 +483,9 @@ end)
 album.tag("genre", function(ctx)
     return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
 end)
+album.info("year", function(ctx)
+    return tonumber(d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).year)
+end)
 "#;
 
 const VIEW_CONFIG_FACET: &str = r#"
@@ -492,9 +498,90 @@ d.facet("genre", {
 fn write_album(env: &TestEnv, genre: &str) -> Result<()> {
     env.write(
         "library/A/album.toml",
-        &format!("album = \"A\"\nalbumartist = \"Artist\"\ngenre = \"{genre}\"\n"),
+        &format!(
+            "album = \"A\"\nalbumartist = \"Artist\"\ngenre = \"{genre}\"\nyear = 2001\n"
+        ),
     )?;
     env.write("library/A/01.flac", "audio")
+}
+
+/// A View on the socket projects info values, returns empty trees for an empty
+/// branch map, rejects invalid branch maps with `VIEW_ERROR`, and sends a
+/// changed info value in a `VIEW_DELTA`.
+/// This catches branches that skip validation or info projection that goes
+/// stale.
+#[tokio::test]
+async fn view_projects_info_and_validates_branches() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(VIEW_CONFIG_HEAD)?;
+    write_album(&env, "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+    let (mut socket, _init) = connect_with_init(&server).await?;
+
+    for (request, expected) in [
+        (
+            json!({ "branches": [["tags"]] }),
+            "branches: expected an object",
+        ),
+        (
+            json!({ "branches": { "album": "tags" } }),
+            "branches.album: expected a list of steps lists",
+        ),
+        (
+            json!({ "branches": { "film": [] } }),
+            "branches: unknown media type 'film'",
+        ),
+    ] {
+        send_json(&mut socket, view_request("grid", request)).await?;
+        let error = next_json(&mut socket).await?;
+        assert_eq!(error["type"], json!("VIEW_ERROR"), "{error}");
+        assert_eq!(error["view"], json!("grid"));
+        assert!(
+            error["error"].as_str().expect("error").contains(expected),
+            "expected '{expected}' in {error}"
+        );
+    }
+
+    send_json(&mut socket, view_request("grid", json!({ "branches": {} }))).await?;
+    let empty = next_json(&mut socket).await?;
+    assert_eq!(empty["type"], json!("VIEW"));
+    assert_eq!(empty["trees"], json!({}));
+
+    send_json(
+        &mut socket,
+        view_request(
+            "grid",
+            json!({ "branches": { "album": [["info", "year"]] } }),
+        ),
+    )
+    .await?;
+    let view = next_json(&mut socket).await?;
+    assert_eq!(view["type"], json!("VIEW"));
+    assert_eq!(
+        view["trees"]["album"]["Artist - A"]["info"]["year"],
+        json!(2001)
+    );
+
+    env.write(
+        "library/A/album.toml",
+        "album = \"A\"\nalbumartist = \"Artist\"\ngenre = \"Rock\"\nyear = 2002\n",
+    )?;
+    let response = server
+        .post_json("/api/update", &json!({ "force": true }))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let media = next_json(&mut socket).await?;
+    assert_eq!(media["type"], json!("MEDIA_UPDATE"));
+    let delta = next_json(&mut socket).await?;
+    assert_eq!(delta["type"], json!("VIEW_DELTA"));
+    assert_eq!(delta["view"], json!("grid"));
+    assert_eq!(
+        delta["trees"]["album"]["Artist - A"]["info"]["year"],
+        json!(2002)
+    );
+
+    drop(socket);
+    server.shutdown().await
 }
 
 /// A failed server recompute keeps the last-sent View, `CONFIG_UPDATE` comes
@@ -590,7 +677,7 @@ async fn reconnect_starts_with_init_and_rebuilds_views() -> Result<()> {
         &mut first,
         view_request(
             "grid",
-            json!({ "predicate": { "media": "album" }, "branches": [["tags"]] }),
+            json!({ "predicate": { "media": "album" }, "branches": { "album": [["tags"]] } }),
         ),
     )
     .await?;
@@ -604,7 +691,7 @@ async fn reconnect_starts_with_init_and_rebuilds_views() -> Result<()> {
         &mut second,
         view_request(
             "grid",
-            json!({ "predicate": { "media": "album" }, "branches": [["tags"]] }),
+            json!({ "predicate": { "media": "album" }, "branches": { "album": [["tags"]] } }),
         ),
     )
     .await?;

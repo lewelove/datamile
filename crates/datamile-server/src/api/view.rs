@@ -8,7 +8,8 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use datamile_logic::{ViewError, ViewRequest};
+use datamile_logic::ViewError;
+use serde_json::Value;
 
 use super::{JsonStatus, error_response, json_body};
 use crate::state::ServerState;
@@ -16,17 +17,18 @@ use crate::state::ServerState;
 /// `POST /api/view`: evaluate one View against the in-memory index.
 pub(crate) async fn view(
     State(state): State<Arc<ServerState>>,
-    payload: Result<Json<ViewRequest>, JsonRejection>,
+    payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     let request = match json_body(payload, JsonStatus::BadRequest) {
         Ok(request) => request,
         Err(response) => return response,
     };
 
-    let result = tokio::task::spawn_blocking(move || state.view_query(&request)).await;
+    let result =
+        tokio::task::spawn_blocking(move || state.view_query_value(&request)).await;
 
     match result {
-        Ok(Ok(response)) => Json(response).into_response(),
+        Ok(Ok((_, response))) => Json(response).into_response(),
         Ok(Err(error)) => view_error_response(&error),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,

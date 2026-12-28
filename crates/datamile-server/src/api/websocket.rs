@@ -8,10 +8,7 @@ use ax_ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade, ws as ax_ws};
 use axum::response::Response;
 use datamile_domain::{PlayerSession, SessionCurrent, SessionItem, SessionObject};
-use datamile_logic::{
-    Branches, PredicateExpr, Sequence, Split, ViewBucket, ViewRequest, ViewResponse,
-    ViewTarget, ViewTrees,
-};
+use datamile_logic::{ViewBucket, ViewRequest, ViewResponse, ViewTarget, ViewTrees};
 use datamile_mpd::{PlayerState, SingleMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -218,34 +215,6 @@ struct ViewCloseFrame {
     _view: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ViewRequestFrame {
-    #[serde(rename = "type")]
-    _kind: String,
-    view: String,
-    #[serde(default)]
-    predicate: PredicateExpr,
-    #[serde(default)]
-    sequence: Sequence,
-    #[serde(default)]
-    split: Option<Split>,
-    #[serde(default)]
-    branches: Option<Branches>,
-}
-
-impl ViewRequestFrame {
-    fn into_parts(self) -> (String, ViewRequest) {
-        let request = ViewRequest {
-            predicate: self.predicate,
-            sequence: self.sequence,
-            split: self.split,
-            branches: self.branches,
-        };
-        (self.view, request)
-    }
-}
-
 fn encode<T: Serialize>(frame: &T) -> String {
     serde_json::to_string(frame).expect("a socket frame always serializes")
 }
@@ -279,6 +248,21 @@ async fn evaluate_view(
     let state = Arc::clone(state);
     let request = request.clone();
     let result = tokio::task::spawn_blocking(move || state.view_query(&request)).await;
+
+    match result {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(format!("view task failed: {error}")),
+    }
+}
+
+async fn parse_and_evaluate_view(
+    state: &Arc<ServerState>,
+    value: Value,
+) -> Result<(ViewRequest, ViewResponse), String> {
+    let state = Arc::clone(state);
+    let result =
+        tokio::task::spawn_blocking(move || state.view_query_value(&value)).await;
 
     match result {
         Ok(Ok(response)) => Ok(response),
@@ -394,7 +378,7 @@ pub(crate) fn change_frame(
 }
 
 async fn handle_view_request(
-    request: ViewRequest,
+    request_value: Value,
     view_id: String,
     state: &Arc<ServerState>,
     views: &mut OpenViews,
@@ -410,8 +394,8 @@ async fn handle_view_request(
         .await;
     }
 
-    let response = match evaluate_view(state, &request).await {
-        Ok(response) => response,
+    let (request, response) = match parse_and_evaluate_view(state, request_value).await {
+        Ok(result) => result,
         Err(error) => return send_view_error(socket, &view_id, &error).await,
     };
     let frame = encode(&FullViewFrame {
@@ -461,14 +445,19 @@ async fn handle_request_frame(
     views: &mut OpenViews,
     socket: &mut WebSocket,
 ) -> bool {
-    let frame: ViewRequestFrame = match serde_json::from_str(text) {
-        Ok(frame) => frame,
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
         Err(error) => {
             return send_view_error(socket, &view_id, &error.to_string()).await;
         }
     };
-    let (view_id, request) = frame.into_parts();
-    handle_view_request(request, view_id, state, views, socket).await
+    let Value::Object(mut map) = value else {
+        return send_view_error(socket, &view_id, "request body: expected an object")
+            .await;
+    };
+    map.remove("type");
+    map.remove("view");
+    handle_view_request(Value::Object(map), view_id, state, views, socket).await
 }
 
 async fn handle_client_text(

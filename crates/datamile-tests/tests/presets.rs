@@ -148,7 +148,7 @@ async fn a_preset_drives_a_view() -> Result<()> {
             &json!({
                 "predicate": preset["predicate"],
                 "sequence": preset["sequence"],
-                "branches": [["tags", "album"]]
+                "branches": { "album": [["tags", "album"]] }
             }),
         )
         .await?;

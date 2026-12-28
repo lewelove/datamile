@@ -182,7 +182,7 @@ impl<'de> Deserialize<'de> for Split {
 }
 
 impl LogicEngine {
-    fn validate_predicate(&self, expr: &PredicateExpr) -> Result<()> {
+    pub(crate) fn validate_predicate(&self, expr: &PredicateExpr) -> Result<()> {
         let context = PredicateContext {
             manifest: &self.manifest,
             declared_media: &self.declared_media,
@@ -198,7 +198,7 @@ impl LogicEngine {
         Ok(self.eval_predicate(expr))
     }
 
-    fn validate_sequence(&self, sequence: &Sequence) -> Result<()> {
+    pub(crate) fn validate_sequence(&self, sequence: &Sequence) -> Result<()> {
         if let Some(order) = &sequence.order
             && !self.manifest.orders.contains_key(order)
         {

@@ -173,7 +173,10 @@ player states.
   ],
   "trees": {
     "album": {
-      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "images": {}, "objects": {} }
+      "AFX - 2005 - Hangable Auto Bulb": {
+        "tags": { "album": "Hangable Auto Bulb" },
+        "info": { "total_discs": 1 }
+      }
     }
   },
   "buckets": []
@@ -199,7 +202,10 @@ client sends `VIEW_REQUEST` again.
   "view": "grid",
   "trees": {
     "album": {
-      "Syro": { "tags": {}, "images": {}, "objects": {} }
+      "Syro": {
+        "tags": { "album": "Syro" },
+        "info": { "total_discs": 1 }
+      }
     }
   }
 }
@@ -266,7 +272,9 @@ The server dispatches on exact `type` values. The client frame types are
   "predicate": { "media": "album" },
   "sequence": { "order": "az" },
   "split": [{ "facet": "genre" }],
-  "branches": [["tags"], ["images"], ["objects"]]
+  "branches": {
+    "album": [["tags"], ["info"], ["images"], ["objects"]]
+  }
 }
 ```
 

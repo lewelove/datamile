@@ -148,7 +148,7 @@ The result of one View query: the matching targets in sequence order, optional p
 One entry in a View response `targets` array. It carries `media` and the Entity `id`.
 
 **View tree**:
-The **Lock** value returned for one target under the View response `trees` object, keyed by Media type and Entity id. The root is the full **Lock** envelope when Branches is `[]`, and the **Entity** object otherwise.
+The **Lock** value returned for one target under the View response `trees` object, keyed by Media type and Entity id. The root is the full **Lock** envelope when the Media type branch list is empty, and the **Entity** object otherwise.
 
 **Bucket**:
 One split node with its **Facet** name, facet value, member targets in canonical identity order, and optional nested buckets for the next split level.

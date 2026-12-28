@@ -90,8 +90,8 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 ## The Entity index
 
 The Daemon holds every compiled Entity in one Entity index. A route reads from
-that Entity index. A View with `branches: []` reads the stored Lock text from
-the index. `POST /api/reset` scans the Lock files on disk to rebuild the index.
+that Entity index. A View with `branches: { "album": [] }` reads the stored Lock
+text from the index. `POST /api/reset` scans the Lock files on disk to rebuild the index.
 
 The Entity index changes on three events:
 

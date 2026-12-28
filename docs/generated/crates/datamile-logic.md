@@ -197,8 +197,9 @@ before reading any Entity.
 
 - `targets` lists the selected targets in sequence order.
 - `trees` is present when `branches` is requested and maps Media type then
-  Entity id to the projected tree. `branches: []` returns the full Lock
-  envelope. `branches: [[]]` returns the whole Entity object.
+  Entity id to the projected tree. A Media type entry of `[]` returns the
+  full Lock envelope. A Media type entry of `[[]]` returns the whole Entity
+  object.
 - `buckets` is present when `split` is requested. Bucket order follows the
   Facet value order. Member targets use canonical target identity order. A
   multi-valued Facet places a target in each matching bucket. A non-final

@@ -6,12 +6,16 @@ import {
   bucketTree,
   cardsFromView,
   containerChildren,
+  coversViewRequest,
   entityViewRequest,
+  focusViewRequest,
+  gridBranches,
   menuItems,
   normalizePresetState,
   presetLabel,
   presetsFromMessage,
   presetsWithRole,
+  queueViewRequest,
   rowsForBucket,
   viewRequest
 } from "../../src/library/presets.ts";
@@ -171,37 +175,44 @@ describe("view request composition", () => {
   // A screen uses its base values and the chosen role option values.
   test("composes base predicate, chosen filter, order, reverse, and split", () => {
     expect(
-      viewRequest(presets, presets.library.all, {
-        filter: "recent",
-        order: "az",
-        reverse: true,
-        group: "artist_year",
-        bucket: { group: "artist_year", value: "Artist" }
-      })
+      viewRequest(
+        presets,
+        presets.library.all,
+        {
+          filter: "recent",
+          order: "az",
+          reverse: true,
+          group: "artist_year",
+          bucket: { group: "artist_year", value: "Artist" }
+        },
+        ["album", "book"]
+      )
     ).toEqual({
       predicate: { and: [{ media: "album" }, { filter: "recent" }] },
       sequence: { order: "az", reverse: true },
       split: [{ facet: "artist_tree" }, { facet: "year" }],
-      branches: ROW_BRANCHES
+      branches: { album: ROW_BRANCHES, book: ROW_BRANCHES }
     });
   });
 
   // A filter option without a base predicate stands alone.
   test("uses a filter predicate directly when the screen has no base", () => {
-    expect(viewRequest(presets, { presets: [["filter", "recent"]] }, { filter: "recent" })).toEqual(
-      {
-        predicate: { filter: "recent" },
-        branches: ROW_BRANCHES
-      }
-    );
+    expect(
+      viewRequest(presets, { presets: [["filter", "recent"]] }, { filter: "recent" }, ["album"])
+    ).toEqual({
+      predicate: { filter: "recent" },
+      branches: { album: ROW_BRANCHES }
+    });
   });
 
   // A screen with no declared query leaves predicate and sequence absent.
   test("omits undeclared base fields and keeps the declared reverse flag", () => {
-    expect(viewRequest(presets, {}, {})).toEqual({ branches: ROW_BRANCHES });
-    expect(viewRequest(presets, { sequence: { reverse: true } }, {})).toEqual({
+    expect(viewRequest(presets, {}, {}, ["album"])).toEqual({
+      branches: { album: ROW_BRANCHES }
+    });
+    expect(viewRequest(presets, { sequence: { reverse: true } }, {}, ["album"])).toEqual({
       sequence: { reverse: true },
-      branches: ROW_BRANCHES
+      branches: { album: ROW_BRANCHES }
     });
   });
 
@@ -220,29 +231,68 @@ describe("view request composition", () => {
         }
       }
     };
-    expect(viewRequest(withReverse, withReverse.library.all, { order: "reversed" })).toEqual({
+    expect(
+      viewRequest(withReverse, withReverse.library.all, { order: "reversed" }, ["album"])
+    ).toEqual({
       predicate: { media: "album" },
       sequence: { order: "az", reverse: true },
-      branches: ROW_BRANCHES
+      branches: { album: ROW_BRANCHES }
     });
     expect(
-      viewRequest(withReverse, withReverse.library.all, {
-        order: "reversed",
-        reverse: false
-      })
+      viewRequest(
+        withReverse,
+        withReverse.library.all,
+        {
+          order: "reversed",
+          reverse: false
+        },
+        ["album"]
+      )
     ).toEqual({
       predicate: { media: "album" },
       sequence: { order: "az", reverse: false },
-      branches: ROW_BRANCHES
+      branches: { album: ROW_BRANCHES }
     });
   });
 
-  // A focused entity read uses the target predicate and one empty branch.
-  test("a focus read selects one entity with branches [[]]", () => {
+  // The grid branch map covers every declared Media type with the row paths.
+  test("grid branches map every declared Media type", () => {
+    expect(gridBranches(["album", "book"])).toEqual({
+      album: [["tags"], ["info"], ["images"], ["objects"]],
+      book: [["tags"], ["info"], ["images"], ["objects"]]
+    });
+    expect(gridBranches([])).toEqual({});
+  });
+
+  // A focused entity read uses the target predicate and one Media-keyed branch.
+  test("a focus read selects one entity with a Media branch", () => {
     expect(entityViewRequest("album", "Artist - Alpha")).toEqual({
       predicate: { media: "album", id: "Artist - Alpha" },
-      branches: [[]]
+      branches: { album: [[]] }
     });
+    expect(focusViewRequest(null, null)).toEqual({ predicate: false, branches: {} });
+    expect(focusViewRequest("book", "Beta")).toEqual({
+      predicate: { media: "book", id: "Beta" },
+      branches: { book: [[]] }
+    });
+  });
+
+  // Queue and covers branch maps name album only when it is declared.
+  test("queue and covers use album branches only when album is declared", () => {
+    expect(queueViewRequest([], ["album"])).toEqual({
+      predicate: false,
+      branches: { album: [[]] }
+    });
+    expect(queueViewRequest(["A"], ["album"])).toEqual({
+      predicate: { or: [{ media: "album", id: "A" }] },
+      branches: { album: [[]] }
+    });
+    expect(queueViewRequest([], ["book"])).toEqual({ predicate: false, branches: {} });
+    expect(coversViewRequest(["album"])).toEqual({
+      predicate: { media: "album" },
+      branches: { album: [["images", "main", 1, "address"]] }
+    });
+    expect(coversViewRequest(["book"])).toEqual({ predicate: false, branches: {} });
   });
 
   // A saved selection survives only while its role reference and facet value exist.

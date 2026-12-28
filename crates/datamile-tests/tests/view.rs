@@ -50,6 +50,9 @@ end)
 album.tag("year", function(ctx)
     return tonumber(d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).year)
 end)
+album.info("year", function(ctx)
+    return tonumber(d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).year)
+end)
 
 local book = d.media("book", {
     init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
@@ -315,6 +318,31 @@ async fn view_request_errors_name_the_field() -> Result<()> {
             json!({ "split": [{ "facet": "missing" }] }),
             "split[0]: unknown facet 'missing'",
         ),
+        (json!([]), "expected an object"),
+        (
+            json!({ "unknown": true, "predicate": 5 }),
+            "unknown field `unknown`",
+        ),
+        (
+            json!({ "predicate": { "filter": "missing" }, "sequence": {} }),
+            "unknown filter 'missing'",
+        ),
+        (
+            json!({ "sequence": { "order": "missing" }, "split": 5 }),
+            "unknown order 'missing'",
+        ),
+        (
+            json!({ "split": [{ "facet": "missing" }], "branches": 5 }),
+            "unknown facet 'missing'",
+        ),
+        (
+            json!({ "branches": { "film": 5 } }),
+            "branches: unknown media type 'film'",
+        ),
+        (
+            json!({ "branches": { "book": 5, "album": 5 } }),
+            "branches.album: expected a list of steps lists",
+        ),
     ] {
         let (status, body) = post_view(&server, request).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -325,20 +353,25 @@ async fn view_request_errors_name_the_field() -> Result<()> {
     server.shutdown().await
 }
 
-/// `branches` projects each target's tree under `trees`, handles both forms,
+/// `branches` projects each target's tree under `trees`, handles the Media map,
 /// and rejects a bad path or Media type key.
 /// This catches a tree that invents keys or drops array positions.
 #[tokio::test]
 async fn view_branches_and_trees() -> Result<()> {
     let mut server = start_view_server().await?;
 
-    let (_, envelope) = post_view(&server, json!({ "branches": [] })).await?;
+    let (_, empty_map) = post_view(&server, json!({ "branches": {} })).await?;
+    assert_eq!(empty_map["trees"], json!({}));
+    assert_eq!(empty_map["targets"].as_array().expect("targets").len(), 3);
+
+    let (_, envelope) =
+        post_view(&server, json!({ "branches": { "album": [] } })).await?;
     assert_eq!(
         target_tree(&envelope, "album", "Artist - Alpha").expect("tree")["album"]["id"],
         json!("Artist - Alpha")
     );
 
-    let (_, whole) = post_view(&server, json!({ "branches": [[]] })).await?;
+    let (_, whole) = post_view(&server, json!({ "branches": { "album": [[]] } })).await?;
     let tree = target_tree(&whole, "album", "Artist - Alpha").expect("tree");
     assert_eq!(tree["id"], json!("Artist - Alpha"));
     assert_eq!(tree["tags"]["album"], json!("Alpha"));
@@ -346,18 +379,22 @@ async fn view_branches_and_trees() -> Result<()> {
     let (_, projected) = post_view(
         &server,
         json!({
-            "branches": [
-                ["tags", "album"],
-                ["tags", "albumartist"],
-                ["tags", "missing"],
-                ["nodes", "track", 2, "tags", "title"]
-            ]
+            "branches": {
+                "album": [
+                    ["tags", "album"],
+                    ["tags", "albumartist"],
+                    ["tags", "missing"],
+                    ["info", "year"],
+                    ["nodes", "track", 2, "tags", "title"]
+                ]
+            }
         }),
     )
     .await?;
     let tree = target_tree(&projected, "album", "Artist - Alpha").expect("tree");
     assert_eq!(tree["tags"]["album"], json!("Alpha"));
     assert_eq!(tree["tags"]["albumartist"], json!("Artist"));
+    assert_eq!(tree["info"]["year"], json!(2002));
     assert!(tree["tags"].get("missing").is_none());
     let tracks = tree["nodes"]["track"].as_array().expect("track array");
     assert_eq!(tracks.len(), 2);
@@ -366,7 +403,7 @@ async fn view_branches_and_trees() -> Result<()> {
 
     let (_, prefix) = post_view(
         &server,
-        json!({ "branches": [["tags"], ["tags", "album"]] }),
+        json!({ "branches": { "album": [["tags"], ["tags", "album"]] } }),
     )
     .await?;
     assert_eq!(
@@ -394,11 +431,25 @@ async fn view_branches_and_trees() -> Result<()> {
     );
 
     for (request, expected) in [
-        (json!({ "branches": [[""]] }), "an empty key step"),
-        (json!({ "branches": [[0]] }), "index 0; indexes start at 1"),
         (
-            json!({ "branches": [[1]] }),
+            json!({ "branches": { "album": [[""]] } }),
+            "an empty key step",
+        ),
+        (
+            json!({ "branches": { "album": [[0]] } }),
+            "index 0; indexes start at 1",
+        ),
+        (
+            json!({ "branches": { "album": [[1]] } }),
             "a branch must start with a key",
+        ),
+        (
+            json!({ "branches": [["tags"]] }),
+            "branches: expected an object",
+        ),
+        (
+            json!({ "branches": { "album": "tags" } }),
+            "branches.album: expected a list of steps lists",
         ),
         (
             json!({ "branches": { "film": [] } }),
@@ -424,7 +475,7 @@ async fn entity_reads_use_view_branches() -> Result<()> {
         &server,
         json!({
             "predicate": { "media": "album", "id": "Artist - Alpha" },
-            "branches": [[]]
+            "branches": { "album": [[]] }
         }),
     )
     .await?;
@@ -438,7 +489,7 @@ async fn entity_reads_use_view_branches() -> Result<()> {
         &server,
         json!({
             "predicate": { "media": "album", "id": "Artist - Alpha" },
-            "branches": []
+            "branches": { "album": [] }
         }),
     )
     .await?;
@@ -449,7 +500,7 @@ async fn entity_reads_use_view_branches() -> Result<()> {
         &server,
         json!({
             "predicate": { "media": "album", "id": "missing" },
-            "branches": [[]]
+            "branches": { "album": [[]] }
         }),
     )
     .await?;

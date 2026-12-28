@@ -388,13 +388,18 @@ export class ViewState {
   }
 
   private sendGridRequest(mode: RequestMode, resetScroll: ScrollReset) {
-    const request = viewRequest(collection.snapshot.presets, this.activeDef, {
-      filter: this.activeFilter,
-      order: this.activeOrder,
-      reverse: this.activeReverse,
-      group: this.activeSidebarGroup,
-      bucket: this.activeBucket
-    });
+    const request = viewRequest(
+      collection.snapshot.presets,
+      this.activeDef,
+      {
+        filter: this.activeFilter,
+        order: this.activeOrder,
+        reverse: this.activeReverse,
+        group: this.activeSidebarGroup,
+        bucket: this.activeBucket
+      },
+      collection.snapshot.media
+    );
     const sent = this.sendViewRequest("grid", request, mode, this.lastGridRequest);
     if (sent === null) {
       return;
@@ -417,7 +422,7 @@ export class ViewState {
   }
 
   private sendQueueRequest(mode: RequestMode) {
-    const request = queueViewRequest(this.queueAlbumIds());
+    const request = queueViewRequest(this.queueAlbumIds(), collection.snapshot.media);
     const sent = this.sendViewRequest("queue", request, mode, this.lastQueueRequest);
     if (sent !== null) {
       this.lastQueueRequest = sent;
@@ -425,8 +430,7 @@ export class ViewState {
   }
 
   private sendCoversRequest(mode: RequestMode) {
-    const predicate = collection.snapshot.media.includes("album") ? { media: "album" } : false;
-    const request = coversViewRequest(predicate);
+    const request = coversViewRequest(collection.snapshot.media);
     const sent = this.sendViewRequest("covers", request, mode, this.lastCoversRequest);
     if (sent !== null) {
       this.lastCoversRequest = sent;

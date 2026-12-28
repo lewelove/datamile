@@ -131,6 +131,14 @@ snapshot `media` list. Each entry is
 `[["tags"], ["info"], ["images"], ["objects"]]`. A key absent from a Lock
 stays absent from that target's tree.
 
+## Display fields
+
+Entity text comes from `tags`, typed display values come from `info`,
+structured JSON comes from `objects`, and covers come from `images`.
+
+Album and track duration uses `info.duration_ms` in milliseconds. The app
+formats the duration text from `duration_ms`.
+
 ## Lifecycle
 
 The app sends no frame before `INIT`. After `INIT`, it sends the current

@@ -180,7 +180,7 @@ connection. A client can use names such as `"grid"`, `"focus"`, or `"queue"`.
   "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
   "sequence": { "order": "az" },
   "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
-  "branches": [["tags"], ["images"], ["objects"]]
+  "branches": [["tags"], ["info"], ["images"], ["objects"]]
 }
 ```
 
@@ -225,7 +225,7 @@ The current snapshot from `wire/http.md` with `"type": "INIT"`.
   ],
   "trees": {
     "album": {
-      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "images": {}, "objects": {} }
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "info": {}, "images": {}, "objects": {} }
     }
   },
   "buckets": [
@@ -260,7 +260,7 @@ The server sends `VIEW`:
   "view": "grid",
   "trees": {
     "album": {
-      "Syro": { "tags": {}, "images": {}, "objects": {} }
+      "Syro": { "tags": {}, "info": {}, "images": {}, "objects": {} }
     }
   }
 }

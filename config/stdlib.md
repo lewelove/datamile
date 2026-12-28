@@ -254,7 +254,7 @@ return `nil` for an absent path.
 | `d.fs.read_dotenv(path)` | Parses a `.env` file into a string map. Missing returns `nil`. |
 | `d.fs.read_json(path)` | Memoized JSON object read under kind `json`. |
 | `d.fs.read_toml(path)` | Memoized TOML object read under kind `toml`. |
-| `d.fs.read_audio(path)` | Audio tag probe. It returns `{ path, tags, physics }` or `nil` for an absent path or a non-audio file; it uses the memo kind `audio`. Tag keys keep lowercase letters, digits, and underscores with runs collapsed. Repeated values for one key deduplicate: the first stays a scalar and a second distinct value makes a list. A probe or metadata error propagates. |
+| `d.fs.read_audio(path)` | Audio tag probe. It returns `{ path, tags, physics }` or `nil` for an absent path or a non-audio file; it uses the memo kind `audio`. Tag keys keep lowercase letters, digits, and underscores with runs collapsed. Tag values are non-empty strings or non-empty lists of non-empty strings. Repeated values for one key deduplicate: the first stays a scalar and a second distinct value makes a list. A probe or metadata error propagates. |
 | `d.fs.read_image(path)` | Image probe `{ width, height, format }` or `nil`; see `library/images.md`. |
 
 For the object readers, an absent or blank path returns `nil`. A missing

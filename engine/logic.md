@@ -154,7 +154,7 @@ Presets carry the interface layer and are defined in `config/presets.md`. Interf
 
 ## Examples
 
-An album tag can be a scalar or a one-element list. A Filter must handle both shapes its read can receive:
+A tag is a string or a list of strings. A Filter must handle both shapes its read can receive:
 
 ```lua
 datamile.filter("noise", {

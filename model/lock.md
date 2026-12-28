@@ -84,6 +84,9 @@ Every field after `location` is omitted when empty.
 | `images` | object | Image namespace to a list of image entries. |
 | `nodes` | object | Node list name to an ordered list of node entries. |
 
+The compiler assigns the Entity id and does not write it into `tags` or
+`info`. A declared field named `id` is ordinary data.
+
 An Entity location is `{ "kind": "dir", "path": "<absolute path>" }`. The
 `kind` is always `"dir"`. A non-absolute `path` fails with `Entity
 location path must be absolute: <path>`. A `kind` other than `"dir"` fails
@@ -105,10 +108,11 @@ string order.
 
 - A tag value is a non-empty string, or a non-empty list of non-empty
   strings. A one-item list stays a list.
-- An empty string, an empty list, an empty object, `null`, and an empty
-  string inside a list fail with `tag values must not be empty`.
+- An empty string, an empty list, an empty object, and `null` fail with
+  `tag values must not be empty` wherever they occur in the value.
 - A number, a boolean, a non-empty object, or a list item that is not a
   string fails with `tag values must be strings or string lists`.
+- The empty-value rule fires before the type rule.
 
 One reader fetches the common shape:
 
@@ -122,9 +126,6 @@ Example:
 { "album": "Selected Ambient Works", "genre": ["Ambient", "IDM"] }
 ```
 
-`id` is assigned the Entity id by the compiler and is not stored in `tags`
-or `info`.
-
 ## Info
 
 Info is a JSON object of info name to info value. Names serialize in byte
@@ -132,14 +133,18 @@ string order.
 
 - An info value is one scalar, in one of two forms: the scalar, or a
   non-empty list of scalars of one kind. A scalar is a string, an integer,
-  a finite float, or a boolean. A list mixes integer and float freely. A
-  list of strings and a number fails with `info lists must be homogeneous`.
-- An empty string, an empty list, an empty object, `null`, and an empty
-  string inside a list fail with `info values must not be empty`.
-- Any other object fails with `nested tables are not info values`.
+  a finite float, or a boolean. Integer and float share one number kind, so
+  a list mixes them freely. A list that mixes kinds fails with `info lists
+  must be homogeneous`.
+- An empty string, an empty list, an empty object, and `null` fail with
+  `info values must not be empty` wherever they occur in the value.
+- A non-empty object, or a list item that is not a scalar, fails with
+  `nested tables are not info values`.
 - Numbers must be finite and, when written as an integer, fit in signed 64
   bits. Errors: `info numbers must be finite`, `integer info exceeds the
   i64 range`.
+- The empty-value rule fires first, then the scalar shape rules, then the
+  homogeneous-kind rule.
 
 Two readers fetch the common shapes:
 
@@ -147,6 +152,10 @@ Two readers fetch the common shapes:
 | --- | --- |
 | `text(name)` | Scalar string, int, or float as text. Absent on a boolean or list. |
 | `number(name)` | Non-negative integer, or string of digits. Absent on a float, boolean, or list. |
+
+A boolean or a list is read directly from the Lock. `text` renders an
+integer as decimal digits and a float in JSON number form. `number` parses
+a digit string as a non-negative integer.
 
 Example:
 
@@ -163,6 +172,8 @@ read:
 - Empty strings, `null`, empty objects, and empty arrays are removed from
   objects and arrays.
 - An object entry that becomes empty is dropped.
+- A non-finite number fails with `object numbers must be finite` and names
+  the field.
 
 ## Images
 
@@ -230,7 +241,9 @@ The lock error set is `Read`, `RelativeLocation`, `RelativeNodeLocation`,
 `Json`, `MediaTypeMismatch`, `InvalidTargetPath`, `ReadOnly`, and `Write`.
 A message names the path, the Media type, the Entity id, and the bad value
 where each applies. The JSON parse error from `Json` carries the parser
-message for a malformed file.
+message for a malformed file. The Tags and Info rules run on a hook result,
+on a compiled Lock, and on a stored Lock read. A stored Lock that breaks
+one fails with `Json` and names the map, field, and value.
 
 ## Boundaries
 

@@ -126,6 +126,9 @@ does not send `VIEW_CLOSE` during normal use.
 | `"queue"` | `branches: [[]]`, with `sequence` and `split` omitted. With owned albums, `predicate` is `{ "or": [ { "media": "album", "id": id }, ... ] }` over the unique album owner ids from the queue items and the current item. With no owned album, `predicate` is `false`. | Gives one whole album Entity object per owned album in the queue and current item |
 | `"covers"` | `predicate: { "media": "album" }`, with `sequence` and `split` omitted, and `branches: [["images", "main", 1, "address"]]`. When `album` is not declared, `predicate` is `false`. | Gives the cover address of every album for the prewarmer |
 
+The `"grid"` row branches carry the Entity `tags`, `info`, `images`, and
+`objects`.
+
 ## Lifecycle
 
 The app sends no frame before `INIT`. After `INIT`, it sends the current

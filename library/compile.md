@@ -10,20 +10,27 @@ returns the same value and writes nothing.
 
 ## Compile context
 
-Every Entity and Node compile uses one `ctx` table. `ctx.tags`,
-`ctx.info`, and `ctx.objects` are reserved names on it. The `ctx` hook
-runs first and cannot set a reserved name: a value set under one fails with
-`ctx.<name> is reserved`. The names are absent while the `ctx` hook runs.
+Every Entity and Node compile uses one `ctx` table. The owner in a compile
+error is `d.media '<name>'` for an Entity or `d.node '<name>'` for a Node. A
+field is named as `<map>.<name>`.
+
+`ctx.tags`, `ctx.info`, and `ctx.objects` are reserved names on it. The
+`ctx` hook runs first and cannot set a reserved name: a value set under one
+fails with `ctx.<name> is reserved`. The names are absent while the `ctx`
+hook runs. A Node context also holds `parent`, the context of the parent
+Entity or Node.
 
 After the `ctx` hook, the engine installs the three computed maps. Reading
 a field name runs that field hook on first read. The result is validated
 and normalized as `model/lock.md` states, then cached, including `nil`.
 Each hook runs at most once per Entity or Node. A later read returns the
-cached value.
+cached value. A `nil` hook result leaves that field absent from the Lock,
+and a later read returns `nil` from the cache.
 
 - Any hook can read any tag, info, or object field of the same context.
-  Declaration order has no meaning. Reading the parent context in a Node
-  hook reads the finished parent maps.
+  Declaration order has no meaning. A Node hook reads parent fields with
+  `ctx.parent.tags`, `ctx.parent.info`, and `ctx.parent.objects`. Parent
+  maps finish before child nodes build.
 - A read of a table value returns a fresh copy. A hook can mutate its copy
   without changing the cached value or the Lock. Scalars and strings need
   no copy.
@@ -33,8 +40,8 @@ cached value.
   the owner and the field. Fields enter only through `tag`, `info`, and
   `object`.
 - One evaluation stack spans all three maps. A read of a field already on
-  the stack fails with `cyclic field dependency: <map>.<name> -> ...` and
-  names the chain back to its first field.
+  the stack fails with `cyclic field dependency:` and names the full chain
+  of `<map>.<name>` entries, with the first field repeated at the end.
 - `pairs` over a computed map forces every declared field in the map and
   yields copies of the values that are present.
 
@@ -43,7 +50,8 @@ is `nil` or a value in the Info shape. An object hook result is `nil` or any
 JSON value; the Objects normalization in `model/lock.md` runs before the
 value is cached, so a reader and the Lock see the same normalized value.
 A hook result outside its shape fails the compile and names the owner and
-the field. A non-finite number in an info value fails when its hook runs.
+the field. A non-finite number in an info or object value fails when its
+hook runs.
 
 ## Entity compile
 
@@ -89,9 +97,9 @@ For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 - Any other type fails `node select returned <type>, expected a path or a
   table`.
 
-Each node item builds `ctx` from the parent, then runs these force steps in
-this order. A read can pull a later field early, and a cached field is
-skipped.
+Each node item builds its own `ctx` with `parent` set to the parent
+context, then runs these force steps in this order. A read can pull a later
+field early, and a cached field is skipped.
 
 1. The node `ctx` hook, when declared.
 2. Tags force in name order.
@@ -107,9 +115,9 @@ or time. A path outside the Entity root records an external dependency.
 
 ### Node sort
 
-When the Node definition declares `sort`, the hook runs after the node's
-tags, info, and objects, once per node item, and its result is the sort key
-of that item.
+When the Node definition declares `sort`, the hook receives the node `ctx`
+and runs after the node's tags, info, and objects, once per node item. Its
+result is the sort key of that item.
 
 - Each node list that carries sort keys sorts by key, then by location
   tie, then by select index.

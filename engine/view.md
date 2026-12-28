@@ -13,7 +13,7 @@ POST /api/view
   "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
   "sequence": { "order": "az" },
   "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
-  "branches": [["tags"], ["images"], ["objects"]]
+  "branches": [["tags"], ["info"], ["images"], ["objects"]]
 }
 ```
 
@@ -96,8 +96,8 @@ The response has up to three sections:
   ],
   "trees": {
     "album": {
-      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "images": {}, "objects": {} },
-      "Aphex Twin - 1996 - Richard D. James Album": { "tags": {}, "images": {}, "objects": {} }
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "info": {}, "images": {}, "objects": {} },
+      "Aphex Twin - 1996 - Richard D. James Album": { "tags": {}, "info": {}, "images": {}, "objects": {} }
     }
   },
   "buckets": [

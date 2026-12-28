@@ -29,9 +29,9 @@ optional, and `init` and `id` unused. `sort`, when present, must be a
 function.
 
 Each `tag`, `info`, `object`, and `image` method takes a non-empty string
-name and a function. A bad name or hook fails and names the owner, the
-method, and the name. A second call for the same method and name replaces
-the earlier hook.
+name and a function. A bad name or hook fails and names the owner
+(`d.media '<name>'` or `d.node '<name>'`), the method, and the name. A
+second call for the same method and name replaces the earlier hook.
 
 ```lua
 d.media("album", {
@@ -42,7 +42,7 @@ d.media("album", {
 
 d.node("track", {
   select = function(ctx) return d.fs.files(ctx.path, { ext = { "flac" } }) end,
-  sort = function(t) return t.number end,
+  sort = function(ctx) return ctx.info.tracknumber end,
 })
 ```
 

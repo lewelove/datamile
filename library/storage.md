@@ -25,9 +25,8 @@ A configuration value resolved with `resolve_path` therefore resolves
 relative to the configuration directory, or to a sibling directory beside
 it.
 
-Node select paths use `expand_path` only. A relative select result joins
-the Entity root, never the configuration directory; see
-`library/compile.md`.
+Path admission for compile hooks and Lock paths is owned by
+`model/locations.md`.
 
 The configuration path resolution order lives in `config/config.md`.
 

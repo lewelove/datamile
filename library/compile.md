@@ -85,17 +85,21 @@ For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 
 - A table result is a list: its array entries are the items, in order.
   A single non-nil non-table value is one item. `nil` produces no node.
-- A string item is a path. It resolves against the Entity root and
-  records the canonical location. A path that does not exist fails `node
-  select returned a missing path: <raw>`.
+- A string item is a path. It is absolute or a `~/...` path. A relative
+  item fails and names the node owner, `select`, and the raw path. The
+  absolute path canonicalizes and records the canonical location. An
+  absolute path that does not exist fails `node select returned a missing
+  path: <raw>`.
 - A table item becomes a virtual node. The table is `ctx.item`, and the
   node inherits the parent path.
 - Any other type fails `node select returned <type>, expected a path or a
   table`.
 
 Each node item builds its own `ctx` with these starting fields: `parent`
-set to the parent context, `path` set to the item path or the parent path,
-`location` for a physical item, and `item` for a virtual item. Parent `ctx`
+set to the parent context, `path` set to the canonical item path (the same
+value as `location.path`) for a physical item or the parent context path
+for a virtual item, `location` for a physical item, and `item` for a
+virtual item. Parent `ctx`
 fields stay on `parent` and are not copied onto the node `ctx`. The force
 steps run in this order. A read can pull a later field early, and a cached
 field is skipped.

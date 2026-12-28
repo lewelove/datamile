@@ -1,6 +1,6 @@
 # Locations and owner uniqueness
 
-Owns: Absolute Location paths, path owner uniqueness, and derived owner lookup.
+Owns: Path admission, absolute Location paths, path owner uniqueness, and derived owner lookup.
 Code homes: crates/datamile-lock, crates/datamile-domain, crates/datamile-logic, crates/datamile-server
 
 A Location is the path from the Lock to the outside world. Every non-virtual
@@ -11,11 +11,29 @@ as the Lock holds it. Within one Media
 type, one canonical path has at most one non-virtual owner Target. Across
 Media types, the same path may have one owner in each type.
 
+## Path admission
+
+A path admitted to compile or a Lock is absolute after expanding a leading
+`~` or `~/...`. `~user` is not expanded. A relative path fails and names the
+owner, the field or hook, and the raw path.
+
+The engine canonicalizes the absolute path, resolving `.`, `..`, and
+symlinks, before storing it or passing it to another hook. The canonical
+path is the only form in the compile context, Locations, Lock image
+sources, and Locks.
+
+- `init` and media root `select` results follow `library/discovery.md`.
+- Node `select` path items follow `library/compile.md`.
+- Image `sources` follow `library/images.md`.
+- Stored Lock paths are canonical absolute paths. The Lock parser refuses
+  relative and `~` paths. Index ingest canonicalizes an absolute stored
+  path before keeping it in the Entity record.
+
 ## Absolute paths
 
 An Entity root is an absolute directory. A Node Location of kind `file` or `dir` is also an absolute path. The compiler canonicalizes the selected target and stores the canonical absolute path for every target, including targets inside the Entity dir.
 
-A Lock with a relative Node Location path is refused by the lock parser. The error names the Media type, the Entity id, the relative path, and says that the Lock must be recompiled.
+A Lock with a relative Node Location path is refused by the lock parser. The error names the Media type, the Entity id, the relative path, and says that the Lock must be recompiled. A stored `~` path is not absolute and fails the same check.
 
 A file target outside the Entity dir still records an external dependency, so changing that file marks the Entity Dirty. The path stays absolute.
 

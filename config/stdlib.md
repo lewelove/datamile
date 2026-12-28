@@ -52,10 +52,10 @@ it. Entries are keyed by `(kind, canonical path)` and hold a copy of the
 Lua value. Kinds used by the library are `json`, `toml`, `audio`, and
 `image`.
 
-`read_memoized(lua, kind, path, compute)` canonicalizes the path after
-expanding `~`, calls `on_read` with the canonical path, returns the memo
-value on a hit, and otherwise computes, converts, stores in the memo, and
-returns. The `on_read` hook runs before the memo lookup so a compile guard
+`read_memoized(lua, kind, path, compute)` expands a leading `~`, requires
+an absolute path, canonicalizes it, calls `on_read` with the canonical path,
+returns the memo value on a hit, and otherwise computes, converts, stores
+in the memo, and returns. The `on_read` hook runs before the memo lookup so a compile guard
 can refuse a cached path. Without `enable_memo`, nothing is stored and
 every read computes.
 
@@ -224,6 +224,16 @@ Path functions:
 | `d.fs.abspath(path, [opts])` | Resolves `path` against the process working directory; `opts.cwd` sets the base. |
 | `d.fs.relpath(base, target)` | The relative path when `target` is under `base` (`.` for equal), else `nil`. Never returns `..`. |
 | `d.fs.parents(start)` | Iterator over parent directories up to the root. |
+
+Path-taking `d.fs` I/O calls require an absolute path or a `~/...` path:
+`exists`, `read`, `read_lines`, `read_dotenv`, `read_json`, `read_toml`,
+`read_audio`, `read_image`, `files`, `dirs`, and the `dir` argument of
+`roots`. A non-empty relative path fails and names the call and the path.
+An empty path keeps the missing rule of that call. The engine expands a
+leading `~` or `~/...`, requires an absolute path, and canonicalizes it
+before the call. `joinpath`, `basename`, `dirname`, `normalize`, `abspath`,
+and `relpath` are string tools and accept relative text. `abspath` is the
+explicit way to resolve a relative path against the working directory.
 
 Traversal functions share one result shape. `files(dir, [opts])` lists
 files and `dirs(dir, [opts])` lists subdirectories. Options: `recursive`,

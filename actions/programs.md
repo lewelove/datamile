@@ -205,7 +205,7 @@ Modules:
 
 | Module | Contract |
 | --- | --- |
-| `lock` | Resolves the album cover. An Image entry in `<dir>/<media_type>.lock.json` under `images.main[0].source.file.path` wins; a relative path resolves against the album dir. Without an Image entry, candidate names are tried in order: `cover.png`, `cover.jpg`, `cover.jpeg`, `folder.png`, `folder.jpg`, `folder.jpeg`, `front.jpg`, `front.png`. |
+| `lock` | Resolves the album cover. An Image entry in `<dir>/<media_type>.lock.json` under `images.main[0].source.file.path` wins; the path is absolute. Without an Image entry, candidate names are tried in order: `cover.png`, `cover.jpg`, `cover.jpeg`, `folder.png`, `folder.jpg`, `folder.jpeg`, `front.jpg`, `front.png`. |
 | `paths` | `expand_path` expands `~` and `~/...`. |
 | `fs` | `sanitize_filename` replaces `/ < > : " \ | ? *` with `_`; TOML string escaping; TOML array formatting; content write with parent creation. |
 | `discogs` | Parses master and release URLs, builds the API client with optional `DISCOGS_TOKEN`, fetches master, release, and cover bytes, formats artist credits without the discogs ` (N)` suffix, and parses Discogs positions `D-T`, numeric, or counter. |

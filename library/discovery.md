@@ -17,7 +17,7 @@ A Media root definition is a table. These fields carry a fixed meaning:
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `init` | string | Required, non-empty. Path of the directory the root scans. |
+| `init` | string | Required, non-empty. Absolute path, or `~/...` path, of the directory the root scans. |
 | `select` | function | Required. Takes the `init` path, returns the Entity root directories. |
 | `id` | function | Required. Takes the entity `ctx`, returns the Entity id. |
 | `ctx` | function | Optional. Takes and mutates the entity `ctx` before computed fields and `id`. |
@@ -29,17 +29,17 @@ optional, and `init` and `id` unused. `sort`, when present, must be a
 function.
 
 The `tag`, `info`, and `object` methods take a name and a function. A `tag`
-or `object` name is a non-empty string. An `info` name follows the
-declaration name rule in `config/config.md`: a non-empty string matching
-`[a-z0-9_]+` that is not all digits. A name may repeat across methods, and
-each map keeps its own hook. A bad name or hook fails and names the owner
-(`d.media '<name>'` or `d.node '<name>'`), the method, and the name. A
-second call for the same method and name replaces the earlier hook. The
-`image` method and its namespace rules are in `library/images.md`.
+or `object` name is a non-empty string. An `info` name matches `[a-z0-9_]+`
+and is not all digits (the character rule from `config/config.md`). A name
+may repeat across methods, and each map keeps its own hook. A bad name or
+hook fails and names the owner (`d.media '<name>'` or `d.node '<name>'`),
+the method, and the name. A second call for the same method and name
+replaces the earlier hook. The `image` method and its namespace rules are in
+`library/images.md`.
 
 ```lua
 d.media("album", {
-  init = "../library",
+  init = "~/library",
   select = function(dir) return d.fs.roots(dir, "album.toml") end,
   id = function(ctx) return ctx.tags.album end,
 })
@@ -88,14 +88,18 @@ The check fails the load with the field named:
 
 For every Media root, in declaration order:
 
-1. Resolve `init` against the configuration directory and canonicalize it.
-   A value that is not an existing directory fails `d.media '<name>' init
-   is not a directory: <init>`.
+1. Expand a leading `~` or `~/...` in `init`, require an absolute path,
+   and canonicalize it. A relative value fails `d.media '<name>' init must
+   be an absolute path: <init>`. A value that is not an existing directory
+   fails `d.media '<name>' init is not a directory: <init>`.
 2. Call `select(canonical_init)` in Lua. It returns a list of paths. A
    non-list return fails `select must return a list of paths`.
-3. Canonicalize each returned path. A path that vanished fails `selected
-   root vanished: <raw>`. A path that is not a directory fails `d.media
-   '<media_type>' selected a non-directory: <path>`.
+3. Admit each returned path: expand a leading `~` or `~/...`, require an
+   absolute path, and canonicalize it. A relative path fails and names
+   `d.media '<media_type>'`, `select`, and the raw path. A path that
+   vanished fails `selected root vanished: <raw>`. A path that is not a
+   directory fails `d.media '<media_type>' selected a non-directory:
+   <path>`.
 4. Drop repeats, keeping the first occurrence.
 
 A failure for one Media type is kept per Media type and does not stop the

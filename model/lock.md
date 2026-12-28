@@ -38,7 +38,7 @@ The envelope is one object with exactly one key, the Media type:
           "height": 500,
           "source": {
             "file": {
-              "path": "cover.png",
+              "path": "/library/SAW 85-92/cover.png",
               "byte_size": 18322,
               "mtime": 1730000000
             }
@@ -188,8 +188,7 @@ An entry has this field order:
 | `source` | object | `{ "file": { "path", "byte_size", "mtime" } }`. |
 
 `edit` carries `fit` (`"crop"` or `"inside"`) and `filter` (a filter name).
-`source.file.path` is relative to the Entity root when the source file is
-inside it, and absolute otherwise. `mtime` is whole seconds.
+`source.file.path` is an absolute canonical path. `mtime` is whole seconds.
 
 ## Nodes
 

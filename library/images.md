@@ -15,23 +15,26 @@ on the definition object returned by `d.media` or `d.node`:
 
 ```lua
 local album = d.media("album", {
-  init = "../library",
+  init = "~/library",
   select = function(dir) return d.fs.roots(dir, "album.toml") end,
   id = function(ctx) return ctx.tags.album end,
 })
 
 album.image("main", function(ctx)
   return {
-    sources = "cover.png",
+    sources = d.fs.joinpath(ctx.path, "cover.png"),
     edit = { fit = { "crop", 500, 500 } },
   }
 end)
 ```
 
-The namespace name is a non-empty string. The hook is called with `ctx`
-during compile. A `nil` result omits the namespace. A result is one spec
-table or a list of spec tables for that namespace. A namespace with no
-entries is dropped.
+The namespace name is a non-empty string. The hook must be a function. A
+bad name or hook fails and names the owner (`d.media '<name>'` or
+`d.node '<name>'`), the `image` method, and the name. A name may repeat
+across methods. A second call for the same namespace replaces the earlier
+hook. The hook is called with `ctx` during compile. A `nil` result omits the
+namespace. A result is one spec table or a list of spec tables for that
+namespace. A namespace with no entries is dropped.
 
 ## Image spec
 
@@ -57,13 +60,15 @@ A spec table has two fields:
 Example spec with a filter:
 
 ```lua
-{ sources = { "cover.png", "back.png" }, edit = { fit = { "inside", 800, 800 }, filter = "lanczos" } }
+{ sources = { "/music/Album/cover.png", "/music/Album/back.png" }, edit = { fit = { "inside", 800, 800 }, filter = "lanczos" } }
 ```
 
 ## Source resolution
 
-Each source path resolves against the Entity root when relative and stays
-absolute otherwise. The path canonicalizes.
+A non-empty source path is absolute or a `~/...` path. A relative source
+fails the compile and names the owner, the image namespace, and the source
+path. Empty strings are skipped. The absolute path canonicalizes; `~user`
+is not expanded.
 
 - A source that is missing or not a regular file is skipped; it produces
   no image entry. A source that fails decode or read is also skipped.
@@ -71,8 +76,8 @@ absolute otherwise. The path canonicalizes.
   namespace and the source path.
 - A source outside the Entity root records an external dependency; see
   `library/compile.md`.
-- The Lock stores the source path relative to the Entity root when it is
-  inside, and absolute otherwise; see `model/lock.md`.
+- The Lock stores the source path as its canonical absolute path; see
+  `model/lock.md`.
 
 ## Master address and storage
 

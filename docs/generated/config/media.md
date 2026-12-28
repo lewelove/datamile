@@ -255,15 +255,25 @@ album.info("labels", function(_ctx) return { "Warp", "Sire" } end)
 
 ### `object`
 
-The hook returns any value that JSON can hold. `nil` leaves the object out.
+The hook returns any value that the shared value conversion accepts. `nil`
+leaves the object out.
 
 ```lua
 album.object("info", function(_ctx) return { owned = true } end)
 ```
 
-- An empty string, `null`, an empty object, and an empty array are dropped at
-  every depth.
-- Object keys are sorted, so two equal objects produce equal bytes.
+- The hook result converts through the standard Lua-to-JSON value conversion
+  before it is cached. Readers and the Lock see the same tree.
+- Empty strings, empty arrays, empty objects, and stored `null` values stay in
+  the stored object JSON.
+- Object keys sort recursively in byte-string order, so two equal objects
+  produce equal bytes.
+- A non-finite number fails with `object numbers must be finite` and names the
+  owner and field before conversion.
+- A value that the conversion cannot encode fails and names the owner and
+  field.
+- A stored object `null` reads as an absent Lua key, and Lua encoding writes
+  only present keys.
 - A hook reads another field through the computed maps in "Computed fields".
 - A cycle across tag, info, and object fields fails the compile with the full
   field chain.

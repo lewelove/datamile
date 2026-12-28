@@ -1747,7 +1747,7 @@ fn engine_with_trees() -> LogicEngine {
         "id": "a",
         "location": { "kind": "dir", "path": "/library/a" },
         "tags": { "album": "Alpha", "albumartist": "Artist", "genre": "Rock" },
-        "objects": { "list": [] },
+        "objects": { "list": [], "meta": { "none": null, "value": 1 } },
         "images": { "main": [ { "address": "one" }, { "address": "two" } ] },
         "nodes": { "track": [ { "tags": { "title": "One" } }, { "tags": { "title": "Two" } } ] }
     });
@@ -2000,6 +2000,26 @@ fn view_branches_project_the_entity_tree() {
 
     let no_branches = engine.view(&parse_view(json!({}))).expect("view");
     assert!(no_branches.trees.is_none());
+}
+
+/// A View tree keeps stored object null values unchanged.
+///
+/// This catches a projection that drops nulls while walking branches.
+#[test]
+fn view_tree_preserves_stored_object_nulls() {
+    let engine = engine_with_trees();
+
+    let whole = engine
+        .view(&parse_view(json!({ "branches": [[]] })))
+        .expect("view");
+    let entity = target_tree(&whole, ALBUM, "a").expect("tree");
+    assert_eq!(entity["objects"]["meta"]["none"], Value::Null);
+
+    let projected = engine
+        .view(&parse_view(json!({ "branches": [["objects", "meta"]] })))
+        .expect("view");
+    let tree = target_tree(&projected, ALBUM, "a").expect("tree");
+    assert_eq!(tree["objects"]["meta"]["none"], Value::Null);
 }
 
 /// `split` nests buckets in facet value order, uses canonical target identity

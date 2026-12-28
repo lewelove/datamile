@@ -150,6 +150,21 @@ pub const fn serialize_options() -> SerializeOptions {
         .serialize_unit_to_null(false)
 }
 
+/// Converts one Lua value through the shared value conversion and returns it
+/// as a Lua value again.
+///
+/// Empty maps keep the `empty_dict` marker. Empty arrays get the `LuaJIT`
+/// array metatable so the host deserializer keeps an empty array and an empty
+/// map apart. Non-finite floats stay in the result, because TOML can hold them
+/// and each writer applies its own rule.
+pub fn normalize_json_value(lua: &Lua, value: mlua::Value) -> mlua::Result<mlua::Value> {
+    let helpers = helpers::load(lua)?;
+    let empty_dict_mt: Table = helpers.get(helpers::EMPTY_DICT_MT_KEY)?;
+    let tree = serde_lua::from_lua(value)?;
+
+    serde_lua::to_lua(lua, &tree, &empty_dict_mt)
+}
+
 /// Expands a leading `~` or `~/...` to the current user's home directory.
 ///
 /// `"~"` becomes the home directory, `"~/music"` becomes `<home>/music`, and

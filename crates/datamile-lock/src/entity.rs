@@ -599,7 +599,8 @@ impl<'de> Deserialize<'de> for Info {
     }
 }
 
-/// Free-form objects a hook produced, normalized for byte stability.
+/// Free-form objects a hook produced, kept verbatim and sorted for byte
+/// stability.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Objects(BTreeMap<String, Value>);
 
@@ -607,7 +608,9 @@ impl Objects {
     #[must_use]
     pub(crate) fn new(objects: BTreeMap<String, Value>) -> Self {
         let mut objects = Self(objects);
-        objects.normalize();
+        for value in objects.0.values_mut() {
+            sort_object_keys(value);
+        }
 
         objects
     }
@@ -620,13 +623,6 @@ impl Objects {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.0.get(name)
-    }
-
-    fn normalize(&mut self) {
-        for value in self.0.values_mut() {
-            normalize_value(value);
-        }
-        self.0.retain(|_, value| !is_empty_value(value));
     }
 }
 
@@ -642,13 +638,12 @@ impl<'de> Deserialize<'de> for Objects {
     }
 }
 
-fn normalize_value(value: &mut Value) {
+fn sort_object_keys(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for child in map.values_mut() {
-                normalize_value(child);
+                sort_object_keys(child);
             }
-            map.retain(|_, child| !is_empty_value(child));
 
             let mut entries: Vec<(String, Value)> =
                 std::mem::take(map).into_iter().collect();
@@ -657,21 +652,10 @@ fn normalize_value(value: &mut Value) {
         }
         Value::Array(items) => {
             for item in items.iter_mut() {
-                normalize_value(item);
+                sort_object_keys(item);
             }
-            items.retain(|item| !is_empty_value(item));
         }
         _ => {}
-    }
-}
-
-fn is_empty_value(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.is_empty(),
-        Value::Null => true,
-        Value::Object(map) => map.is_empty(),
-        Value::Array(items) => items.is_empty(),
-        _ => false,
     }
 }
 

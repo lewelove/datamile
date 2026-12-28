@@ -7,6 +7,31 @@ use std::collections::BTreeMap;
 
 use super::{Value, from_toml, to_json, to_toml};
 
+/// Empty strings, empty arrays, empty objects, and nulls stay unchanged
+/// through the JSON writer.
+///
+/// This catches a writer that treats empty values as missing.
+#[test]
+fn to_json_keeps_empty_and_null_values() {
+    let tree = object(vec![
+        (
+            "array",
+            Value::Array(vec![
+                Value::Null,
+                Value::String(String::new()),
+                Value::Array(Vec::new()),
+                Value::Object(BTreeMap::new()),
+            ]),
+        ),
+        ("null", Value::Null),
+    ]);
+
+    assert_eq!(
+        to_json(&tree).expect("convert"),
+        r#"{"array":[null,"",[],{}],"null":null}"#
+    );
+}
+
 fn object(entries: Vec<(&str, Value)>) -> Value {
     let mut map = BTreeMap::new();
 

@@ -46,6 +46,15 @@ local function copy_value(value, seen)
     for key, child in pairs(value) do
         out[copy_value(key, seen)] = copy_value(child, seen)
     end
+    -- The array marker hides its metatable behind `__metatable = false`, so
+    -- `getmetatable` returns false for an empty array. The copy gets the same
+    -- shared marker table that the host uses for empty arrays.
+    local meta = getmetatable(value)
+    if meta == false and __DATAMILE_ARRAY_MT ~= nil then
+        setmetatable(out, __DATAMILE_ARRAY_MT)
+    elseif type(meta) == "table" then
+        setmetatable(out, meta)
+    end
     return out
 end
 
@@ -133,6 +142,8 @@ local function make_field_map(owner, ctx, map_name, defs, stack)
         local result = call_field_hook(defs, name, ctx, stack, field_id)
         if map_name == MAP_INFO and result ~= nil then
             __DATAMILE_CHECK_INFO(owner, name, result)
+        elseif map_name == MAP_OBJECTS and result ~= nil then
+            result = __DATAMILE_CONVERT_OBJECT(owner, name, result)
         end
         done[name] = true
         cache[name] = result

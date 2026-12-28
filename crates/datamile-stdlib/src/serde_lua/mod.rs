@@ -12,10 +12,10 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result as AnyResult;
-use mlua::{Function, Lua, Table, Value as LuaValue};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 
 /// The marker key `helpers.lua` puts on the `empty_dict` metatable.
 const EMPTY_DICT_MARKER: &str = "__is_empty_dict";
@@ -81,13 +81,30 @@ pub(crate) fn encoder(lua: &Lua, write: Writer) -> mlua::Result<Function> {
 /// `1..=#tbl`, and a map otherwise; an `empty_dict` is always a map. Any other
 /// value type is an error.
 pub(crate) fn from_lua(value: LuaValue) -> mlua::Result<Value> {
+    let mut visiting = BTreeSet::new();
+
+    from_lua_inner(value, &mut visiting)
+}
+
+fn from_lua_inner(
+    value: LuaValue,
+    visiting: &mut BTreeSet<*const std::ffi::c_void>,
+) -> mlua::Result<Value> {
     match value {
         LuaValue::Nil => Ok(Value::Null),
         LuaValue::Boolean(flag) => Ok(Value::Bool(flag)),
         LuaValue::Integer(number) => Ok(Value::Integer(number)),
         LuaValue::Number(number) => Ok(Value::Float(number)),
         LuaValue::String(text) => Ok(Value::String(text.to_str()?.to_string())),
-        LuaValue::Table(tbl) => from_lua_table(&tbl),
+        LuaValue::Table(tbl) => {
+            let pointer = tbl.to_pointer();
+            if !visiting.insert(pointer) {
+                return Err(mlua::Error::runtime("cannot encode a recursive table"));
+            }
+            let result = from_lua_table(&tbl, visiting);
+            visiting.remove(&pointer);
+            result
+        }
         other => Err(mlua::Error::runtime(format!(
             "cannot encode a {} value",
             other.type_name()
@@ -96,7 +113,10 @@ pub(crate) fn from_lua(value: LuaValue) -> mlua::Result<Value> {
 }
 
 /// Converts a Lua table into an array or a map.
-fn from_lua_table(tbl: &Table) -> mlua::Result<Value> {
+fn from_lua_table(
+    tbl: &Table,
+    visiting: &mut BTreeSet<*const std::ffi::c_void>,
+) -> mlua::Result<Value> {
     if is_empty_dict(tbl)? {
         return Ok(Value::Object(BTreeMap::new()));
     }
@@ -124,25 +144,29 @@ fn from_lua_table(tbl: &Table) -> mlua::Result<Value> {
     }
 
     if is_sequence && pair_count == raw_len {
-        return sequence_from_lua(tbl, raw_len);
+        return sequence_from_lua(tbl, raw_len, visiting);
     }
 
     let mut map = BTreeMap::new();
 
     for pair in tbl.pairs::<LuaValue, LuaValue>() {
         let (key, value) = pair?;
-        map.insert(object_key(&key)?, from_lua(value)?);
+        map.insert(object_key(&key)?, from_lua_inner(value, visiting)?);
     }
 
     Ok(Value::Object(map))
 }
 
 /// Reads the array part of a table that is a contiguous 1-based sequence.
-fn sequence_from_lua(tbl: &Table, length: usize) -> mlua::Result<Value> {
+fn sequence_from_lua(
+    tbl: &Table,
+    length: usize,
+    visiting: &mut BTreeSet<*const std::ffi::c_void>,
+) -> mlua::Result<Value> {
     let mut items = Vec::with_capacity(length);
 
     for index in 1..=length {
-        items.push(from_lua(tbl.raw_get(index)?)?);
+        items.push(from_lua_inner(tbl.raw_get(index)?, visiting)?);
     }
 
     Ok(Value::Array(items))
@@ -204,6 +228,9 @@ fn array_to_lua(
 
     for (index, item) in items.iter().enumerate() {
         tbl.raw_set(index + 1, to_lua(lua, item, empty_dict_mt)?)?;
+    }
+    if items.is_empty() {
+        tbl.set_metatable(Some(lua.array_metatable()))?;
     }
 
     Ok(LuaValue::Table(tbl))

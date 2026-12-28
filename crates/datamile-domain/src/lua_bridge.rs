@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -23,6 +24,9 @@ struct ImageInfo {
 pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
     let lua = &engine.lua;
 
+    lua.globals()
+        .set("__DATAMILE_ARRAY_MT", lua.array_metatable())?;
+
     let dir_fn = lua.create_function(|lua, root: String| dir_location(lua, &root))?;
     lua.globals().set("__DATAMILE_DIR_LOCATION", dir_fn)?;
 
@@ -47,6 +51,14 @@ pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
         },
     )?;
     lua.globals().set("__DATAMILE_CHECK_INFO", check_info_fn)?;
+
+    let convert_object_fn = lua.create_function(
+        |lua, (owner, name, value): (String, String, mlua::Value)| {
+            convert_object(lua, &owner, &name, value)
+        },
+    )?;
+    lua.globals()
+        .set("__DATAMILE_CONVERT_OBJECT", convert_object_fn)?;
 
     let datamile: Table = lua.globals().get("datamile")?;
     let fs_table: Table = datamile.get("fs")?;
@@ -149,7 +161,7 @@ fn check_info_value(
     name: &str,
     value: &mlua::Value,
 ) -> mlua::Result<()> {
-    if let Some(reason) = first_info_number_error(value)? {
+    if let Some(reason) = first_number_error(value, datamile_lock::info_number_error)? {
         return Err(mlua::Error::runtime(format!(
             "{owner} info.{name}: {reason}"
         )));
@@ -164,18 +176,67 @@ fn check_info_value(
     Ok(())
 }
 
-/// Finds the first non-finite or out-of-range Info number in a Lua value.
-fn first_info_number_error(value: &mlua::Value) -> mlua::Result<Option<&'static str>> {
+/// Converts one object hook result through the shared value conversion and
+/// names the owner and field on failure.
+fn convert_object(
+    lua: &Lua,
+    owner: &str,
+    name: &str,
+    value: mlua::Value,
+) -> mlua::Result<mlua::Value> {
+    if let Some(reason) = first_number_error(&value, object_number_error)? {
+        return Err(mlua::Error::runtime(format!(
+            "{owner} objects.{name}: {reason}"
+        )));
+    }
+
+    datamile_stdlib::normalize_json_value(lua, value)
+        .map_err(|error| mlua::Error::runtime(format!("{owner} objects.{name}: {error}")))
+}
+
+fn object_number_error(number: f64) -> Option<&'static str> {
+    if number.is_finite() {
+        return None;
+    }
+
+    Some("object numbers must be finite")
+}
+
+/// Finds the first Lua number below `value` whose `check` reports a reason.
+///
+/// The walk skips a table already on the current path, so a cyclic value still
+/// reaches the conversion step and fails with its own recursion error.
+fn first_number_error(
+    value: &mlua::Value,
+    check: fn(f64) -> Option<&'static str>,
+) -> mlua::Result<Option<&'static str>> {
+    let mut visiting = BTreeSet::new();
+
+    first_number_error_inner(value, check, &mut visiting)
+}
+
+fn first_number_error_inner(
+    value: &mlua::Value,
+    check: fn(f64) -> Option<&'static str>,
+    visiting: &mut BTreeSet<*const std::ffi::c_void>,
+) -> mlua::Result<Option<&'static str>> {
     match value {
-        mlua::Value::Number(number) => Ok(datamile_lock::info_number_error(*number)),
+        mlua::Value::Number(number) => Ok(check(*number)),
         mlua::Value::Table(table) => {
+            let pointer = table.to_pointer();
+            if !visiting.insert(pointer) {
+                return Ok(None);
+            }
+            let mut reason = None;
             for pair in table.pairs::<mlua::Value, mlua::Value>() {
                 let (_, child) = pair?;
-                if let Some(reason) = first_info_number_error(&child)? {
-                    return Ok(Some(reason));
+                reason = first_number_error_inner(&child, check, visiting)?;
+                if reason.is_some() {
+                    break;
                 }
             }
-            Ok(None)
+            visiting.remove(&pointer);
+            Ok(reason)
         }
         _ => Ok(None),
     }

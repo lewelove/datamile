@@ -766,6 +766,145 @@ fn compile_node_force_order_is_deterministic() -> Result<()> {
     Ok(())
 }
 
+/// Object hook results keep empty strings, arrays, and objects, and nested
+/// object keys sort in byte order.
+///
+/// This catches conversion that drops empty values or turns an empty array
+/// into an empty object.
+#[test]
+fn compile_objects_preserve_empty_values_and_sort_keys() -> Result<()> {
+    let env = album_run(
+        r#"
+        album.object("tree", function()
+            return {
+                z = 1,
+                a = "",
+                empty_list = {},
+                empty_object = d.tbl.empty_dict(),
+                nested = { z = 2, a = { b = 1, a = 2 } },
+            }
+        end)
+        album.tag("shape", function(ctx)
+            local tree = ctx.objects.tree
+            return tostring(d.tbl.islist(tree.empty_list))
+                .. "|" .. tostring(d.tbl.islist(tree.empty_object))
+        end)
+        "#,
+    )?;
+    let lock = compile_lock(&env)?;
+    let tree = &lock["album"]["objects"]["tree"];
+
+    assert_eq!(lock["album"]["tags"]["shape"], json!("true|false"));
+    assert_eq!(tree["a"], json!(""));
+    assert_eq!(tree["empty_list"], json!([]));
+    assert_eq!(tree["empty_object"], json!({}));
+    let keys = |value: &Value| -> Vec<String> {
+        value.as_object().expect("object").keys().cloned().collect()
+    };
+    assert_eq!(
+        keys(tree),
+        ["a", "empty_list", "empty_object", "nested", "z"]
+    );
+    assert_eq!(keys(&tree["nested"]), ["a", "z"]);
+    assert_eq!(keys(&tree["nested"]["a"]), ["a", "b"]);
+
+    Ok(())
+}
+
+/// A non-finite number in an object hook result fails with the object shape
+/// error before value conversion and names the owner and field.
+///
+/// This catches a non-finite value that becomes null or hits the generic
+/// conversion error instead of the object shape error.
+#[test]
+fn compile_rejects_non_finite_object_numbers_naming_field() -> Result<()> {
+    for body in [
+        r"return { nested = { value = 0 / 0 } }",
+        r"return { value = 1 / 0 }",
+    ] {
+        let env = album_run(&format!(r#"album.object("bad", function() {body} end)"#))?;
+        let error = compile_lock(&env).expect_err("non-finite object must fail");
+        let message = format!("{error:#}");
+
+        assert!(message.contains("d.media 'album'"), "{body}: {message}");
+        assert!(message.contains("objects.bad"), "{body}: {message}");
+        assert!(
+            message.contains("object numbers must be finite"),
+            "{body}: {message}"
+        );
+        assert!(
+            !message.contains("cannot encode a non-finite"),
+            "{body}: {message}"
+        );
+    }
+
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+        })
+        item.object("bad", function() return { value = 0 / 0 } end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("non-finite node object must fail");
+    let message = format!("{error:#}");
+    assert!(message.contains("d.node 'item'"), "{message}");
+    assert!(message.contains("objects.bad"), "{message}");
+    assert!(
+        message.contains("object numbers must be finite"),
+        "{message}"
+    );
+
+    Ok(())
+}
+
+/// A recursive object hook table fails conversion naming the owner and field
+/// instead of overflowing the stack.
+///
+/// This catches a value walk without a recursion guard.
+#[test]
+fn compile_rejects_recursive_object_tables_naming_field() -> Result<()> {
+    let env = album_run(
+        r#"
+        album.object("bad", function()
+            local value = { name = "loop" }
+            value.self = value
+            return value
+        end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("recursive object must fail");
+    let message = format!("{error:#}");
+
+    assert!(message.contains("d.media 'album'"), "{message}");
+    assert!(message.contains("objects.bad"), "{message}");
+    assert!(message.contains("recursive table"), "{message}");
+
+    Ok(())
+}
+
+/// A conversion failure in an object hook result names the owner and field.
+///
+/// This catches a raw conversion error that does not say which object field
+/// failed.
+#[test]
+fn compile_rejects_object_conversion_failures_naming_field() -> Result<()> {
+    let env = album_run(
+        r#"album.object("bad", function() return { fn = function() end } end)"#,
+    )?;
+    let error = compile_lock(&env).expect_err("function value must fail");
+    let message = format!("{error:#}");
+
+    assert!(message.contains("d.media 'album'"), "{message}");
+    assert!(message.contains("objects.bad"), "{message}");
+    assert!(
+        message.contains("cannot encode a function value"),
+        "{message}"
+    );
+
+    Ok(())
+}
+
 /// Invalid Info hook results fail naming the media owner, the field, and the
 /// broken rule.
 #[test]

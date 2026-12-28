@@ -241,19 +241,19 @@ must be homogeneous, got [1,"a"]`.
 
 ## `Objects`
 
-Free-form objects a compile hook produced, normalized for byte stability.
+Free-form objects a compile hook produced, kept verbatim and sorted for byte
+stability.
 
 ```rust
 impl Objects {
     pub fn get(&self, name: &str) -> Option<&serde_json::Value>;
 }
-```
 
-Normalization runs on build and on parse:
-
-- An empty string, `null`, an empty object, and an empty array are dropped.
-- Object keys are sorted.
-- The same rules apply at every depth.
+- Empty strings, empty arrays, empty objects, and `null` values stay in the
+  stored Lock JSON.
+- Object keys sort recursively in byte-string order on build and on parse.
+- A stored object `null` reads as an absent Lua key, and Lua encoding writes
+  only present keys.
 
 The result is that two hooks that build the same value write the same bytes.
 

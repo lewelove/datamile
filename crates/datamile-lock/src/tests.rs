@@ -555,28 +555,53 @@ fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {
     }
 }
 
-/// Empty objects and arrays are stripped at every depth and keys are sorted.
+/// Empty strings, empty arrays, empty objects, and nulls stay at every depth
+/// while object keys sort recursively.
+///
+/// This catches normalization that drops empty values or leaves nested keys
+/// unsorted.
 #[test]
-fn objects_strip_empty_values_recursively_and_sort_keys() {
+fn objects_preserve_empty_and_null_values_and_sort_keys() {
     let raw = r#"{"album":{
         "id":"x",
         "location":{"kind":"dir","path":"/lib/A"},
         "objects":{
-            "info":{"z":1,"a":2,"drop":"","nested":{"b":3,"a":4}},
+            "info":{"z":1,"a":2,"drop":"","nested":{"b":3,"a":4,"none":null}},
             "drop":null,
             "empty":{},
+            "empty_string":"",
             "list":["keep","",null,[],{"q":1}]
         }
     }}"#;
 
     let lock = parse(raw).expect("valid objects");
-    let serialized = serde_json::to_value(&lock.entity.objects).expect("json");
-    let expected = json!({
-        "info": {"a": 2, "nested": {"a": 4, "b": 3}, "z": 1},
-        "list": ["keep", {"q": 1}]
-    });
+    let text = serde_json::to_string(&lock.entity.objects).expect("json");
+    assert_eq!(
+        text,
+        concat!(
+            "{\"drop\":null,\"empty\":{},\"empty_string\":\"\",",
+            "\"info\":{\"a\":2,\"drop\":\"\",\"nested\":{\"a\":4,\"b\":3,\"none\":null},\"z\":1},",
+            "\"list\":[\"keep\",\"\",null,[],{\"q\":1}]}"
+        )
+    );
+}
 
-    assert_eq!(serialized, expected);
+/// A stored object null survives a Lock write and read round-trip.
+///
+/// This catches a write or parse step that drops a stored object null.
+#[test]
+fn objects_preserve_null_through_a_round_trip() {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "objects":{"meta":{"a":null,"b":{"c":null},"d":[null]}}
+    }}"#;
+
+    let lock = parse(raw).expect("valid objects with nulls");
+    let text = lock.to_json_pretty().expect("serialize");
+    assert!(text.contains("\"a\": null"), "{text}");
+    assert!(text.contains("\"c\": null"), "{text}");
+    assert_eq!(parse(&text).expect("parse round-trip"), lock);
 }
 
 /// A node with no location and no data is pruned; a virtual node with a tag

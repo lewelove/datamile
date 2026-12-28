@@ -893,6 +893,7 @@ fn logic_evaluation_preserves_json_shapes() {
                 and e.list_with_null[2] == "c"
                 and #e.list_with_null == 2
                 and e.nested.inner == "x"
+                and e.nested.missing == nil
                 and e.missing == nil
         end })
         "#,
@@ -911,7 +912,7 @@ fn logic_evaluation_preserves_json_shapes() {
                     "flag": true,
                     "list": ["a", "b"],
                     "list_with_null": ["a", null, "c"],
-                    "nested": { "inner": "x" },
+                    "nested": { "inner": "x", "missing": null },
                     "missing": null
                 }
             }"#,
@@ -973,6 +974,7 @@ fn built_chunks_return_the_expected_values() {
                 "album.list",
                 "album.list_with_null",
                 "album.nested.inner",
+                "album.nested.missing",
                 "album.missing",
                 "album.nodes.track",
                 "album.nodes.track.1.tags.title",
@@ -990,7 +992,7 @@ fn built_chunks_return_the_expected_values() {
             "flag": true,
             "list": ["a", "b"],
             "list_with_null": ["a", null, "c"],
-            "nested": { "inner": "x" },
+            "nested": { "inner": "x", "missing": null },
             "missing": null,
             "nodes": { "track": [ { "tags": { "title": "One" } } ] }
         }
@@ -1054,6 +1056,7 @@ fn assert_read_chunks(
         read("album.nested.inner"),
         mlua::Value::String(engine.lua.create_string("x").expect("string"))
     );
+    assert!(read("album.nested.missing").is_nil());
     let track: mlua::Table = read("album.nodes.track")
         .as_table()
         .cloned()

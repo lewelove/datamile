@@ -69,13 +69,14 @@ pub struct LockFile {
 ```
 
 On disk a lock is one key: `{ "<media_type>": <EntityLock> }`. A file that holds
-zero or several keys fails to parse, so a lock always names exactly one media
-type.
+zero or several keys fails with `LockError::MediaTypeMismatch`, so a lock
+always names exactly one media type.
 
 ### Methods
 
 ```rust
 pub fn read(dir: &Path, media_type: &str) -> Result<Self, LockError>;
+pub fn parse(raw: &str) -> Result<Self, LockError>;
 pub fn from_json_str(media_type: &str, raw: &str) -> Result<Self, LockError>;
 pub fn to_json_pretty(&self) -> Result<String, LockError>;
 pub fn write_if_changed(
@@ -87,9 +88,16 @@ pub fn write_if_changed(
 
 - `read` reads `<dir>/<media_type>.lock.json` and checks that the envelope names
   the requested media type.
-- `from_json_str` parses text and checks the same rule. A mismatch returns
-  `LockError::MediaTypeMismatch`. A relative Node Location path returns
-  `LockError::RelativeNodeLocation`.
+- `parse` reads a stored lock and takes its Media type from the envelope.
+  Invalid JSON text returns `LockError::Parse` with the parser line and column.
+  Valid JSON that breaks a lock field or value rule returns `LockError::Shape`
+  and names the map or field and the bad value. An envelope with zero keys or
+  more than one key returns `LockError::MediaTypeMismatch`. A relative Entity
+  location path returns `LockError::RelativeLocation`, and a relative Node
+  location path returns `LockError::RelativeNodeLocation`.
+- `from_json_str` calls `parse` and checks that the envelope names the
+  requested media type. Another media type returns
+  `LockError::MediaTypeMismatch`.
 - `to_json_pretty` writes pretty JSON in the entity's field order, so the bytes
   are stable between runs.
 - `write_if_changed` writes only when the bytes differ from the file on disk. It
@@ -145,7 +153,7 @@ The field order is the serialized key order: a reader meets `id`, then the
 directory, then everything a compile hook produced.
 
 - `id` must not be empty. A parse of `""` fails with `entity id must not be
-  empty`.
+  empty, got ""`.
 - An empty `tags`, `objects`, `images`, or `nodes` section is left out of the
   JSON.
 
@@ -186,10 +194,9 @@ pub enum Location {
 `EntityLocation` is the directory a lock was compiled from. Its wire form is
 `{ "kind": "dir", "path": "..." }`.
 
-- The path must be absolute. During lock JSON parsing, a relative path is a
-  JSON error wrapped as `LockError::Json`. The crate-private constructor
-  rejects it with `LockError::RelativeLocation`.
-- The field stays private, so a caller cannot build a relative location later.
+- The path must be absolute. Lock JSON parsing reports a relative path with
+  `LockError::RelativeLocation`.
+- The field stays private, and `path` returns the stored path.
 
 `Location` is where one node lives. It carries a `kind` tag: `dir` or `file`.
 A `dir` carries no stats, because writing the lock bumps its mtime and any
@@ -229,8 +236,8 @@ A tag parse fails loudly in these cases:
 | a number above the `i64` range | error |
 | `NaN` or an infinity | error: tag numbers must be finite |
 
-The error names the tag, for example `tag 'genre': tag lists must be
-homogeneous`.
+The error names the tag and the bad value, for example `tag 'genre': tag lists
+must be homogeneous, got [1,"a"]`.
 
 ## `Objects`
 
@@ -323,8 +330,9 @@ Every way a lock read, parse, or write can fail.
 | `Read { path, source }` | the read failed |
 | `RelativeLocation(PathBuf)` | an entity location path is not absolute |
 | `RelativeNodeLocation { media_type, id, path }` | a node location path is not absolute |
-| `Json(serde_json::Error)` | the text is not a valid lock |
-| `MediaTypeMismatch { expected, found }` | the envelope names another media type |
+| `Parse(serde_json::Error)` | the text is not valid JSON; the message carries the parser line and column |
+| `Shape(String)` | valid JSON breaks a lock field or value rule; the message names the map or field and the bad value |
+| `MediaTypeMismatch(String)` | the envelope does not hold exactly one key or names another media type |
 | `InvalidTargetPath(String)` | a target path has bad syntax |
 | `ReadOnly { path }` | the write hit a permission error or a read-only filesystem |
 | `Write { path, source }` | any other write error |

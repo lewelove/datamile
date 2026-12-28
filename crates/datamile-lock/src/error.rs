@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 /// Everything that can go wrong while reading, validating or writing a lock.
+///
+/// Each variant names one failure class for a stored or compiled Lock.
 #[derive(Debug, Error)]
 pub enum LockError {
     #[error("Failed to read lock {path}: {source}")]
@@ -24,11 +26,14 @@ pub enum LockError {
         path: PathBuf,
     },
 
-    #[error("Lock JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    #[error("Lock JSON parse error: {0}")]
+    Parse(serde_json::Error),
 
-    #[error("Lock names media type '{found}' but '{expected}' was requested")]
-    MediaTypeMismatch { expected: String, found: String },
+    #[error("Lock shape error: {0}")]
+    Shape(String),
+
+    #[error("{0}")]
+    MediaTypeMismatch(String),
 
     #[error("Invalid target path: {0}")]
     InvalidTargetPath(String),

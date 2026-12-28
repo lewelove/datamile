@@ -190,7 +190,7 @@ fn occurrences(matches: &ArgMatches, id: &str) -> Vec<(usize, Vec<String>)> {
 fn target_from_lock(file: &Path, locator: Option<&str>) -> Result<ActionTarget> {
     let raw = std::fs::read_to_string(file)
         .with_context(|| format!("cannot read lock '{}'", file.display()))?;
-    let lock: LockFile = serde_json::from_str(&raw)
+    let lock = LockFile::parse(&raw)
         .with_context(|| format!("cannot parse lock '{}'", file.display()))?;
     let media = lock.media_type;
     let id = lock.entity.id;

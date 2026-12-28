@@ -525,23 +525,92 @@ fn locations_keep_an_outside_node_absolute() {
     assert_eq!(parsed.entity.locations[1].path, PathBuf::from(outside));
 }
 
-/// A root location that is not an absolute dir cannot be indexed: its paths
-/// would be guesses.
+/// The lock error inside an ingest error chain.
+fn lock_error(error: &anyhow::Error) -> &datamile_lock::LockError {
+    error
+        .downcast_ref::<datamile_lock::LockError>()
+        .expect("the cause is a lock error")
+}
+
+/// A root location that is not an absolute dir cannot be indexed, because
+/// its paths would be guesses.
+///
+/// A missing location and a `file` kind fail as `Shape`. A relative path fails
+/// as `RelativeLocation`. This catches an ingest that indexes a root without
+/// an absolute directory or reports the wrong class.
 #[test]
 fn lock_without_an_absolute_dir_location_is_refused() {
     let (f, _lock, media) = compiled_album();
     let vm = engine_for(&f.config);
     let schema = media.roots.get("album").expect("album schema");
 
-    for raw in [
+    let shape_cases = [
         r#"{"album":{"id":"x"}}"#,
         r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/a"}}}"#,
-        r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#,
-    ] {
-        let result = crate::ingest::parse_lock("album", Arc::from(raw), schema, &vm);
-
-        assert!(result.is_err(), "a lock with {raw} must not index");
+    ];
+    for raw in shape_cases {
+        let Err(error) = crate::ingest::parse_lock("album", Arc::from(raw), schema, &vm)
+        else {
+            panic!("a lock without an absolute dir must not index: {raw}");
+        };
+        let cause = lock_error(&error);
+        assert!(
+            matches!(cause, datamile_lock::LockError::Shape(_)),
+            "{raw}: {cause:?}"
+        );
     }
+
+    let relative =
+        r#"{"album":{"id":"x","location":{"kind":"dir","path":"relative/a"}}}"#;
+    let Err(error) = crate::ingest::parse_lock("album", Arc::from(relative), schema, &vm)
+    else {
+        panic!("a relative root must not index");
+    };
+    assert!(
+        matches!(
+            lock_error(&error),
+            datamile_lock::LockError::RelativeLocation(_)
+        ),
+        "{error:?}"
+    );
+}
+
+/// The stored-lock ingest keeps `Parse` for bad JSON text, `Shape` for a bad
+/// lock field, and skips a lock whose envelope names another media type.
+///
+/// This catches a stored lock that loses its error class before the app sees
+/// it or a foreign Media lock that fails the ingest.
+#[test]
+fn stored_lock_ingest_keeps_parse_shape_and_media_mismatch() {
+    let (f, _lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
+    let schema = media.roots.get("album").expect("album schema");
+
+    let Err(parse_error) =
+        crate::ingest::parse_lock("album", Arc::from("{ not json"), schema, &vm)
+    else {
+        panic!("invalid JSON text must fail the ingest");
+    };
+    assert!(
+        matches!(lock_error(&parse_error), datamile_lock::LockError::Parse(_)),
+        "{parse_error:?}"
+    );
+
+    let bad_id = r#"{"album":{"id":"","location":{"kind":"dir","path":"/lib/A"}}}"#;
+    let Err(shape_error) =
+        crate::ingest::parse_lock("album", Arc::from(bad_id), schema, &vm)
+    else {
+        panic!("a bad lock field must fail the ingest");
+    };
+    assert!(
+        matches!(lock_error(&shape_error), datamile_lock::LockError::Shape(_)),
+        "{shape_error:?}"
+    );
+
+    let other_media = r#"{"vinyl":{"id":"y","location":{"kind":"dir","path":"/lib/B"}}}"#;
+    let skipped = crate::ingest::parse_lock("album", Arc::from(other_media), schema, &vm)
+        .expect("a lock that names another media type is skipped");
+    assert!(skipped.is_none());
 }
 
 /// A second compile with identical bytes leaves the lock untouched.

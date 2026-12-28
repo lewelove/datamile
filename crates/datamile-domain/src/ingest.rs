@@ -123,7 +123,7 @@ pub fn parse_lock(
 ) -> Result<Option<ParsedEntity>> {
     let lock = match LockFile::from_json_str(media_type, &lock_json) {
         Ok(lock) => lock,
-        Err(datamile_lock::LockError::MediaTypeMismatch { .. }) => return Ok(None),
+        Err(datamile_lock::LockError::MediaTypeMismatch(_)) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let chunks = vm.build_entity_chunks(media_type, &lock_json)?;

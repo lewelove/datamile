@@ -1,31 +1,21 @@
 //! Contract of the canonical lock: key order, strict tags, normalization, and
 //! the atomic write path.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use datamile_fs::SelfWrites;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::entity::EntityLocation;
 use crate::{
-    EntityKey, EntityLock, LOCK_SUFFIX, Locator, LockFile, Step, expand_locator,
+    EntityKey, LOCK_SUFFIX, Locator, LockError, LockFile, Step, expand_locator,
     is_lock_file, lock_path, parse_locator,
 };
 
 fn minimal() -> LockFile {
-    LockFile {
-        media_type: "album".to_string(),
-        entity: EntityLock {
-            id: "x".to_string(),
-            location: EntityLocation::new(PathBuf::from("/lib/A"))
-                .expect("absolute path"),
-            tags: crate::Tags::default(),
-            objects: crate::Objects::default(),
-            images: crate::Images::default(),
-            nodes: crate::Nodes::default(),
-        },
-    }
+    parse(r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"}}}"#)
+        .expect("minimal lock")
 }
 
 fn parse(raw: &str) -> Result<LockFile, crate::LockError> {
@@ -116,32 +106,173 @@ fn lock_serializes_keys_in_the_opinionated_order() {
     assert_eq!(lock.to_json_pretty().expect("serialize"), expected);
 }
 
-/// Only a `dir` with an absolute path can locate a lock's own relative paths.
+/// A stored lock root must be a `dir` with an absolute path, because the
+/// lock's own paths are read relative to that directory.
+///
+/// A `file` kind fails as `Shape` and names the kind. A relative path fails as
+/// `RelativeLocation` with the path. This catches a root that is accepted
+/// without a usable base or reports the wrong identifier.
 #[test]
 fn entity_location_rejects_a_file_kind_or_relative_path() {
     let file_kind = r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/A"}}}"#;
     let relative = r#"{"album":{"id":"x","location":{"kind":"dir","path":"lib/A"}}}"#;
 
-    assert!(parse(file_kind).is_err(), "a file root must be refused");
-    assert!(parse(relative).is_err(), "a relative root must be refused");
+    let file_error = parse(file_kind).expect_err("a file root must be refused");
+    assert!(matches!(file_error, LockError::Shape(_)), "{file_error:?}");
+    assert!(file_error.to_string().contains("file"), "{file_error}");
+
+    let relative_error = parse(relative).expect_err("a relative root must be refused");
+    let LockError::RelativeLocation(path) = &relative_error else {
+        panic!("expected RelativeLocation, got {relative_error:?}");
+    };
+    assert_eq!(path, &PathBuf::from("lib/A"));
 }
 
-/// A lock names exactly one media type, and the requested type must match.
+/// A stored lock names exactly one Media type, and a reader that requests a
+/// type accepts only that name.
+///
+/// An empty envelope and a two-key envelope fail as `MediaTypeMismatch` with
+/// the key count. A single key that differs from the requested Media type
+/// fails with both names. This catches an envelope check that misses the key
+/// count or silently accepts another Media type.
 #[test]
 fn lock_requires_one_matching_media_type() {
     let two = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"}},
-        "vinyl":{"id":"x","location":{"kind":"dir","path":"/lib/A"}}}"#;
+        "vinyl":{"id":"y","location":{"kind":"dir","path":"/lib/B"}}}"#;
+    let album = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"}}}"#;
 
-    assert!(parse(two).is_err(), "two media types are not one lock");
+    let empty = parse("{}").expect_err("an empty envelope is not one lock");
     assert!(
-        LockFile::from_json_str("vinyl", two).is_err(),
+        matches!(empty, LockError::MediaTypeMismatch(_)),
+        "{empty:?}"
+    );
+    assert!(empty.to_string().contains("found 0"), "{empty}");
+
+    let multiple = parse(two).expect_err("two media types are not one lock");
+    assert!(
+        matches!(multiple, LockError::MediaTypeMismatch(_)),
+        "{multiple:?}"
+    );
+    assert!(multiple.to_string().contains("found 2"), "{multiple}");
+    assert!(
+        LockFile::parse(two).is_err(),
         "the envelope must hold one key"
     );
 
-    let album = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"}}}"#;
+    let mismatch = LockFile::from_json_str("vinyl", album)
+        .expect_err("the requested media type must match the envelope");
     assert!(
-        LockFile::from_json_str("vinyl", album).is_err(),
-        "the requested media type must match the envelope"
+        matches!(mismatch, LockError::MediaTypeMismatch(_)),
+        "{mismatch:?}"
+    );
+    assert!(mismatch.to_string().contains("'album'"), "{mismatch}");
+    assert!(mismatch.to_string().contains("'vinyl'"), "{mismatch}");
+}
+
+/// Invalid JSON text is a `Parse` failure that keeps the parser line and
+/// column.
+///
+/// The cases are truncated input, trailing text, and a number literal that
+/// `serde_json` cannot represent. This catches a parser error that loses its
+/// position or lands in the `Shape` class.
+#[test]
+fn invalid_json_text_is_a_parse_error_with_position() {
+    let error = parse("{\"album\": {").expect_err("truncated JSON must fail");
+    let LockError::Parse(source) = &error else {
+        panic!("expected Parse, got {error:?}");
+    };
+    assert!(source.line() >= 1, "line missing: {error}");
+    assert!(source.column() >= 1, "column missing: {error}");
+
+    let message = error.to_string();
+    assert!(message.contains("line"), "{message}");
+    assert!(message.contains("column"), "{message}");
+
+    let trailing = parse("{} {}").expect_err("trailing text must fail");
+    assert!(matches!(trailing, LockError::Parse(_)), "{trailing:?}");
+
+    let out_of_range = parse(
+        r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"tags":{"n":1.0e400}}}"#,
+    )
+    .expect_err("an unrepresentable number must fail");
+    assert!(
+        matches!(out_of_range, LockError::Parse(_)),
+        "{out_of_range:?}"
+    );
+}
+
+/// Valid JSON that breaks a lock field or value rule is a `Shape` failure.
+///
+/// The message names the map or field and the bad value. The cases are an
+/// empty Entity id, a non-`dir` Entity location kind, and a mixed tag list.
+/// This catches shape errors that collapse into `Parse` or hide the bad
+/// value.
+#[test]
+fn invalid_lock_shape_names_the_field_and_bad_value() {
+    let cases = [
+        (
+            r#"{"album":{"id":"","location":{"kind":"dir","path":"/lib/A"}}}"#,
+            vec!["id", "\"\""],
+        ),
+        (
+            r#"{"album":{"id":"x","location":{"kind":"file","path":"/lib/A"}}}"#,
+            vec!["location kind", "file"],
+        ),
+        (
+            r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"tags":{"genre":[1,"a"]}}}"#,
+            vec!["genre", "homogeneous", "[1,\"a\"]"],
+        ),
+    ];
+
+    for (raw, expected) in cases {
+        let error = parse(raw).expect_err("a bad lock shape must fail");
+        assert!(matches!(error, LockError::Shape(_)), "{raw}: {error:?}");
+        let message = error.to_string();
+        for part in expected {
+            assert!(
+                message.contains(part),
+                "{raw}: '{part}' missing from '{message}'"
+            );
+        }
+    }
+}
+
+/// Lock IO failures keep one class per condition.
+///
+/// A missing file is `Read`, a write that cannot create the target is `Write`,
+/// and a read-only directory is `ReadOnly`. This catches an IO mapping that
+/// collapses conditions or turns a permission error into `Write`.
+#[test]
+fn lock_io_failures_keep_their_error_class() {
+    let dir = TempDir::new().expect("temp");
+
+    let read_error =
+        LockFile::read(dir.path(), "album").expect_err("missing lock must fail");
+    assert!(
+        matches!(read_error, LockError::Read { .. }),
+        "{read_error:?}"
+    );
+
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, "not a directory").expect("blocker");
+    let write_error = minimal()
+        .write_if_changed(&blocker, None)
+        .expect_err("a file path is not a lock directory");
+    assert!(
+        matches!(write_error, LockError::Write { .. }),
+        "{write_error:?}"
+    );
+
+    let readonly = TempDir::new().expect("temp");
+    std::fs::set_permissions(readonly.path(), std::fs::Permissions::from_mode(0o555))
+        .expect("chmod");
+    let write_result = minimal().write_if_changed(readonly.path(), None);
+    std::fs::set_permissions(readonly.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod back");
+    let readonly_error = write_result.expect_err("a read-only directory must fail");
+    assert!(
+        matches!(readonly_error, LockError::ReadOnly { .. }),
+        "{readonly_error:?}"
     );
 }
 
@@ -219,7 +350,6 @@ fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {
         (r#"{"a":1}"#, "tag 'bad'"),
         (r#"[1,"a"]"#, "homogeneous"),
         (r"[[1]]", "scalars or scalar lists"),
-        (r"1.0e400", ""),
     ];
 
     for (bad, expected) in cases {
@@ -227,6 +357,7 @@ fn tags_reject_nested_tables_mixed_lists_and_non_scalars() {
             r#"{{"album":{{"id":"x","location":{{"kind":"dir","path":"/lib/A"}},"tags":{{"bad":{bad}}}}}}}"#
         );
         let error = parse(&raw).expect_err("an invalid tag must fail");
+        assert!(matches!(error, LockError::Shape(_)), "{bad}: {error:?}");
         let message = error.to_string();
         assert!(
             expected.is_empty() || message.contains(expected),
@@ -351,6 +482,7 @@ fn entity_round_trips_byte_for_byte() {
 
     assert_eq!(parsed, lock);
     assert_eq!(parsed.to_json_pretty().expect("serialize"), bytes);
+    assert_eq!(LockFile::parse(&bytes).expect("parse envelope"), lock);
 
     let value: Value = serde_json::from_str(&bytes).expect("json");
     assert_eq!(value["album"]["id"], json!("x"));
@@ -425,9 +557,10 @@ fn parse_locator_rejects_empty_segments_and_non_positive_indexes() {
         "9007199254740992",
         "99999999999999999999999999",
     ] {
+        let error = parse_locator(raw.into()).expect_err("a malformed locator must fail");
         assert!(
-            parse_locator(raw.into()).is_err(),
-            "'{raw}' must be rejected"
+            matches!(error, LockError::InvalidTargetPath(_)),
+            "'{raw}': {error:?}"
         );
     }
 }
@@ -461,9 +594,11 @@ fn parse_locator_accepts_an_empty_list_and_rejects_bad_steps() {
         Step::Index(0),
         Step::Index(9_007_199_254_740_992),
     ] {
+        let error = parse_locator(Locator::Steps(vec![step.clone()]))
+            .expect_err("a bad step must fail");
         assert!(
-            parse_locator(Locator::Steps(vec![step.clone()])).is_err(),
-            "{step:?} must be rejected"
+            matches!(error, LockError::InvalidTargetPath(_)),
+            "{step:?}: {error:?}"
         );
     }
 }
@@ -500,23 +635,44 @@ fn expand_locator_splits_media_and_steps() {
 /// A lock-rooted locator needs a media type as its first step.
 #[test]
 fn expand_locator_rejects_an_empty_locator_and_an_index_first_step() {
-    assert!(expand_locator(Locator::Steps(Vec::new())).is_err());
-    assert!(expand_locator(Locator::Steps(vec![Step::Index(1)])).is_err());
-    assert!(expand_locator("1.tags".into()).is_err());
+    for locator in [
+        Locator::Steps(Vec::new()),
+        Locator::Steps(vec![Step::Index(1)]),
+        "1.tags".into(),
+    ] {
+        let error = expand_locator(locator).expect_err("a locator needs a media key");
+        assert!(
+            matches!(error, LockError::InvalidTargetPath(_)),
+            "{error:?}"
+        );
+    }
 }
 
-/// A node location path must be absolute. The error names the media type, the
-/// entity id and the path, and tells the user to recompile.
+/// A stored Node location path must be absolute so an old lock is recompiled.
+///
+/// The failure is `RelativeNodeLocation` and names the Media type, the Entity
+/// id, the path, and the recompile instruction. This catches a relative Node
+/// path that parses as valid or loses its owner in the message.
 #[test]
 fn lock_with_a_relative_node_path_is_refused() {
     let raw = r#"{"album":{"id":"x","location":{"kind":"dir","path":"/lib/A"},"nodes":{"track":[{"location":{"kind":"file","path":"a.flac","mtime":1,"byte_size":2}}]}}}"#;
 
-    let error = parse(raw)
-        .expect_err("a relative node path must be refused")
-        .to_string();
+    let error = parse(raw).expect_err("a relative node path must be refused");
+    let LockError::RelativeNodeLocation {
+        media_type,
+        id,
+        path,
+    } = &error
+    else {
+        panic!("expected RelativeNodeLocation, got {error:?}");
+    };
+    assert_eq!(media_type, "album");
+    assert_eq!(id, "x");
+    assert_eq!(path, &PathBuf::from("a.flac"));
 
-    assert!(error.contains("album"), "{error}");
-    assert!(error.contains('x'), "{error}");
-    assert!(error.contains("a.flac"), "{error}");
-    assert!(error.contains("recompile"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("album"), "{message}");
+    assert!(message.contains('x'), "{message}");
+    assert!(message.contains("a.flac"), "{message}");
+    assert!(message.contains("recompile"), "{message}");
 }

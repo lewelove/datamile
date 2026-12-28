@@ -5,8 +5,6 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::LockError;
-
 /// The unique identity of one compiled entity: its media type and entity dir.
 ///
 /// One directory may hold `<media_type>.lock.json` for several media types, so
@@ -43,7 +41,7 @@ where
 {
     let id = String::deserialize(deserializer)?;
     if id.is_empty() {
-        return Err(de::Error::custom("entity id must not be empty"));
+        return Err(de::Error::custom("entity id must not be empty, got \"\""));
     }
 
     Ok(id)
@@ -90,7 +88,8 @@ impl NodeLock {
 ///
 /// Only a `dir` is accepted: a lock whose root location is a file could never
 /// answer where its own relative paths start. The path stays private because an
-/// absolute path is the invariant, not a suggestion.
+/// absolute path is the invariant, not a suggestion. [`crate::LockFile::parse`]
+/// checks that a stored path is absolute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityLocation {
     path: PathBuf,
@@ -100,16 +99,6 @@ pub struct EntityLocation {
 const DIR_KIND: &str = "dir";
 
 impl EntityLocation {
-    /// Rejects a relative path, so every constructed location is usable as a
-    /// base for the lock's own relative paths.
-    pub(crate) fn new(path: PathBuf) -> Result<Self, LockError> {
-        if !path.is_absolute() {
-            return Err(LockError::RelativeLocation(path));
-        }
-
-        Ok(Self { path })
-    }
-
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -148,7 +137,7 @@ impl<'de> Deserialize<'de> for EntityLocation {
             )));
         }
 
-        Self::new(wire.path).map_err(de::Error::custom)
+        Ok(Self { path: wire.path })
     }
 }
 
@@ -198,17 +187,6 @@ impl TagValue {
             Value::Object(map) if map.is_empty() => Ok(None),
             Value::Object(_) => Err("nested tables are not tag values".to_string()),
             scalar => Ok(TagScalar::try_from_value(scalar)?.map(Self::Scalar)),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for TagValue {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        match Self::try_from_value(value) {
-            Ok(Some(tag)) => Ok(tag),
-            Ok(None) => Err(de::Error::custom("a tag value must not be empty")),
-            Err(reason) => Err(de::Error::custom(reason)),
         }
     }
 }
@@ -269,17 +247,6 @@ fn number_to_scalar(number: &serde_json::Number) -> Result<TagScalar, String> {
     }
 
     Ok(TagScalar::Float(float))
-}
-
-impl<'de> Deserialize<'de> for TagScalar {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        match Self::try_from_value(value) {
-            Ok(Some(scalar)) => Ok(scalar),
-            Ok(None) => Err(de::Error::custom("a tag scalar must not be empty")),
-            Err(reason) => Err(de::Error::custom(reason)),
-        }
-    }
 }
 
 fn same_kind(scalars: &[TagScalar]) -> bool {
@@ -369,13 +336,16 @@ impl<'de> Deserialize<'de> for Tags {
         let mut tags = BTreeMap::new();
 
         for (name, value) in raw {
+            let bad_value = value.to_string();
             match TagValue::try_from_value(value) {
                 Ok(Some(tag)) => {
                     tags.insert(name, tag);
                 }
                 Ok(None) => {}
                 Err(reason) => {
-                    return Err(de::Error::custom(format!("tag '{name}': {reason}")));
+                    return Err(de::Error::custom(format!(
+                        "tag '{name}': {reason}, got {bad_value}"
+                    )));
                 }
             }
         }

@@ -50,31 +50,64 @@ impl LockFile {
         Self::from_json_str(media_type, &raw)
     }
 
-    /// Parses the envelope, checks it names `media_type`, and refuses a
-    /// relative Node Location path so an old lock must be recompiled.
-    pub fn from_json_str(media_type: &str, raw: &str) -> Result<Self, LockError> {
-        let lock: Self = serde_json::from_str(raw)?;
-        if lock.media_type != media_type {
-            return Err(LockError::MediaTypeMismatch {
-                expected: media_type.to_string(),
-                found: lock.media_type,
-            });
+    /// Parses one stored lock from JSON text.
+    ///
+    /// The text must be valid JSON with a one-key envelope and absolute
+    /// Entity and Node location paths. The returned lock takes its Media type
+    /// from the envelope.
+    pub fn parse(raw: &str) -> Result<Self, LockError> {
+        let mut entries: BTreeMap<String, EntityLock> =
+            serde_json::from_str(raw).map_err(json_error)?;
+
+        if entries.len() != 1 {
+            return Err(LockError::MediaTypeMismatch(envelope_error(entries.len())));
         }
 
-        if let Some(path) = lock.entity.relative_node_path() {
-            return Err(LockError::RelativeNodeLocation {
-                media_type: lock.media_type.clone(),
-                id: lock.entity.id.clone(),
-                path: path.to_path_buf(),
-            });
+        let (media_type, entity) = entries
+            .pop_first()
+            .expect("the envelope held exactly one key");
+        let lock = Self { media_type, entity };
+        lock.check_paths()?;
+
+        Ok(lock)
+    }
+
+    /// Parses one stored lock and checks that its envelope names `media_type`.
+    pub fn from_json_str(media_type: &str, raw: &str) -> Result<Self, LockError> {
+        let lock = Self::parse(raw)?;
+        if lock.media_type != media_type {
+            return Err(LockError::MediaTypeMismatch(format!(
+                "Lock names media type '{}' but '{media_type}' was requested",
+                lock.media_type
+            )));
         }
 
         Ok(lock)
     }
 
+    /// Checks that the Entity and Node location paths are absolute.
+    fn check_paths(&self) -> Result<(), LockError> {
+        let root = self.entity.location.path();
+        if !root.is_absolute() {
+            return Err(LockError::RelativeLocation(root.to_path_buf()));
+        }
+
+        if let Some(path) = self.entity.relative_node_path() {
+            return Err(LockError::RelativeNodeLocation {
+                media_type: self.media_type.clone(),
+                id: self.entity.id.clone(),
+                path: path.to_path_buf(),
+            });
+        }
+
+        Ok(())
+    }
+
     /// Pretty JSON with the entity's key order, ready to write byte for byte.
     pub fn to_json_pretty(&self) -> Result<String, LockError> {
-        Ok(serde_json::to_string_pretty(self)?)
+        serde_json::to_string_pretty(self).map_err(|error| {
+            LockError::Shape(format!("lock cannot be serialized: {error}"))
+        })
     }
 
     /// Writes the lock only when its bytes differ from disk.
@@ -104,6 +137,27 @@ impl LockFile {
     }
 }
 
+/// Maps a JSON read failure to its error identifier.
+///
+/// A syntax failure is `Parse` and keeps the parser line and column. A data
+/// failure is `Shape` because the text is valid JSON that breaks a lock field
+/// or value rule.
+fn json_error(error: serde_json::Error) -> LockError {
+    if matches!(
+        error.classify(),
+        serde_json::error::Category::Syntax | serde_json::error::Category::Eof
+    ) {
+        return LockError::Parse(error);
+    }
+
+    LockError::Shape(error.to_string())
+}
+
+/// The message for an envelope that does not hold exactly one key.
+fn envelope_error(count: usize) -> String {
+    format!("a lock holds exactly one media type, found {count}")
+}
+
 fn write_error(path: PathBuf, source: std::io::Error) -> LockError {
     match source.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
@@ -131,16 +185,15 @@ impl<'de> Deserialize<'de> for LockFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut entries = BTreeMap::<String, EntityLock>::deserialize(deserializer)?;
         if entries.len() != 1 {
-            return Err(de::Error::custom(format!(
-                "a lock holds exactly one media type, found {}",
-                entries.len()
-            )));
+            return Err(de::Error::custom(envelope_error(entries.len())));
         }
 
         let (media_type, entity) = entries
             .pop_first()
-            .ok_or_else(|| de::Error::custom("a lock holds exactly one media type"))?;
+            .expect("the envelope held exactly one key");
+        let lock = Self { media_type, entity };
+        lock.check_paths().map_err(de::Error::custom)?;
 
-        Ok(Self { media_type, entity })
+        Ok(lock)
     }
 }

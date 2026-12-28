@@ -267,7 +267,7 @@ datamile.interface( "default", {
 })
 ```
 
-For the config reference check out [my datamile dotfiles](https://github.com/lewelove/dotfiles/tree/main/.config/datamile/new/). The config documentation is coming soon...
+For the config reference check out [my datamile dotfiles](https://github.com/lewelove/dotfiles/tree/main/.config/datamile/). The config documentation is coming soon...
 
 ### 3. Configure Your Library
 

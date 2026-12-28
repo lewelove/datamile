@@ -10,8 +10,7 @@ const tracks: TrackNode[] = [
     info: {
       tracknumber: 1,
       discnumber: 1,
-      duration_formatted: "1:00",
-      duration_milliseconds: 60000
+      duration_ms: 60000
     }
   }
 ];
@@ -35,7 +34,7 @@ test("shows only the disc controls and leaves track rows unfocused", () => {
         {
           ...tracks[0],
           tags: { title: "Two" },
-          info: { tracknumber: 2, discnumber: 2, duration_formatted: "2:00" }
+          info: { tracknumber: 2, discnumber: 2, duration_ms: 120000 }
         }
       ],
       totalDiscs: 2,

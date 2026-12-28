@@ -26,7 +26,7 @@ function albumTree(): ViewTree {
     id: "A",
     location: { kind: "dir", path: "/music/A" },
     tags: { album: "Album A", albumartist: "Artist", date: "2001" },
-    info: { total_discs: 2, duration_formatted: "12:34" },
+    info: { total_discs: 2, duration_ms: 754000 },
     nodes: {
       track: [
         {
@@ -34,8 +34,7 @@ function albumTree(): ViewTree {
           info: {
             tracknumber: 1,
             discnumber: 1,
-            duration_formatted: "1:00",
-            duration_milliseconds: 60000
+            duration_ms: 60000
           }
         }
       ]

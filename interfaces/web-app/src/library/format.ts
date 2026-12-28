@@ -21,21 +21,6 @@ export function formatSeconds(seconds: number | null): string {
   return clockText(Math.floor(seconds));
 }
 
-/** Normalizes a duration string to at most three fields with no zero hours. */
-export function formatDuration(str?: string): string {
-  if (!str) {
-    return "0:00";
-  }
-  const parts = str.split(":");
-  while (parts.length > 2 && parseInt(parts[0]) === 0) {
-    parts.shift();
-  }
-  if (parts[0].length > 1 && parts[0].startsWith("0")) {
-    parts[0] = parts[0].substring(1);
-  }
-  return parts.join(":");
-}
-
 /** Formats a millisecond total as clock text, with hours when needed. */
 export function formatMs(ms: number): string {
   if (!ms) {

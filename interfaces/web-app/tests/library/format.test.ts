@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatClock, formatDuration, formatMs, formatSeconds } from "../../src/library/format.ts";
+import { formatClock, formatMs, formatSeconds } from "../../src/library/format.ts";
 
 describe("time formatting", () => {
   // Clock text must show whole minutes and two second digits; missing padding
@@ -19,18 +19,6 @@ describe("time formatting", () => {
     expect(formatSeconds(Number.POSITIVE_INFINITY)).toBe("");
     expect(formatSeconds(60)).toBe("1:00");
     expect(formatSeconds(61.9)).toBe("1:01");
-  });
-
-  // Duration strings must drop a zero hour field and a leading zero on the
-  // first field; keeping them would show "0:01:05" where the UI expects
-  // "1:05". An absent value must still read as zero time.
-  test("normalizes duration strings", () => {
-    expect(formatDuration(undefined)).toBe("0:00");
-    expect(formatDuration("")).toBe("0:00");
-    expect(formatDuration("0:00")).toBe("0:00");
-    expect(formatDuration("1:05")).toBe("1:05");
-    expect(formatDuration("0:01:05")).toBe("1:05");
-    expect(formatDuration("1:02:03")).toBe("1:02:03");
   });
 
   // Millisecond totals must use hours only from one hour up; a fixed minute

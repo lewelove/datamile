@@ -2,11 +2,12 @@
 import { player } from "../player.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { queueTrack } from "../../library/nowPlaying.ts";
-import { INFO_FIELDS, TAG_FIELDS, infoText, tagText } from "../../library/fields.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoNumber, tagText } from "../../library/fields.ts";
+import { formatMs } from "../../library/format.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
 import TracklistView from "./TracklistView.svelte";
-import type { QueueGroup } from "../../types.ts";
+import type { QueueGroup, ViewTree } from "../../types.ts";
 
 let mappedTracks = $derived(
   player.queue.map((item) =>
@@ -30,6 +31,11 @@ let groupedQueue = $derived.by(() => {
   });
   return groups;
 });
+
+function albumDuration(albumMeta: ViewTree | null | undefined): string {
+  const ms = infoNumber(albumMeta?.info, INFO_FIELDS.durationMs, -1);
+  return ms >= 0 ? formatMs(ms) : "";
+}
 </script>
 
 <PanelShell side="right">
@@ -41,7 +47,7 @@ let groupedQueue = $derived.by(() => {
             top={tagText(group.albumMeta.tags, TAG_FIELDS.album)}
             middle={tagText(group.albumMeta.tags, TAG_FIELDS.albumartist)}
             bottomLeft={tagText(group.albumMeta.tags, TAG_FIELDS.date).substring(0, 4)}
-            bottomRight={infoText(group.albumMeta.info, INFO_FIELDS.durationFormatted)}
+            bottomRight={albumDuration(group.albumMeta)}
           />
         {/if}
         <TracklistView tracks={group.tracks} albumMeta={group.albumMeta} />

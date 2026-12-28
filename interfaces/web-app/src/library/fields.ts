@@ -15,8 +15,7 @@ export type TagField = (typeof TAG_FIELDS)[keyof typeof TAG_FIELDS];
 export const INFO_FIELDS = {
   totalDiscs: "total_discs",
   totalTracks: "total_tracks",
-  durationFormatted: "duration_formatted",
-  durationMilliseconds: "duration_milliseconds",
+  durationMs: "duration_ms",
   virtual: "virtual",
   trackNumber: "tracknumber",
   discNumber: "discnumber",

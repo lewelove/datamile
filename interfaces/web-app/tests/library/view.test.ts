@@ -368,7 +368,7 @@ function albumTree(id: string, title: string, trackTitle: string): ViewTree {
     id,
     location: { kind: "dir", path: `/music/${id}` },
     tags: { album: title, albumartist: "Artist" },
-    info: { total_tracks: 1, total_discs: 1, duration_formatted: "1:00" },
+    info: { total_tracks: 1, total_discs: 1, duration_ms: 60000 },
     images: {
       main: [
         {
@@ -387,8 +387,7 @@ function albumTree(id: string, title: string, trackTitle: string): ViewTree {
           info: {
             tracknumber: 1,
             discnumber: 1,
-            duration_formatted: "1:00",
-            duration_milliseconds: 60000
+            duration_ms: 60000
           }
         }
       ]

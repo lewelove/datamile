@@ -59,8 +59,7 @@ function treeOf(media: string, id: string): ViewTree | null {
             info: {
               tracknumber: 3,
               discnumber: 2,
-              duration_formatted: "2:00",
-              duration_milliseconds: 120000
+              duration_ms: 120000
             }
           }
         ]
@@ -243,8 +242,7 @@ describe("queueTrack", () => {
             info: {
               tracknumber: "7",
               discnumber: "2",
-              duration_formatted: "3:00",
-              duration_milliseconds: "180000"
+              duration_ms: "180000"
             }
           }
         ]

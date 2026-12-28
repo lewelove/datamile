@@ -66,7 +66,7 @@ test("the queue track panel shows the full album track", async () => {
             artist: "Real artist",
             lyrics: "hello lyrics"
           },
-          info: { duration_formatted: "1:23" }
+          info: { duration_ms: 83000 }
         }
       ]
     }
@@ -117,7 +117,7 @@ test("the queue track panel reads instrumental from track info", async () => {
             track: [
               {
                 tags: { title: "Instrumental" },
-                info: { instrumental: true, duration_formatted: "1:00" }
+                info: { instrumental: true, duration_ms: 60000 }
               }
             ]
           }
@@ -163,7 +163,7 @@ test("the queue track panel reads encoding from track info", async () => {
               {
                 location: { kind: "file", path: "/music/A/track", byte_size: 1, mtime: 1 },
                 tags: { title: "Encoded" },
-                info: { encoding: "mpeg", duration_formatted: "1:00" }
+                info: { encoding: "mpeg", duration_ms: 60000 }
               }
             ]
           }

@@ -86,8 +86,7 @@ export interface AlbumInfo extends Record<string, InfoValue | undefined> {
   virtual?: boolean;
   total_discs?: number | string;
   total_tracks?: number | string;
-  duration_milliseconds?: number | string;
-  duration_formatted?: string;
+  duration_ms?: number | string;
 }
 
 export interface AlbumTags extends Record<string, TagValue | undefined> {
@@ -124,8 +123,7 @@ export interface AlbumLock {
 export interface TrackInfo extends Record<string, InfoValue | undefined> {
   tracknumber?: number | string;
   discnumber?: number | string;
-  duration_formatted?: string;
-  duration_milliseconds?: number | string;
+  duration_ms?: number | string;
   sample_rate?: number;
   bits_per_sample?: number;
   bitrate_kbps?: number;
@@ -149,7 +147,6 @@ export interface AlbumCardItem {
   objects?: AlbumObjects;
   total_discs?: number;
   total_tracks?: number;
-  duration_formatted?: string;
   virtual?: boolean;
   tags?: AlbumTags;
   colors?: AlbumColors | null;

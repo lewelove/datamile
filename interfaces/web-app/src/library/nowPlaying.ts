@@ -8,7 +8,7 @@ import type {
 } from "../types.ts";
 import { tracksOf } from "./tracks.ts";
 import { INFO_FIELDS, TAG_FIELDS, infoNumber, infoText, tagText } from "./fields.ts";
-import { formatSeconds } from "./format.ts";
+import { formatMs, formatSeconds } from "./format.ts";
 
 export const PLACEHOLDER = "—";
 
@@ -119,7 +119,8 @@ export function queueTrack(
   const ownership = item.owners.length === 0 ? FieldOwnership.Unowned : FieldOwnership.Owned;
   const sessionDuration = formatSeconds(item.duration);
   const sessionDurationMs = Math.round((item.duration ?? 0) * 1000);
-  const metaDurationMs = infoNumber(meta?.info, INFO_FIELDS.durationMilliseconds, 0);
+  const metaDurationMs = infoNumber(meta?.info, INFO_FIELDS.durationMs, -1);
+  const hasMetaDuration = metaDurationMs >= 0;
   const durationMs = metaDurationMs > 0 ? metaDurationMs : sessionDurationMs;
 
   return {
@@ -128,7 +129,7 @@ export function queueTrack(
     isActive: currentId !== null && item.id === currentId,
     trackNo: entityField(ownership, infoText(meta?.info, INFO_FIELDS.trackNumber)),
     discNo: infoNumber(meta?.info, INFO_FIELDS.discNumber, 1),
-    duration: infoText(meta?.info, INFO_FIELDS.durationFormatted) || sessionDuration,
+    duration: hasMetaDuration ? formatMs(metaDurationMs) : sessionDuration,
     durationMs,
     title: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.title)),
     artist: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.artist)),

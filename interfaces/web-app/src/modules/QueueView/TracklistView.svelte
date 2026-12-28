@@ -3,7 +3,7 @@ import { collection } from "../../library/collection.svelte.ts";
 import { player } from "../player.svelte.ts";
 import { runQueueRowJump } from "../../library/actions.ts";
 import { INFO_FIELDS, TAG_FIELDS, infoNumber, tagText } from "../../library/fields.ts";
-import { formatDuration, formatMs } from "../../library/format.ts";
+import { formatMs } from "../../library/format.ts";
 import type { MappedQueueTrack, ViewTree } from "../../types.ts";
 
 let {
@@ -66,7 +66,7 @@ let isMultiDiscAlbum = $derived(
         {/if}
       </div>
       <span class="v-mono v-track-meta track-meta">
-        {formatDuration(track.duration)}
+        {track.duration}
       </span>
     </div>
   {/each}

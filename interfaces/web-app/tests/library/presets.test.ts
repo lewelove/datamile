@@ -87,7 +87,7 @@ const view: ViewResponse = {
         info: {
           total_discs: 2,
           total_tracks: 2,
-          duration_formatted: "3:00",
+          duration_ms: 180000,
           virtual: true
         },
         images: {
@@ -365,12 +365,11 @@ describe("view response", () => {
       info: {
         total_discs: 2,
         total_tracks: 2,
-        duration_formatted: "3:00",
+        duration_ms: 180000,
         virtual: true
       },
       total_discs: 2,
       total_tracks: 2,
-      duration_formatted: "3:00",
       virtual: true,
       colors: { foreground: "#ffffff", background: ["#000000"] }
     });
@@ -388,8 +387,7 @@ describe("view response", () => {
         info: {
           total_discs: 2,
           total_tracks: 5,
-          duration_formatted: "1:02:03",
-          duration_milliseconds: 3723000,
+          duration_ms: 3723000,
           virtual: true
         }
       })

@@ -3,8 +3,8 @@ import { player } from "../player.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { tracksOf } from "../../library/tracks.ts";
-import { INFO_FIELDS, infoText } from "../../library/fields.ts";
-import { formatClock } from "../../library/format.ts";
+import { INFO_FIELDS, infoNumber, infoText } from "../../library/fields.ts";
+import { formatClock, formatMs } from "../../library/format.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
 import LyricsView from "./LyricsView.svelte";
@@ -24,10 +24,13 @@ let title = $derived(displayed?.title ?? "");
 let artist = $derived(displayed?.artist ?? "");
 let duration = $derived(displayed?.durationSeconds || player.duration || 0);
 
-let trackDuration = $derived(
-  infoText(currentTrackFull?.info, INFO_FIELDS.durationFormatted) ||
-    (duration > 0 ? formatClock(duration) : "")
-);
+let trackDuration = $derived.by(() => {
+  const infoMs = infoNumber(currentTrackFull?.info, INFO_FIELDS.durationMs, -1);
+  if (infoMs >= 0) {
+    return formatMs(infoMs);
+  }
+  return duration > 0 ? formatClock(duration) : "";
+});
 
 let trackFormat = $derived.by(() => {
   const filePath = currentTrackFull?.location?.path || currentFile || "";

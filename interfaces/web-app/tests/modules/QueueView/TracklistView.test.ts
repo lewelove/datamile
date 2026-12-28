@@ -79,7 +79,7 @@ test("shows disc headers from album info total_discs", () => {
   setCollectionActions(["jump"]);
   const albumMeta: ViewTree = {
     tags: { album: "A", albumartist: "Artist" },
-    info: { total_discs: 2, duration_formatted: "2:00" }
+    info: { total_discs: 2, duration_ms: 120000 }
   };
   const tracks: MappedQueueTrack[] = [
     track,

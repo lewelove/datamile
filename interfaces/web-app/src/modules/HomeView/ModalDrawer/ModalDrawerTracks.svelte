@@ -2,7 +2,7 @@
 import type { TrackNode } from "../../../types.ts";
 import { INFO_FIELDS, TAG_FIELDS, infoNumber, infoText, tagText } from "../../../library/fields.ts";
 import { trackDiscNumber, trackDiscOption } from "../../../library/tracks.ts";
-import { formatDuration, formatMs } from "../../../library/format.ts";
+import { formatMs } from "../../../library/format.ts";
 
 let {
   tracks = [],
@@ -27,7 +27,7 @@ function discDuration(discNumber: number): string {
     if (!track || trackDiscNumber(track) !== discNumber) {
       return total;
     }
-    return total + infoNumber(track.info, INFO_FIELDS.durationMilliseconds, 0);
+    return total + infoNumber(track.info, INFO_FIELDS.durationMs, 0);
   }, 0);
   return formatMs(totalMs);
 }
@@ -104,7 +104,7 @@ function stop(event: Event) {
           {/if}
         </div>
         <span class="v-mono v-track-meta track-meta">
-          {formatDuration(infoText(track.info, INFO_FIELDS.durationFormatted) || undefined)}
+          {formatMs(infoNumber(track.info, INFO_FIELDS.durationMs, 0))}
         </span>
       </div>
     {:else}

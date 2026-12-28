@@ -22,7 +22,8 @@ import type {
   ViewTree,
   WsMessage
 } from "../types.ts";
-import { INFO_FIELDS, TAG_FIELDS, infoBoolean, infoNumber, infoText, tagText } from "./fields.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoBoolean, infoNumber, tagText } from "./fields.ts";
+import { formatMs } from "./format.ts";
 
 /** The row branches each Media type receives in the grid View. */
 export const ROW_BRANCHES: BranchList = [["tags"], ["info"], ["images"], ["objects"]];
@@ -331,13 +332,14 @@ export function albumHeader(
 ): AlbumHeader {
   const tags = album?.tags;
   const info = album?.info;
+  const durationMs = infoNumber(info, INFO_FIELDS.durationMs, -1);
   return {
     title: entityTitle(tags, "Untitled"),
     artist: entityArtist(tags, "Unknown"),
     date: tagText(tags, TAG_FIELDS.date),
     discCount: infoNumber(info, INFO_FIELDS.totalDiscs, 1),
     trackCount: infoNumber(info, INFO_FIELDS.totalTracks, 0),
-    duration: infoText(info, INFO_FIELDS.durationFormatted) || "--:--"
+    duration: durationMs >= 0 ? formatMs(durationMs) : "--:--"
   };
 }
 
@@ -357,7 +359,6 @@ export function cardFromTarget(target: ViewTarget, tree: ViewTree | undefined): 
     objects: (viewTree.objects ?? undefined) as AlbumObjects | undefined,
     total_discs: infoNumber(info, INFO_FIELDS.totalDiscs, 1),
     total_tracks: infoNumber(info, INFO_FIELDS.totalTracks, 0),
-    duration_formatted: infoText(info, INFO_FIELDS.durationFormatted) || undefined,
     virtual: infoBoolean(info, INFO_FIELDS.virtual),
     tags,
     colors: objects.colors ?? null

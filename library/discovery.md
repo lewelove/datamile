@@ -20,13 +20,18 @@ A Media root definition is a table. These fields carry a fixed meaning:
 | `init` | string | Required, non-empty. Path of the directory the root scans. |
 | `select` | function | Required. Takes the `init` path, returns the Entity root directories. |
 | `id` | function | Required. Takes the entity `ctx`, returns the Entity id. |
-| `ctx` | function | Optional. Takes and mutates the entity `ctx` before tags and id. |
-| `tags`, `objects`, `images` | tables | Hooks attached with `tag`, `object`, and `image` methods. |
+| `ctx` | function | Optional. Takes and mutates the entity `ctx` before computed fields and `id`. |
+| `tags`, `info`, `objects`, `images` | tables | Hooks attached with `tag`, `info`, `object`, and `image` methods. |
 | `nodes` | list | Literal registered Node names, in output order. |
 
 A Node definition has the same fields, with `select` required, `sort`
 optional, and `init` and `id` unused. `sort`, when present, must be a
 function.
+
+Each `tag`, `info`, `object`, and `image` method takes a non-empty string
+name and a function. A bad name or hook fails and names the owner, the
+method, and the name. A second call for the same method and name replaces
+the earlier hook.
 
 ```lua
 d.media("album", {

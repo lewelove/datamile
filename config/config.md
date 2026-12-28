@@ -85,7 +85,7 @@ The configuration declares these units:
 | Call | Fields | Owner |
 | --- | --- | --- |
 | `d.config(t)` | See "Engine configuration" | This document |
-| `d.media(name, def)` | `init`, `select`, `id`, `ctx`, `nodes`, and `tag`/`object`/`image` methods | `library/discovery.md`, `library/compile.md` |
+| `d.media(name, def)` | `init`, `select`, `id`, `ctx`, `nodes`, and `tag`/`info`/`object`/`image` methods | `library/discovery.md`, `library/compile.md` |
 | `d.node(name, def)` | `select`, `sort`, `ctx`, `nodes`, and the same methods | `library/discovery.md`, `library/compile.md` |
 | `d.interface(name, def)` | `run` required; `label`, `description` optional | This document and `clients/interfaces.md` |
 | `d.action(name, def)` | `run` required; any other field fails | `config/actions.md` |

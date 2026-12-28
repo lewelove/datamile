@@ -20,7 +20,7 @@ Locator = string | Steps
 - Every key step is non-empty.
 - Every index step is between 1 and `2^53 - 1`, the largest integer a Lua number holds exactly.
 
-A locator names steps into a table. Media types, Locks, and declared Tags, Objects, Images, and Nodes belong to callers.
+A locator names steps into a table. Media types, Locks, and declared Tags, Info, Objects, Images, and Nodes belong to callers.
 
 ## String syntax
 
@@ -58,7 +58,7 @@ An empty `Steps` is the identity path and returns its root unchanged.
 
 A Logic unit declares its reads as lock-rooted locators under `reads`: one string or a list of strings. The loader calls `expand_locator` on each read, checks that `media` is declared, and records the distinct reads. Every segment of a read is a step. A unit with an empty read list fails the load; duplicate locators inside one unit fail the load.
 
-A well-formed read that lands nowhere gives `nil` at runtime. For example, `album.tags.genre` gives `nil` when the `genre` tag is absent. The hook must tolerate the shape the Lock actually holds: a tag may be a scalar on one entity and a list on another.
+A well-formed read that lands nowhere gives `nil` at runtime. For example, `album.tags.genre` gives `nil` when the `genre` tag is absent. The hook must tolerate the shape the Lock actually holds: a tag or info field may be a scalar on one entity and a list on another.
 
 `d.get` accepts a locator on any table. Its per-VM path memo parses string paths once and walks a fresh path. See `engine/logic.md` for read coverage and `engine/runtime.md` for chunks and the memo.
 

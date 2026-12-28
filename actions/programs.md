@@ -47,8 +47,7 @@ lyrics --path <album dir> [--token <t>] [--playing-file <file>]
 ```
 
 - Reads `<path>/album.lock.json`. Requires `album.tags.albumartist` and
-  `album.nodes.track`. `album.objects.info.total_discs` selects disc
-  prefixes.
+  `album.nodes.track`. `album.info.total_discs` selects disc prefixes.
 - A token comes from `--token`, `GENIUS_ACCESS_TOKEN`, or
   `GENIUS_API_KEY`.
 - Filenames are `NN - title.txt`, or `D.NN - title.txt` when the album has
@@ -65,9 +64,9 @@ rename --path <album dir> [-y|--auto]
 ```
 
 - Reads `<path>/album.lock.json` and builds new names from each track's
-  `tracknumber`, `discnumber`, `title`, and `location.path`.
+  `info.tracknumber`, `info.discnumber`, `tags.title`, and `location.path`.
 - Track and disc numbers are zero-padded to the album maximum. A disc
-  prefix appears when `total_discs >= 2`.
+  prefix appears when `album.info.total_discs >= 2`.
 - Before any move it refuses existing destinations, symlink destinations,
   duplicate destinations, and temp-name collisions. The temp name is
   `<old name>.tmp_rename_<index>`.

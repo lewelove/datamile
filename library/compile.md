@@ -8,6 +8,43 @@ chunks, and its external dependency list. A write-mode compile also
 writes the Lock and updates the Entity state entry. A preview compile
 returns the same value and writes nothing.
 
+## Compile context
+
+Every Entity and Node compile uses one `ctx` table. `ctx.tags`,
+`ctx.info`, and `ctx.objects` are reserved names on it. The `ctx` hook
+runs first and cannot set a reserved name: a value set under one fails with
+`ctx.<name> is reserved`. The names are absent while the `ctx` hook runs.
+
+After the `ctx` hook, the engine installs the three computed maps. Reading
+a field name runs that field hook on first read. The result is validated
+and normalized as `model/lock.md` states, then cached, including `nil`.
+Each hook runs at most once per Entity or Node. A later read returns the
+cached value.
+
+- Any hook can read any tag, info, or object field of the same context.
+  Declaration order has no meaning. Reading the parent context in a Node
+  hook reads the finished parent maps.
+- A read of a table value returns a fresh copy. A hook can mutate its copy
+  without changing the cached value or the Lock. Scalars and strings need
+  no copy.
+- Reading an undeclared name fails and names the owner, the map, and the
+  name.
+- Assigning into `ctx.tags`, `ctx.info`, or `ctx.objects` fails and names
+  the owner and the field. Fields enter only through `tag`, `info`, and
+  `object`.
+- One evaluation stack spans all three maps. A read of a field already on
+  the stack fails with `cyclic field dependency: <map>.<name> -> ...` and
+  names the chain back to its first field.
+- `pairs` over a computed map forces every declared field in the map and
+  yields copies of the values that are present.
+
+A tag hook result is `nil` or a value in the Tags shape. An info hook result
+is `nil` or a value in the Info shape. An object hook result is `nil` or any
+JSON value; the Objects normalization in `model/lock.md` runs before the
+value is cached, so a reader and the Lock see the same normalized value.
+A hook result outside its shape fails the compile and names the owner and
+the field. A non-finite number in an info value fails when its hook runs.
+
 ## Entity compile
 
 The Entity root directory is canonicalized. The compile then runs in one
@@ -15,29 +52,28 @@ fresh Lua environment with an empty per-Entity read memo, an empty
 dependency set, and the compile guard active. The compile guard refuses
 Lock file reads as defined in `model/lock.md`.
 
-Hooks run in this order. A hook that returns `nil` contributes nothing.
+The force steps run in this order. A read pulls a later field or object
+early. A step skips a field whose value is already cached. Each force step
+visits names in byte string order.
 
 1. `ctx` starts as `{ path = <root>, location = <dir location> }`. The
    root `ctx` hook, when declared, runs first.
-2. Root tags build from `def.tags`. Each declared tag hook runs once with
-   the entity `ctx`. Tag names and values follow `model/lock.md`.
-3. The `id` hook runs with `ctx` and must return a non-empty, non-nil
+2. Tags force in name order.
+3. Info forces in name order.
+4. The `id` hook runs with `ctx` and must return a non-empty, non-nil
    value. The result converts with `tostring`. A failure to produce one
-   fails `root id function returned an empty or nil value`.
-4. Root objects materialize from `def.objects`. An object hook runs lazily
-   on first read of its name, including a read inside a tag, `id`, or
-   another object hook, and its result is remembered for the compile. A
-   hook that reads itself or a cycle fails `cyclic object dependency on
-   '<name>'`.
-5. Root images run through `def.image(name, fn)` hooks; their specs follow
+   fails `root id function returned an empty or nil value`. `id` can read
+   any tag, info, or object field.
+5. Objects force in name order.
+6. Images run through `def.image(name, fn)` hooks; their specs follow
    `library/images.md`.
-6. Child nodes build from `def.nodes`, in list order.
+7. Child nodes build from `def.nodes`, in list order.
+
+The force order decides which error reports first when several unread
+hooks fail. It does not limit what a hook can read.
 
 Two compiles never share a Lua value. A hook that mutates a table it
 received sees only its own copy.
-
-A non-finite float in any tag value fails the compile before the Lock is
-written. This keeps tags from silently turning into `null`.
 
 ## Node compile
 
@@ -53,8 +89,17 @@ For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 - Any other type fails `node select returned <type>, expected a path or a
   table`.
 
-Each node item builds `ctx` from the parent, then runs `ctx`, tags,
-objects, images, and child nodes in the same way as the Entity root.
+Each node item builds `ctx` from the parent, then runs these force steps in
+this order. A read can pull a later field early, and a cached field is
+skipped.
+
+1. The node `ctx` hook, when declared.
+2. Tags force in name order.
+3. Info forces in name order.
+4. Objects force in name order.
+5. The `sort` hook, when declared.
+6. Images run.
+7. Child nodes build in `def.nodes` order.
 
 A Node location carries `kind: "file"` for a file, with `byte_size` and
 `mtime` in whole seconds, and `kind: "dir"` for a directory with no size
@@ -63,8 +108,8 @@ or time. A path outside the Entity root records an external dependency.
 ### Node sort
 
 When the Node definition declares `sort`, the hook runs after the node's
-tags and objects, once per node item, and its result is the sort key of
-that item.
+tags, info, and objects, once per node item, and its result is the sort key
+of that item.
 
 - Each node list that carries sort keys sorts by key, then by location
   tie, then by select index.

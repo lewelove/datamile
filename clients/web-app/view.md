@@ -198,11 +198,11 @@ hides its control.
   track node, and its Lock is the full album Lock envelope.
 - The app sends one target per control. The config Action decides the queue
   paths and the start position from that target, the album Lock, and the
-  track tags. The app sends no prebuilt track list.
+  track tags and info. The app sends no prebuilt track list.
 - Drawer track rows play on double-click only. Queue rows jump on click only.
   Track rows take no keyboard focus and no Enter activation.
-- `play_disc` and `queue_disc` send the track's `discnumber` value as a string
-  in `options[0]`. Album and track actions send no options.
+- `play_disc` and `queue_disc` send the track's `info.discnumber` value as a
+  string in `options[0]`. Album and track actions send no options.
 - Each Action name is independent. An undeclared Action hides its own control
   while the other controls stay visible.
 - Actions that do not change the queue (`toggle_pause`, `next`, `previous`,
@@ -220,7 +220,7 @@ player fields, elapsed, duration, path, tags, and owners.
 `playback/playback.md` defines that object.
 
 The app joins each queue item and the current item to the `"queue"` trees by
-the item `owners` `(media, id)` pair. The tree supplies the Entity tags,
+the item `owners` `(media, id)` pair. The tree supplies the Entity tags, info,
 objects, images, and nodes. Every item stays in its queue or current-item
 position and keeps its session `duration`.
 
@@ -228,9 +228,9 @@ A session frame delivers the queue items and current item. Before the first
 session frame arrives, the app shows no placeholder. An item whose `owners`
 list is empty shows the placeholder `—` in each Entity display field. An item
 with at least one owner reads each Entity display field from its matching
-tree entry and track tag. When the tree entry or tag is absent, that field is
-empty until a later View update supplies the value. Session item `tags` are
-never rendered as Entity data.
+tree entry and track fields. When the tree entry or field is absent, that
+field is empty until a later View update supplies the value. Session item
+`tags` are never rendered as Entity data.
 
 The app sends a new `"queue"` request only when the set of owned album ids
 changes. A queue reorder or a track change inside the same album set keeps the
@@ -239,8 +239,9 @@ request and the accepted trees.
 ## Summary map and prewarmer
 
 Every accepted tree from the four Views feeds one summary map keyed by
-`(media, id)`. The map supplies the cover address, tags, objects, and images
-used by grid cards, queue headers, the now-playing screen, and the prewarmer.
+`(media, id)`. The map supplies the cover address, tags, info, objects, and
+images used by grid cards, queue headers, the now-playing screen, and the
+prewarmer.
 An entry leaves the map when no accepted View document holds that target.
 
 The prewarmer warms covers in two passes. It takes the current `"grid"`

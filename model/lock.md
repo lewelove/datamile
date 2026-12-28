@@ -1,11 +1,11 @@
 # Lock
 
-Owns: the Lock envelope, entity and node fields, tag and object normalization, image and node entry shapes, locator re-exports, the lock write contract, and lock error identifiers.
+Owns: the Lock envelope, entity and node fields, tag, info, and object normalization, image and node entry shapes, locator re-exports, the lock write contract, and lock error identifiers.
 Code homes: crates/datamile-lock
 
 A Lock is the compiled plain-JSON record of one Entity. It is the only
 artifact the index, View queries, Logic evaluation, and Actions read. The
-lock owns the on-disk entity shape, tags, objects, images, and Nodes.
+lock owns the on-disk entity shape, tags, info, objects, images, and Nodes.
 
 ## File
 
@@ -27,7 +27,8 @@ The envelope is one object with exactly one key, the Media type:
   "album": {
     "id": "SAW 85-92",
     "location": { "kind": "dir", "path": "/library/SAW 85-92" },
-    "tags": { "album": "Selected Ambient Works 85-92" },
+    "tags": { "album": "Selected Ambient Works 85-92", "genre": ["Ambient", "IDM"] },
+    "info": { "total_discs": 1 },
     "objects": { "rating": 5 },
     "images": {
       "cover": [
@@ -54,7 +55,8 @@ The envelope is one object with exactly one key, the Media type:
             "byte_size": 42000000,
             "mtime": 1730000000
           },
-          "tags": { "title": "Xtal", "number": 1 }
+          "tags": { "title": "Xtal" },
+          "info": { "tracknumber": 1 }
         }
       ]
     }
@@ -69,14 +71,15 @@ requested`.
 
 ## Entity fields
 
-Field order is `id`, `location`, `tags`, `objects`, `images`, `nodes`.
+Field order is `id`, `location`, `tags`, `info`, `objects`, `images`, `nodes`.
 Every field after `location` is omitted when empty.
 
 | Field | Type | Rule |
 | --- | --- | --- |
 | `id` | string | Non-empty. The Entity id inside its Media type. |
 | `location` | Entity location | Always present. The Entity root directory. |
-| `tags` | object | Tag names to tag values. |
+| `tags` | object | Tag names to text tag values. |
+| `info` | object | Info names to typed scalar or scalar list values. |
 | `objects` | object | Object names to arbitrary JSON values. |
 | `images` | object | Image namespace to a list of image entries. |
 | `nodes` | object | Node list name to an ordered list of node entries. |
@@ -100,16 +103,43 @@ node path '<path>'; recompile the lock`.
 Tags is a JSON object of tag name to tag value. Names serialize in byte
 string order.
 
-- A tag value is one scalar: string, integer, finite float, or boolean, in
-  one of two forms. Either a scalar, or a non-empty list of scalars of one
-  kind. A list mixes integer and float freely; a list of strings and a
-  number fails with `tag lists must be homogeneous`.
-- An empty string, `null`, an empty list, and an empty object are dropped.
-  The tag is then absent. They are not errors.
-- A nested object fails with `nested tables are not tag values`.
+- A tag value is a non-empty string, or a non-empty list of non-empty
+  strings. A one-item list stays a list.
+- An empty string, an empty list, an empty object, `null`, and an empty
+  string inside a list fail with `tag values must not be empty`.
+- A number, a boolean, a non-empty object, or a list item that is not a
+  string fails with `tag values must be strings or string lists`.
+
+One reader fetches the common shape:
+
+| Call | Result |
+| --- | --- |
+| `text(name)` | The scalar string. Absent on a list. |
+
+Example:
+
+```json
+{ "album": "Selected Ambient Works", "genre": ["Ambient", "IDM"] }
+```
+
+`id` is assigned the Entity id by the compiler and is not stored in `tags`
+or `info`.
+
+## Info
+
+Info is a JSON object of info name to info value. Names serialize in byte
+string order.
+
+- An info value is one scalar, in one of two forms: the scalar, or a
+  non-empty list of scalars of one kind. A scalar is a string, an integer,
+  a finite float, or a boolean. A list mixes integer and float freely. A
+  list of strings and a number fails with `info lists must be homogeneous`.
+- An empty string, an empty list, an empty object, `null`, and an empty
+  string inside a list fail with `info values must not be empty`.
+- Any other object fails with `nested tables are not info values`.
 - Numbers must be finite and, when written as an integer, fit in signed 64
-  bits. Errors: `tag numbers must be finite`, `integer tag exceeds the i64
-  range`.
+  bits. Errors: `info numbers must be finite`, `integer info exceeds the
+  i64 range`.
 
 Two readers fetch the common shapes:
 
@@ -118,14 +148,11 @@ Two readers fetch the common shapes:
 | `text(name)` | Scalar string, int, or float as text. Absent on a boolean or list. |
 | `number(name)` | Non-negative integer, or string of digits. Absent on a float, boolean, or list. |
 
-Examples:
+Example:
 
 ```json
-{ "album": "Selected Ambient Works", "number": 1, "genres": ["Ambient", "IDM"] }
+{ "total_discs": 1, "duration_ms": 294000, "labels": ["Warp", "Sire"] }
 ```
-
-`id` is assigned the Entity id by the compiler and is not stored in
-`tags`.
 
 ## Objects
 
@@ -165,7 +192,7 @@ compile produced.
 
 A node entry has this field order:
 
-`location` (optional), `tags`, `objects`, `images`, `nodes`.
+`location` (optional), `tags`, `info`, `objects`, `images`, `nodes`.
 
 The field rules equal the Entity field rules. A node entry with no
 location and no data is pruned, and an empty node list is dropped. A child

@@ -225,9 +225,9 @@ Owner rules:
 - An outside-base path, a failed canonicalization, an unindexed path, and a
   remote URL have `owners: []`.
 - A client joins a queue item or the current item to Entity data by its
-  `owners` `(media, id)` pair. The Entity tags, objects, images, and nodes come
-  from a View. Raw item `tags` stay on the session object and are not Entity
-  display data.
+  `owners` `(media, id)` pair. The Entity tags, info, objects, images, and
+  nodes come from a View. Raw item `tags` stay on the session object and are
+  not Entity display data.
 
 The object is a direct projection of `mpd_client`'s `Status` and `Queue`
 types; `playback/mpd.md` owns the source table.
@@ -349,7 +349,7 @@ Example Actions:
 local function album_paths(album, disc)
   local paths = {}
   for _, track in ipairs(album.nodes.track) do
-    if disc == nil or tonumber(track.tags.discnumber or 1) == disc then
+    if disc == nil or tonumber(track.info.discnumber or 1) == disc then
       paths[#paths + 1] = track.location.path
     end
   end
@@ -396,8 +396,8 @@ datamile.action("play_track", {
   run = function(ctx)
     for _, target in ipairs(ctx.targets) do
       local track = target.value
-      local disc = tonumber(track.tags.discnumber or 1)
-      local start = tonumber(track.tags.tracknumber) - 1
+      local disc = tonumber(track.info.discnumber or 1)
+      local start = tonumber(track.info.tracknumber) - 1
       local album = target.lock[target.media]
       d.mpd.replace(album_paths(album, disc), { start = start })
     end

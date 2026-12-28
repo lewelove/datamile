@@ -24,8 +24,13 @@ let
     ps.xxhash
   ]);
 
+  lockFields = pkgs.writeTextDir "lock_fields.py"
+    (builtins.readFile ./actions/python/lock_fields.py);
+
   mkPyAction = name: scriptPath: pkgs.writeScriptBin name ''
     #!${pythonEnv}/bin/python3
+    import sys
+    sys.path.insert(0, "${lockFields}")
     ${builtins.readFile scriptPath}
   '';
 

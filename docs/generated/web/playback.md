@@ -39,7 +39,8 @@ The `track` index is 1-based in the album track node list. Album and disc
 controls send one whole album target. Disc controls send the disc number as a
 string in `options[0]`. Double-clicking a drawer track row sends one clicked
 track target. The config Action decides the queue paths and the start position
-from the target, the album Lock, and the track tags. Each control is visible
+from the target, the album Lock, the track info, and the track tags. Each control
+is visible
 only when its own Action is declared. Drawer track rows and queue rows take no
 keyboard focus. Queue rows jump on click.
 

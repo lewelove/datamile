@@ -5,8 +5,13 @@ import re
 import argparse
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lock_fields import TrackFields, read_info_number, read_scalar_tag
+
+
 def sanitize_filename(name):
     return re.sub(r'[<>:"/\\|?*]', '_', name)
+
 
 def process_album(target_dir, auto_apply):
     lock_file = target_dir / "album.lock.json"
@@ -23,23 +28,25 @@ def process_album(target_dir, auto_apply):
         return False
 
     try:
-        total_discs = int(album_obj.get("objects", {}).get("info", {}).get("total_discs", 1))
-    except (ValueError, TypeError):
-        total_discs = 1
+        total_discs = read_info_number(
+            album_obj, "total_discs", 1, "album.info.total_discs"
+        )
+        track_entries = []
+        for track in tracks_data:
+            track_num = read_info_number(
+                track, "tracknumber", 0, "track.info.tracknumber"
+            )
+            disc_num = read_info_number(
+                track, "discnumber", 1, "track.info.discnumber"
+            )
+            title = read_scalar_tag(track, "title", "tags.title")
+            track_entries.append(TrackFields(track, track_num, disc_num, title))
+    except ValueError as error:
+        print(f"\033[31mError: {error}\033[0m")
+        return False
 
-    track_nums = []
-    disc_nums = []
-    for t in tracks_data:
-        tags = t.get("tags", {})
-        try:
-            track_nums.append(int(tags.get("tracknumber", 0)))
-        except (ValueError, TypeError):
-            track_nums.append(0)
-        try:
-            disc_nums.append(int(tags.get("discnumber", 1)))
-        except (ValueError, TypeError):
-            disc_nums.append(1)
-
+    track_nums = [entry.track_number for entry in track_entries]
+    disc_nums = [entry.disc_number for entry in track_entries]
     max_track_num = max(track_nums) if track_nums else 0
     max_disc_num = max(disc_nums + [total_discs]) if disc_nums else 1
 
@@ -48,8 +55,8 @@ def process_album(target_dir, auto_apply):
 
     rename_tasks = []
 
-    for t in tracks_data:
-        t_file = t.get("location", {})
+    for entry in track_entries:
+        t_file = entry.track.get("location", {})
         rel_path = t_file.get("path")
         if not rel_path:
             continue
@@ -58,26 +65,13 @@ def process_album(target_dir, auto_apply):
         if not old_file_path.exists():
             continue
 
-        tags = t.get("tags", {})
-
-        try:
-            track_num = int(tags.get("tracknumber", 0))
-        except (ValueError, TypeError):
-            track_num = 0
-
-        try:
-            disc_num = int(tags.get("discnumber", 1))
-        except (ValueError, TypeError):
-            disc_num = 1
-
-        title = str(tags.get("title", ""))
-        safe_title = sanitize_filename(title)
+        safe_title = sanitize_filename(entry.title)
         ext = old_file_path.suffix
 
-        track_str = str(track_num).zfill(track_pad)
+        track_str = str(entry.track_number).zfill(track_pad)
 
         if total_discs >= 2:
-            disc_str = str(disc_num).zfill(disc_pad)
+            disc_str = str(entry.disc_number).zfill(disc_pad)
             new_filename = f"{disc_str}.{track_str} - {safe_title}{ext}"
         else:
             new_filename = f"{track_str} - {safe_title}{ext}"

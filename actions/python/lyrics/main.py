@@ -7,6 +7,9 @@ import argparse
 from pathlib import Path
 import lyricsgenius
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lock_fields import TrackFields, read_info_number
+
 def clean_genius_lyrics(lyrics, title):
     if not lyrics:
         return ""
@@ -37,6 +40,7 @@ def clean_genius_lyrics(lyrics, title):
 def sanitize_filename(name):
     return re.sub(r'[<>:"/\\|?*]', '_', name)
 
+
 def get_album_lyrics(target_dir, access_token, mpd_file):
     lock_file = target_dir / "album.lock.json"
     if not lock_file.exists():
@@ -49,11 +53,29 @@ def get_album_lyrics(target_dir, access_token, mpd_file):
     album_meta = album_lock.get("album", {})
     album_tags = album_meta.get("tags", {})
     album_artist = album_tags.get("albumartist")
-    total_discs = int(album_meta.get("objects", {}).get("info", {}).get("total_discs", 1))
     tracks = album_meta.get("nodes", {}).get("track", [])
 
     if not album_artist or not tracks:
         print("\033[31mError: Invalid metadata structure in lock data.\033[0m")
+        return False
+
+    try:
+        total_discs = read_info_number(
+            album_meta, "total_discs", 1, "album.info.total_discs"
+        )
+        track_entries = []
+        for track in tracks:
+            track_num = read_info_number(
+                track, "tracknumber", 0, "track.info.tracknumber"
+            )
+            disc_num = read_info_number(
+                track, "discnumber", 1, "track.info.discnumber"
+            )
+            tags = track.get("tags", {})
+            title = tags.get("title")
+            track_entries.append(TrackFields(track, track_num, disc_num, title))
+    except ValueError as error:
+        print(f"\033[31mError: {error}\033[0m")
         return False
 
     genius = lyricsgenius.Genius(access_token)
@@ -68,23 +90,22 @@ def get_album_lyrics(target_dir, access_token, mpd_file):
     playing_idx = None
     if mpd_file:
         mpd_normalized = mpd_file.lstrip("/")
-        for i, track in enumerate(tracks):
-            t_path = track.get("location", {}).get("path", "")
+        for i, entry in enumerate(track_entries):
+            t_path = entry.track.get("location", {}).get("path", "")
             if t_path:
                 track_abs = str((target_dir / t_path).resolve())
                 if track_abs.endswith(f"/{mpd_normalized}") or track_abs == mpd_file:
                     playing_idx = i
                     break
 
-    def fetch_for_track(track):
-        tags = track.get("tags", {})
-        title = tags.get("title")
-        track_num = str(tags.get("tracknumber", "0")).zfill(2)
-        disc_num = str(tags.get("discnumber", "1"))
+    def fetch_for_track(entry):
+        title = entry.title
 
         if not title:
             return
 
+        track_num = str(entry.track_number).zfill(2)
+        disc_num = str(entry.disc_number)
         safe_title = sanitize_filename(title)
 
         if total_discs > 1:
@@ -111,12 +132,12 @@ def get_album_lyrics(target_dir, access_token, mpd_file):
             print(f"  \033[31mError fetching {title}: {e}\033[0m")
 
     if playing_idx is not None:
-        fetch_for_track(tracks[playing_idx])
+        fetch_for_track(track_entries[playing_idx])
 
-    for i, track in enumerate(tracks):
+    for i, entry in enumerate(track_entries):
         if i == playing_idx:
             continue
-        fetch_for_track(track)
+        fetch_for_track(entry)
 
     return True
 

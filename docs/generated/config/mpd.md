@@ -151,7 +151,7 @@ unindexed path and a remote URL have an empty `owners` list.
 local function album_paths(album, disc)
     local paths = {}
     for _, track in ipairs(album.nodes.track) do
-        if disc == nil or tonumber(track.tags.discnumber or 1) == disc then
+        if disc == nil or tonumber(track.info.discnumber or 1) == disc then
             paths[#paths + 1] = track.location.path
         end
     end
@@ -198,8 +198,8 @@ datamile.action("play_track", {
     run = function(ctx)
         for _, target in ipairs(ctx.targets) do
             local track = target.value
-            local disc = tonumber(track.tags.discnumber or 1)
-            local start = tonumber(track.tags.tracknumber) - 1
+            local disc = tonumber(track.info.discnumber or 1)
+            local start = tonumber(track.info.tracknumber) - 1
             local album = target.lock[target.media]
             d.mpd.replace(album_paths(album, disc), { start = start })
         end

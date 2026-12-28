@@ -5,40 +5,58 @@ REGISTRY.media_roots = REGISTRY.media_roots or {}
 REGISTRY.media_roots_order = REGISTRY.media_roots_order or {}
 REGISTRY.media_nodes = REGISTRY.media_nodes or {}
 
--- The only methods a media entity has are tag/object/image. Everything else
--- (init, select, id, nodes) belongs in the body table.
+-- The only methods a media entity has are tag/info/object/image. Everything
+-- else (init, select, id, nodes) belongs in the body table.
+local function show_method_name(name)
+    if type(name) == "string" then
+        return "'" .. name .. "'"
+    end
+    return tostring(name)
+end
+
+local function check_method_name(owner, method, name)
+    if type(name) ~= "string" or name == "" then
+        error(string.format(
+            "%s: %s name %s must be a non-empty string",
+            owner, method, show_method_name(name)))
+    end
+end
+
+local function check_method_hook(owner, method, name, fn)
+    if type(fn) ~= "function" then
+        error(string.format(
+            "%s: %s '%s' must be a function", owner, method, name))
+    end
+end
+
 local function attach_methods(def, owner)
     def.tags = def.tags or {}
+    def.info_hooks = def.info_hooks or {}
     def.objects = def.objects or {}
     def.images = def.images or {}
 
     def.tag = function(name, fn)
-        if type(name) ~= "string" or name == "" then
-            error(owner .. ": tag name must be a non-empty string")
-        end
-        if type(fn) ~= "function" then
-            error(string.format("%s: tag '%s' must be a function", owner, name))
-        end
+        check_method_name(owner, "tag", name)
+        check_method_hook(owner, "tag", name, fn)
         def.tags[name] = fn
     end
 
+    def.info = function(name, fn)
+        check_method_name(owner, "info", name)
+        __DATAMILE_CHECK_INFO_NAME(owner, name)
+        check_method_hook(owner, "info", name, fn)
+        def.info_hooks[name] = fn
+    end
+
     def.object = function(name, fn)
-        if type(name) ~= "string" or name == "" then
-            error(owner .. ": object name must be a non-empty string")
-        end
-        if type(fn) ~= "function" then
-            error(string.format("%s: object '%s' must be a function", owner, name))
-        end
+        check_method_name(owner, "object", name)
+        check_method_hook(owner, "object", name, fn)
         def.objects[name] = fn
     end
 
     def.image = function(name, fn)
-        if type(name) ~= "string" or name == "" then
-            error(owner .. ": image name must be a non-empty string")
-        end
-        if type(fn) ~= "function" then
-            error(string.format("%s: image '%s' must be a function", owner, name))
-        end
+        check_method_name(owner, "image", name)
+        check_method_hook(owner, "image", name, fn)
         def.images[name] = fn
     end
 

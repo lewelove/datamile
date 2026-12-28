@@ -24,6 +24,9 @@ local track = d.node("track", {
 track.tag("title", function(ctx)
     return ctx.location.path
 end)
+track.tag("tracknumber", function(ctx)
+    return d.str.leading_int(ctx.location.path)
+end)
 
 local album = d.media("album", {
     init = d.fs.joinpath(REGISTRY.config_dir, "../library"),

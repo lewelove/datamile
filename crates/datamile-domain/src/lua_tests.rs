@@ -2391,6 +2391,128 @@ fn declaration_names_accept_lowercase_identifiers() {
     }
 }
 
+/// The field methods reject bad names and non-function hooks, and every error
+/// names the owner, the method, and the name.
+#[test]
+fn field_methods_reject_bad_names_and_non_function_hooks() {
+    for (owner, declaration) in [
+        (
+            "d.media 'album'",
+            r#"local target = d.media("album", { init = "/tmp", select = function() return {} end, id = function() return "x" end })"#,
+        ),
+        (
+            "d.node 'track'",
+            r#"local target = d.node("track", { select = function() return {} end })"#,
+        ),
+    ] {
+        let cases: Vec<(&str, String, Vec<&str>)> = vec![
+            (
+                "tag",
+                r#"target.tag("", function() end)"#.to_string(),
+                vec![owner, "tag", "''", "non-empty string"],
+            ),
+            (
+                "tag",
+                r"target.tag(7, function() end)".to_string(),
+                vec![owner, "tag", "7", "non-empty string"],
+            ),
+            (
+                "tag",
+                r#"target.tag("name", 7)"#.to_string(),
+                vec![owner, "tag", "name", "function"],
+            ),
+            (
+                "object",
+                r#"target.object("", function() end)"#.to_string(),
+                vec![owner, "object", "''", "non-empty string"],
+            ),
+            (
+                "object",
+                r#"target.object("name", 7)"#.to_string(),
+                vec![owner, "object", "name", "function"],
+            ),
+            (
+                "image",
+                r#"target.image("", function() end)"#.to_string(),
+                vec![owner, "image", "''", "non-empty string"],
+            ),
+            (
+                "image",
+                r#"target.image("name", 7)"#.to_string(),
+                vec![owner, "image", "name", "function"],
+            ),
+            (
+                "info",
+                r#"target.info("", function() end)"#.to_string(),
+                vec![owner, "info", "''", "non-empty string"],
+            ),
+            (
+                "info",
+                r"target.info(7, function() end)".to_string(),
+                vec![owner, "info", "7", "non-empty string"],
+            ),
+            (
+                "info",
+                r#"target.info("Upper", function() end)"#.to_string(),
+                vec![owner, "info", "Upper", "[a-z0-9_]+"],
+            ),
+            (
+                "info",
+                r#"target.info("with-hyphen", function() end)"#.to_string(),
+                vec![owner, "info", "with-hyphen", "[a-z0-9_]+"],
+            ),
+            (
+                "info",
+                r#"target.info("123", function() end)"#.to_string(),
+                vec![owner, "info", "123", "all digits"],
+            ),
+            (
+                "info",
+                r#"target.info("year", 7)"#.to_string(),
+                vec![owner, "info", "year", "function"],
+            ),
+        ];
+
+        for (method, call, expected) in cases {
+            let (_dir, mut engine, path) = setup(&format!("{declaration}\n{call}"));
+            let error = engine.evaluate_config(&path).expect_err("bad method fails");
+            let message = format!("{error:#}");
+            for part in expected {
+                assert!(
+                    message.contains(part),
+                    "{method}: '{part}' missing from '{message}'"
+                );
+            }
+        }
+    }
+}
+
+/// Valid info names and independent maps for tag, info, object, and image
+/// declarations are accepted.
+#[test]
+fn field_methods_accept_info_names_and_the_same_name_across_methods() {
+    let (_dir, mut engine, path) = setup(
+        r#"
+        local album = d.media("album", {
+            init = "/tmp",
+            select = function() return {} end,
+            id = function() return "x" end,
+        })
+        album.info("a", function() return 1 end)
+        album.info("tracknumber", function() return 2 end)
+        album.info("a_1", function() return 3 end)
+        album.tag("same", function() return "tag" end)
+        album.info("same", function() return 4 end)
+        album.object("same", function() return { a = 1 } end)
+        album.image("same", function() return nil end)
+        "#,
+    );
+
+    engine
+        .evaluate_config(&path)
+        .expect("valid method declarations load");
+}
+
 /// One name is one declaration, so a second declaration with the same name is
 /// a config error instead of a silent overwrite.
 #[test]

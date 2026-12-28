@@ -44,6 +44,78 @@ fn node_sort_run(decl: &str) -> Result<TestEnv> {
     Ok(env)
 }
 
+/// One root with a custom `ctx` hook body.
+fn root_ctx_run(body: &str) -> Result<TestEnv> {
+    let env = TestEnv::blank()?;
+    env.add_album("A", &[])?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            ctx = function(ctx) {body} end,
+            id = function(_ctx) return "a" end,
+        }})
+        album.tag("ctx_seen", function(ctx) return tostring(ctx.seen) end)
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    Ok(env)
+}
+
+/// One root with an `item` node whose `ctx` hook body is supplied.
+fn node_ctx_run(node_body: &str) -> Result<TestEnv> {
+    let env = TestEnv::blank()?;
+    env.add_album("A", &[])?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local item = d.node("item", {{
+            select = function(_ctx) return {{ {{ x = 1 }} }} end,
+            ctx = function(ctx) {node_body} end,
+        }})
+        item.tag("shape", function(ctx)
+            return tostring(ctx.custom) .. "|" .. tostring(ctx.parent.custom)
+                .. "|" .. tostring(ctx.node_only)
+                .. "|" .. tostring(ctx.location ~= nil)
+                .. "|" .. tostring(ctx.item ~= nil)
+        end)
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            ctx = function(ctx) ctx.custom = "parent" end,
+            id = function(_ctx) return "a" end,
+            nodes = {{ "item" }},
+        }})
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    Ok(env)
+}
+
+/// One root whose `id` and object hooks both fail, to check force order.
+fn root_id_error_run() -> Result<TestEnv> {
+    let env = TestEnv::blank()?;
+    env.add_album("A", &[])?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function(_ctx) error("id failed") end,
+        }})
+        album.object("a", function() error("object failed") end)
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    Ok(env)
+}
+
 /// The compiled lock of the single album.
 fn compile_lock(env: &TestEnv) -> Result<Value> {
     media::preview_lock(env, "album", &env.library().join("A"))
@@ -178,6 +250,566 @@ fn compile_rejects_a_mixed_tag_list() -> Result<()> {
         message.contains("tag 'bad'") && message.contains("homogeneous"),
         "unexpected: {message}"
     );
+
+    Ok(())
+}
+
+/// Info hooks write values between tags and objects, omit nil results, and are
+/// readable by the id and node sort hooks.
+#[test]
+fn compile_writes_info_between_tags_and_objects_and_omits_nil() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.add_album("A", &["02.flac", "01.flac"])?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local track = d.node("track", {{
+            select = function(ctx)
+                return d.fs.files(ctx.path, {{ ext = "flac", paths_only = true }})
+            end,
+            sort = function(ctx) return ctx.info.tracknumber end,
+        }})
+        track.tag("title", function(ctx)
+            return ctx.location.path:match("([^/]+)$")
+        end)
+        track.info("tracknumber", function(ctx)
+            if ctx.location.path:match("01%.flac$") then return 1 end
+            return 2
+        end)
+        track.info("flag", function() return true end)
+        track.info("omitted", function() return nil end)
+
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function(ctx) return "album-" .. tostring(ctx.info.year) end,
+            nodes = {{ "track" }},
+        }})
+        album.tag("album", function(ctx)
+            return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+        end)
+        album.info("year", function() return 1992 end)
+        album.info("labels", function() return {{ "Warp", "Sire" }} end)
+        album.info("ratio", function() return 1.5 end)
+        album.info("omitted", function() return nil end)
+        album.object("meta", function() return {{ owned = true }} end)
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+
+    let lock = compile_lock(&env)?;
+    let album = &lock["album"];
+
+    assert_eq!(album["id"], json!("album-1992"));
+    assert_eq!(
+        album["info"],
+        json!({"labels": ["Warp", "Sire"], "ratio": 1.5, "year": 1992})
+    );
+    assert!(album["info"].get("omitted").is_none());
+
+    let keys: Vec<&str> = album
+        .as_object()
+        .expect("album object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let position = |name: &str| keys.iter().position(|key| *key == name).expect(name);
+    assert!(position("tags") < position("info"));
+    assert!(position("info") < position("objects"));
+
+    let tracks = album["nodes"]["track"].as_array().expect("tracks");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0]["info"]["tracknumber"], json!(1));
+    assert_eq!(tracks[0]["info"]["flag"], json!(true));
+    assert!(tracks[0]["info"].get("omitted").is_none());
+    assert!(tracks[0]["tags"].get("title").is_some());
+    let track_keys: Vec<&str> = tracks[0]
+        .as_object()
+        .expect("track object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        track_keys.iter().position(|key| *key == "tags")
+            < track_keys.iter().position(|key| *key == "info")
+    );
+
+    Ok(())
+}
+
+/// A second call for one method and name replaces the earlier hook, and one
+/// name can live in several method maps.
+#[test]
+fn compile_replaces_same_method_hooks_and_keeps_cross_method_names() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.add_album("A", &["01.flac"])?;
+    env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function() return "a" end,
+        }})
+        album.info("value", function() return 1 end)
+        album.info("value", function() return 2 end)
+        album.tag("same", function() return "tag" end)
+        album.info("same", function() return 3 end)
+        album.object("same", function() return {{ ok = true }} end)
+        album.image("main", function() return nil end)
+        album.image("main", function(ctx)
+            return {{ sources = ctx.path .. "/cover.png" }}
+        end)
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+
+    let lock = compile_lock(&env)?;
+    let album = &lock["album"];
+
+    assert_eq!(album["info"]["value"], json!(2));
+    assert_eq!(album["info"]["same"], json!(3));
+    assert_eq!(album["tags"]["same"], json!("tag"));
+    assert_eq!(album["objects"]["same"], json!({"ok": true}));
+    assert_eq!(album["images"]["main"].as_array().expect("images").len(), 1);
+
+    Ok(())
+}
+
+/// A tag, info, or object hook reads any other field of the same Entity
+/// regardless of declaration order.
+///
+/// This catches a field resolver that depends on declaration order or keeps
+/// separate maps from reading each other.
+#[test]
+fn compile_fields_cross_read_across_maps() -> Result<()> {
+    let env = album_run(
+        r#"
+        album.tag("a", function(ctx) return tostring(ctx.info.b) end)
+        album.info("b", function(ctx) return ctx.objects.c + 1 end)
+        album.object("c", function(_ctx) return 41 end)
+        "#,
+    )?;
+    let lock = compile_lock(&env)?;
+    let album = &lock["album"];
+
+    assert_eq!(album["tags"]["a"], json!("42"));
+    assert_eq!(album["info"]["b"], json!(42));
+    assert_eq!(album["objects"]["c"], json!(41));
+
+    Ok(())
+}
+
+/// Each field hook runs once per Entity and caches its result, including a
+/// nil result that leaves the field out of the Lock.
+///
+/// This catches a hook that reruns on every read or loses a cached nil.
+#[test]
+fn compile_field_hooks_run_once_and_cache_nil() -> Result<()> {
+    let env = album_run(
+        r#"
+        local counts = { once = 0, missing = 0 }
+        album.tag("once", function()
+            counts.once = counts.once + 1
+            return counts.once
+        end)
+        album.tag("reader", function(ctx)
+            return tostring(ctx.tags.once) .. ":" .. tostring(ctx.tags.once)
+        end)
+        album.tag("missing", function()
+            counts.missing = counts.missing + 1
+            return nil
+        end)
+        album.tag("nil_reader", function(ctx)
+            return tostring(ctx.tags.missing) .. ":"
+                .. tostring(ctx.tags.missing) .. ":" .. counts.missing
+        end)
+        "#,
+    )?;
+    let lock = compile_lock(&env)?;
+    let tags = &lock["album"]["tags"];
+
+    assert_eq!(tags["once"], json!(1));
+    assert_eq!(tags["reader"], json!("1:1"));
+    assert_eq!(tags["nil_reader"], json!("nil:nil:1"));
+    assert!(tags.get("missing").is_none());
+
+    Ok(())
+}
+
+/// Reading a table field returns a fresh copy, so a hook can mutate its copy
+/// without changing the cached value or the Lock data.
+///
+/// This catches a resolver that hands out its cached table directly.
+#[test]
+fn compile_table_reads_return_fresh_copies() -> Result<()> {
+    let env = album_run(
+        r#"
+        album.tag("tag_list", function() return { "a", "b" } end)
+        album.info("info_list", function() return { "a", "b" } end)
+        album.object("tree", function()
+            return { nested = { value = "original" } }
+        end)
+        album.tag("mutate", function(ctx)
+            local tag = ctx.tags.tag_list
+            tag[1] = "x"
+            local info = ctx.info.info_list
+            info[1] = "x"
+            local object = ctx.objects.tree
+            object.nested.value = "x"
+            return table.concat({
+                tag[1],
+                info[1],
+                object.nested.value,
+                ctx.tags.tag_list[1],
+                ctx.info.info_list[1],
+                ctx.objects.tree.nested.value,
+            }, "|")
+        end)
+        "#,
+    )?;
+    let lock = compile_lock(&env)?;
+    let album = &lock["album"];
+
+    assert_eq!(album["tags"]["mutate"], json!("x|x|x|a|a|original"));
+    assert_eq!(album["tags"]["tag_list"], json!(["a", "b"]));
+    assert_eq!(album["info"]["info_list"], json!(["a", "b"]));
+    assert_eq!(
+        album["objects"]["tree"]["nested"]["value"],
+        json!("original")
+    );
+
+    Ok(())
+}
+
+/// A self read reports the repeated field at both ends of the cycle chain.
+///
+/// This catches a cycle detector that follows the field forever or drops the
+/// field name from the message.
+#[test]
+fn compile_reports_a_self_field_cycle() -> Result<()> {
+    let env = album_run(r#"album.tag("self", function(ctx) return ctx.tags.self end)"#)?;
+    let error = compile_lock(&env).expect_err("self read must fail");
+    let message = format!("{error:#}");
+
+    assert!(
+        message.contains("cyclic field dependency: tags.self -> tags.self"),
+        "{message}"
+    );
+
+    Ok(())
+}
+
+/// A cycle across tag, info, and object maps reports the full field chain.
+///
+/// This catches a per-map stack that misses a cross-map cycle or reports an
+/// incomplete chain.
+#[test]
+fn compile_reports_a_cross_map_field_cycle() -> Result<()> {
+    let env = album_run(
+        r#"
+        album.tag("c", function(ctx) return ctx.objects.a end)
+        album.info("b", function(ctx) return ctx.tags.c end)
+        album.object("a", function(ctx) return ctx.info.b end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("cycle must fail");
+    let message = format!("{error:#}");
+
+    assert!(
+        message
+            .contains("cyclic field dependency: tags.c -> objects.a -> info.b -> tags.c"),
+        "{message}"
+    );
+
+    Ok(())
+}
+
+/// An undeclared field read names the owner, map, and name; a write into a
+/// computed map fails with the same owner and field.
+///
+/// This catches a proxy that returns nil for typos or accepts writes into
+/// computed fields.
+#[test]
+fn compile_rejects_undeclared_reads_and_map_writes() -> Result<()> {
+    let env =
+        album_run(r#"album.tag("bad", function(ctx) return ctx.tags.missing end)"#)?;
+    let error = compile_lock(&env).expect_err("undeclared read must fail");
+    let message = format!("{error:#}");
+    assert!(message.contains("d.media 'album'"), "{message}");
+    assert!(message.contains("tags.missing"), "{message}");
+
+    let env = album_run(r#"album.tag("bad", function(ctx) ctx.tags.missing = "x" end)"#)?;
+    let error = compile_lock(&env).expect_err("map write must fail");
+    let message = format!("{error:#}");
+    assert!(message.contains("d.media 'album'"), "{message}");
+    assert!(message.contains("tags.missing"), "{message}");
+    assert!(message.contains("cannot write"), "{message}");
+
+    Ok(())
+}
+
+/// A Node field read error names the node owner, map, and field.
+///
+/// This catches a Node map that reports the media owner or misses the field
+/// name on an undeclared read.
+#[test]
+fn compile_rejects_undeclared_node_reads() -> Result<()> {
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+        })
+        item.tag("bad", function(ctx) return ctx.info.missing end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("undeclared node read must fail");
+    let message = format!("{error:#}");
+
+    assert!(message.contains("d.node 'item'"), "{message}");
+    assert!(message.contains("info.missing"), "{message}");
+
+    Ok(())
+}
+
+/// The three computed maps and a Node `parent` are reserved context names.
+///
+/// This catches a context table that lets a hook overwrite a computed map or
+/// the parent link.
+#[test]
+fn compile_reserves_context_field_names() -> Result<()> {
+    for reserved in ["tags", "info", "objects"] {
+        let env = root_ctx_run(&format!("ctx.{reserved} = {{}}"))?;
+        let error = compile_lock(&env).expect_err("reserved write must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("d.media 'album'"), "{reserved}: {message}");
+        assert!(message.contains(reserved), "{reserved}: {message}");
+        assert!(message.contains("reserved"), "{reserved}: {message}");
+    }
+
+    for reserved in ["tags", "info", "objects", "parent"] {
+        let env = node_ctx_run(&format!("ctx.{reserved} = {{}}"))?;
+        let error = compile_lock(&env).expect_err("reserved node write must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("d.node 'item'"), "{reserved}: {message}");
+        assert!(message.contains(reserved), "{reserved}: {message}");
+        assert!(message.contains("reserved"), "{reserved}: {message}");
+    }
+
+    Ok(())
+}
+
+/// `pairs` forces every declared field in the map, yields only present values,
+/// and gives copies that cannot change the cache.
+///
+/// This catches a `pairs` path that skips unread hooks, yields nil fields, or
+/// exposes the cached table.
+#[test]
+fn compile_pairs_forces_fields_and_yields_copies() -> Result<()> {
+    let env = album_run(
+        r#"
+        local calls = { z = 0 }
+        album.info("list", function() return { "a", "b" } end)
+        album.info("empty", function() return nil end)
+        album.info("z", function()
+            calls.z = calls.z + 1
+            return "Z"
+        end)
+        album.tag("scan", function(ctx)
+            local parts = {}
+            for key, value in pairs(ctx.info) do
+                if key == "list" then
+                    value[1] = "changed"
+                    table.insert(parts, key .. "=" .. value[1])
+                else
+                    table.insert(parts, key .. "=" .. tostring(value) .. ":" .. calls.z)
+                end
+            end
+            table.sort(parts)
+            return table.concat(parts, ",") .. "|" .. ctx.info.list[1]
+        end)
+        "#,
+    )?;
+    let lock = compile_lock(&env)?;
+    let album = &lock["album"];
+
+    assert_eq!(album["tags"]["scan"], json!("list=changed,z=Z:1|a"));
+    assert!(album["info"].get("empty").is_none());
+    assert_eq!(album["info"]["list"], json!(["a", "b"]));
+
+    Ok(())
+}
+
+/// A Node context starts with `parent`, `path`, optional `location`, and
+/// optional `item`; parent custom fields stay on `parent`.
+///
+/// This catches a Node context that copies parent fields directly or drops a
+/// starting field.
+#[test]
+fn compile_node_context_starts_with_expected_fields() -> Result<()> {
+    let env = node_ctx_run("ctx.node_only = 'node'")?;
+    let lock = compile_lock(&env)?;
+    let item = &lock["album"]["nodes"]["item"][0];
+
+    assert_eq!(item["tags"]["shape"], json!("nil|parent|node|false|true"));
+
+    Ok(())
+}
+
+/// The root context hook runs before the computed maps exist, and the root
+/// force steps visit tags, info, id, and objects in that order.
+///
+/// This catches visible maps during `ctx` or a force order where a later map
+/// reports an error before an earlier step.
+#[test]
+fn compile_root_force_order_and_absent_context_maps() -> Result<()> {
+    let env = root_ctx_run(
+        "ctx.seen = tostring(ctx.tags) .. '|' .. tostring(ctx.info) .. '|' .. tostring(ctx.objects)",
+    )?;
+    let lock = compile_lock(&env)?;
+    assert_eq!(lock["album"]["tags"]["ctx_seen"], json!("nil|nil|nil"));
+
+    let env = album_run(
+        r#"
+        album.tag("b", function() error("tag b failed") end)
+        album.tag("a", function() error("tag a failed") end)
+        album.info("a", function() error("info a failed") end)
+        album.object("a", function() error("object a failed") end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("tag error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("tag a failed"), "{message}");
+    assert!(!message.contains("tag b failed"), "{message}");
+    assert!(!message.contains("info a failed"), "{message}");
+
+    let env = album_run(
+        r#"
+        album.info("b", function() error("info b failed") end)
+        album.info("a", function() error("info a failed") end)
+        album.object("a", function() error("object a failed") end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("info error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("info a failed"), "{message}");
+    assert!(!message.contains("info b failed"), "{message}");
+    assert!(!message.contains("object a failed"), "{message}");
+
+    let env = root_id_error_run()?;
+    let error = compile_lock(&env).expect_err("id error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("id failed"), "{message}");
+    assert!(!message.contains("object failed"), "{message}");
+
+    Ok(())
+}
+
+/// Node force steps visit tags, info, objects, and sort in that order, with
+/// names in byte-string order inside each map.
+///
+/// This catches a Node order where sort or objects runs before tags and info,
+/// or names do not force in byte order.
+#[test]
+fn compile_node_force_order_is_deterministic() -> Result<()> {
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+        })
+        item.tag("b", function() error("tag b failed") end)
+        item.tag("a", function() error("tag a failed") end)
+        item.object("a", function() error("object failed") end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("node tag error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("tag a failed"), "{message}");
+    assert!(!message.contains("tag b failed"), "{message}");
+    assert!(!message.contains("object failed"), "{message}");
+
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+            sort = function(_ctx) error("sort failed") end,
+        })
+        item.info("b", function() error("info b failed") end)
+        item.info("a", function() error("info a failed") end)
+        item.object("a", function() error("object failed") end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("node info error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("info a failed"), "{message}");
+    assert!(!message.contains("info b failed"), "{message}");
+    assert!(!message.contains("object failed"), "{message}");
+    assert!(!message.contains("sort failed"), "{message}");
+
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+            sort = function(_ctx) error("sort failed") end,
+        })
+        item.object("a", function() error("object failed") end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("node object error must win");
+    let message = format!("{error:#}");
+    assert!(message.contains("object failed"), "{message}");
+    assert!(!message.contains("sort failed"), "{message}");
+
+    Ok(())
+}
+
+/// Invalid Info hook results fail naming the media owner, the field, and the
+/// broken rule.
+#[test]
+fn compile_rejects_bad_info_values_naming_owner_and_field() -> Result<()> {
+    let cases = [
+        (r#"return """#, "must not be empty"),
+        (r"return {}", "must not be empty"),
+        (r"return { nested = 1 }", "nested tables"),
+        (r"return { 1, { a = 2 } }", "nested tables"),
+        (r#"return { 1, "a" }"#, "homogeneous"),
+        (r"return 0 / 0", "finite"),
+        (r"return 1 / 0", "finite"),
+        (r"return 9223372036854775808", "i64 range"),
+    ];
+
+    for (body, reason) in cases {
+        let env = album_run(&format!(r#"album.info("bad", function() {body} end)"#))?;
+        let error = compile_lock(&env).expect_err("bad info must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("d.media 'album'"), "{body}: {message}");
+        assert!(message.contains("info.bad"), "{body}: {message}");
+        assert!(message.contains(reason), "{body}: {message}");
+    }
+
+    Ok(())
+}
+
+/// A bad Info value on a node names the node owner and field.
+#[test]
+fn compile_rejects_bad_node_info_naming_node_owner() -> Result<()> {
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function(_ctx) return { { x = 1 } } end,
+        })
+        item.info("bad", function() return { 1, "a" } end)
+        "#,
+    )?;
+    let error = compile_lock(&env).expect_err("bad node info must fail");
+    let message = format!("{error:#}");
+
+    assert!(message.contains("d.node 'item'"), "{message}");
+    assert!(message.contains("info.bad"), "{message}");
+    assert!(message.contains("homogeneous"), "{message}");
 
     Ok(())
 }

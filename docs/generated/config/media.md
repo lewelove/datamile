@@ -17,17 +17,17 @@ local track = d.node("track", {
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
     sort = function(ctx)
-        return { ctx.tags.tracknumber }
+        return { ctx.info.tracknumber }
     end,
 })
 track.tag("title", function(ctx) return ctx.location.path end)
-track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
+track.info("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
 ```
 
 A node is registered once and is global. Two roots can list the same node.
 
-`d.node` returns the definition table, so `tag`, `object`, and `image`
-attach to it.
+`d.node` returns the definition table, so `tag`, `info`, `object`, and
+`image` attach to it.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -54,8 +54,8 @@ album.tag("album", function(ctx)
 end)
 ```
 
-`d.media` returns the definition table, so `tag`, `object`, and `image`
-attach to it.
+`d.media` returns the definition table, so `tag`, `info`, `object`, and
+`image` attach to it.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -73,15 +73,20 @@ The `init` path resolves against the configuration directory. A leading `~` expa
 
 ## The entity methods
 
-Three methods attach hooks to a media root or a node:
+Four methods attach hooks to a media root or a node:
 
 ```lua
 entity.tag(name, fn)
+entity.info(name, fn)
 entity.object(name, fn)
 entity.image(name, fn)
 ```
 
-The name must be a non-empty string. The hook must be a function. Every other
+A `tag`, `object`, or `image` name must be a non-empty string. An `info` name
+must match `[a-z0-9_]+` and contain a lowercase letter or underscore. The hook
+must be a function. A bad name or hook fails with the owner, the method, and the name.
+A second call for one method and name replaces the earlier hook. One name may
+appear in several methods because each method keeps its own map. Every other
 field belongs in the definition table.
 
 ## Context tables
@@ -96,9 +101,8 @@ runs.
 | `path` | the canonical entity directory |
 | `location` | `{ kind = "dir", path = <entity dir> }` |
 
-The `ctx` hook runs first and can add fields. Then the engine adds `tags` and
-`objects`. The `id` hook runs last, so it can read `ctx.tags` and
-`ctx.objects`.
+The `ctx` hook runs first and can add fields. Then the engine installs the
+computed `tags`, `info`, and `objects` maps. The `id` hook can read all three.
 
 ### Node context
 
@@ -119,8 +123,39 @@ A location has one of two shapes:
 `location.path` is the canonical absolute path. An item outside the entity
 directory becomes a watched dependency.
 
-The `ctx` hook runs first and can add fields. Then the engine adds `tags` and
-`objects`. The `sort` hook runs last, so it can read both.
+The `ctx` hook runs first and can add fields. Then the engine installs the
+computed `tags`, `info`, and `objects` maps. The `sort` hook runs after all
+three maps finish, so it can read all three.
+
+## Computed fields
+
+`ctx.tags`, `ctx.info`, and `ctx.objects` are computed field maps. A Node
+context also reserves `parent`. A write to a reserved context name fails and
+names the owner and the reserved name.
+
+- The `ctx` hook runs before the three maps exist. Reading a map during `ctx`
+  returns `nil`.
+- A field read runs that field hook on the first read, checks its shape, and
+  caches the result, including `nil`. A later read returns the cached value.
+  A `nil` result leaves the field out of the Lock and later reads return `nil`.
+- Any tag, info, or object hook reads any other field of the same Entity or
+  Node, in either declaration order. A Node hook reads parent fields through
+  `ctx.parent.tags`, `ctx.parent.info`, and `ctx.parent.objects`.
+- A read of a table value returns a fresh copy. Mutating the copy does not
+  change the cached value or the Lock.
+- Reading an undeclared field fails and names the owner, the map, and the
+  field. Writing into a computed map fails.
+- One evaluation stack spans all three maps. A cycle fails with
+  `cyclic field dependency:` and the full chain of `<map>.<name>` entries, with
+  the first field repeated at the end.
+- `pairs` over a computed map forces every declared field in that map and
+  yields copies of the present values.
+
+The root force order is `ctx`, tags in byte-string name order, info in name
+order, `id`, objects in name order, images, then child nodes. The Node force
+order is `ctx`, tags, info, objects, `sort`, images, then child nodes. A read
+can force a later field early, and an already cached field is skipped. The
+first failing unread hook follows this order.
 
 ## Hooks
 
@@ -190,6 +225,34 @@ album.tag("genre", function(ctx)
 end)
 ```
 
+### `info`
+
+The hook returns one info value or `nil`.
+
+| Return | Result |
+| --- | --- |
+| a string, integer, finite float, or boolean | one scalar info value |
+| a homogeneous list of scalars | one list info value |
+| `nil` | the field is left out |
+
+Rules:
+
+- Integer and float share one number kind, so `{ 1, 2.5 }` is valid. A list
+  that mixes numbers, strings, or booleans fails with
+  `info lists must be homogeneous`.
+- An empty string, an empty list, an empty object, and `null` fail with
+  `info values must not be empty`.
+- A non-empty object or a nested list fails with
+  `nested tables are not info values`.
+- A non-finite number fails with `info numbers must be finite`.
+- An integer outside signed 64 bits fails with
+  `integer info exceeds the i64 range`.
+
+```lua
+album.info("year", function(_ctx) return 1992 end)
+album.info("labels", function(_ctx) return { "Warp", "Sire" } end)
+```
+
 ### `object`
 
 The hook returns any value that JSON can hold. `nil` leaves the object out.
@@ -201,10 +264,9 @@ album.object("info", function(_ctx) return { owned = true } end)
 - An empty string, `null`, an empty object, and an empty array are dropped at
   every depth.
 - Object keys are sorted, so two equal objects produce equal bytes.
-- A hook can read another object through `ctx.objects.<name>`. The engine
-  evaluates it on first read and caches a non-`nil` result. A `nil` result
-  runs again on the next read.
-- A cycle between two objects fails the compile and names the object.
+- A hook reads another field through the computed maps in "Computed fields".
+- A cycle across tag, info, and object fields fails the compile with the full
+  field chain.
 
 ### `image`
 
@@ -266,7 +328,7 @@ entry then has no `edit`.
 A node `sort` returns one sort value.
 
 ```lua
-sort = function(ctx) return { ctx.tags.tracknumber, ctx.tags.title } end
+sort = function(ctx) return { ctx.info.tracknumber, ctx.tags.title } end
 ```
 
 A node sort value can be `nil`, a boolean, a finite number, a string, or a
@@ -374,12 +436,13 @@ the media type. The value has these fields:
 | `id` | the id hook result |
 | `location` | `{ kind = "dir", path = <entity dir> }` |
 | `tags` | the tag map, sorted by name |
+| `info` | the info map, sorted by name |
 | `objects` | the object map, sorted by key |
 | `images` | one list per image namespace, sorted by name |
 | `nodes` | one list per node name |
 
-An empty section is left out. A node holds `location`, `tags`, `objects`,
-`images`, and `nodes`, and leaves out what is empty.
+An empty section is left out. A node holds `location`, `tags`, `info`,
+`objects`, `images`, and `nodes`, and leaves out what is empty.
 
 One image entry holds:
 
@@ -400,10 +463,10 @@ local track = d.node("track", {
     select = function(ctx)
         return d.fs.files(ctx.path, { ext = "flac", paths_only = true })
     end,
-    sort = function(ctx) return ctx.tags.tracknumber end,
+    sort = function(ctx) return ctx.info.tracknumber end,
 })
 track.tag("title", function(ctx) return ctx.location.path end)
-track.tag("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
+track.info("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
 
 local album = d.media("album", {
     init = "../library",

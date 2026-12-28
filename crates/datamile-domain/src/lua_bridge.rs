@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 use datamile_images::ImageError;
 use datamile_stdlib::read_memoized;
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, LuaSerdeExt, Table, Value};
 use serde::Serialize;
 
 use crate::lua_state::{engine_cache_root, record_dependency};
@@ -31,6 +31,22 @@ pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
             node_location(lua, &root, &raw, &node_name)
         })?;
     lua.globals().set("__DATAMILE_NODE_LOCATION", node_fn)?;
+
+    install_pairs_metamethod(lua)?;
+
+    let check_info_name_fn =
+        lua.create_function(|_, (owner, name): (String, String)| {
+            check_info_name(&owner, &name)
+        })?;
+    lua.globals()
+        .set("__DATAMILE_CHECK_INFO_NAME", check_info_name_fn)?;
+
+    let check_info_fn = lua.create_function(
+        |lua, (owner, name, value): (String, String, mlua::Value)| {
+            check_info_value(lua, &owner, &name, &value)
+        },
+    )?;
+    lua.globals().set("__DATAMILE_CHECK_INFO", check_info_fn)?;
 
     let datamile: Table = lua.globals().get("datamile")?;
     let fs_table: Table = datamile.get("fs")?;
@@ -91,6 +107,77 @@ fn probe_image(path: &Path, cache_root: &Path) -> Result<Option<ImageInfo>> {
         Err(ImageError::Decode { .. } | ImageError::SourceRead { .. }) => Ok(None),
         Err(ImageError::Io(source)) if source.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Teaches this `LuaJIT` build to honor `__pairs`, so `pairs` over a computed
+/// field map forces the map and iterates its present values.
+fn install_pairs_metamethod(lua: &Lua) -> mlua::Result<()> {
+    let native_pairs: mlua::Function = lua.globals().get("pairs")?;
+    let pairs_fn =
+        lua.create_function(move |_, value: Value| -> mlua::Result<mlua::MultiValue> {
+            if let Value::Table(table) = &value
+                && let Some(metatable) = table.metatable()
+                && let Value::Function(pair_fn) = metatable.get::<Value>("__pairs")?
+            {
+                return pair_fn.call(value);
+            }
+
+            native_pairs.call(value)
+        })?;
+    lua.globals().set("pairs", pairs_fn)?;
+
+    Ok(())
+}
+
+/// Checks one Info name with the shared rule and names the owner on failure.
+fn check_info_name(owner: &str, name: &str) -> mlua::Result<()> {
+    if let Some(reason) = datamile_lock::info_name_error(name) {
+        return Err(mlua::Error::runtime(format!(
+            "{owner}: info name '{name}' {reason}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Checks one Info hook value through the Lock Info type and names the owner
+/// and field on failure.
+fn check_info_value(
+    lua: &Lua,
+    owner: &str,
+    name: &str,
+    value: &mlua::Value,
+) -> mlua::Result<()> {
+    if let Some(reason) = first_info_number_error(value)? {
+        return Err(mlua::Error::runtime(format!(
+            "{owner} info.{name}: {reason}"
+        )));
+    }
+
+    let single = lua.create_table()?;
+    single.set(name, value.clone())?;
+    let _: datamile_lock::Info = lua
+        .from_value(Value::Table(single))
+        .map_err(|error| mlua::Error::runtime(format!("{owner} {error}")))?;
+
+    Ok(())
+}
+
+/// Finds the first non-finite or out-of-range Info number in a Lua value.
+fn first_info_number_error(value: &mlua::Value) -> mlua::Result<Option<&'static str>> {
+    match value {
+        mlua::Value::Number(number) => Ok(datamile_lock::info_number_error(*number)),
+        mlua::Value::Table(table) => {
+            for pair in table.pairs::<mlua::Value, mlua::Value>() {
+                let (_, child) = pair?;
+                if let Some(reason) = first_info_number_error(&child)? {
+                    return Ok(Some(reason));
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
     }
 }
 

@@ -28,7 +28,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
     let raw = r#"{
         "album": {
             "nodes": {"track": [
-                {"tags": {"title": "T"}, "location": {"mtime": 9, "byte_size": 5, "path": "/lib/A/a.flac", "kind": "file"}},
+                {"tags": {"title": "T"}, "info": {"tracknumber": 1}, "location": {"mtime": 9, "byte_size": 5, "path": "/lib/A/a.flac", "kind": "file"}},
                 {"tags": {"title": "First"}}
             ]},
             "images": {"main": [{
@@ -37,6 +37,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
                 "height": 4, "width": 4, "address": "abc"
             }]},
             "objects": {"info": {"b": 1, "a": 2}},
+            "info": {"year": 1992, "labels": ["Warp"]},
             "tags": {"album": "A"},
             "location": {"path": "/lib/A", "kind": "dir"},
             "id": "x"
@@ -53,6 +54,12 @@ fn lock_serializes_keys_in_the_opinionated_order() {
     },
     "tags": {
       "album": "A"
+    },
+    "info": {
+      "labels": [
+        "Warp"
+      ],
+      "year": 1992
     },
     "objects": {
       "info": {
@@ -91,6 +98,9 @@ fn lock_serializes_keys_in_the_opinionated_order() {
           },
           "tags": {
             "title": "T"
+          },
+          "info": {
+            "tracknumber": 1
           }
         },
         {
@@ -104,6 +114,185 @@ fn lock_serializes_keys_in_the_opinionated_order() {
 }"#;
 
     assert_eq!(lock.to_json_pretty().expect("serialize"), expected);
+}
+
+/// Scalars and homogeneous scalar lists are valid Info values, with names
+/// sorted in byte order.
+#[test]
+fn info_accepts_scalars_and_homogeneous_lists() {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "info":{
+            "text":"Ambient",
+            "int":3,
+            "float":1.5,
+            "flag":true,
+            "strings":["a","b"],
+            "numbers":[1,2.5],
+            "flags":[true,false]
+        }
+    }}"#;
+
+    let lock = parse(raw).expect("valid info");
+    let info = serde_json::to_value(&lock.entity.info).expect("json");
+
+    assert_eq!(
+        info,
+        json!({
+            "flag": true,
+            "float": 1.5,
+            "int": 3,
+            "numbers": [1, 2.5],
+            "strings": ["a", "b"],
+            "text": "Ambient",
+            "flags": [true, false]
+        })
+    );
+}
+
+/// Every invalid Info name or value is a `Shape` failure that names the info
+/// map, the field, and the bad value.
+#[test]
+fn info_rejects_bad_names_and_values_as_shape_errors() {
+    let cases = [
+        (
+            r#"{"empty_text":""}"#,
+            vec!["info", "empty_text", "must not be empty", "\"\""],
+        ),
+        (
+            r#"{"none":null}"#,
+            vec!["info", "none", "must not be empty", "null"],
+        ),
+        (
+            r#"{"empty_list":[]}"#,
+            vec!["info", "empty_list", "must not be empty", "[]"],
+        ),
+        (
+            r#"{"empty_object":{}}"#,
+            vec!["info", "empty_object", "must not be empty", "{}"],
+        ),
+        (
+            r#"{"nested":{"a":1}}"#,
+            vec!["info", "nested", "nested tables", "{\"a\":1}"],
+        ),
+        (
+            r#"{"nested_item":[1,{"a":2}]}"#,
+            vec!["info", "nested_item", "nested tables"],
+        ),
+        (
+            r#"{"mixed":[1,"a"]}"#,
+            vec!["info", "mixed", "homogeneous", "[1,\"a\"]"],
+        ),
+        (
+            r#"{"huge":9223372036854775808}"#,
+            vec!["info", "huge", "i64 range", "9223372036854775808"],
+        ),
+        (
+            r#"{"huge_float":18446744073709551616}"#,
+            vec!["info.huge_float", "i64 range"],
+        ),
+        (
+            r#"{"low_float":-9223372036854775809}"#,
+            vec!["info.low_float", "i64 range"],
+        ),
+        (r#"{"Bad":1}"#, vec!["info", "Bad", "[a-z0-9_]+"]),
+        (r#"{"123":1}"#, vec!["info", "123", "all digits"]),
+        (r#"{"":1}"#, vec!["info", "", "non-empty string"]),
+    ];
+
+    for (info, expected) in cases {
+        let raw = format!(
+            r#"{{"album":{{"id":"x","location":{{"kind":"dir","path":"/lib/A"}},"info":{info}}}}}"#
+        );
+        let error = parse(&raw).expect_err("invalid info must fail");
+        assert!(matches!(error, LockError::Shape(_)), "{info}: {error:?}");
+        let message = error.to_string();
+        for part in expected {
+            assert!(
+                message.contains(part),
+                "{info}: '{part}' missing from '{message}'"
+            );
+        }
+    }
+}
+
+fn reader_info() -> crate::Info {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "info":{
+            "text":"Ambient",
+            "int":7,
+            "float":1.0,
+            "flag":true,
+            "list":["a","b"],
+            "digits":"007",
+            "limit":"9223372036854775807",
+            "over":"9223372036854775808",
+            "negative":-3,
+            "plus":"+7",
+            "alpha":"7a"
+        }
+    }}"#;
+
+    parse(raw).expect("valid info").entity.info
+}
+
+/// The Info text reader keeps strings as written, renders numbers as text, and
+/// returns absent for booleans, lists, and missing fields.
+#[test]
+fn info_text_reader_follows_its_rules() {
+    let info = reader_info();
+
+    assert_eq!(info.text("text"), Some("Ambient".to_string()));
+    assert_eq!(info.text("int"), Some("7".to_string()));
+    assert_eq!(info.text("float"), Some("1.0".to_string()));
+    assert_eq!(info.text("flag"), None);
+    assert_eq!(info.text("list"), None);
+    assert_eq!(info.text("missing"), None);
+}
+
+/// The Info number reader accepts non-negative integers and ASCII digit
+/// strings up to the signed 64-bit limit, and returns absent for other kinds.
+#[test]
+fn info_number_reader_follows_its_rules() {
+    let info = reader_info();
+
+    assert_eq!(info.number("int"), Some(7));
+    assert_eq!(info.number("digits"), Some(7));
+    assert_eq!(info.number("limit"), Some(i64::MAX as u64));
+    assert_eq!(info.number("over"), None);
+    assert_eq!(info.number("negative"), None);
+    assert_eq!(info.number("float"), None);
+    assert_eq!(info.number("flag"), None);
+    assert_eq!(info.number("list"), None);
+    assert_eq!(info.number("plus"), None);
+    assert_eq!(info.number("alpha"), None);
+    assert_eq!(info.number("missing"), None);
+}
+
+/// An empty Info map is omitted from the serialized entity and does not keep
+/// an otherwise empty node alive.
+#[test]
+fn empty_info_is_omitted_and_empty_nodes_still_prune() {
+    let raw = r#"{"album":{
+        "id":"x",
+        "location":{"kind":"dir","path":"/lib/A"},
+        "info":{},
+        "nodes":{
+            "track":[{"info":{}},{"info":{"tracknumber":1}}]
+        }
+    }}"#;
+
+    let lock = parse(raw).expect("valid empty info");
+    let value = serde_json::to_value(&lock).expect("json");
+
+    assert!(value["album"].get("info").is_none());
+    assert_eq!(
+        value["album"]["nodes"]["track"],
+        json!([{"info": {"tracknumber": 1}}])
+    );
 }
 
 /// A stored lock root must be a `dir` with an absolute path, because the

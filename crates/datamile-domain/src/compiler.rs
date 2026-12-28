@@ -12,7 +12,7 @@ use datamile_images::{
 };
 use datamile_lock::{
     EntityKey, EntityLocation, ImageEdit, ImageEntry, ImageSource, ImageSourceFile,
-    Images, Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
+    Images, Info, Location, LockFile, NodeLock, Nodes, Objects, Tags, lock_path,
 };
 use datamile_logic::EntityChunks;
 use serde::Deserialize;
@@ -767,6 +767,8 @@ struct RawEntity {
     #[serde(default)]
     tags: Tags,
     #[serde(default)]
+    info: Info,
+    #[serde(default)]
     objects: Objects,
     #[serde(default)]
     nodes: BTreeMap<String, Vec<RawNode>>,
@@ -783,6 +785,7 @@ impl RawEntity {
             id: self.id,
             location: self.location,
             tags: self.tags,
+            info: self.info,
             objects: self.objects,
             images: render_images(ctx, images.images)?,
             nodes: render_nodes(ctx, self.nodes, images.nodes)?,
@@ -824,6 +827,8 @@ struct RawNode {
     #[serde(default)]
     tags: Tags,
     #[serde(default)]
+    info: Info,
+    #[serde(default)]
     objects: Objects,
     #[serde(default)]
     nodes: BTreeMap<String, Vec<RawNode>>,
@@ -834,6 +839,7 @@ impl RawNode {
         Ok(NodeLock {
             location: self.location,
             tags: self.tags,
+            info: self.info,
             objects: self.objects,
             images: render_images(ctx, images.images)?,
             nodes: render_nodes(ctx, self.nodes, images.nodes)?,

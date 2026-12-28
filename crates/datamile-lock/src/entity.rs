@@ -27,6 +27,8 @@ pub struct EntityLock {
     pub location: EntityLocation,
     #[serde(default, skip_serializing_if = "Tags::is_empty")]
     pub tags: Tags,
+    #[serde(default, skip_serializing_if = "Info::is_empty")]
+    pub info: Info,
     #[serde(default, skip_serializing_if = "Objects::is_empty")]
     pub objects: Objects,
     #[serde(default, skip_serializing_if = "Images::is_empty")]
@@ -71,6 +73,8 @@ pub struct NodeLock {
     pub location: Option<Location>,
     #[serde(default, skip_serializing_if = "Tags::is_empty")]
     pub tags: Tags,
+    #[serde(default, skip_serializing_if = "Info::is_empty")]
+    pub info: Info,
     #[serde(default, skip_serializing_if = "Objects::is_empty")]
     pub objects: Objects,
     #[serde(default, skip_serializing_if = "Images::is_empty")]
@@ -86,6 +90,7 @@ impl NodeLock {
     pub(crate) fn is_empty(&self) -> bool {
         self.location.is_none()
             && self.tags.is_empty()
+            && self.info.is_empty()
             && self.objects.is_empty()
             && self.images.is_empty()
             && self.nodes.is_empty()
@@ -362,6 +367,238 @@ impl<'de> Deserialize<'de> for Tags {
     }
 }
 
+/// One info value: a typed scalar or a homogeneous list of scalars.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum InfoValue {
+    Scalar(InfoScalar),
+    List(Vec<InfoScalar>),
+}
+
+impl InfoValue {
+    fn try_from_value(value: Value) -> Result<Self, String> {
+        if info_is_empty(&value) {
+            return Err("info values must not be empty".to_string());
+        }
+
+        match value {
+            Value::Array(items) => {
+                let mut scalars = Vec::with_capacity(items.len());
+                for item in items {
+                    if matches!(item, Value::Array(_) | Value::Object(_)) {
+                        return Err("nested tables are not info values".to_string());
+                    }
+                    scalars.push(InfoScalar::try_from_value(item)?);
+                }
+                if !same_info_kind(&scalars) {
+                    return Err("info lists must be homogeneous".to_string());
+                }
+
+                Ok(Self::List(scalars))
+            }
+            Value::Object(_) => Err("nested tables are not info values".to_string()),
+            scalar => Ok(Self::Scalar(InfoScalar::try_from_value(scalar)?)),
+        }
+    }
+}
+
+/// One scalar an info field may hold.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum InfoScalar {
+    String(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl InfoScalar {
+    fn try_from_value(value: Value) -> Result<Self, String> {
+        match value {
+            Value::String(text) if text.is_empty() => {
+                Err("info values must not be empty".to_string())
+            }
+            Value::String(text) => Ok(Self::String(text)),
+            Value::Bool(flag) => Ok(Self::Bool(flag)),
+            Value::Number(number) => number_to_info_scalar(&number),
+            Value::Null => Err("info values must not be empty".to_string()),
+            Value::Array(_) | Value::Object(_) => {
+                Err("nested tables are not info values".to_string())
+            }
+        }
+    }
+
+    const fn kind(&self) -> InfoKind {
+        match self {
+            Self::Int(_) | Self::Float(_) => InfoKind::Number,
+            Self::String(_) => InfoKind::Text,
+            Self::Bool(_) => InfoKind::Bool,
+        }
+    }
+}
+
+/// 2^63 as a float: the exclusive upper bound for signed 64-bit integers.
+const INFO_I64_UPPER_BOUND: f64 = 9_223_372_036_854_775_808.0;
+
+/// Returns the reason one Info number fails its rule, or `None` when it fits.
+///
+/// The rule applies to finite doubles and to whole numbers that must fit in
+/// signed 64 bits.
+#[must_use]
+pub fn info_number_error(number: f64) -> Option<&'static str> {
+    if !number.is_finite() {
+        return Some("info numbers must be finite");
+    }
+    if number.fract() == 0.0
+        && (number <= i64::MIN as f64 || number >= INFO_I64_UPPER_BOUND)
+    {
+        return Some("integer info exceeds the i64 range");
+    }
+
+    None
+}
+
+/// Returns the reason one Info name fails its rule, or `None` when it fits.
+#[must_use]
+pub fn info_name_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("must be a non-empty string");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Some("must match [a-z0-9_]+");
+    }
+    if !name.chars().any(|c| c.is_ascii_lowercase() || c == '_') {
+        return Some("must not be all digits");
+    }
+
+    None
+}
+
+fn number_to_info_scalar(number: &serde_json::Number) -> Result<InfoScalar, String> {
+    if let Some(int) = number.as_i64() {
+        return Ok(InfoScalar::Int(int));
+    }
+    if number.as_u64().is_some() {
+        return Err("integer info exceeds the i64 range".to_string());
+    }
+
+    let Some(float) = number.as_f64() else {
+        return Err("info numbers must be finite".to_string());
+    };
+    if let Some(reason) = info_number_error(float) {
+        return Err(reason.to_string());
+    }
+
+    Ok(InfoScalar::Float(float))
+}
+
+fn info_is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty() || items.iter().any(info_is_empty),
+        Value::Object(map) => map.is_empty() || map.values().any(info_is_empty),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfoKind {
+    Number,
+    Text,
+    Bool,
+}
+
+fn same_info_kind(scalars: &[InfoScalar]) -> bool {
+    let Some(first) = scalars.first() else {
+        return true;
+    };
+    let kind = first.kind();
+
+    scalars.iter().all(|scalar| scalar.kind() == kind)
+}
+
+/// Every info field of one entity or node, keyed by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info(BTreeMap<String, InfoValue>);
+
+impl Info {
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns a string unchanged, an integer as decimal text, or a float in
+    /// JSON number form. A boolean and a list have no scalar text.
+    #[must_use]
+    pub fn text(&self, name: &str) -> Option<String> {
+        match self.0.get(name)? {
+            InfoValue::Scalar(InfoScalar::String(text)) => Some(text.clone()),
+            InfoValue::Scalar(InfoScalar::Int(number)) => Some(number.to_string()),
+            InfoValue::Scalar(InfoScalar::Float(number)) => Some(
+                serde_json::Number::from_f64(*number)
+                    .expect("a parsed info float is finite")
+                    .to_string(),
+            ),
+            InfoValue::Scalar(InfoScalar::Bool(_)) | InfoValue::List(_) => None,
+        }
+    }
+
+    /// Returns a non-negative whole number from an integer or an ASCII digit
+    /// string within the signed 64-bit range. Other kinds are absent.
+    #[must_use]
+    pub fn number(&self, name: &str) -> Option<u64> {
+        match self.0.get(name)? {
+            InfoValue::Scalar(InfoScalar::Int(number)) => u64::try_from(*number).ok(),
+            InfoValue::Scalar(InfoScalar::String(text)) => {
+                if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let parsed = text.parse::<u64>().ok()?;
+
+                i64::try_from(parsed).is_ok().then_some(parsed)
+            }
+            InfoValue::Scalar(InfoScalar::Float(_) | InfoScalar::Bool(_))
+            | InfoValue::List(_) => None,
+        }
+    }
+}
+
+impl Serialize for Info {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Info {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        let mut info = BTreeMap::new();
+
+        for (name, value) in raw {
+            if let Some(reason) = info_name_error(&name) {
+                return Err(de::Error::custom(format!("info name '{name}': {reason}")));
+            }
+            let bad_value = value.to_string();
+            match InfoValue::try_from_value(value) {
+                Ok(info_value) => {
+                    info.insert(name, info_value);
+                }
+                Err(reason) => {
+                    return Err(de::Error::custom(format!(
+                        "info.{name}: {reason}, got {bad_value}"
+                    )));
+                }
+            }
+        }
+
+        Ok(Self(info))
+    }
+}
+
 /// Free-form objects a hook produced, normalized for byte stability.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Objects(BTreeMap<String, Value>);
@@ -533,7 +770,7 @@ pub struct ImageSourceFile {
 /// preserved: it is the order `sort` or `select` decided.
 #[allow(
     clippy::derive_partial_eq_without_eq,
-    reason = "a node carries tags, and a tag float is not `Eq`"
+    reason = "a node carries scalar fields, and a float is not `Eq`"
 )]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Nodes(BTreeMap<String, Vec<NodeLock>>);

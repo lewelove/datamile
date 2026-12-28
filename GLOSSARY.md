@@ -35,6 +35,9 @@ Where an **Entity** or **Node** lives on disk; absent for virtual **Nodes**.
 **Tag**:
 A scalar or list field on an **Entity** or **Node**, produced at **Compile** time.
 
+**Info**:
+A typed scalar or homogeneous scalar list field on an **Entity** or **Node**, produced at **Compile** time. Its name matches `[a-z0-9_]+` and contains a lowercase letter or underscore. Empty values, nested tables, mixed lists, non-finite numbers, and integers outside signed 64 bits fail.
+
 **Object**:
 A structured field on an **Entity** or **Node**, computed lazily at **Compile** time.
 
@@ -210,7 +213,7 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 
 - A **Media root** defines one **Media type**, scans one **Init** directory, and discovers many **Entities**
 - An **Entity** is keyed by its **Entity key**, lives in an **Entity dir**, and compiles to one **Lock**
-- An **Entity** contains nested **Nodes**, **Tags**, **Objects**, and **Images**
+- An **Entity** contains nested **Nodes**, **Tags**, **Info**, **Objects**, and **Images**
 - An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
 - A **Logic manifest** defines **Filters**, **Facets**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**

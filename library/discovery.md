@@ -28,10 +28,14 @@ A Node definition has the same fields, with `select` required, `sort`
 optional, and `init` and `id` unused. `sort`, when present, must be a
 function.
 
-Each `tag`, `info`, `object`, and `image` method takes a non-empty string
-name and a function. A bad name or hook fails and names the owner
+The `tag`, `info`, and `object` methods take a name and a function. A `tag`
+or `object` name is a non-empty string. An `info` name follows the
+declaration name rule in `config/config.md`: a non-empty string matching
+`[a-z0-9_]+` that is not all digits. A name may repeat across methods, and
+each map keeps its own hook. A bad name or hook fails and names the owner
 (`d.media '<name>'` or `d.node '<name>'`), the method, and the name. A
-second call for the same method and name replaces the earlier hook.
+second call for the same method and name replaces the earlier hook. The
+`image` method and its namespace rules are in `library/images.md`.
 
 ```lua
 d.media("album", {
@@ -120,5 +124,6 @@ returned no Entity root. The set is deduplicated and sorted.
 - `library/compile.md` owns the compile of each discovered Entity root and
   the identity hook `id`.
 - `library/compile.md` owns `select` use at node level.
+- `library/images.md` owns the `image` method and image namespace rules.
 - `model/locations.md` owns Entity root uniqueness within one Media type.
 - `wire/system.md` owns the watcher that watches these directories.

@@ -154,7 +154,8 @@ Presets carry the interface layer and are defined in `config/presets.md`. Interf
 
 ## Examples
 
-A tag is a string or a list of strings. A Filter must handle both shapes its read can receive:
+The value at a tag read can be a scalar or a list (see `model/lock.md`). A
+Filter must handle both shapes its read can receive:
 
 ```lua
 datamile.filter("noise", {

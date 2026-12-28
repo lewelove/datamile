@@ -114,7 +114,7 @@ string order.
   string fails with `tag values must be strings or string lists`.
 - The empty-value rule fires before the type rule.
 
-One reader fetches the common shape:
+The `Tags` value has one reader:
 
 | Call | Result |
 | --- | --- |
@@ -145,16 +145,14 @@ string order.
 - The empty-value rule fires first, then the scalar rules for type,
   finiteness, and integer range, then the homogeneous-kind rule.
 
-Two readers fetch the common shapes:
+The `Info` value has two readers:
 
 | Call | Result |
 | --- | --- |
-| `text(name)` | Scalar string, int, or float as text. Absent on a boolean or list. |
-| `number(name)` | Non-negative integer, or string of digits. Absent on a float, boolean, or list. |
+| `text(name)` | A string unchanged, an integer as decimal text, or a float in JSON number form (`1.0` stays `1.0`). Absent on a boolean or list. |
+| `number(name)` | A non-negative integer from an integer or a string of ASCII digits (`"007"` reads as 7). Absent on a negative integer, float, boolean, list, or other string. |
 
-A boolean or a list is read directly from the Lock. `text` renders an
-integer as decimal digits and a float in JSON number form. `number` parses
-a digit string as a non-negative integer.
+A boolean or a list is read directly from the Lock.
 
 Example:
 
@@ -171,6 +169,9 @@ read:
 - Empty strings, `null`, empty objects, and empty arrays are removed from
   objects and arrays.
 - An object entry that becomes empty is dropped.
+
+A non-finite number in an object hook result fails with `object numbers
+must be finite` and names the field.
 
 ## Images
 

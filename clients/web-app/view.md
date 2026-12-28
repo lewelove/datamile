@@ -126,9 +126,10 @@ does not send `VIEW_CLOSE` during normal use.
 | `"queue"` | `branches: { "album": [[]] }` when `album` is declared, else `branches: {}`, with `sequence` and `split` omitted. With owned albums, `predicate` is `{ "or": [ { "media": "album", "id": id }, ... ] }` over the unique album owner ids from the queue items and the current item. With no owned album, `predicate` is `false`. | Gives one whole album Entity object per owned album in the queue and current item |
 | `"covers"` | `predicate: { "media": "album" }`, with `sequence` and `split` omitted, and `branches: { "album": [["images", "main", 1, "address"]] }`. When `album` is not declared, `predicate` is `false` and `branches` is `{}`. | Gives the cover address of every album for the prewarmer |
 
-The `"grid"` row `branches` is a map over the declared Media types in the
-snapshot `media` list. Each entry carries the Entity `tags`, `info`,
-`images`, and `objects`.
+The `"grid"` row `branches` has one entry for every Media type in the
+snapshot `media` list. Each entry is
+`[["tags"], ["info"], ["images"], ["objects"]]`. A key absent from a Lock
+stays absent from that target's tree.
 
 ## Lifecycle
 
@@ -157,8 +158,9 @@ re-validates its screen Preset state.
 
 The app filters the Media types of focus and queue owners against the declared
 `media` list. If the focused Media type is gone, the drawer closes and the
-`"focus"` request uses `predicate: false`. The `"queue"` request uses the
-remaining album owner ids.
+`"focus"` request uses `predicate: false` and `branches: {}`. The `"queue"`
+request uses the remaining album owner ids and uses `branches: {}` when
+`album` is not declared.
 
 The app sends `VIEW_REQUEST` for each View whose request changed. An unchanged
 View keeps its request and receives the server recompute for that state

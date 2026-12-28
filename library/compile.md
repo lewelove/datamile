@@ -1,6 +1,6 @@
 # Compile
 
-Owns: Entity compile hook order, node selection and sorting, dependency recording, dirty state and state files, chunk creation request, and compile failure behavior.
+Owns: compile context and computed fields, Entity compile hook order, node selection and sorting, dependency recording, dirty state and state files, chunk creation request, and compile failure behavior.
 Code homes: crates/datamile-domain
 
 Compile turns one discovered Entity root into a Lock, its bytecode
@@ -17,8 +17,8 @@ Node. A field is named as `<map>.<name>`.
 `ctx.tags`, `ctx.info`, and `ctx.objects` are reserved names on every
 context. A Node context also reserves `parent` and holds it from the start,
 set to the context of the parent Entity or Node. The `ctx` hook runs first.
-A write to a reserved name fails with `ctx.<name> is reserved`. The three
-computed maps are absent while the `ctx` hook runs.
+A write to a reserved name fails and names the owner and the reserved name.
+The three computed maps are absent while the `ctx` hook runs.
 
 After the `ctx` hook, the engine installs the three computed maps. Reading
 a field name runs that field hook on first read. The result is validated
@@ -36,8 +36,7 @@ and a later read returns `nil` from the cache.
   no copy.
 - Reading an undeclared name fails and names the owner, the map, and the
   name.
-- Assigning into a reserved name fails and names the owner and the field.
-  Fields enter only through `tag`, `info`, and `object`.
+- Fields enter only through `tag`, `info`, and `object`.
 - One evaluation stack spans all three maps. A read of a field already on
   the stack fails with `cyclic field dependency:` and names the full chain
   of `<map>.<name>` entries, with the first field repeated at the end.
@@ -48,10 +47,8 @@ A tag hook result is `nil` or a value in the Tags shape. An info hook result
 is `nil` or a value in the Info shape. An object hook result is `nil` or any
 JSON value; the Objects normalization in `model/lock.md` runs before the
 value is cached, so a reader and the Lock see the same normalized value.
-A hook result outside its shape fails the compile and names the owner and
-the field. A non-finite number in an info or object hook result fails when
-its hook runs. A non-finite number in an object hook result fails with
-`object numbers must be finite` and names the field.
+A hook result outside its shape fails the compile when its hook runs and
+names the owner and the field.
 
 ## Entity compile
 
@@ -97,9 +94,12 @@ For each Node in `def.nodes`, the compile calls `child.select(ctx)`:
 - Any other type fails `node select returned <type>, expected a path or a
   table`.
 
-Each node item builds its own `ctx` with `parent` set to the parent
-context, then runs these force steps in this order. A read can pull a later
-field early, and a cached field is skipped.
+Each node item builds its own `ctx` with these starting fields: `parent`
+set to the parent context, `path` set to the item path or the parent path,
+`location` for a physical item, and `item` for a virtual item. Parent `ctx`
+fields stay on `parent` and are not copied onto the node `ctx`. The force
+steps run in this order. A read can pull a later field early, and a cached
+field is skipped.
 
 1. The node `ctx` hook, when declared.
 2. Tags force in name order.

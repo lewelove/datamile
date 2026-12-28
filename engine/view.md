@@ -62,17 +62,17 @@ The targets are the Entities in the sequence order that satisfy the predicate. E
 
 ### `branches`
 
-`branches` is optional. When present, it is an object keyed by Media type. Every key must be a declared Media type. The value for a Media type is a list of `Steps` paths that produce the tree for targets of that Media type. A target whose Media type is absent from the map gets no tree entry.
+`branches` is optional. When present, it is an object keyed by Media type. Every key must be a declared Media type. The value for a Media type is a branch list: a list of `Steps` paths that produce the tree for targets of that Media type. A target whose Media type is absent from the map gets no tree entry. An empty branch list is the special case that requests the full Lock envelope for that Media type.
 
 - `branches: {}` requests no trees. The response carries `trees: {}`.
 - `{ "album": [] }` returns the full Lock envelope `{ [media] = entity }` as the tree root for album targets.
 - `{ "album": [[]] }` is one branch with zero steps and returns the whole entity object as the tree root for album targets.
 
-A branch is an entity-rooted `Steps` path as defined in `model/locator.md`. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock.
+A branch entry is an entity-rooted `Steps` list as defined in `model/locator.md`. A locator string is not accepted. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock. An empty `Steps` list inside a branch list is a legal zero-step path.
 
 Tree rules:
 
-- Branches overlay one another by shared prefix. A path that is a prefix of another wins; the narrower path adds nothing.
+- Branches overlay one another by shared prefix. A path that is a prefix of another wins; the narrower path adds nothing. An empty `Steps` path is a prefix of every path and wins over all of them.
 - A leaf value is the value at that path in the Entity object.
 - A key absent from the Lock stays absent. The tree copies keys the Lock holds.
 - A path that ends at an array returns the whole array unchanged.
@@ -177,6 +177,10 @@ A focused Entity read is a View with `predicate: { "media": "...", "id": "..." }
 ## Validation and errors
 
 HTTP errors use the JSON body `{ "error": "<message>" }`.
+
+Request validation runs in table order. Inside `branches`, keys are visited
+in byte string order, and each key is checked as a declared Media type
+before its value is validated.
 
 | Condition | Result |
 | --- | --- |

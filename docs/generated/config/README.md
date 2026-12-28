@@ -12,9 +12,15 @@ when you need the Rust side of the same calls.
 
 ## The configuration directory
 
-The engine finds the configuration directory from the command line, the
-environment, or the home directory. `../cli/` lists the exact order and the error
-for a missing `init.lua`.
+The engine finds the configuration directory from the `--config` command line
+option or the home default `~/.config/datamile`. Commands that run Actions or
+Lua chunks use the path of the committed daemon configuration instead.
+`../cli/` lists the exact order and the error for a missing `init.lua`. The
+selected directory is canonicalized.
+
+`init.lua` and every chunk it loads run with the canonical configuration
+directory as the execution working directory. Relative `d.fs` paths resolve
+from it.
 
 `init.lua` can load helper files with `require`, `dofile`, or `loadfile`. Every
 loaded file becomes a dependency of the configuration, so the daemon watches it.
@@ -25,7 +31,8 @@ One load does these steps in order:
 
 1. Read `init.lua` and run it in the isolated environment.
 2. Read the declared configuration, interfaces, actions, logic manifest, and
-   media schema out of the `REGISTRY` table.
+   media schema out of the `REGISTRY` table. Declaration names follow one rule:
+   a non-empty string matching `[a-z0-9_]+` that is not all digits.
 3. Run Phase 0, the schema check, before any directory is touched.
 4. Run Phase 1, discovery, for each media root.
 5. Run Phase 2, the compile, for the roots that need it.
@@ -87,6 +94,21 @@ An object read through `d.fs.read_json`, `d.fs.read_toml`, `d.fs.read_audio`, or
 `d.fs.read_image` is parsed once per Entity. A second read of the same file in
 the same Entity returns the first value. The memo clears when the next Entity
 starts, so an edit is visible in the next Compile.
+
+## Execution working directories
+
+Each Lua execution scope sets one canonical absolute execution working
+directory. A relative `d.fs` path resolves against it.
+
+| Scope | Execution working directory |
+| --- | --- |
+| `init.lua` and loaded configuration chunks | canonical configuration directory |
+| Media root `select` | canonical Init directory |
+| Compile hooks, Node `select`, and Image hooks | canonical Entity dir |
+| Logic hooks | canonical configuration directory |
+| Daemon Action run | canonical configuration directory |
+| Interface run | canonical configuration directory |
+| CLI `x` Action run and `eval` chunk | CLI process working directory |
 
 ## Incremental compile
 

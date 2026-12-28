@@ -30,10 +30,11 @@ impossible to reason about. Datamile does not guess.
 - The tree is literal. `d.media` declares a Media root, `d.node` declares a
   Node, and every child list sits under `nodes.<name>` in the order you wrote
   it.
-- The hook order is fixed. Tags run first and never read each other. Objects run
-  next and are lazy through `ctx.objects`, with an immediate error on a cycle.
-  Images run after both, and the root `id` runs after the tags and objects it
-  reads.
+- The hook order is fixed. Root compile runs `ctx`, tags, info, `id`, objects,
+  images, and child nodes. A Node runs `ctx`, tags, info, objects, `sort`,
+  images, and child nodes. The tags, info, and objects maps are computed fields:
+  a hook can read any field on first read, and a dependency cycle fails with the
+  full field chain.
 - Validation fails loud and early. A wrong Lock is worse than a stopped load.
   Any of these stops the load before a Compile:
 
@@ -92,7 +93,7 @@ The system has three layers. A layer never reaches into the one above it.
 This model gives something up on purpose.
 
 - It is not a zero-configuration player. You write an `init.lua` that describes
-  your Media types, Nodes, and Tags.
+  your Media types, Nodes, Tags, Info, and Objects.
 - In exchange you get a library engine with no lock-in and transparent data you
   can keep in Git. You also get full control over how the collection is
   structured and presented.

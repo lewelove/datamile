@@ -72,6 +72,10 @@ entity index and no lock, because the CLI loads the configuration only.
 
 The whole step runs on one blocking thread, so the VM stays on one thread.
 
+While `run` runs, the execution working directory is the canonical
+configuration directory. A relative `d.fs` path or a `d.system` child without
+`cwd` resolves from it.
+
 ## A full example
 
 ```lua

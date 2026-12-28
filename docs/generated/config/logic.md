@@ -22,6 +22,9 @@ A read covers the Media type named by its first segment. A unit runs once per
 Entity per covering read. A unit with an `album` read and a `book` read runs
 for each album and each book.
 
+While a Logic hook runs, the execution working directory is the canonical
+configuration directory. A relative `d.fs` path resolves from it.
+
 ## Reads
 
 Every Filter, Facet, and Order declares `reads`. A read is a lock-rooted

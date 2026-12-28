@@ -44,6 +44,10 @@ load. Display text belongs to a Preset whose `action` names this Action.
 `run` is called once per request, with every target in one context. A batch
 does not call `run` once per target.
 
+A daemon Action runs with the canonical configuration directory as its
+execution working directory. A CLI `datamile x` Action uses the CLI process
+working directory.
+
 ### One target
 
 Each entry in `ctx.targets` is one table.
@@ -110,8 +114,8 @@ The web app calls nine Action names when the snapshot declares them:
 `play_album`, `play_disc`, `play_track`, `queue_album`, `queue_disc`,
 `toggle_pause`, `next`, `previous`, and `jump`. Album and disc Actions receive
 one whole album target. The `play_track` Action receives one clicked track
-target from a drawer row double-click. Disc Actions receive the disc number in
-`options[0]`. The other Actions receive no targets, and `jump` receives the
+target from a drawer row double-click. Disc Actions receive the track
+`info.discnumber` value as a string in `options[0]`. The other Actions receive no targets, and `jump` receives the
 queue item id in `options[0]`. The web playback contract is in
 [../web/playback.md](../web/playback.md).
 

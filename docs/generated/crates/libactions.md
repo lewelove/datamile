@@ -150,7 +150,8 @@ pub fn resolve_album_image(album_dir: &Path) -> Option<PathBuf>;
 `main` image source. It is the one place that knows where a lock keeps artwork,
 so a lock schema change touches only this function.
 
-- A relative source path resolves against `dir`.
+- The stored source path is a canonical absolute path. A relative stored path
+  returns `None`.
 - The result is returned only when the file exists.
 
 `resolve_album_image` tries the lock first, then a list of well-known file names

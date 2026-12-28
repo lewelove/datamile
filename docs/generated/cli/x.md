@@ -6,7 +6,11 @@ datamile x <NAME> [-t <LOCATOR> <ID>]... [-l <FILE> [<LOCATOR>]]... [-- <OPTION>
 
 Runs one Action against one or more targets. The Daemon resolves the targets,
 because only the Daemon owns the Entity index. The Action itself runs in this
-process, so an interactive Action keeps your terminal and working directory.
+process, so an interactive Action keeps your terminal.
+
+The Action VM execution working directory is the CLI process working directory,
+so a relative `d.fs` path or a `d.system` child without `cwd` resolves from the
+directory that ran `datamile x`.
 
 ## Arguments
 
@@ -129,6 +133,9 @@ datamile x open_album -l "~/music/SAW 85-92/album.lock.json"
 
 # The same lock, but target one tag.
 datamile x open_terminal -l "~/music/SAW 85-92/album.lock.json" album.tags.album
+
+# A typed info field uses the info path.
+datamile x open_album -t album.info.total_discs "Artist - SAW 85-92"
 
 # No flags: one lock in the working directory names the target.
 datamile x open_album

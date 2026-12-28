@@ -27,6 +27,10 @@ never carries a dash.
 The command takes no instance lock and needs no Daemon. It runs beside a live
 Daemon without touching it.
 
+While `run` runs, the execution working directory is the canonical
+configuration directory. A relative `d.fs` path or a `d.system` child without
+`cwd` resolves from it.
+
 ## The interface context
 
 | Field | Value |

@@ -13,17 +13,19 @@ datamile [GLOBAL OPTIONS] <COMMAND>
 | `compile` | One root Entity's Lock, printed and not written. |
 | `update` | One Update pass, here or through a running Daemon. |
 | `x` | One Action against resolved targets. |
+| `eval` | One Lua chunk in the committed configuration. |
 | `interface` | One declared client launcher. |
 
 ## Global options
 
 | Option | Meaning |
 | --- | --- |
-| `--config <DIR>` | The configuration directory. |
+| `--config <DIR>` | The configuration directory for `server`, `compile`, `update`, and `interface`. |
 | `-v`, `--verbose` | Raise the log filter to debug. |
 | `--silent` | Turn logging off. |
 
-All three options are global, so they can come before or after the subcommand.
+`-v` and `--silent` are global, so they can come before or after the subcommand.
+`--config` belongs to the commands that select a configuration.
 
 `--help` and `--version` come from the argument parser.
 
@@ -44,20 +46,23 @@ a flag.
 
 ## The configuration directory
 
-The command resolves the configuration directory once, in this order:
+`server`, `compile`, and `interface` resolve a configuration once from the
+`--config <DIR>` option, else `~/.config/datamile`. `update` resolves `--config`
+to compare with or use against a live daemon; with a live daemon and no flag it
+uses the daemon committed configuration. `x` and `eval` use the committed
+configuration path from the daemon control session.
 
-1. The `--config` directory.
-2. The `DATAMILE_CONFIG_PATH` directory.
-3. `~/.config/datamile`.
-
-The directory must exist and hold `init.lua`. There is no working-directory
-search, so running a command inside an unrelated tree never picks up an
-unintended configuration.
-
-An explicit directory that does not resolve is an error. The command never falls
-back to another configuration.
+The selected directory is canonicalized and must exist and hold `init.lua`.
+There is no working-directory search, so running a command inside an unrelated
+tree never picks up an unintended configuration. An explicit directory that
+does not resolve is an error, never a fallback.
 
 `--config` is also the base for `require` and for a relative `storage` path.
+
+`init.lua` and every chunk it loads run with the canonical configuration
+directory as the execution working directory. `datamile x` and `datamile eval`
+run their Lua with the CLI process working directory as the execution working
+directory.
 
 ## Exit codes
 
@@ -85,6 +90,7 @@ systemd, SSH, and a desktop session all see one lock.
 | `server` | yes, before it binds anything |
 | `update` | yes when the lock is free, and keeps it for the pass |
 | `x` | no, it asks the holder |
+| `eval` | no, it asks the holder |
 | `compile` | no |
 | `interface` | no |
 
@@ -127,6 +133,7 @@ configuration names, never a proxy.
 | [compile.md](compile.md) | `datamile compile`. |
 | [update.md](update.md) | `datamile update`. |
 | [x.md](x.md) | `datamile x`. |
+| [eval.md](eval.md) | `datamile eval`. |
 | [interface.md](interface.md) | `datamile interface`. |
 
 ## Terms

@@ -15,6 +15,10 @@ declare fails the load and names the key, so a typo never goes unread.
 A second `d.config` call replaces the whole table. An empty configuration, or no
 call at all, uses every default.
 
+The configuration directory is canonicalized. `init.lua` runs with that
+directory as its execution working directory, so relative `d.fs` paths in
+configuration code resolve from it.
+
 ## `storage`
 
 | Key | Default | Meaning |
@@ -89,8 +93,8 @@ request.
 | `music_directory` | none | MPD's own music directory. Required and absolute when `enabled` is `true`. |
 
 When `enabled` is `true`, `music_directory` is required and must be an absolute
-directory path. A missing or relative value fails the configuration load and
-names `mpd.music_directory`.
+directory path. The engine canonicalizes it. A missing or relative value fails
+the configuration load and names `mpd.music_directory`.
 
 Rust subtracts `music_directory` from an absolute Location path before it sends
 an MPD URI. On read, Rust joins an MPD URI with `music_directory` to build an

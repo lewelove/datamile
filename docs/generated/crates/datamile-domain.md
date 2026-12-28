@@ -13,6 +13,17 @@ Two rules shape the whole crate:
 - It never builds a `LogicEngine`. It produces and consumes logic types and
   returns typed records. The server owns the entity index.
 
+The crate sets the execution working directory for each Lua scope:
+
+| Scope | Execution working directory |
+| --- | --- |
+| `init.lua` and configuration chunks | canonical configuration directory |
+| Media root `select` | canonical Init directory |
+| Compile hooks, Node `select`, and Image hooks | canonical Entity dir |
+| Logic hooks | canonical configuration directory |
+| Interface run | canonical configuration directory |
+| Action run | caller-supplied directory |
+
 ## `d.config`
 
 ```rust
@@ -190,10 +201,13 @@ pub struct InterfaceDef {
 pub fn resolve_config_path(flag_dir: Option<&Path>) -> anyhow::Result<PathBuf>;
 ```
 
-Finds the `init.lua` to run. The order is the `--config` directory, then
-`DATAMILE_CONFIG_PATH`, then `~/.config/datamile`.
+Finds the `init.lua` to run from the `--config` directory, or from
+`~/.config/datamile` when no flag is given.
 
-- The directory must exist and hold `init.lua`.
+- The selected directory is canonicalized.
+- The directory must exist and hold `init.lua` as a regular file or a symlink to
+  a regular file. `config_path` is `<dir>/init.lua`, with `<dir>` canonicalized
+  and the final `init.lua` name kept.
 - An explicit directory that does not resolve is an error, never a fallback.
 - There is no working-directory search.
 
@@ -205,6 +219,10 @@ pub struct ConfigOnly {
 }
 
 pub fn load_config_only(config_path: &Path) -> anyhow::Result<ConfigOnly>;
+pub fn load_config_only_matching_digest(
+    config_path: &Path,
+    expected_digest: &str,
+) -> anyhow::Result<ConfigOnly>;
 ```
 
 Loads `init.lua` only. It runs no discovery and no schema check, because a
@@ -238,6 +256,40 @@ impl DiscoveredStandalone {
 Runs one local update pass over the discovered roots. It emits the closing
 `Finished` event too, so a CLI reads the counts from one place.
 
+## Compile
+
+```rust
+pub struct CompiledRoot {
+    pub dir: PathBuf,
+    pub lock: LockFile,
+    pub lock_json: Arc<str>,
+    pub dependencies: Vec<PathBuf>,
+    pub modified: bool,
+    pub lock_stat: FileStat,
+}
+
+pub fn compile_root(
+    engine: &MediaVm,
+    media_type: &str,
+    root_dir: &Path,
+    cache_root: &Path,
+    active_writes: Option<&SelfWrites>,
+) -> anyhow::Result<CompiledRoot>;
+
+pub fn preview_root(
+    engine: &MediaVm,
+    media_type: &str,
+    root_dir: &Path,
+    cache_root: &Path,
+) -> anyhow::Result<Arc<str>>;
+```
+
+`compile_root` compiles one canonical Entity dir and writes its Lock when bytes
+change. `preview_root` returns the same Lock text without writing the Lock or a
+state entry. Compile runs with the canonical Entity dir as the Lua execution
+working directory. Hook output paths for Locations and Image sources must be
+absolute after `~` expansion; the compiler canonicalizes them before storing.
+
 ## `MediaVm`
 
 ```rust
@@ -249,7 +301,8 @@ impl MediaVm {
         &self,
         name: &str,
         input: &ActionInput,
-        host: Option<&Arc<dyn MpdActionHost>>,
+        host: Option<&Arc<dyn MpdHost>>,
+        working_dir: &Path,
     ) -> anyhow::Result<()>;
     pub fn evaluate_logic_chunks(
         &self,
@@ -266,6 +319,12 @@ impl MediaVm {
         raw_json: &str,
         read_locators: &BTreeMap<String, Steps>,
     ) -> anyhow::Result<BTreeMap<String, BytecodeChunk>>;
+    pub fn execute_eval(
+        &self,
+        code: &str,
+        host: &Arc<dyn MpdHost>,
+        working_dir: &Path,
+    ) -> anyhow::Result<()>;
 }
 ```
 
@@ -275,15 +334,18 @@ can touch a Lua type.
 A caller never builds a `MediaVm`. `load_config_only`, `load_discovered`, and
 `MediaEngine::load` return one.
 
-- `execute_interface` runs one registered interface by name.
-- `execute_action_with_host` runs one action once over every target in `input`.
-  It builds `ctx = { targets, options, isatty }`, turns each lock source into
-  one Lua table per distinct Entity, shares that table across its targets, and
-  sets `value` to `d.get(lock[media], steps)`. A bytecode lock is loaded and
-  called fresh for each run. It installs the `d.mpd` table around the call and
-  removes the table before it returns. The table exists only during the Action
-  call. An unknown name or a missing `run` function is an error that names the
-  entry.
+- `execute_action_with_host` runs one action once over every target in `input`
+  with `working_dir` as the execution working directory. It builds
+  `ctx = { targets, options, isatty }`, turns each lock source into one Lua
+  table per distinct Entity, shares that table across its targets, and sets
+  `value` to `d.get(lock[media], steps)`. A bytecode lock is loaded and called
+  fresh for each run. It installs the `d.mpd` table around the call and removes
+  the table before it returns. The table exists only during the Action call.
+  An unknown name or a missing `run` function is an error that names the entry.
+- `execute_interface` runs one interface with the canonical configuration
+  directory as its execution working directory.
+- `execute_eval` runs one Lua chunk with `working_dir` as the execution working
+  directory.
 - `evaluate_logic_chunks` loads the Entity's read chunks, calls them per read,
   and returns the typed result. A malformed chunk fails that Entity.
 - `evaluate_facet_values` runs each Facet `values` hook once over the observed
@@ -296,27 +358,23 @@ One VM belongs to one thread. It is not `Send`.
 ## Playback and `d.mpd`
 
 ```rust
-pub trait MpdActionHost: Send + Sync {
+pub trait MpdHost: Send + Sync {
     fn session(&self) -> Result<SessionObject, String>;
-    fn ready(&self) -> Result<(), String>;
-    fn execute(&self, command: MpdCommand) -> Result<(), String>;
+    fn call(&self, call: MpdCall) -> Result<(), String>;
 }
 ```
 
-The seam behind `d.mpd` during one Action call. The server supplies the daemon
-MPD service. The CLI supplies a host for its own local service.
+The seam behind `d.mpd` during one Action or `eval` call. The server supplies
+the daemon MPD service. The CLI supplies a host for its own local service.
 
 - `session` builds the current session object for `d.mpd.session()`. It reads
   the service view and returns `Disabled` or `Unavailable` for lifecycle
   states.
-- `ready` checks the service state without waiting. A disabled service returns
-  `MPD is disabled`; an enabled service before its first sample returns
-  `MPD connection is down`.
-- `execute` runs one command and waits for the result. A failed command returns
-  a message that names the operation.
+- `call` runs one `d.mpd` command and waits for its result. A failed call
+  returns a message that names the operation.
 
-The crate installs the `d.mpd` table only while one Action runs. The function
-set and argument rules are in [../config/mpd.md](../config/mpd.md).
+The crate installs the `d.mpd` table only while one Action or `eval` call runs.
+The function set and argument rules are in [../config/mpd.md](../config/mpd.md).
 
 ```rust
 pub enum SessionObject {

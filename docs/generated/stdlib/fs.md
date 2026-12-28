@@ -26,6 +26,28 @@ d.fs.read_toml(path)
 A path argument must be a string. `d.fs.exists` and the readers also accept
 `nil`, and treat it as a missing path. `d.fs.joinpath` skips a `nil` part.
 
+## Execution working directory
+
+Each Lua VM has one execution working directory. The host sets it for each
+execution scope: the canonical configuration directory for configuration code,
+Logic hooks, daemon Actions, and Interfaces; the canonical Init directory for a
+Media root `select`; the canonical Entity dir for Compile hooks and Node
+`select`; and the CLI process working directory for CLI `x` and `eval`. A new
+VM uses the host process working directory until the host sets it.
+
+A `d.fs` path argument resolves in this order:
+
+1. Expand a leading `~` or `~/...` to the home directory. Only `~` and `~/...`
+expand; `~user` stays as written.
+2. Join a relative path to the execution working directory.
+3. Normalize `.` and `..` lexically, so the result is an absolute path.
+4. Canonicalize the longest existing prefix and append the missing suffix.
+
+The resolved absolute path reaches the host read hook and the dependency list.
+An existing path is canonical. A blank path takes each call's own blank rule.
+`basename`, `dirname`, `joinpath`, `normalize`, and `relpath` are string tools
+and do not read the execution working directory.
+
 ## Path helpers
 
 ### `d.fs.basename(file)`
@@ -96,19 +118,19 @@ d.fs.joinpath("", nil, "")                        -- ""
 
 Returns an absolute path.
 
-A relative path resolves against the working directory of the process. An
-absolute path is normalized (`/a/../b` becomes `/b`). The function expands
-`$VAR`, `${VAR}`, and `~` before it decides.
+A relative path resolves against the execution working directory. An absolute
+path is normalized (`/a/../b` becomes `/b`). The function expands `$VAR`,
+`${VAR}`, and `~` before it decides.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `cwd` | the process directory | Resolve against this directory. A relative value resolves against the process directory first. |
+| `cwd` | the execution working directory | Resolve against this directory. A relative value resolves against the execution working directory first. |
 
 An unknown option key or a value that is not a string raises an error. An empty
 path and `"."` return the directory itself.
 
 ```lua
-d.fs.abspath("01.flac")                      -- "<process dir>/01.flac"
+d.fs.abspath("01.flac")                      -- "<execution dir>/01.flac"
 d.fs.abspath("01.flac", { cwd = "/music" })  -- "/music/01.flac"
 d.fs.abspath("$HOME/music")                  -- "<home>/music"
 d.fs.abspath("~")                            -- the home directory
@@ -119,10 +141,8 @@ d.fs.abspath("~")                            -- the home directory
 Returns the path of `target` below `base`.
 
 The call returns `"."` when the two paths are equal. It returns `nil` when
-`target` is outside `base`. It never returns a `..` segment.
-
-When one path is relative and the other is absolute, the call resolves the
-relative one against the process directory before the comparison.
+`target` is outside `base` or when one path is relative and the other is
+absolute. It never returns a `..` segment.
 
 ```lua
 d.fs.relpath("/music/Artist", "/music/Artist/album/01.flac") -- "album/01.flac"
@@ -133,8 +153,9 @@ d.fs.relpath("/music/Artist", "/music/Artist2/01.flac")      -- nil
 
 ### `d.fs.parents(start)`
 
-Returns an iterator over the parent directories of `start`, from the nearest to
-the root. The iterator stops before `"."` and at `/`.
+Resolves `start` against the execution working directory and returns an
+iterator over its absolute parent directories, from the nearest to the root.
+The iterator stops before `"."` and at `/`.
 
 ```lua
 for parent in d.fs.parents("/a/b/c/file.txt") do
@@ -143,6 +164,11 @@ end
 ```
 
 ## Traversal
+
+Every walk resolves its `dir` through the execution working directory path rule
+and returns absolute entry paths. `d.fs.files` and `d.fs.dirs` keep the lexical
+path under the resolved directory, so a symlink entry keeps its link path.
+`d.fs.roots` returns canonical directories with symlinks resolved.
 
 Every walk follows symlinks. The engine can hide an entry from a walk. A hidden
 entry does not appear, and a hidden directory hides its whole subtree. During a
@@ -226,9 +252,10 @@ d.fs.dirs("~/music", { recursive = true, paths_only = true })
 
 ## Readers
 
-A reader returns `nil` when the file is missing. A parse error is loud. A path
-that exists but is not a readable file raises an error. During a compile the
-engine can refuse a path, and that refusal raises an error too.
+A reader resolves its path through the execution working directory and the
+path rule above. A reader returns `nil` when the file is missing. A parse error
+is loud. A path that exists but is not a readable file raises an error. During
+a compile the engine can refuse a path, and that refusal raises an error too.
 
 ### `d.fs.exists(path)`
 

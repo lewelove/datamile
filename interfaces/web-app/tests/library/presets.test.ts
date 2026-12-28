@@ -379,7 +379,8 @@ describe("view response", () => {
 
   // The album drawer reads text fields from tags and counts and duration from
   // info. A null field reads as empty and uses the same fallback as an absent
-  // field. This catches a drawer that reads objects.info or prints null text.
+  // field. This catches a drawer that reads the wrong field owner or prints
+  // null text.
   test("reads album header fields from tags and info", () => {
     expect(
       albumHeader({

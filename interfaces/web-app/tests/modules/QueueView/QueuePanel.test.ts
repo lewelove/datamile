@@ -49,7 +49,7 @@ beforeEach(() => {
 
 // Queue headers read tags for text and info for album duration. The row keeps
 // its track info values from the joined album tree.
-// This catches a header or row that still reads objects.info or mixed tags.
+// This catches a header or row that reads the wrong field owner or mixed tags.
 test("renders album header and track fields from tags and info", async () => {
   applySession(
     queueSession({

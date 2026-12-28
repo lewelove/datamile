@@ -1,7 +1,7 @@
 # `d.mpd`
 
-`d.mpd` reads and changes the MPD playback session from an Action. The table
-exists in every Action VM, during one Action call.
+`d.mpd` reads and changes the MPD playback session from an Action or `eval`
+call. The table exists in every Action and `eval` VM during one call.
 
 - `d.mpd.session()` returns the current tagged session object, including the
   `disabled` and `unavailable` lifecycle states. It reads the current service

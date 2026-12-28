@@ -23,7 +23,7 @@ Every key is optional. An unknown key raises an error.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `cwd` | string | the process directory | Run the child in this directory. A leading `~` expands. |
+| `cwd` | string | the execution working directory | Run the child in this directory. A leading `~` expands and a relative value resolves against the execution working directory. |
 | `env` | table | none | Add or replace variables for the child. |
 | `clear_env` | boolean | `false` | Start with an empty environment. |
 | `stdin` | string or list | none | Write this text to the child. The call joins a list with `\n`. |

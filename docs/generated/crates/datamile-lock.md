@@ -143,6 +143,7 @@ pub struct EntityLock {
     pub id: String,
     pub location: EntityLocation,
     pub tags: Tags,
+    pub info: Info,
     pub objects: Objects,
     pub images: Images,
     pub nodes: Nodes,
@@ -150,12 +151,12 @@ pub struct EntityLock {
 ```
 
 The field order is the serialized key order: a reader meets `id`, then the
-directory, then everything a compile hook produced.
+directory, then `tags`, `info`, `objects`, `images`, and `nodes`.
 
 - `id` must not be empty. A parse of `""` fails with `entity id must not be
   empty, got ""`.
-- An empty `tags`, `objects`, `images`, or `nodes` section is left out of the
-  JSON.
+- An empty `tags`, `info`, `objects`, `images`, or `nodes` section is left out
+  of the JSON.
 
 ## `NodeLock`
 
@@ -165,6 +166,7 @@ One child node of an entity or of another node.
 pub struct NodeLock {
     pub location: Option<Location>,
     pub tags: Tags,
+    pub info: Info,
     pub objects: Objects,
     pub images: Images,
     pub nodes: Nodes,
@@ -234,6 +236,26 @@ The empty rule fires before the type rule. The error names the map, field, and
 bad value, for example `tags.genre: tag values must be strings or string lists,
 got [1,"a"]`.
 
+## `Info`
+
+Every info field of one entity or node, keyed by name. An info name matches
+`[a-z0-9_]+` and is not all digits. A value is a scalar or a homogeneous list
+of one scalar kind; scalars are strings, integers, finite floats, or booleans.
+
+```rust
+impl Info {
+    pub fn text(&self, name: &str) -> Option<String>;
+    pub fn number(&self, name: &str) -> Option<u64>;
+}
+```
+
+- `text` returns a string unchanged, an integer in decimal text, or a float in
+  JSON number form. A boolean and a list are absent.
+- `number` returns a non-negative integer from an integer or an ASCII digit
+  string within signed 64 bits. Other kinds are absent.
+- Empty strings, empty arrays, empty objects, null, nested tables, mixed lists,
+  non-finite numbers, and integers outside signed 64 bits fail as `Shape`.
+
 ## `Objects`
 
 Free-form objects a compile hook produced, kept verbatim and sorted for byte
@@ -243,6 +265,7 @@ stability.
 impl Objects {
     pub fn get(&self, name: &str) -> Option<&serde_json::Value>;
 }
+```
 
 - Empty strings, empty arrays, empty objects, and `null` values stay in the
   stored Lock JSON.
@@ -294,6 +317,9 @@ pub struct ImageSourceFile {
 }
 ```
 
+- `ImageSourceFile.path` is the canonical absolute source path. A stored
+  relative or `~` source path fails as `Shape` and names the Entity, image
+  namespace, and path.
 - `address` is the content address of the rendered master.
 - `edit` is absent when the master is an untouched copy of the source.
 - `fit` and `filter` are plain strings, so this crate never depends on the image

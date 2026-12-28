@@ -44,7 +44,7 @@ fails the load. A node that no media root lists fails Phase 0.
 
 ```lua
 local album = d.media("album", {
-    init = "../library",
+    init = "/music/library",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
     nodes = { "track", "bonus" },
@@ -59,7 +59,7 @@ end)
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `init` | string | Required. The directory `select` walks. |
+| `init` | string | Required. Non-empty absolute path or `~`/`~/...` path of the directory `select` walks. The engine canonicalizes it. |
 | `select` | function | Required. Returns the root entity directories. |
 | `id` | function | Required. Returns the entity id. |
 | `ctx` | function | Optional. Adds fields to the context. |
@@ -69,7 +69,9 @@ The name becomes a path segment under the cache, so it must match `[a-z0-9_]+`
 and must contain at least one letter or underscore. A name that does not match
 fails the load. A name used twice fails the load.
 
-The `init` path resolves against the configuration directory. A leading `~` expands.
+`init` is an output path: it is absolute after expanding a leading `~` or
+`~/...`. A relative path fails the load and names the media type and `init`.
+The engine canonicalizes the existing directory.
 
 ## The entity methods
 
@@ -93,6 +95,11 @@ field belongs in the definition table.
 
 A hook receives one context table. The engine fills some fields before the hook
 runs.
+
+While an Entity compiles, the execution working directory is its canonical
+Entity dir. It stays the same for the root Entity and every Node in its tree,
+so a relative `d.fs` call resolves from the Entity dir. Output paths returned
+by hooks follow the absolute path rules on this page.
 
 ### Root Entity context
 
@@ -161,16 +168,19 @@ first failing unread hook follows this order.
 
 ### `select`
 
-The media root `select` receives the canonical Init directory as a string. It
+The media root `select` runs with the canonical Init directory as its execution
+working directory. It receives that canonical Init directory as a string and
 must return a list of directory paths.
 
 ```lua
 select = function(dir) return d.fs.roots(dir, "album.toml") end
 ```
 
-- The engine canonicalizes every returned path.
-- A path that is not a directory fails the discovery of that media type.
-- A repeated path counts once.
+- Each returned path is an output path: it is absolute after expanding a leading
+  `~` or `~/...`. A relative path fails discovery and names the media type,
+  `select`, and the raw path.
+- A missing or non-directory path fails discovery.
+- The engine canonicalizes every returned path and keeps a repeat once.
 
 The node `select` receives the parent context. It can return:
 
@@ -180,9 +190,12 @@ The node `select` receives the parent context. It can return:
 | a string | one physical item at that path |
 | `nil` | no items |
 
-A list entry can be a path string or a table. A string entry resolves against
-the root entity directory. A missing path fails the compile. A table entry is
-a virtual item and becomes `ctx.item`.
+A list entry can be a path string or a table. Node `select` runs with the
+canonical Entity dir as its execution working directory. A string item is an
+output path: it is absolute after expanding a leading `~` or `~/...`, and a
+relative item fails the compile naming the Node owner, `select`, and the raw
+path. A missing path fails the compile. A table entry is a virtual item and
+becomes `ctx.item`.
 
 A virtual item has no location. It exists only in the lock.
 
@@ -300,7 +313,13 @@ end)
 | `sources` | one path or a list of paths |
 | `edit` | optional resize |
 
-- A path resolves against the entity directory.
+- Image hooks run with the canonical Entity dir as their execution working
+  directory, so a relative `d.fs` call inside the hook resolves from the Entity
+  dir.
+- A source path is an output path: a non-empty source is absolute after
+  expanding a leading `~` or `~/...`. A relative source fails the compile and
+  names the owner, the image namespace, and the source path.
+- The Lock stores the canonical absolute source path.
 - A missing file, a directory, and a file that does not decode are skipped.
 - An empty `sources` list emits no entry.
 - A namespace with no entry is left out of the lock.
@@ -430,7 +449,9 @@ is reported as a Failed event and skipped, so the rest of the pass continues.
 
 | Check | Error |
 | --- | --- |
-| `init` resolves to a path | the init path cannot be resolved |
+| `init` is absolute after `~` expansion | names the media type, `init`, and the raw path |
+| `init` is an existing directory | names the media type and path |
+| each selected path is absolute after `~` expansion | names the media type, `select`, and the raw path |
 | a selected path is a directory | the media root selected a non-directory |
 | roots of one media type do not nest | the roots cannot nest |
 
@@ -462,7 +483,7 @@ One image entry holds:
 | `address` | the 16-character content address of the master |
 | `width`, `height` | the size of the stored master |
 | `edit` | `{ fit, filter }`, absent for an untouched copy |
-| `source.file` | `{ path, byte_size, mtime }` |
+| `source.file` | `{ path, byte_size, mtime }`, with a canonical absolute path |
 
 A node list keeps the order the sort hook decided, or the order `select`
 returned when the node has no sort.
@@ -480,7 +501,7 @@ track.tag("title", function(ctx) return ctx.location.path end)
 track.info("tracknumber", function(ctx) return d.str.leading_int(ctx.location.path) end)
 
 local album = d.media("album", {
-    init = "../library",
+    init = "/music/library",
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
     nodes = { "track" },

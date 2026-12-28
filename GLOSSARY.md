@@ -12,7 +12,7 @@ _Avoid_: root, media manifest
 The canonical name of a **Media root** (e.g., `album`, `book`, `movie`). A **Library** or **Shelf** may name one or more of them, each defined by its own **Media root**.
 
 **Init**:
-The filesystem directory a **Media root** scans to discover **Entities**.
+The canonical absolute filesystem directory a **Media root** scans to discover **Entities**. A hook declares it as an absolute path or a `~` path.
 _Avoid_: init.lua, root, library
 
 **Entity**:
@@ -30,7 +30,7 @@ A nested item inside an **Entity** (e.g., `track`, `season`, `episode`), optiona
 _Avoid_: branch media, leaf media
 
 **Location**:
-Where an **Entity** or **Node** lives on disk; absent for virtual **Nodes**.
+The canonical absolute path where an **Entity** or **Node** lives on disk; absent for virtual **Nodes**. The **Lock** stores it as an absolute path.
 
 **Tag**:
 A non-empty text string or non-empty list of non-empty text strings on an **Entity** or **Node**, produced at **Compile** time.
@@ -39,7 +39,7 @@ A non-empty text string or non-empty list of non-empty text strings on an **Enti
 A typed scalar or homogeneous scalar list field on an **Entity** or **Node**, produced at **Compile** time. Its name matches `[a-z0-9_]+` and contains a lowercase letter or underscore. Empty values, nested tables, mixed lists, non-finite numbers, and integers outside signed 64 bits fail.
 
 **Object**:
-A structured field on an **Entity** or **Node**, computed lazily at **Compile** time.
+A structured field on an **Entity** or **Node**, computed lazily at **Compile** time. Its value is verbatim JSON with sorted keys. Empty strings, empty arrays, empty objects, and `null` values stay in the stored **Lock**. A stored `null` reads as an absent key in Lua and is never written back from Lua.
 
 **Image**:
 A named artwork namespace on an **Entity** or **Node**. Its hook returns one or more source files and an optional edit (fit mode, target size, filter), and **Compile** renders them into **Image masters**.
@@ -88,6 +88,12 @@ _Avoid_: manifest (unqualified), lock
 
 **Lock**:
 The compiled JSON artifact produced for one **Entity** inside its **Entity dir**. Always an output, never a **Compile** input.
+
+**Lock error**:
+A typed failure while reading, parsing, or writing a **Lock**. `Read` and `Write` cover file I/O, `ReadOnly` covers a read-only entity path, `RelativeLocation` and `RelativeNodeLocation` cover relative stored locations, `MediaTypeMismatch` covers an envelope without one matching Media type, `InvalidTargetPath` covers bad locator syntax, `Parse` covers invalid JSON text, and `Shape` covers valid JSON that breaks a field or value rule.
+
+**Execution working directory**:
+The canonical absolute directory a Lua VM resolves relative `d.fs` paths and `d.system` child directories against. Each scope sets it: the configuration directory for configuration code, Logic hooks, daemon Actions, and Interfaces; the **Init** directory for root `select`; and the **Entity dir** for **Compile** hooks and Node `select`. The CLI `x` and `eval` scopes use the CLI process working directory.
 
 **Compile**:
 Evaluating a **Media root**'s hooks over one **Entity dir** to produce its **Lock**.

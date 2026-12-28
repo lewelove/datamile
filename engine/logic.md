@@ -43,7 +43,7 @@ A read is a lock-rooted locator. Its value for an Entity is the value at the loc
 
 Each run receives a fresh value. A hook that writes into a table value cannot change the value that another run receives.
 
-A unit makes one run per Entity per covering read. Each run contributes on its own.
+A unit makes one run per Entity per covering read. Each run contributes on its own. While a Logic hook runs, the execution working directory is the canonical configuration directory.
 
 - For a Filter, `true` adds the Entity to the Filter bitmap. `false` and `nil` contribute nothing. Inserting twice is the same as once.
 - For a Facet, one value or each value of a list adds the Entity to that facet value's bitmap. `nil` or an empty list leaves the Facet value bitmaps unchanged. A repeated facet value from two reads inserts the Entity once.

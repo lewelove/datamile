@@ -61,10 +61,13 @@ and a later read returns `nil` from the cache.
 
 A tag hook result is `nil` or a value in the Tags shape. An info hook result
 is `nil` or a value in the Info shape. An object hook result is `nil` or a
-Lua value. The value conversion in `config/stdlib.md` produces its JSON
-tree, which is cached before any read, so a reader and the Lock see the
-same tree. A hook result outside its shape fails the compile when its hook
-runs and names the owner and the field.
+Lua value. Shape validation runs before value conversion. A non-finite
+number in an info or object hook result fails with the shape error in
+`model/lock.md` and names the owner and field. The Lua value then converts
+through `config/stdlib.md` to its JSON tree, which is cached before any
+read, so a reader and the Lock see the same tree. A hook result outside its
+shape or a conversion failure fails the compile when its hook runs and
+names the owner and the field.
 
 ## Entity compile
 
@@ -158,13 +161,15 @@ Every file read through `d.fs` during a compile is a dependency. A file
 inside the Entity root is internal and tracked by its directory walk. A
 file outside the Entity root is external:
 
-- `d.fs` reads record the canonical path.
+- `d.fs` reads record the resolved absolute path: canonical for an
+  existing file, and the resolved path with its canonical existing prefix
+  for a missing file.
 - Node locations outside the root that are files record their canonical
   path.
 - Image sources outside the root record their canonical path.
 
-The Entity's dependency list is the sorted set of external canonical
-paths. Duplicates collapse.
+The Entity's dependency list is the sorted set of external resolved
+absolute paths. Duplicates collapse.
 
 ## Lock and chunks
 

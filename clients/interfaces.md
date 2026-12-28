@@ -35,7 +35,9 @@ The declaration resolves from the configuration only: the launch loads the
 configuration without discovery or an Entity index, takes no instance
 lock, and needs no running daemon.
 
-The launch builds one context table and calls `run(ctx)` synchronously:
+The launch builds one context table and calls `run(ctx)` synchronously.
+While `run` runs, the execution working directory is the canonical
+configuration directory.
 
 ```json
 {

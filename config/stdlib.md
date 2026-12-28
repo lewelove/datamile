@@ -9,7 +9,7 @@ conversion, filesystem reads, and process execution.
 
 ## Install seams
 
-A host uses any of three independent seams. The MPD host seam for `d.mpd`
+A host uses any of four independent seams. The MPD host seam for `d.mpd`
 is owned by `playback/playback.md`.
 
 1. `build_table(lua)` builds a fresh `d` table. `install(lua)` also binds
@@ -17,7 +17,7 @@ is owned by `playback/playback.md`.
    is `fn`, `fmt`, `get`, `str`, `tbl`, `list`, `json`, `toml`, `fs`,
    `system`.
 2. `set_fs_hooks(lua, hooks)` installs three hooks in the VM: `on_read`
-   (called with the canonical path before any read and before the memo),
+   (called with the resolved absolute path before any read and before the memo),
    `allow_entry` (filters traversed entries and hides refused subtrees),
    and `read_object` (supplies a parsed value for an existing file instead
    of reading disk). Hooks are copied out before the call, so a hook may
@@ -58,11 +58,11 @@ Lua value. Kinds used by the library are `json`, `toml`, `audio`, and
 
 `read_memoized(lua, kind, path, compute)` resolves the path through the
 `d.fs` path rule, calls `on_read` with the resolved absolute path, returns
-the memo value on a hit, and otherwise computes, converts, stores in the
-memo, and returns. An existing file uses its canonical path as the memo
-key. The `on_read` hook runs before the memo lookup so a compile guard can
-refuse a cached path. Without `enable_memo`, nothing is stored and every
-read computes.
+the memo value on a hit, and otherwise computes, converts, and returns.
+An existing file stores its result under its canonical path. A missing
+file is never stored in the memo. The `on_read` hook runs before the memo
+lookup so a compile guard can refuse a cached path. Without `enable_memo`,
+nothing is stored and every read computes.
 
 The memo belongs to one VM and dies with it. It is separate from the
 `d.get` path memo described in `engine/runtime.md`.
@@ -85,6 +85,10 @@ Lua values convert to a JSON-like tree and back:
 - Decoding a JSON or TOML object into Lua keeps the empty-object marker on
   empty objects, so an empty object stays distinguishable from an empty
   list.
+
+Hook result shape validation runs before value conversion. The conversion
+non-finite error applies to direct conversion callers such as `d.json.encode`
+and TOML conversion, not to Info or object hook shape checks.
 
 JSON rules: a number that fits `i64` becomes an integer, otherwise a
 float. A non-finite float fails `cannot encode a non-finite number as
@@ -247,13 +251,13 @@ A `d.fs` path argument resolves in this order:
    An existing path therefore resolves symlinks, and a missing path still
    has an absolute resolved path.
 
-The resolved path is passed to `on_read`, recorded as a dependency path,
-and used as the memo key when the file exists. A missing path follows the
-call's missing rule: `exists` returns false, readers return `nil`, and
-traversal returns an empty list. A blank path is `nil`, an empty string, or
-a whitespace-only string. A blank path does not enter these steps; the call
-applies its own absent or blank rule. Any other relative path goes through
-the steps.
+The resolved path is passed to `on_read` and recorded as a dependency path.
+An existing path is canonical and is used as the memo key. A missing path
+is never memoized and follows the call's missing rule: `exists` returns
+false, readers return `nil`, and traversal returns an empty list. A blank
+path is `nil`, an empty string, or a whitespace-only string. A blank path
+does not enter these steps; the call applies its own absent or blank rule.
+Any other relative path goes through the steps.
 
 With working directory `/music/SAW 85-92`:
 
@@ -266,7 +270,9 @@ d.fs.abspath("cover.png")             -- /music/SAW 85-92/cover.png
 
 `d.fs.joinpath`, `basename`, `dirname`, `normalize`, and `relpath` are
 string tools. They do not read the execution working directory. `abspath`
-uses it when `opts.cwd` is absent.
+uses it when `opts.cwd` is absent. A relative `opts.cwd` resolves against
+the execution working directory, and `opts.cwd` expands a leading `~` or
+`~/...`.
 
 ### Traversal
 
@@ -277,10 +283,12 @@ Extensions match the file extension case-insensitively without a leading
 dot; an empty list matches every file. A missing directory or a
 non-directory returns an empty list. `files` and `dirs` resolve `dir`
 through the `d.fs` path rule and return absolute entry paths. Entries sort
-in natural string order. Without `paths_only`, a file entry carries
-`path`, `name`, `mtime`, `stem`, `ext`, `byte_size`; a directory entry
-carries `path`, `name`, `mtime`. Traversal calls `allow_entry` on each
-entry; a refused directory hides its whole subtree.
+in natural string order. Entry `path` values are absolute lexical paths
+under the resolved `dir`; a symlink entry keeps its link path. Without
+`paths_only`, a file entry carries `path`, `name`, `mtime`, `stem`, `ext`,
+`byte_size`; a directory entry carries `path`, `name`, `mtime`. Traversal
+calls `allow_entry` on each entry; a refused directory hides its whole
+subtree.
 
 `roots(dir, marker, [opts])` resolves `dir` through the `d.fs` path rule
 and returns the canonical directories below `dir` that hold `marker`. `marker` is a non-empty relative marker string or a
@@ -321,7 +329,8 @@ program).
 `opts` keys: `cwd`, `env`, `clear_env`, `stdin`, `stdin_mode`, `stdio`,
 `stdout`, `stderr`, `timeout`, `detach`. An unknown key fails.
 
-- `cwd` defaults to the execution working directory and expands `~`. `env` merges into the child environment;
+- `cwd` defaults to the execution working directory, expands `~`, and
+  resolves a relative value against the execution working directory. `env` merges into the child environment;
   `clear_env = true` starts empty.
 - `stdio`, `stdout`, and `stderr` accept `"pipe"`, `"inherit"`, `"null"`,
   or `true` (pipe) and `false` (null). Synchronous defaults: stdout and

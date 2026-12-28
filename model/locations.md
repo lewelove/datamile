@@ -25,8 +25,8 @@ sources, and Locks.
 - `init` and media root `select` results follow `library/discovery.md`.
 - Node `select` path items follow `library/compile.md`.
 - Image `sources` follow `library/images.md`.
-- Stored Lock paths are canonical absolute paths. The Lock parser refuses
-  relative and `~` paths. Index ingest canonicalizes an absolute stored
+- Stored Lock paths are canonical absolute paths. Lock parser checks
+  belong to `model/lock.md`. Index ingest canonicalizes an absolute stored
   path before keeping it in the Entity record.
 
 A `d.fs` call resolves its path argument against the execution working
@@ -36,8 +36,6 @@ admitted path only when a hook returns it for a Location or Lock source.
 ## Absolute paths
 
 An Entity root is an absolute directory. A Node Location of kind `file` or `dir` is also an absolute path. The compiler canonicalizes the selected target and stores the canonical absolute path for every target, including targets inside the Entity dir.
-
-A Lock with a relative Node Location path is refused by the lock parser. The error names the Media type, the Entity id, the relative path, and says that the Lock must be recompiled. A stored `~` path is not absolute and fails the same check.
 
 A file target outside the Entity dir still records an external dependency, so changing that file marks the Entity Dirty. The path stays absolute.
 

@@ -178,9 +178,10 @@ A focused Entity read is a View with `predicate: { "media": "...", "id": "..." }
 
 HTTP errors use the JSON body `{ "error": "<message>" }`.
 
-Request validation runs in table order. Inside `branches`, keys are visited
-in byte string order, and each key is checked as a declared Media type
-before its value is validated.
+Request validation checks in this order: JSON body shape, top-level keys,
+`predicate`, `sequence`, `split`, `branches`. Inside `branches`, keys are
+visited in byte string order, and each key is checked as a declared Media
+type before its value is validated.
 
 | Condition | Result |
 | --- | --- |

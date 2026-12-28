@@ -88,9 +88,9 @@ The compiler assigns the Entity id and does not write it into `tags` or
 `info`. A declared field named `id` is ordinary data.
 
 An Entity location is `{ "kind": "dir", "path": "<absolute path>" }`. The
-`kind` is always `"dir"`. A non-absolute `path` fails with `Entity
-location path must be absolute: <path>`. A `kind` other than `"dir"` fails
-with `entity location kind must be 'dir', got '<kind>'`.
+`kind` is always `"dir"`. A non-absolute `path`, including a `~` path,
+fails with `Entity location path must be absolute: <path>`. A `kind` other
+than `"dir"` fails with `entity location kind must be 'dir', got '<kind>'`.
 
 The lock parser checks only that a path is absolute. Canonicalization runs
 at index ingest and at compile, as described in `model/locations.md`.
@@ -98,8 +98,8 @@ at index ingest and at compile, as described in `model/locations.md`.
 A node location is `{ "kind": "file" | "dir", "path": "<absolute path>" }`,
 with `byte_size` and `mtime` (whole seconds since the Unix epoch) present
 for `kind: "file"` and absent for `kind: "dir"`. A relative node location
-path fails the parse with `Lock '<media_type>' entity '<id>' has relative
-node path '<path>'; recompile the lock`.
+path, including a `~` path, fails the parse with `Lock '<media_type>' entity
+'<id>' has relative node path '<path>'; recompile the lock`.
 
 ## Tags
 
@@ -169,8 +169,10 @@ serialize in recursive byte string order.
 - An object hook result converts to its JSON tree through the value
   conversion in `config/stdlib.md`. The cached value and the Lock value are
   that JSON tree.
-- Empty strings, `null`, empty arrays, and empty objects are values and
-  stay in place.
+- In stored Lock JSON, empty strings, `null`, empty arrays, and empty
+  objects are values and stay in place.
+- A stored object `null` exists only in Lock JSON, View trees, and clients.
+  Lua reads an object `null` as an absent key and never writes it back.
 - A `nil` object hook result leaves that object name absent.
 - A non-finite number in an object hook result fails with `object numbers
   must be finite` and names the field.
@@ -192,7 +194,9 @@ An entry has this field order:
 | `source` | object | `{ "file": { "path", "byte_size", "mtime" } }`. |
 
 `edit` carries `fit` (`"crop"` or `"inside"`) and `filter` (a filter name).
-`source.file.path` is an absolute canonical path. `mtime` is whole seconds.
+`source.file.path` is an absolute canonical path. A relative or `~` source
+file path fails the parse with `Shape` and names the Entity, image
+namespace, and path. `mtime` is whole seconds.
 
 ## Nodes
 
@@ -239,12 +243,24 @@ way for every Entity.
 The lock error set is `Read`, `RelativeLocation`, `RelativeNodeLocation`,
 `Parse`, `Shape`, `MediaTypeMismatch`, `InvalidTargetPath`, `ReadOnly`, and
 `Write`. A message names the path, the Media type, the Entity id, and the
-bad value where each applies. `Parse` means the file is not valid JSON
-text. Its message carries the parser error with line and column. `Shape`
-means the file is valid JSON but a value or field breaks a rule in this
-document. Its message names the map or field and the bad value. The Tags
-and Info rules run on a hook result, on a compiled Lock, and on a stored
-Lock read. A stored Lock that breaks one fails with `Shape`.
+bad value where each applies.
+
+- `Read` is a lock file read failure. `Write` is a write failure and
+  `ReadOnly` is a read-only write target.
+- `Parse` is invalid JSON text. Its message carries the parser error with
+  line and column.
+- `Shape` is valid JSON that breaks a field or value rule in this document,
+  including a relative or `~` image source path. Its message names the map
+  or field and the bad value.
+- `RelativeLocation` is a non-absolute Entity location path.
+- `RelativeNodeLocation` is a non-absolute Node location path.
+- `MediaTypeMismatch` is an envelope without exactly one key or with a key
+  other than the requested Media type.
+- `InvalidTargetPath` is a locator or Steps path that breaks
+  `model/locator.md`.
+
+The Tags and Info rules run on a hook result, on a compiled Lock, and on a
+stored Lock read. A stored Lock that breaks one fails with `Shape`.
 
 ## Boundaries
 

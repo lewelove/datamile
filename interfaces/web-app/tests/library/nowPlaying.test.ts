@@ -55,8 +55,13 @@ function treeOf(media: string, id: string): ViewTree | null {
       nodes: {
         track: [
           {
-            tags: { title: "Tree title", artist: "Tree artist", tracknumber: 3, discnumber: 2 },
-            objects: { info: { duration_formatted: "2:00", duration_milliseconds: 120000 } }
+            tags: { title: "Tree title", artist: "Tree artist" },
+            info: {
+              tracknumber: 3,
+              discnumber: 2,
+              duration_formatted: "2:00",
+              duration_milliseconds: 120000
+            }
           }
         ]
       }
@@ -169,7 +174,7 @@ describe("queueTrack", () => {
     const row = queueTrack(firstTrack, 0, treeOf);
     expect(row.title).toBe("Tree title");
     expect(row.artist).toBe("Tree artist");
-    expect(row.trackNo).toBe(3);
+    expect(row.trackNo).toBe("3");
     expect(row.discNo).toBe(2);
     expect(row.duration).toBe("2:00");
     expect(row.durationMs).toBe(120000);
@@ -226,5 +231,31 @@ describe("queueTrack", () => {
     expect(row.title).toBe("");
     expect(row.artist).toBe("");
     expect(row.trackNo).toBe("");
+  });
+
+  // Track and disc numbers come from track info, including digit strings.
+  test("reads track and disc numbers from info", () => {
+    const trackTree: ViewTree = {
+      nodes: {
+        track: [
+          {
+            tags: { title: "Info track", artist: "Info artist" },
+            info: {
+              tracknumber: "7",
+              discnumber: "2",
+              duration_formatted: "3:00",
+              duration_milliseconds: "180000"
+            }
+          }
+        ]
+      }
+    };
+    const row = queueTrack(firstTrack, null, () => trackTree);
+    expect(row.title).toBe("Info track");
+    expect(row.artist).toBe("Info artist");
+    expect(row.trackNo).toBe("7");
+    expect(row.discNo).toBe(2);
+    expect(row.duration).toBe("3:00");
+    expect(row.durationMs).toBe(180000);
   });
 });

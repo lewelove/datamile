@@ -72,7 +72,13 @@ function treeRank(tree: ViewTree): TreeRank {
   if (tree.id !== undefined && tree.location !== undefined) {
     return TreeRank.WholeEntity;
   }
-  if (tree.tags !== undefined || tree.objects !== undefined || tree.images !== undefined) {
+  if (
+    tree.tags != null ||
+    tree.info != null ||
+    tree.objects != null ||
+    tree.images != null ||
+    tree.nodes != null
+  ) {
     return TreeRank.Projected;
   }
   return TreeRank.Partial;

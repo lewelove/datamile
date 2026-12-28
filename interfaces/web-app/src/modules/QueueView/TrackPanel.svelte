@@ -3,6 +3,7 @@ import { player } from "../player.svelte.ts";
 import { nowPlaying } from "../../library/nowPlaying.svelte.ts";
 import { view } from "../../library/view.svelte.ts";
 import { tracksOf } from "../../library/tracks.ts";
+import { INFO_FIELDS, infoText } from "../../library/fields.ts";
 import { formatClock } from "../../library/format.ts";
 import PanelShell from "./PanelShell.svelte";
 import QueueHeader from "./QueueHeader.svelte";
@@ -24,7 +25,8 @@ let artist = $derived(displayed?.artist ?? "");
 let duration = $derived(displayed?.durationSeconds || player.duration || 0);
 
 let trackDuration = $derived(
-  currentTrackFull?.objects?.info?.duration_formatted || (duration > 0 ? formatClock(duration) : "")
+  infoText(currentTrackFull?.info, INFO_FIELDS.durationFormatted) ||
+    (duration > 0 ? formatClock(duration) : "")
 );
 
 let trackFormat = $derived.by(() => {
@@ -37,7 +39,7 @@ let trackFormat = $derived.by(() => {
       return ext.toUpperCase();
     }
   }
-  const enc = currentTrackFull?.objects?.info?.encoding;
+  const enc = infoText(currentTrackFull?.info, INFO_FIELDS.encoding);
   if (enc) {
     if (enc.toLowerCase() === "mpeg") return "MP3";
     return enc.toUpperCase();

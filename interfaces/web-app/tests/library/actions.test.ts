@@ -99,8 +99,8 @@ describe("action targets", () => {
   // Disc actions send the whole album target and the discnumber in options[0].
   test("posts disc actions with the disc option", async () => {
     const posted = await captureAction(async () => {
-      await runDiscPlaybackAction(PLAYBACK_ACTIONS.playDisc, "A", 2);
-      await runDiscPlaybackAction(PLAYBACK_ACTIONS.queueDisc, "A", 1);
+      await runDiscPlaybackAction(PLAYBACK_ACTIONS.playDisc, "A", "2");
+      await runDiscPlaybackAction(PLAYBACK_ACTIONS.queueDisc, "A", "1");
     });
 
     expect(posted).toEqual([

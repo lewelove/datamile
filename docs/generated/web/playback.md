@@ -14,10 +14,10 @@ declares them. An undeclared Action hides its own control.
 | Control | Action name | Targets | Options |
 | --- | --- | --- | --- |
 | Play album | `play_album` | One whole album target | none |
-| Play disc | `play_disc` | One whole album target | `["<discnumber>"]` |
+| Play disc | `play_disc` | One whole album target | `["<track info.discnumber>"]` |
 | Play track (drawer row double-click) | `play_track` | One clicked track target | none |
 | Queue album | `queue_album` | One whole album target | none |
-| Queue disc | `queue_disc` | One whole album target | `["<discnumber>"]` |
+| Queue disc | `queue_disc` | One whole album target | `["<track info.discnumber>"]` |
 | Play or pause | `toggle_pause` | none | none |
 | Next track | `next` | none | none |
 | Previous track | `previous` | none | none |
@@ -36,8 +36,8 @@ A clicked track target is:
 ```
 
 The `track` index is 1-based in the album track node list. Album and disc
-controls send one whole album target. Disc controls send the disc number as a
-string in `options[0]`. Double-clicking a drawer track row sends one clicked
+controls send one whole album target. Disc controls send the track
+`info.discnumber` value as a string in `options[0]`. Double-clicking a drawer track row sends one clicked
 track target. The config Action decides the queue paths and the start position
 from the target, the album Lock, the track info, and the track tags. Each control
 is visible

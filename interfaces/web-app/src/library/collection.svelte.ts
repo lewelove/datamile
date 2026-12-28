@@ -29,7 +29,7 @@ function thumbnailParams(): { size: number; filter: string } {
   };
 }
 
-function mainImageAddress(album: { images?: Images } | null | undefined): string {
+function mainImageAddress(album: { images?: Images | null } | null | undefined): string {
   return album?.images?.main?.[0]?.address || "";
 }
 
@@ -80,7 +80,7 @@ class CollectionStore {
    * the bitmap also save the derivative on the daemon, so a reload reads the
    * file from disk instead of rendering it again.
    */
-  getThumbnailUrl(album: { images?: Images } | null | undefined): string {
+  getThumbnailUrl(album: { images?: Images | null } | null | undefined): string {
     const address = mainImageAddress(album);
     const { size, filter } = thumbnailParams();
     return imageUrl(address, { size, filter, cache: "disk" });

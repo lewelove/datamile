@@ -16,7 +16,7 @@ import {
   type DiscPlaybackAction,
   type TrackPlaybackAction
 } from "../../../library/actions.ts";
-import { entityArtist, entityTitle } from "../../../library/presets.ts";
+import { albumHeader } from "../../../library/presets.ts";
 import ClearCover from "../../ClearCover.svelte";
 import ModalDrawerTracks from "./ModalDrawerTracks.svelte";
 import { player } from "../../player.svelte.ts";
@@ -43,16 +43,15 @@ const ACTION_BUTTONS = [
   { name: "open_terminal", icon: "terminal_2", fallback: "Open Terminal" }
 ];
 let albumTracks = $derived(tracksOf(albumData));
-let infoData = $derived(albumData.objects?.info || {});
 
 let imageHash = $derived(albumData.images?.main?.[0]?.address || "");
-let title = $derived(entityTitle(albumData.tags, "Untitled"));
-let artist = $derived(entityArtist(albumData.tags, "Unknown"));
-let dateString = $derived(String(albumData.tags?.date || ""));
-
-let discCount = $derived(Number(infoData.total_discs) || 1);
-let trackCount = $derived(Number(infoData.total_tracks) || 0);
-let durationStr = $derived(infoData.duration_formatted || "--:--");
+let header = $derived(albumHeader(albumData));
+let title = $derived(header.title);
+let artist = $derived(header.artist);
+let dateString = $derived(header.date);
+let discCount = $derived(header.discCount);
+let trackCount = $derived(header.trackCount);
+let durationStr = $derived(header.duration);
 let available = $derived(playbackControlsAvailable(collection.snapshot.actions, player.hasMpd));
 
 let coverSize = $derived(leftColumnWidth - 64);
@@ -104,7 +103,7 @@ async function runAlbumAction(name: AlbumPlaybackAction) {
   }
 }
 
-async function runDiscAction(name: DiscPlaybackAction, disc: number) {
+async function runDiscAction(name: DiscPlaybackAction, disc: string) {
   if (!albumId) {
     return;
   }
@@ -218,7 +217,7 @@ function handleBackdropClick(e: MouseEvent) {
           <div class="tracks-scroll-area">
             <ModalDrawerTracks
               tracks={albumTracks}
-              totalDiscs={infoData.total_discs}
+              totalDiscs={discCount}
               albumArtist={artist}
               onplay={available.playTrack
                 ? (index) => void runTrackAction(PLAYBACK_ACTIONS.playTrack, index)

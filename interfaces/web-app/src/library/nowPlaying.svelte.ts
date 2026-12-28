@@ -11,7 +11,7 @@ class NowPlaying {
   imageHash = $derived(this.album?.images?.main?.[0]?.address || "");
 
   palette = $derived.by(() => {
-    const objects = this.album?.objects as AlbumObjects | undefined;
+    const objects = this.album?.objects as AlbumObjects | null | undefined;
     const background = objects?.colors?.background;
 
     // Types do not survive the JSON round trip: a `background = "#112233"` typo
@@ -21,7 +21,7 @@ class NowPlaying {
   hasPalette = $derived(this.palette.length > 0);
 
   foreground = $derived(
-    (this.album?.objects as AlbumObjects | undefined)?.colors?.foreground || null
+    (this.album?.objects as AlbumObjects | null | undefined)?.colors?.foreground || null
   );
 }
 

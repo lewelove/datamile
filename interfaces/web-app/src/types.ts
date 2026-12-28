@@ -1,10 +1,18 @@
-/** One tag value: a single scalar or a homogeneous list of scalars. */
-export type TagScalar = string | number | boolean;
-export type TagValue = TagScalar | TagScalar[];
+/** One JSON value stored in an object field. */
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+/** One tag value: a text string or a list of text strings. */
+export type TagValue = string | string[];
 export type Tags = Record<string, TagValue>;
 
-/** Free-form hook output, already normalized by compile for byte stability. */
-export type Objects = Record<string, unknown>;
+/** One info value: a scalar or a homogeneous list of scalars. */
+export type InfoScalar = string | number | boolean;
+export type InfoValue = InfoScalar | string[] | number[] | boolean[];
+export type Info = Record<string, InfoValue>;
+
+/** Free-form object fields: verbatim JSON with stored `null` values. */
+export type Objects = Record<string, JsonValue | AlbumColors | undefined>;
 
 /** The resize an image master went through. */
 export interface ImageEdit {
@@ -32,22 +40,24 @@ export interface ImageEntry {
   source: ImageSource;
 }
 
-/** Image namespaces of one entity or node. */
-export type Images = Record<string, ImageEntry[]>;
+/** Image namespaces of one entity or node. A tree array keeps `null` gaps. */
+export type Images = Record<string, (ImageEntry | null)[]>;
 
 /** Where a node lives. A dir carries no stats: only files do. */
 export type Location =
   { kind: "dir"; path: string } | { kind: "file"; path: string; byte_size: number; mtime: number };
 
 /** Child node lists keyed by node name; each list keeps its compiled order. */
-export type Nodes = Record<string, NodeLock[]>;
+export type Nodes = Record<string, (NodeLock | null)[]>;
 
 export interface NodeLock {
-  location?: Location;
-  tags?: Tags;
-  objects?: Objects;
-  images?: Images;
-  nodes?: Nodes;
+  id?: string | number;
+  location?: Location | null;
+  tags?: Tags | null;
+  info?: Info | null;
+  objects?: Objects | null;
+  images?: Images | null;
+  nodes?: Nodes | null;
 }
 
 /** The directory a lock was compiled from: always an absolute dir. */
@@ -58,6 +68,7 @@ export interface EntityLock {
   id: string;
   location: EntityLocation;
   tags?: Tags;
+  info?: Info;
   objects?: Objects;
   images?: Images;
   nodes?: Nodes;
@@ -66,48 +77,41 @@ export interface EntityLock {
 /** The single-key envelope `{ "<media_type>": EntityLock }` written to disk. */
 export type LockFile<Entity = EntityLock> = Record<string, Entity>;
 
-export interface AlbumColors {
+export type AlbumColors = {
   foreground?: string | null;
   background?: string[] | null;
-}
+};
 
-export interface AlbumInfoData {
+export interface AlbumInfo extends Record<string, InfoValue | undefined> {
   virtual?: boolean;
   total_discs?: number | string;
   total_tracks?: number | string;
-  duration_milliseconds?: number;
+  duration_milliseconds?: number | string;
   duration_formatted?: string;
 }
 
 export interface AlbumTags extends Record<string, TagValue | undefined> {
   album?: string;
   albumartist?: string;
-  date?: string | number;
+  date?: string;
 }
 
 export interface AlbumObjects extends Objects {
-  info?: AlbumInfoData;
   colors?: AlbumColors | null;
 }
 
 export interface TrackTags extends Record<string, TagValue | undefined> {
-  tracknumber?: number | string;
-  discnumber?: number | string;
   title?: string;
   artist?: string;
   lyrics?: string;
   unsynced_lyrics?: string;
-  instrumental?: boolean;
-}
-
-export interface TrackObjects extends Objects {
-  info?: TrackPhysicsInfo;
 }
 
 export interface AlbumLock {
   id: string;
   location: EntityLocation;
   tags?: AlbumTags;
+  info?: AlbumInfo;
   objects?: AlbumObjects;
   images?: Images;
   nodes?: {
@@ -117,7 +121,9 @@ export interface AlbumLock {
   };
 }
 
-export interface TrackPhysicsInfo {
+export interface TrackInfo extends Record<string, InfoValue | undefined> {
+  tracknumber?: number | string;
+  discnumber?: number | string;
   duration_formatted?: string;
   duration_milliseconds?: number | string;
   sample_rate?: number;
@@ -125,16 +131,10 @@ export interface TrackPhysicsInfo {
   bitrate_kbps?: number;
   encoding?: string;
   channels?: number;
+  instrumental?: boolean;
 }
 
-export interface TrackNode {
-  id?: string | number;
-  location?: Location;
-  tags?: TrackTags;
-  objects?: TrackObjects;
-  images?: Images;
-  nodes?: { [key: string]: TrackNode[] | undefined };
-}
+export type TrackNode = NodeLock;
 
 /** One album's Lock envelope carried by a View tree. */
 export type FullAlbum = LockFile<AlbumLock>;
@@ -145,6 +145,7 @@ export interface AlbumCardItem {
   title?: string;
   artist?: string;
   images?: Images;
+  info?: AlbumInfo;
   objects?: AlbumObjects;
   total_discs?: number;
   total_tracks?: number;
@@ -226,7 +227,7 @@ export interface MappedQueueTrack {
   id: string | number;
   file: string;
   isActive: boolean;
-  trackNo: string | number;
+  trackNo: string;
   discNo: number;
   duration: string;
   durationMs: number;
@@ -295,11 +296,12 @@ export type PresetMap = Record<string, Record<string, PresetDef>>;
 /** The projected tree of one View target. */
 export interface ViewTree {
   id?: string;
-  location?: Location;
-  tags?: Tags;
-  objects?: Objects;
-  images?: Images;
-  nodes?: Nodes;
+  location?: Location | null;
+  tags?: Tags | null;
+  info?: Info | null;
+  objects?: Objects | null;
+  images?: Images | null;
+  nodes?: Nodes | null;
   [key: string]: unknown;
 }
 

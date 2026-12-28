@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   ROW_BRANCHES,
+  albumHeader,
   asPresetRef,
   bucketIndices,
   bucketTree,
   cardsFromView,
   containerChildren,
   coversViewRequest,
+  entityArtist,
+  entityTitle,
   entityViewRequest,
   focusViewRequest,
   gridBranches,
@@ -19,6 +22,7 @@ import {
   rowsForBucket,
   viewRequest
 } from "../../src/library/presets.ts";
+import { tagText } from "../../src/library/fields.ts";
 import type { PresetMap, ViewResponse, WsMessage } from "../../src/types.ts";
 
 const presets: PresetMap = {
@@ -80,6 +84,12 @@ const view: ViewResponse = {
     album: {
       "Artist - Alpha": {
         tags: { album: "Alpha", albumartist: "Artist" },
+        info: {
+          total_discs: 2,
+          total_tracks: 2,
+          duration_formatted: "3:00",
+          virtual: true
+        },
         images: {
           main: [
             {
@@ -90,7 +100,7 @@ const view: ViewResponse = {
             }
           ]
         },
-        objects: { info: { total_tracks: 2 } }
+        objects: { colors: { foreground: "#ffffff", background: ["#000000"] } }
       },
       "Artist - Zeta": { tags: { album: "Zeta", albumartist: "Artist" } }
     }
@@ -344,7 +354,7 @@ describe("view request composition", () => {
 });
 
 describe("view response", () => {
-  // Cards read tags, images, and objects from the target's tree entry.
+  // Cards read tags, info, images, and objects from the target's tree entry.
   test("maps targets from the trees section", () => {
     const cards = cardsFromView(view);
     expect(cards[0]).toMatchObject({
@@ -352,9 +362,81 @@ describe("view response", () => {
       id: "Artist - Alpha",
       title: "Alpha",
       artist: "Artist",
-      total_tracks: 2
+      info: {
+        total_discs: 2,
+        total_tracks: 2,
+        duration_formatted: "3:00",
+        virtual: true
+      },
+      total_discs: 2,
+      total_tracks: 2,
+      duration_formatted: "3:00",
+      virtual: true,
+      colors: { foreground: "#ffffff", background: ["#000000"] }
     });
     expect(cards[0].images?.main?.[0]?.address).toBe("abc");
+  });
+
+  // The album drawer reads text fields from tags and counts and duration from
+  // info. A null field reads as empty and uses the same fallback as an absent
+  // field. This catches a drawer that reads objects.info or prints null text.
+  test("reads album header fields from tags and info", () => {
+    expect(
+      albumHeader({
+        tags: { album: "Album A", albumartist: "Artist A", date: "2001" },
+        info: {
+          total_discs: 2,
+          total_tracks: 5,
+          duration_formatted: "1:02:03",
+          duration_milliseconds: 3723000,
+          virtual: true
+        }
+      })
+    ).toEqual({
+      title: "Album A",
+      artist: "Artist A",
+      date: "2001",
+      discCount: 2,
+      trackCount: 5,
+      duration: "1:02:03"
+    });
+    expect(albumHeader({ tags: null, info: null })).toEqual({
+      title: "Untitled",
+      artist: "Unknown",
+      date: "",
+      discCount: 1,
+      trackCount: 0,
+      duration: "--:--"
+    });
+  });
+
+  // Tag fields render only scalar text. A null tree field or a list tag reads
+  // as absent, so a stored null cannot show as text.
+  test("reads text tags and null fields as empty", () => {
+    expect(tagText({ album: ["Alpha", "Beta"] }, "album")).toBe("");
+    expect(tagText({ album: null }, "album")).toBe("");
+    expect(entityTitle(null, "fallback")).toBe("fallback");
+    expect(entityArtist(null, "Unknown")).toBe("Unknown");
+
+    const cards = cardsFromView({
+      targets: [{ media: "album", id: "A" }],
+      trees: {
+        album: {
+          A: {
+            tags: null,
+            info: null,
+            objects: null
+          }
+        }
+      }
+    });
+    expect(cards[0]).toMatchObject({
+      title: "A",
+      artist: "",
+      total_discs: 1,
+      total_tracks: 0,
+      colors: null
+    });
   });
 
   // Buckets become a sidebar tree with positions in the target list.

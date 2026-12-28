@@ -4,13 +4,13 @@ import TracklistView from "../../../src/modules/QueueView/TracklistView.svelte";
 import { applySession } from "../../../src/modules/player.svelte.ts";
 import { emptyMpdSession } from "../../support/fixtures.ts";
 import { resetCollection, resetPlayer, setCollectionActions } from "../../support/app-state.ts";
-import type { MappedQueueTrack } from "../../../src/types.ts";
+import type { MappedQueueTrack, ViewTree } from "../../../src/types.ts";
 
 const track: MappedQueueTrack = {
   id: 7,
   file: "/music/A/01.flac",
   isActive: false,
-  trackNo: 1,
+  trackNo: "1",
   discNo: 1,
   duration: "1:00",
   durationMs: 60000,
@@ -70,4 +70,23 @@ test("renders an owned queue row with empty display fields and session duration"
   expect(body).toContain('role="presentation"');
   expect(body).toContain("1:00");
   expect(body).not.toContain("track-artist");
+});
+
+// A multi-disc queue album reads total_discs from album info and shows one
+// disc header for each disc group.
+test("shows disc headers from album info total_discs", () => {
+  applySession(emptyMpdSession(), 1, 0);
+  setCollectionActions(["jump"]);
+  const albumMeta: ViewTree = {
+    tags: { album: "A", albumartist: "Artist" },
+    info: { total_discs: 2, duration_formatted: "2:00" }
+  };
+  const tracks: MappedQueueTrack[] = [
+    track,
+    { ...track, id: 8, discNo: 2, title: "Two", duration: "2:00", durationMs: 120000 }
+  ];
+  const { body } = render(TracklistView, { props: { tracks, albumMeta } });
+  expect(body).toContain("Disc 1");
+  expect(body).toContain("Disc 2");
+  expect(body).toContain("2:00");
 });

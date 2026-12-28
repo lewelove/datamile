@@ -35,7 +35,8 @@ function trackList(album: TrackSource): {
   tracks: TrackNode[];
 } {
   const key = album.nodes?.track !== undefined ? "track" : "tracks";
-  return { key, tracks: tracksOf(album) };
+  const tracks = tracksOf(album).filter((track): track is TrackNode => track !== null);
+  return { key, tracks };
 }
 
 /** Builds one target for a 0-based track index in the album track list. */
@@ -135,13 +136,13 @@ export async function runAlbumPlaybackAction(
   return executeAction(name, albumTargets(albumId));
 }
 
-/** Calls a disc play or queue Action with one album target and the disc number. */
+/** Calls a disc play or queue Action with one album target and the disc option text. */
 export async function runDiscPlaybackAction(
   name: DiscPlaybackAction,
   albumId: string,
-  disc: number
+  disc: string
 ): Promise<unknown> {
-  return executeAction(name, albumTargets(albumId), [String(disc)]);
+  return executeAction(name, albumTargets(albumId), [disc]);
 }
 
 /** Calls a track play or queue Action with one clicked track target. */

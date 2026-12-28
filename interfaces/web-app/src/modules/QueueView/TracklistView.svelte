@@ -2,8 +2,9 @@
 import { collection } from "../../library/collection.svelte.ts";
 import { player } from "../player.svelte.ts";
 import { runQueueRowJump } from "../../library/actions.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoNumber, tagText } from "../../library/fields.ts";
 import { formatDuration, formatMs } from "../../library/format.ts";
-import type { AlbumObjects, MappedQueueTrack, ViewTree } from "../../types.ts";
+import type { MappedQueueTrack, ViewTree } from "../../types.ts";
 
 let {
   tracks = [],
@@ -29,7 +30,7 @@ async function handleJump(id: string | number) {
 }
 
 let isMultiDiscAlbum = $derived(
-  albumMeta && Number((albumMeta.objects as AlbumObjects | undefined)?.info?.total_discs || 1) > 1
+  albumMeta ? infoNumber(albumMeta.info, INFO_FIELDS.totalDiscs, 1) > 1 : false
 );
 </script>
 
@@ -60,7 +61,7 @@ let isMultiDiscAlbum = $derived(
     >
       <div class="v-track-body">
         <span class="v-truncate v-track-title track-title">{track.title}</span>
-        {#if track.artist && (!albumMeta || track.artist.toLowerCase() !== String(albumMeta.tags?.albumartist || "").toLowerCase())}
+        {#if track.artist && (!albumMeta || track.artist.toLowerCase() !== tagText(albumMeta.tags, TAG_FIELDS.albumartist).toLowerCase())}
           <span class="v-truncate v-track-artist track-artist">{track.artist}</span>
         {/if}
       </div>

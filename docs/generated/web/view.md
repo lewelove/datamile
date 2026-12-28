@@ -121,7 +121,10 @@ Entity appears once in `targets`.
 ### `trees`
 
 `trees` carries one entry per target with a branch projection. When `branches`
-is requested and no target matches, `trees` is `{}`.
+is requested and no target matches, `trees` is `{}`. A tree entry carries the
+selected Lock fields. Text tags come from `tags`, typed scalar fields come from
+`info`, arbitrary JSON with stored `null` values comes from `objects`, and
+covers come from `images`. A client renders a `null` tree value as empty.
 
 ### `buckets`
 

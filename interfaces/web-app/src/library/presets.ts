@@ -1,5 +1,6 @@
 import type {
   AlbumCardItem,
+  AlbumInfo,
   AlbumObjects,
   AlbumTags,
   Branches,
@@ -21,6 +22,7 @@ import type {
   ViewTree,
   WsMessage
 } from "../types.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoBoolean, infoNumber, infoText, tagText } from "./fields.ts";
 
 /** The row branches each Media type receives in the grid View. */
 export const ROW_BRANCHES: BranchList = [["tags"], ["info"], ["images"], ["objects"]];
@@ -304,40 +306,59 @@ export function viewRequest(
   return request;
 }
 
-function textTag(tags: AlbumTags, key: string): string | undefined {
-  const value = tags[key];
-  return typeof value === "string" ? value : undefined;
-}
-
 /** The display title of one entity from its tags. */
-export function entityTitle(tags: AlbumTags | undefined, fallback: string): string {
-  const source = tags ?? {};
-  return textTag(source, "album") ?? textTag(source, "title") ?? fallback;
+export function entityTitle(tags: AlbumTags | null | undefined, fallback: string): string {
+  return tagText(tags, TAG_FIELDS.album) || tagText(tags, TAG_FIELDS.title) || fallback;
 }
 
 /** The display artist of one entity from its tags. */
-export function entityArtist(tags: AlbumTags | undefined, fallback: string): string {
-  const source = tags ?? {};
-  return textTag(source, "albumartist") ?? textTag(source, "artist") ?? fallback;
+export function entityArtist(tags: AlbumTags | null | undefined, fallback: string): string {
+  return tagText(tags, TAG_FIELDS.albumartist) || tagText(tags, TAG_FIELDS.artist) || fallback;
+}
+
+export interface AlbumHeader {
+  title: string;
+  artist: string;
+  date: string;
+  discCount: number;
+  trackCount: number;
+  duration: string;
+}
+
+/** The album drawer header fields from tags and info. */
+export function albumHeader(
+  album: { tags?: AlbumTags | null; info?: AlbumInfo | null } | null | undefined
+): AlbumHeader {
+  const tags = album?.tags;
+  const info = album?.info;
+  return {
+    title: entityTitle(tags, "Untitled"),
+    artist: entityArtist(tags, "Unknown"),
+    date: tagText(tags, TAG_FIELDS.date),
+    discCount: infoNumber(info, INFO_FIELDS.totalDiscs, 1),
+    trackCount: infoNumber(info, INFO_FIELDS.totalTracks, 0),
+    duration: infoText(info, INFO_FIELDS.durationFormatted) || "--:--"
+  };
 }
 
 /** One View target and its projected tree as the grid card item. */
 export function cardFromTarget(target: ViewTarget, tree: ViewTree | undefined): AlbumCardItem {
   const viewTree = tree ?? {};
   const tags = (viewTree.tags ?? {}) as AlbumTags;
+  const info = (viewTree.info ?? {}) as AlbumInfo;
   const objects = (viewTree.objects ?? {}) as AlbumObjects;
-  const info = objects.info ?? {};
   return {
     media: target.media,
     id: target.id,
     title: entityTitle(tags, target.id),
     artist: entityArtist(tags, ""),
-    images: viewTree.images,
-    objects: viewTree.objects as AlbumObjects | undefined,
-    total_discs: Number(info.total_discs) || 1,
-    total_tracks: Number(info.total_tracks) || 0,
-    duration_formatted: info.duration_formatted,
-    virtual: info.virtual,
+    images: viewTree.images ?? undefined,
+    info,
+    objects: (viewTree.objects ?? undefined) as AlbumObjects | undefined,
+    total_discs: infoNumber(info, INFO_FIELDS.totalDiscs, 1),
+    total_tracks: infoNumber(info, INFO_FIELDS.totalTracks, 0),
+    duration_formatted: infoText(info, INFO_FIELDS.durationFormatted) || undefined,
+    virtual: infoBoolean(info, INFO_FIELDS.virtual),
     tags,
     colors: objects.colors ?? null
   };

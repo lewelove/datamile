@@ -1,5 +1,6 @@
 <script lang="ts">
-import type { TrackNode, TrackTags } from "../../types.ts";
+import type { TrackNode } from "../../types.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoBoolean, tagText } from "../../library/fields.ts";
 
 let {
   track = null,
@@ -16,23 +17,17 @@ const LRC_HEADER = /^\s*\[[a-z]+:[^\]]*\]\s*$/gim;
 const LRC_TIMESTAMP = /^\s*(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+/gm;
 
 /** Synced `lyrics` wins over plain `unsynced_lyrics`, as in every other player. */
-function rawLyrics(tags: TrackTags | undefined): string {
-  if (typeof tags?.lyrics === "string") {
-    return tags.lyrics;
-  }
-  if (typeof tags?.unsynced_lyrics === "string") {
-    return tags.unsynced_lyrics;
-  }
-  return "";
+function rawLyrics(track: TrackNode): string {
+  return tagText(track.tags, TAG_FIELDS.lyrics) || tagText(track.tags, TAG_FIELDS.unsyncedLyrics);
 }
 
-let isInstrumental = $derived(track?.tags?.instrumental === true);
+let isInstrumental = $derived(infoBoolean(track?.info, INFO_FIELDS.instrumental) === true);
 
 let lyricsText = $derived.by(() => {
-  if (!track || track.tags?.instrumental === true) {
+  if (!track || isInstrumental) {
     return "";
   }
-  return rawLyrics(track.tags).replace(LRC_HEADER, "").replace(LRC_TIMESTAMP, "").trim();
+  return rawLyrics(track).replace(LRC_HEADER, "").replace(LRC_TIMESTAMP, "").trim();
 });
 
 $effect(() => {

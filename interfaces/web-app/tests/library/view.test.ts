@@ -368,7 +368,7 @@ function albumTree(id: string, title: string, trackTitle: string): ViewTree {
     id,
     location: { kind: "dir", path: `/music/${id}` },
     tags: { album: title, albumartist: "Artist" },
-    objects: { info: { total_tracks: 1, total_discs: 1, duration_formatted: "1:00" } },
+    info: { total_tracks: 1, total_discs: 1, duration_formatted: "1:00" },
     images: {
       main: [
         {
@@ -383,8 +383,13 @@ function albumTree(id: string, title: string, trackTitle: string): ViewTree {
       track: [
         {
           location: { kind: "file", path: `/music/${id}/01.flac`, byte_size: 1, mtime: 1 },
-          tags: { title: trackTitle, tracknumber: 1, discnumber: 1 },
-          objects: { info: { duration_formatted: "1:00", duration_milliseconds: 60000 } }
+          tags: { title: trackTitle },
+          info: {
+            tracknumber: 1,
+            discnumber: 1,
+            duration_formatted: "1:00",
+            duration_milliseconds: 60000
+          }
         }
       ]
     }
@@ -572,7 +577,7 @@ describe("focus and queue Views", () => {
 
     const joined = queueTrack(owned, 1, treeOf);
     expect(joined.title).toBe("Real A1");
-    expect(joined.trackNo).toBe(1);
+    expect(joined.trackNo).toBe("1");
     expect(joined.albumId).toBe("album-a");
     expect(joined.duration).toBe("1:00");
     expect(joined.isActive).toBe(true);
@@ -760,6 +765,7 @@ describe("covers View and summary map", () => {
       })
     );
     expect(view.summary["album:album-a"]?.tags?.album).toBe("Album A");
+    expect(view.summary["album:album-a"]?.info?.total_tracks).toBe(1);
     expect(view.entityTree("album", "album-a")?.tags?.album).toBe("Album A");
 
     await view.handleMessage({
@@ -813,6 +819,50 @@ describe("covers View and summary map", () => {
     expect(last("focus")).toMatchObject({ predicate: false, branches: {} });
     expect(last("queue")).toMatchObject({ predicate: false, branches: {} });
     expect(last("covers")).toMatchObject({ predicate: false, branches: {} });
+  });
+
+  // A projected tree that carries only info still enters the summary map.
+  // A rank check that ignores info would drop it as partial data.
+  test("includes info only trees in the summary map", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const target = { media: "album", id: "A" };
+
+    await view.handleMessage(
+      viewMessage({
+        view: "queue",
+        targets: [target],
+        trees: { album: { A: { info: { total_tracks: 4 } } } }
+      })
+    );
+
+    expect(view.summary["album:A"]?.info?.total_tracks).toBe(4);
+    expect(view.entityTree("album", "A")?.info?.total_tracks).toBe(4);
+  });
+
+  // A projected tree that carries only nodes also enters the summary map.
+  // A rank check that ignores nodes would drop track data from the drawer.
+  test("includes nodes only trees in the summary map", async () => {
+    const view = new ViewState();
+    sync.isReady = true;
+    await view.handleMessage(initMessage());
+    const target = { media: "album", id: "B" };
+
+    await view.handleMessage(
+      viewMessage({
+        view: "queue",
+        targets: [target],
+        trees: {
+          album: {
+            B: { nodes: { track: [{ tags: { title: "Only node" } }] } }
+          }
+        }
+      })
+    );
+
+    expect(view.summary["album:B"]?.nodes?.track?.[0]?.tags?.title).toBe("Only node");
+    expect(view.entityTree("album", "B")?.nodes?.track?.[0]?.tags?.title).toBe("Only node");
   });
 });
 

@@ -66,7 +66,7 @@ test("the queue track panel shows the full album track", async () => {
             artist: "Real artist",
             lyrics: "hello lyrics"
           },
-          objects: { info: { duration_formatted: "1:23" } }
+          info: { duration_formatted: "1:23" }
         }
       ]
     }
@@ -83,6 +83,98 @@ test("the queue track panel shows the full album track", async () => {
 
   expect(body).toContain("Real title");
   expect(body).toContain("hello lyrics");
+  expect(body).toContain("1:23");
+});
+
+// Instrumental state comes from `info.instrumental` and text lyrics come from
+// tags.
+// This catches a display that reads a tag or omits the instrumental message.
+test("the queue track panel reads instrumental from track info", async () => {
+  applySession(
+    playingSession({
+      id: 1,
+      position: 0,
+      path: "/music/A/01.flac",
+      duration: 12,
+      tags: {},
+      owners: [{ media: "album", id: "A", steps: ["nodes", "track", 1] }]
+    }),
+    0,
+    0
+  );
+
+  await view.handleMessage({
+    type: "VIEW",
+    view: "queue",
+    targets: [{ media: "album", id: "A" }],
+    trees: {
+      album: {
+        A: {
+          id: "A",
+          location: { kind: "dir", path: "/music/A" },
+          tags: { album: "A" },
+          nodes: {
+            track: [
+              {
+                tags: { title: "Instrumental" },
+                info: { instrumental: true, duration_formatted: "1:00" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  });
+
+  const { body } = render(TrackPanel);
+  expect(body).toContain("INSTRUMENTAL");
+  expect(body).toContain("1:00");
+});
+
+// The track panel shows the encoding from `info.encoding` when the file path
+// has no extension.
+// This catches a panel that reads encoding from objects or ignores it.
+test("the queue track panel reads encoding from track info", async () => {
+  applySession(
+    playingSession({
+      id: 1,
+      position: 0,
+      path: "/music/A/track",
+      duration: 12,
+      tags: {},
+      owners: [{ media: "album", id: "A", steps: ["nodes", "track", 1] }]
+    }),
+    0,
+    0
+  );
+
+  await view.handleMessage({
+    type: "VIEW",
+    view: "queue",
+    targets: [{ media: "album", id: "A" }],
+    trees: {
+      album: {
+        A: {
+          id: "A",
+          location: { kind: "dir", path: "/music/A" },
+          tags: { album: "A" },
+          nodes: {
+            track: [
+              {
+                location: { kind: "file", path: "/music/A/track", byte_size: 1, mtime: 1 },
+                tags: { title: "Encoded" },
+                info: { encoding: "mpeg", duration_formatted: "1:00" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  });
+
+  const { body } = render(TrackPanel);
+  expect(body).toContain("MP3");
+  expect(body).toContain("Encoded");
 });
 
 // An unowned current item shows Entity field placeholders and the session

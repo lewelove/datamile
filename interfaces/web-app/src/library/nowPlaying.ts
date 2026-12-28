@@ -7,6 +7,7 @@ import type {
   ViewTree
 } from "../types.ts";
 import { tracksOf } from "./tracks.ts";
+import { INFO_FIELDS, TAG_FIELDS, infoNumber, infoText, tagText } from "./fields.ts";
 import { formatSeconds } from "./format.ts";
 
 export const PLACEHOLDER = "—";
@@ -69,14 +70,13 @@ function albumTrack(
   return { mediaId, nodeIndex: index, meta };
 }
 
-function entityField<T extends string | number>(
-  unowned: boolean,
-  value: T | undefined
-): T | string {
-  if (unowned) {
-    return PLACEHOLDER;
-  }
-  return value ?? "";
+enum FieldOwnership {
+  Owned,
+  Unowned
+}
+
+function entityField(ownership: FieldOwnership, value: string): string {
+  return ownership === FieldOwnership.Unowned ? PLACEHOLDER : value;
 }
 
 /** The track the queue view shows from the current session item. */
@@ -89,14 +89,15 @@ export function displayedItem(
   }
 
   const { mediaId, nodeIndex: index, meta } = albumTrack(player.currentOwners, treeOf);
-  const unowned = player.currentOwners.length === 0;
+  const ownership =
+    player.currentOwners.length === 0 ? FieldOwnership.Unowned : FieldOwnership.Owned;
   return {
     id: player.current?.id ?? null,
     mediaId,
     nodeIndex: index,
     file: player.currentFile,
-    title: entityField(unowned, meta?.tags?.title),
-    artist: entityField(unowned, meta?.tags?.artist),
+    title: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.title)),
+    artist: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.artist)),
     durationSeconds: player.duration ?? 0
   };
 }
@@ -115,23 +116,22 @@ export function queueTrack(
   treeOf: (media: string, id: string) => ViewTree | null
 ): MappedQueueTrack {
   const { mediaId, meta } = albumTrack(item.owners, treeOf);
-  const unowned = item.owners.length === 0;
+  const ownership = item.owners.length === 0 ? FieldOwnership.Unowned : FieldOwnership.Owned;
   const sessionDuration = formatSeconds(item.duration);
   const sessionDurationMs = Math.round((item.duration ?? 0) * 1000);
-  const metaDurationMs = Number(meta?.objects?.info?.duration_milliseconds);
-  const durationMs =
-    Number.isFinite(metaDurationMs) && metaDurationMs > 0 ? metaDurationMs : sessionDurationMs;
+  const metaDurationMs = infoNumber(meta?.info, INFO_FIELDS.durationMilliseconds, 0);
+  const durationMs = metaDurationMs > 0 ? metaDurationMs : sessionDurationMs;
 
   return {
     id: item.id,
     file: item.path,
     isActive: currentId !== null && item.id === currentId,
-    trackNo: entityField(unowned, meta?.tags?.tracknumber),
-    discNo: meta ? Number(meta.tags?.discnumber ?? 1) : 1,
-    duration: meta?.objects?.info?.duration_formatted ?? sessionDuration,
+    trackNo: entityField(ownership, infoText(meta?.info, INFO_FIELDS.trackNumber)),
+    discNo: infoNumber(meta?.info, INFO_FIELDS.discNumber, 1),
+    duration: infoText(meta?.info, INFO_FIELDS.durationFormatted) || sessionDuration,
     durationMs,
-    title: entityField(unowned, meta?.tags?.title),
-    artist: entityField(unowned, meta?.tags?.artist),
+    title: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.title)),
+    artist: entityField(ownership, tagText(meta?.tags, TAG_FIELDS.artist)),
     albumId: mediaId
   };
 }

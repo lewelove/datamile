@@ -412,14 +412,10 @@ name = "calculate_cover_metrics"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
- "blake3",
  "clap 4.6.10",
  "image",
- "libactions",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]

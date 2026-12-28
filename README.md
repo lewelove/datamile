@@ -93,6 +93,9 @@ Code homes: <path>, <path>
     where a rule would otherwise look arbitrary. A trade-off study goes to an
     ADR, and the document names it. A document does not argue its rules at
     length.
+11. **Changed-fact debt is in scope.** Debt that a changed fact names or
+    touches is part of the change and blocks the session until the change
+    fixes that debt.
 
 ## What is a contract
 
@@ -118,8 +121,7 @@ These belong to the spec or code:
 - error message prose when only the identifier is contract;
 - migration steps, rejected alternatives, accepted trade-offs, and out-of-scope
   items;
-- pre-existing design debt that no changed fact names or depends on; debt a
-  changed fact names or touches is in scope and blocks the session.
+- pre-existing design debt that no changed fact names or depends on.
 
 Design states what must be true for a caller or reviewer. Code names, local
 flow, and test mechanics live where they are implemented.

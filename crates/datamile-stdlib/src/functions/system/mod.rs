@@ -4,7 +4,7 @@ mod tests;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -70,7 +70,7 @@ enum ExecutionMode {
 }
 
 struct SystemOpts {
-    cwd: Option<PathBuf>,
+    cwd: PathBuf,
     env: Option<HashMap<String, String>>,
     clear_env: EnvMode,
     stdin: Option<String>,
@@ -118,7 +118,7 @@ fn is_terminal_fd(fd: i32) -> mlua::Result<bool> {
 
 fn lua_system(lua: &Lua, (cmd, opts): (Value, Option<Table>)) -> mlua::Result<Value> {
     let args = parse_cmd(cmd)?;
-    let opts = parse_opts(opts)?;
+    let opts = parse_opts(lua, opts)?;
     let command = build_command(&args, &opts);
 
     if opts.mode == ExecutionMode::Detach {
@@ -237,10 +237,10 @@ fn parse_stdin_option(
     Ok((Some(input), stdin_mode))
 }
 
-fn parse_opts(opts: Option<Table>) -> mlua::Result<SystemOpts> {
+fn parse_opts(lua: &Lua, opts: Option<Table>) -> mlua::Result<SystemOpts> {
     let Some(tbl) = opts else {
         return Ok(SystemOpts {
-            cwd: None,
+            cwd: crate::working_dir(lua)?,
             env: None,
             clear_env: EnvMode::Inherit,
             stdin: None,
@@ -291,9 +291,7 @@ fn parse_opts(opts: Option<Table>) -> mlua::Result<SystemOpts> {
         return Err(mlua::Error::runtime("detach: timeout is not supported"));
     }
 
-    let cwd = tbl
-        .get::<Option<String>>("cwd")?
-        .map(|cwd| crate::expand_path(&cwd));
+    let cwd = resolve_child_cwd(lua, tbl.get::<Option<String>>("cwd")?)?;
 
     Ok(SystemOpts {
         cwd,
@@ -310,6 +308,16 @@ fn parse_opts(opts: Option<Table>) -> mlua::Result<SystemOpts> {
             ExecutionMode::Sync
         },
     })
+}
+
+/// Resolves the child working directory. An absent or blank `cwd` uses the VM
+/// execution working directory.
+fn resolve_child_cwd(lua: &Lua, raw: Option<String>) -> mlua::Result<PathBuf> {
+    let Some(raw) = raw else {
+        return crate::working_dir(lua);
+    };
+
+    crate::resolve_argument_or_base(lua, Path::new(&raw))
 }
 
 fn parse_cmd(value: Value) -> mlua::Result<Vec<String>> {
@@ -357,9 +365,7 @@ fn build_command(args: &[String], opts: &SystemOpts) -> Command {
         }
     }
 
-    if let Some(cwd) = &opts.cwd {
-        command.current_dir(cwd);
-    }
+    command.current_dir(&opts.cwd);
 
     command
 }

@@ -23,20 +23,15 @@ pub fn resolve_album_image(album_dir: &Path) -> Option<PathBuf> {
 
 /// Resolves `<media_type>.images.main[0].source.file.path` from the lock.
 ///
-/// This is the single place that knows where a lock keeps artwork, so a lock
-/// schema change only has to touch this function.
+/// The stored path is the absolute source path. This is the single place that
+/// knows where a lock keeps artwork, so a lock schema change only has to touch
+/// this function.
 #[must_use]
 pub fn resolve_image(dir: &Path, media_type: &str) -> Option<PathBuf> {
     let lock = LockFile::read(dir, media_type).ok()?;
-    let path_str = &lock.entity.images.get("main")?.first()?.source.file.path;
+    let path = &lock.entity.images.get("main")?.first()?.source.file.path;
 
-    let target = if Path::new(path_str).is_absolute() {
-        PathBuf::from(path_str)
-    } else {
-        dir.join(path_str)
-    };
-
-    target.is_file().then_some(target)
+    path.is_file().then(|| path.clone())
 }
 
 fn resolve_cover_candidate(album_dir: &Path) -> Option<PathBuf> {

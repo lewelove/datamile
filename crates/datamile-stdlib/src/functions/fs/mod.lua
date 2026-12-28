@@ -160,8 +160,8 @@ function M.joinpath(...)
     return collapsed
 end
 
--- Resolves `path` against the real process working directory, or against a
--- caller-supplied `opts.cwd`.
+-- Resolves `path` against the execution working directory through the d.fs
+-- path rule. `opts.cwd` sets the base.
 function M.abspath(path, opts)
     H.assert_type(path, "path", "string")
 
@@ -170,48 +170,31 @@ function M.abspath(path, opts)
         H.assert_type(options.cwd, "opts.cwd", "string")
     end
 
-    -- `opts.cwd` may be relative, so it is resolved against the process
-    -- directory too; the result is always absolute.
-    local cwd = M.normalize(options.cwd or N.cwd())
-    if not is_absolute(cwd) then
-        cwd = M.normalize(N.cwd() .. "/" .. cwd)
+    local base = nil
+    if options.cwd ~= nil then
+        local cwd = expand_vars(options.cwd)
+        base = N.resolve(cwd)
     end
 
-    if path == "" or path == "." then
-        return cwd
-    end
+    local expanded = expand_vars(path)
 
-    -- Expand before the absolute check, or an env path would be joined onto
-    -- the directory and only expanded afterwards.
-    local expanded = N.expand_path(expand_vars(path))
-    if is_absolute(expanded) then
-        return M.normalize(expanded)
-    end
-
-    return M.normalize(cwd .. "/" .. expanded)
+    return N.resolve(expanded, base)
 end
 
 -- Returns the path of `target` below `base`, or nil when `target` is outside
--- it. It never returns a `..` segment.
+-- it. It never returns a `..` segment. It works on the path text and does not
+-- read the execution working directory, so mixed absolute and relative paths
+-- return nil.
 function M.relpath(base, target)
     H.assert_type(base, "base", "string")
     H.assert_type(target, "target", "string")
 
-    local resolved_base = base
-    local resolved_target = target
+    local normalized_base = M.normalize(base)
+    local normalized_target = M.normalize(target)
 
-    if is_absolute(base) ~= is_absolute(target) then
-        if not is_absolute(base) then
-            resolved_base = M.abspath(base)
-        end
-
-        if not is_absolute(target) then
-            resolved_target = M.abspath(target)
-        end
+    if is_absolute(normalized_base) ~= is_absolute(normalized_target) then
+        return nil
     end
-
-    local normalized_base = M.normalize(resolved_base)
-    local normalized_target = M.normalize(resolved_target)
 
     if normalized_base == normalized_target then
         return "."
@@ -233,9 +216,18 @@ function M.relpath(base, target)
     return nil
 end
 
--- Iterates the parent directory of `start` up to the filesystem root.
+-- Resolves `start` against the execution working directory and iterates its
+-- absolute parent directories up to the filesystem root.
 function M.parents(start)
     H.assert_type(start, "start", "string")
+
+    if N.is_blank(start) then
+        return function()
+            return nil
+        end
+    end
+
+    local resolved = N.resolve(start)
 
     return function(_, dir)
         local parent = M.dirname(dir)
@@ -244,7 +236,7 @@ function M.parents(start)
         end
 
         return nil
-    end, nil, start
+    end, nil, resolved
 end
 
 -- A marker names a path below the walked directory. `..` would climb out of it,
@@ -310,7 +302,7 @@ end
 -- walk below a matched directory.
 function M.roots(dir, marker, opts)
     H.assert_type(dir, "dir", "string")
-    if dir == "" then
+    if N.is_blank(dir) then
         error("dir: expected a non-empty string")
     end
 

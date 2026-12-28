@@ -153,11 +153,7 @@ pub struct Discovery {
 ///
 /// One directory may be claimed by any number of distinct media types; only
 /// nesting inside one media type is forbidden.
-pub fn discover_roots(
-    engine: &MediaVm,
-    manifest: &MediaManifest,
-    config_dir: &Path,
-) -> Result<Discovery> {
+pub fn discover_roots(engine: &MediaVm, manifest: &MediaManifest) -> Result<Discovery> {
     let mut discovery = Discovery::default();
 
     for media_type in &manifest.roots_order {
@@ -168,7 +164,7 @@ pub fn discover_roots(
             continue;
         };
 
-        match select_media_roots(engine, media_type, init, config_dir) {
+        match select_media_roots(engine, media_type, init) {
             Ok((init_path, dirs)) => {
                 for dir in dirs {
                     discovery.roots.push(DiscoveredRoot {
@@ -187,32 +183,85 @@ pub fn discover_roots(
     Ok(discovery)
 }
 
+/// Expands a leading tilde in one output path and requires an absolute path.
+fn admit_absolute(raw: &str, owner: &str, field: &str) -> Result<PathBuf> {
+    let expanded = datamile_fs::expand_path(raw);
+    if !expanded.is_absolute() {
+        bail!("{owner} {field} must be an absolute path: {raw}");
+    }
+
+    Ok(expanded)
+}
+
+/// Canonicalizes one admitted path, reporting `missing` when it vanished.
+fn canonical_existing(expanded: &Path, missing: &str) -> Result<PathBuf> {
+    expanded.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!("{missing}")
+        } else {
+            anyhow::Error::new(error).context(missing.to_string())
+        }
+    })
+}
+
+/// Admits one media root `init` path: expand a leading tilde, require an
+/// absolute existing directory, and canonicalize it.
+pub(crate) fn admit_init(media_type: &str, init: &str) -> Result<PathBuf> {
+    let owner = format!("d.media '{media_type}'");
+    let expanded = admit_absolute(init, &owner, "init")?;
+    let not_dir = format!("{owner} init is not a directory: {init}");
+    let canonical = canonical_existing(&expanded, &not_dir)?;
+    if !canonical.is_dir() {
+        bail!("{not_dir}");
+    }
+
+    Ok(canonical)
+}
+
+/// Admits one path returned by media root `select`: expand a leading tilde,
+/// require an absolute existing directory, and canonicalize it.
+pub(crate) fn admit_selected_root(media_type: &str, raw: &str) -> Result<PathBuf> {
+    let owner = format!("d.media '{media_type}'");
+    let expanded = admit_absolute(raw, &owner, "select")?;
+    let vanished = format!("selected root vanished: {raw}");
+    let canonical = canonical_existing(&expanded, &vanished)?;
+    if !canonical.is_dir() {
+        bail!("{owner} selected a non-directory: {}", canonical.display());
+    }
+
+    Ok(canonical)
+}
+
+/// Canonical `init` directory of every Media root that declares one.
+pub(crate) fn media_inits(manifest: &MediaManifest) -> Result<Vec<(String, PathBuf)>> {
+    let mut inits = Vec::new();
+    for media_type in &manifest.roots_order {
+        let Some(init) = manifest
+            .roots
+            .get(media_type)
+            .and_then(|root| root.init.as_deref())
+        else {
+            continue;
+        };
+        inits.push((media_type.clone(), admit_init(media_type, init)?));
+    }
+
+    Ok(inits)
+}
+
 fn select_media_roots(
     engine: &MediaVm,
     media_type: &str,
     init: &str,
-    config_dir: &Path,
 ) -> Result<(PathBuf, Vec<PathBuf>)> {
-    let init_path = datamile_fs::resolve_path(init, config_dir)
-        .canonicalize()
-        .with_context(|| {
-            format!("d.media '{media_type}' init is not a directory: {init}")
-        })?;
+    let init_path = admit_init(media_type, init)?;
 
-    let selected = engine.select_media_roots(media_type, &init_path)?;
+    let selected = engine.select_media_roots(media_type, &init_path, &init_path)?;
 
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut dirs = Vec::new();
     for raw in selected {
-        let dir = PathBuf::from(&raw)
-            .canonicalize()
-            .with_context(|| format!("selected root vanished: {raw}"))?;
-        if !dir.is_dir() {
-            bail!(
-                "d.media '{media_type}' selected a non-directory: {}",
-                dir.display()
-            );
-        }
+        let dir = admit_selected_root(media_type, &raw)?;
         if seen.insert(dir.clone()) {
             dirs.push(dir);
         }

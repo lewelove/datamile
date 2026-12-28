@@ -27,7 +27,7 @@ INIT_RUNS = (INIT_RUNS or 0) + 1
 local runs = 0
 
 local album = d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
 })

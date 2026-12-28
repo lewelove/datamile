@@ -287,7 +287,7 @@ fn compile_writes_absolute_node_paths() {
 d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
 
 local item = d.node("item", {{
-    select = function(_ctx) return {{ "01.flac", "../shared.flac" }} end,
+    select = function(ctx) return {{ ctx.path .. "/01.flac", ctx.path .. "/../shared.flac" }} end,
 }})
 
 local album = d.media("album", {{

@@ -266,14 +266,17 @@ fn compile_root_impl(
     // Held until this function returns, `?` included: a lock is never an input.
     let _compile_guard = engine.compile_guard()?;
 
-    let compile_fn: mlua::Function =
-        engine.lua.globals().get("__DATAMILE_COMPILE_ROOT")?;
-    let lua_value: mlua::Value =
-        compile_fn.call((media_type, root_canon.to_string_lossy()))?;
+    let lua_value: mlua::Value = engine.with_working_dir(&root_canon, || {
+        let compile_fn: mlua::Function =
+            engine.lua.globals().get("__DATAMILE_COMPILE_ROOT")?;
+
+        Ok(compile_fn.call((media_type, root_canon.to_string_lossy()))?)
+    })?;
     let image_tree = if let mlua::Value::Table(root) = &lua_value {
         apply_node_sorts(root)?;
         reject_non_finite_tags(root)?;
-        take_images(root).context("Compiled root is not a valid lock entity")?
+        let owner = format!("d.media '{media_type}'");
+        take_images(root, &owner).context("Compiled root is not a valid lock entity")?
     } else {
         ImageTree::default()
     };
@@ -302,6 +305,7 @@ fn compile_root_impl(
         },
         image_tree,
     )?;
+    external_deps.sort();
     let lock = LockFile {
         media_type: media_type.to_string(),
         entity,
@@ -350,17 +354,17 @@ struct ImageTree {
 /// One validated image spec, before its sources are rendered.
 struct ParsedImage {
     edit: Option<ImageSpec>,
-    sources: Vec<String>,
+    sources: Vec<PathBuf>,
 }
 
 /// Reads and removes one entity's `images` tree from Lua.
 ///
 /// The `images` key is cleared at every level, so the typed decode never sees
 /// a spec table. Validation runs here and keeps the messages the tests pin.
-fn take_images(entity: &mlua::Table) -> mlua::Result<ImageTree> {
+fn take_images(entity: &mlua::Table, owner: &str) -> mlua::Result<ImageTree> {
     let images = match entity.get::<mlua::Value>("images")? {
         mlua::Value::Nil => BTreeMap::new(),
-        mlua::Value::Table(table) => parse_image_namespaces(&table)?,
+        mlua::Value::Table(table) => parse_image_namespaces(&table, owner)?,
         other => {
             return Err(mlua::Error::runtime(format!(
                 "'images' must be a table, got {}",
@@ -374,9 +378,10 @@ fn take_images(entity: &mlua::Table) -> mlua::Result<ImageTree> {
     if let Some(node_table) = entity.get::<Option<mlua::Table>>("nodes")? {
         for pair in node_table.pairs::<String, mlua::Table>() {
             let (name, items) = pair?;
+            let child_owner = format!("d.node '{name}'");
             let mut children = Vec::new();
             for item in items.sequence_values::<mlua::Table>() {
-                children.push(take_images(&item?)?);
+                children.push(take_images(&item?, &child_owner)?);
             }
             nodes.insert(name, children);
         }
@@ -385,10 +390,24 @@ fn take_images(entity: &mlua::Table) -> mlua::Result<ImageTree> {
     Ok(ImageTree { images, nodes })
 }
 
+/// Names one image field in a validation error: the declaration owner and the
+/// image namespace.
+struct ImageLabel<'a> {
+    owner: &'a str,
+    namespace: &'a str,
+}
+
+impl ImageLabel<'_> {
+    fn error(&self, detail: &str) -> mlua::Error {
+        mlua::Error::runtime(format!("image '{}': {detail}", self.namespace))
+    }
+}
+
 /// Reads every image namespace in name order, so two bad specs always report
 /// the same one.
 fn parse_image_namespaces(
     table: &mlua::Table,
+    owner: &str,
 ) -> mlua::Result<BTreeMap<String, Vec<ParsedImage>>> {
     let mut namespaces = Vec::new();
     for pair in table.pairs::<String, mlua::Value>() {
@@ -398,7 +417,11 @@ fn parse_image_namespaces(
 
     let mut parsed = BTreeMap::new();
     for (namespace, value) in namespaces {
-        parsed.insert(namespace.clone(), parse_image_specs(value, &namespace)?);
+        let label = ImageLabel {
+            owner,
+            namespace: &namespace,
+        };
+        parsed.insert(namespace.clone(), parse_image_specs(value, &label)?);
     }
 
     Ok(parsed)
@@ -407,33 +430,32 @@ fn parse_image_namespaces(
 /// Reads one namespace: a single spec table or a list of them.
 fn parse_image_specs(
     value: mlua::Value,
-    namespace: &str,
+    label: &ImageLabel<'_>,
 ) -> mlua::Result<Vec<ParsedImage>> {
     let mlua::Value::Table(table) = value else {
-        return Err(mlua::Error::runtime(format!(
-            "image '{namespace}': expected table"
-        )));
+        return Err(label.error("expected table"));
     };
 
     if !is_sequence(&table)? {
-        return Ok(vec![parse_image_spec(&table, namespace)?]);
+        return Ok(vec![parse_image_spec(&table, label)?]);
     }
 
     let mut specs = Vec::new();
     for item in table.sequence_values::<mlua::Value>() {
         let mlua::Value::Table(spec) = item? else {
-            return Err(mlua::Error::runtime(format!(
-                "image '{namespace}': expected table"
-            )));
+            return Err(label.error("expected table"));
         };
-        specs.push(parse_image_spec(&spec, namespace)?);
+        specs.push(parse_image_spec(&spec, label)?);
     }
 
     Ok(specs)
 }
 
 /// Reads one spec table and validates its fields.
-fn parse_image_spec(table: &mlua::Table, namespace: &str) -> mlua::Result<ParsedImage> {
+fn parse_image_spec(
+    table: &mlua::Table,
+    label: &ImageLabel<'_>,
+) -> mlua::Result<ParsedImage> {
     let mut edit = None;
     let mut sources = None;
     let mut unknown = Vec::new();
@@ -449,21 +471,20 @@ fn parse_image_spec(table: &mlua::Table, namespace: &str) -> mlua::Result<Parsed
 
     if let Some(key) = unknown.first() {
         return match key.as_str() {
-            "fit" | "filter" => Err(mlua::Error::runtime(format!(
-                "image '{namespace}': top-level '{key}' must be moved inside 'edit'"
-            ))),
-            other => Err(mlua::Error::runtime(format!(
-                "image '{namespace}': unknown key '{other}'"
-            ))),
+            "fit" | "filter" => {
+                Err(label
+                    .error(&format!("top-level '{key}' must be moved inside 'edit'")))
+            }
+            other => Err(label.error(&format!("unknown key '{other}'"))),
         };
     }
 
     let edit = match edit {
-        Some(value) => Some(parse_edit(value, namespace)?),
+        Some(value) => Some(parse_edit(value, label.namespace)?),
         None => None,
     };
     let sources = match sources {
-        Some(value) => parse_sources(value, namespace)?,
+        Some(value) => parse_sources(value, label)?,
         None => Vec::new(),
     };
 
@@ -583,21 +604,19 @@ fn parse_fit(value: mlua::Value, namespace: &str) -> mlua::Result<(FitMode, u32,
 }
 
 /// Reads `sources`: a path, a list of paths, or an empty list.
-fn parse_sources(value: mlua::Value, namespace: &str) -> mlua::Result<Vec<String>> {
-    let invalid = || {
-        mlua::Error::runtime(format!(
-            "image '{namespace}': 'sources' must be a string or list of strings"
-        ))
-    };
+///
+/// A non-empty source must be absolute after expanding a leading tilde. A
+/// relative source fails and names the owner, namespace, and raw path.
+fn parse_sources(
+    value: mlua::Value,
+    label: &ImageLabel<'_>,
+) -> mlua::Result<Vec<PathBuf>> {
+    let invalid = || label.error("'sources' must be a string or list of strings");
 
     match value {
         mlua::Value::String(text) => {
-            let path = text.to_str()?.to_string();
-            if path.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Ok(vec![path])
-            }
+            let path = text.to_str()?;
+            Ok(admit_source(&path, label)?.into_iter().collect())
         }
         mlua::Value::Table(table) => {
             if !is_sequence(&table)? {
@@ -609,14 +628,31 @@ fn parse_sources(value: mlua::Value, namespace: &str) -> mlua::Result<Vec<String
                 let Some(path) = string_value(&item?)? else {
                     return Err(invalid());
                 };
-                if !path.is_empty() {
-                    sources.push(path);
+                if let Some(source) = admit_source(&path, label)? {
+                    sources.push(source);
                 }
             }
             Ok(sources)
         }
         _ => Err(invalid()),
     }
+}
+
+/// Admits one non-empty image source path, or skips an empty one.
+fn admit_source(raw: &str, label: &ImageLabel<'_>) -> mlua::Result<Option<PathBuf>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    let expanded = datamile_fs::expand_path(raw);
+    if !expanded.is_absolute() {
+        return Err(mlua::Error::runtime(format!(
+            "{} image '{}' source must be an absolute path: {raw}",
+            label.owner, label.namespace
+        )));
+    }
+
+    Ok(Some(expanded))
 }
 
 /// A Lua table is a sequence when it holds only the keys `1..=#table`.
@@ -656,8 +692,8 @@ fn integer_value(value: &mlua::Value) -> Option<i64> {
     }
 }
 
-/// What every image render needs: the entity dir the sources resolve against,
-/// the master cache, and the external dependencies collected so far.
+/// What every image render needs: the Entity root for dependency checks, the
+/// master cache, and the external dependencies collected so far.
 struct RenderCtx<'a> {
     root: &'a Path,
     cache_root: &'a Path,
@@ -670,13 +706,8 @@ fn render_entries(
     parsed: &ParsedImage,
 ) -> Result<Vec<ImageEntry>> {
     let mut entries = Vec::new();
-    for raw in &parsed.sources {
-        let target = if Path::new(raw).is_absolute() {
-            PathBuf::from(raw)
-        } else {
-            ctx.root.join(raw)
-        };
-        let Ok(canonical) = target.canonicalize() else {
+    for source in &parsed.sources {
+        let Ok(canonical) = source.canonicalize() else {
             continue;
         };
         if !canonical.is_file() {
@@ -700,12 +731,8 @@ fn render_entries(
             }
         };
 
-        let path_for_json = canonical.strip_prefix(ctx.root).map_or_else(
-            |_| canonical.to_string_lossy().to_string(),
-            |rel| rel.to_string_lossy().to_string(),
-        );
         if !canonical.starts_with(ctx.root) && !ctx.deps.contains(&canonical) {
-            ctx.deps.push(canonical);
+            ctx.deps.push(canonical.clone());
         }
 
         entries.push(ImageEntry {
@@ -718,7 +745,7 @@ fn render_entries(
             }),
             source: ImageSource {
                 file: ImageSourceFile {
-                    path: path_for_json,
+                    path: canonical,
                     byte_size: master.source_byte_size,
                     mtime: master.source_mtime,
                 },

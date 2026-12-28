@@ -101,7 +101,10 @@ fn compile_emits_physical_and_virtual_nodes_and_images() -> Result<()> {
 
     let image = &album["images"]["main"][0];
     assert!(image["source"]["file"].get("hash").is_none());
-    assert_eq!(image["source"]["file"]["path"], json!("cover.png"));
+    assert_eq!(
+        image["source"]["file"]["path"],
+        json!(root.canonicalize()?.join("cover.png").to_string_lossy())
+    );
     assert!(image["address"].as_str().is_some_and(|a| a.len() == 16));
 
     Ok(())
@@ -361,7 +364,7 @@ fn compile_stores_absolute_paths_for_outside_and_symlinked_nodes() -> Result<()>
         r#"
         d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
         local item = d.node("item", {{
-            select = function(_ctx) return {{ "../shared.flac", "link.flac" }} end,
+            select = function(ctx) return {{ ctx.path .. "/../shared.flac", ctx.path .. "/link.flac" }} end,
         }})
         local album = d.media("album", {{
             init = "{lib}",
@@ -623,7 +626,7 @@ fn node_sort_ties_physical_nodes_by_natural_path() -> Result<()> {
     let env = node_sort_run(
         r#"
         local item = d.node("item", {
-            select = function(_ctx) return { "10.flac", "2.flac" } end,
+            select = function(ctx) return { ctx.path .. "/10.flac", ctx.path .. "/2.flac" } end,
             sort = function(_ctx) return nil end,
         })
         item.tag("title", function(ctx) return d.fs.basename(ctx.location.path) end)
@@ -661,18 +664,18 @@ fn node_sort_ties_keep_virtual_select_order() -> Result<()> {
 fn node_sort_breaks_mixed_node_ties_deterministically() -> Result<()> {
     for (order, expected) in [
         (
-            r#""10.flac", { t = "v1" }, "2.flac", { t = "v2" }"#,
+            r#"ctx.path .. "/10.flac", { t = "v1" }, ctx.path .. "/2.flac", { t = "v2" }"#,
             ["2.flac", "10.flac", "v1", "v2"],
         ),
         (
-            r#"{ t = "v2" }, "2.flac", { t = "v1" }, "10.flac""#,
+            r#"{ t = "v2" }, ctx.path .. "/2.flac", { t = "v1" }, ctx.path .. "/10.flac""#,
             ["2.flac", "10.flac", "v2", "v1"],
         ),
     ] {
         let env = node_sort_run(&format!(
             r#"
             local item = d.node("item", {{
-                select = function(_ctx) return {{ {order} }} end,
+                select = function(ctx) return {{ {order} }} end,
                 sort = function(_ctx) return 0 end,
             }})
             item.tag("title", function(ctx)
@@ -793,6 +796,83 @@ fn node_sort_rejects_invalid_keys_loudly() -> Result<()> {
         let err = compile_lock(&env).expect_err(case);
         let message = err.to_string();
         assert!(message.contains("node 'item'"), "{case}: {message}");
+    }
+
+    Ok(())
+}
+
+/// Discovery refuses a relative `init` and a relative root `select` result,
+/// even when the path exists beside the config directory.
+///
+/// This catches a load that resolves those paths through a hidden base.
+#[test]
+fn discovery_refuses_relative_init_and_selected_roots() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(
+        r#"
+        d.config({ storage = { cache = "../cache" }, mpd = { enabled = false } })
+        d.media("album", {
+            init = "../library",
+            select = function() return {} end,
+            id = function() return "x" end,
+        })
+        "#,
+    )?;
+    let Err(error) = media::media_engine(&env) else {
+        panic!("a relative init must fail");
+    };
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("init must be an absolute path: ../library"),
+        "{message}"
+    );
+
+    let env = TestEnv::blank()?;
+    env.add_album("A", &[])?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        d.media("album", {{
+            init = "{lib}",
+            select = function() return {{ "library/A" }} end,
+            id = function() return "x" end,
+        }})
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    let Err(error) = media::media_engine(&env) else {
+        panic!("a relative selected root must fail");
+    };
+    let message = format!("{error:#}");
+    for part in ["d.media 'album'", "select", "library/A"] {
+        assert!(message.contains(part), "'{part}' missing from: {message}");
+    }
+
+    Ok(())
+}
+
+/// A relative Node `select` path fails the compile and names the Node owner,
+/// the hook, and the raw path.
+///
+/// This catches a Node target that quietly joins the Entity root.
+#[test]
+fn relative_node_select_path_fails_the_compile() -> Result<()> {
+    let env = node_sort_run(
+        r#"
+        local item = d.node("item", {
+            select = function() return { "01.flac" } end,
+        })
+        "#,
+    )?;
+    env.write("library/A/01.flac", "audio")?;
+
+    let Err(error) = compile_lock(&env) else {
+        panic!("a relative Node path must fail");
+    };
+    let message = format!("{error:#}");
+    for part in ["d.node 'item'", "select", "01.flac"] {
+        assert!(message.contains(part), "'{part}' missing from: {message}");
     }
 
     Ok(())

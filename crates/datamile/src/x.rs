@@ -80,6 +80,7 @@ impl XArgs {
         let matches = matches.clone();
 
         tokio::task::spawn_blocking(move || {
+            let working_dir = crate::process_working_dir()?;
             let mut client = ControlClient::connect()?;
             let session = client.open_session()?;
             let config_path = PathBuf::from(&session.config_path);
@@ -98,9 +99,12 @@ impl XArgs {
             };
 
             let host: Arc<dyn MpdHost> = ControlMpdHost::new(client);
-            let result = loaded
-                .vm
-                .execute_action_with_host(&name, &input, Some(&host));
+            let result = loaded.vm.execute_action_with_host(
+                &name,
+                &input,
+                Some(&host),
+                &working_dir,
+            );
             if let Err(error) = result {
                 eprintln!("error: {error:#}");
                 return Ok(ExitCode::FAILURE);

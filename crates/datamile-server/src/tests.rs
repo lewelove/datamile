@@ -137,7 +137,7 @@ const TEST_CONFIG: &str = "
      mpd = { enabled = false },
  })
  d.media(\"album\", {
-     init = \"../library\",
+     init = d.fs.joinpath(REGISTRY.config_dir, \"../library\"),
      select = function() return {} end,
      id = function() return \"x\" end,
  })
@@ -588,7 +588,7 @@ d.config({
     mpd = { enabled = false, music_directory = "../library" },
 })
 d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function() return {} end,
     id = function() return "x" end,
 })
@@ -613,12 +613,12 @@ d.config({
     mpd = { enabled = false, music_directory = "../library" },
 })
 d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function() return {} end,
     id = function() return "x" end,
 })
 d.media("book", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function() return {} end,
     id = function() return "x" end,
 })

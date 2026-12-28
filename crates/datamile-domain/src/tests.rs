@@ -168,15 +168,15 @@ fn media_state(f: &Fixture) -> (MediaState, LogicManifest) {
     let (engine, _evaluated) = engine_and_data(&f.config);
     let media = read_media_manifest(&engine).expect("media manifest");
     validate_media_schema(&media).expect("schema");
-    let roots = discover_roots(&engine, &media, f.config.parent().expect("dir"))
-        .expect("discovery")
-        .roots;
+    let roots = discover_roots(&engine, &media).expect("discovery").roots;
+    let inits = crate::schema::media_inits(&media).expect("media inits");
 
     let state = MediaState {
         config_path: f.config.clone(),
         config_dir: f.config.parent().expect("dir").to_path_buf(),
         cache_root: f.cache.clone(),
         media,
+        inits,
         roots,
         mpd: datamile_mpd::MpdConfig {
             music_directory: Some(f.lib.to_string_lossy().to_string()),
@@ -229,7 +229,7 @@ fn compile_records_an_outside_node_as_a_dependency() {
             r#"
 d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
 local item = d.node("item", {{
-    select = function(_ctx) return {{ "../shared.flac" }} end,
+    select = function(ctx) return {{ ctx.path .. "/../shared.flac" }} end,
 }})
 local album = d.media("album", {{
     init = "{lib}",
@@ -425,7 +425,7 @@ fn discovery_allows_two_types_in_one_directory() {
 
     let engine = engine_for(&config);
     let media = read_media_manifest(&engine).expect("manifest");
-    let discovery = discover_roots(&engine, &media, root.path()).expect("shared dir ok");
+    let discovery = discover_roots(&engine, &media).expect("shared dir ok");
 
     assert_eq!(discovery.roots.len(), 2, "both media types keep the dir");
     assert_eq!(discovery.roots[0].media_type, "album");
@@ -466,7 +466,7 @@ fn discovery_allows_cross_type_nesting() {
 
     let engine = engine_for(&config);
     let media = read_media_manifest(&engine).expect("manifest");
-    let discovery = discover_roots(&engine, &media, root.path()).expect("nesting ok");
+    let discovery = discover_roots(&engine, &media).expect("nesting ok");
 
     assert_eq!(discovery.roots.len(), 2);
     assert_eq!(discovery.roots[0].media_type, "movie");
@@ -1144,7 +1144,10 @@ fn record_roots_writes_a_whole_batch() {
             let files = walk_files(&dir).expect("walk");
             crate::deps::StateEntry {
                 dir,
-                files,
+                files: crate::stat::RootStateFiles {
+                    files,
+                    missing: BTreeSet::new(),
+                },
                 lock_stat: FileStat::default(),
             }
         })
@@ -1223,7 +1226,10 @@ fn concurrent_state_writers_do_not_lose_entries() {
                         "album",
                         vec![crate::deps::StateEntry {
                             dir: dir.clone(),
-                            files,
+                            files: crate::stat::RootStateFiles {
+                                files,
+                                missing: BTreeSet::new(),
+                            },
                             lock_stat,
                         }],
                     )
@@ -1261,8 +1267,7 @@ fn discovery_rejects_nested_roots_within_one_media_type() {
 
     let engine = engine_for(&config);
     let media = read_media_manifest(&engine).expect("manifest");
-    let err =
-        discover_roots(&engine, &media, root.path()).expect_err("nesting must fail");
+    let err = discover_roots(&engine, &media).expect_err("nesting must fail");
     assert!(err.to_string().contains("nest"), "unexpected: {err}");
 }
 
@@ -1291,8 +1296,7 @@ fn discovery_allows_pruned_nested_roots() {
 
     let engine = engine_for(&config);
     let media = read_media_manifest(&engine).expect("manifest");
-    let discovery =
-        discover_roots(&engine, &media, root.path()).expect("pruned discovery");
+    let discovery = discover_roots(&engine, &media).expect("pruned discovery");
 
     assert_eq!(discovery.roots.len(), 1, "only the outer entity is a root");
 }
@@ -1675,4 +1679,404 @@ fn config_only_load_skips_media_schema_and_discovery() {
         .err()
         .expect("discovered load validates the media schema");
     assert!(error.to_string().contains("select"), "{error}");
+}
+
+/// A leading tilde in `init` expands to the home directory and canonicalizes.
+///
+/// This catches discovery that treats `~` as a plain relative path.
+#[test]
+fn discovery_accepts_a_tilde_init() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    if !home.is_dir() {
+        return;
+    }
+
+    let dir = TempDir::new().expect("temp dir");
+    let config = dir.path().join("config/init.lua");
+    write(
+        &config,
+        r#"
+        d.config({ mpd = { enabled = false } })
+        d.media("album", {
+            init = "~",
+            select = function() return {} end,
+            id = function() return "x" end,
+        })
+        "#,
+    );
+
+    let loaded = crate::load::load_discovered(&config).expect("tilde init must load");
+    assert_eq!(
+        loaded.state.init_dirs(),
+        vec![home.canonicalize().expect("canonical home")]
+    );
+}
+
+/// Selected roots canonicalize before deduplication, so symlink aliases of one
+/// directory collapse to one root.
+///
+/// This catches a discovery set that keeps two entries for one real path.
+#[test]
+fn discovery_canonicalizes_selected_roots_before_dedup() {
+    let dir = TempDir::new().expect("temp dir");
+    let library = dir.path().join("library");
+    let root = library.join("A");
+    std::fs::create_dir_all(&root).expect("library root");
+    std::os::unix::fs::symlink(&root, library.join("alias")).expect("symlink root");
+    let config = dir.path().join("config/init.lua");
+    write(
+        &config,
+        &format!(
+            r#"
+            d.config({{ mpd = {{ enabled = false }} }})
+            d.media("album", {{
+                init = "{}",
+                select = function(dir)
+                    return {{ dir .. "/alias", dir .. "/A" }}
+                end,
+                id = function() return "x" end,
+            }})
+            "#,
+            library.display()
+        ),
+    );
+
+    let loaded = crate::load::load_discovered(&config).expect("discovery");
+    assert_eq!(loaded.state.roots.len(), 1);
+    assert_eq!(
+        loaded.state.roots[0].dir,
+        root.canonicalize().expect("canonical root")
+    );
+}
+
+/// A physical Node context path equals its canonical Location path, and a
+/// virtual Node inherits the parent canonical path.
+///
+/// This catches a context that keeps a raw item path or copies a raw parent
+/// path into a virtual Node.
+#[test]
+fn node_context_path_is_canonical_and_virtual_inherits_parent() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local item = d.node("item", {{
+                select = function(ctx) return {{ ctx.path .. "/01.flac" }} end,
+            }})
+            item.tag("seen_path", function(ctx) return ctx.path end)
+            local virt = d.node("virt", {{
+                select = function() return {{ {{}} }} end,
+            }})
+            virt.tag("seen_path", function(ctx) return ctx.path end)
+            local album = d.media("album", {{
+                init = "{}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+                nodes = {{ "item", "virt" }},
+            }})
+            "#,
+            f.cache.display(),
+            f.lib.display()
+        ),
+    );
+
+    let engine = engine_for(&f.config);
+    let compiled = compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None)
+        .expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let root = f
+        .lib
+        .join("A")
+        .canonicalize()
+        .expect("canonical entity root");
+
+    let item = &lock["album"]["nodes"]["item"][0];
+    let location = item["location"]["path"].clone();
+    assert_eq!(location, json!(root.join("01.flac").to_string_lossy()));
+    assert_eq!(item["tags"]["seen_path"], location);
+
+    let virt = &lock["album"]["nodes"]["virt"][0];
+    assert!(virt.get("location").is_none());
+    assert_eq!(virt["tags"]["seen_path"], json!(root.to_string_lossy()));
+}
+
+/// Ingest canonicalizes stored Entity and image source paths before keeping
+/// them in the record and the owner lookup.
+///
+/// This catches a stored symlink alias that leaks into the index key or the
+/// image rebuild source.
+#[test]
+fn ingest_canonicalizes_entity_location_and_image_source() {
+    let (f, _lock, media) = compiled_album();
+    let vm = engine_for(&f.config);
+    let schema = media.roots.get("album").expect("album schema");
+    let root = f.lib.join("A");
+    let real_root = root.canonicalize().expect("canonical entity root");
+    let link = f.lib.join("alias");
+    std::os::unix::fs::symlink(&root, &link).expect("symlink entity root");
+    let cover = root.join("cover.png");
+    write(&cover, "image bytes");
+    let link_cover = f.lib.join("cover-link.png");
+    std::os::unix::fs::symlink(&cover, &link_cover).expect("symlink cover");
+
+    let raw = format!(
+        r#"{{"album":{{"id":"x","location":{{"kind":"dir","path":"{}"}},"images":{{"main":[{{"address":"abc","width":1,"height":1,"source":{{"file":{{"path":"{}","byte_size":1,"mtime":1}}}}}}]}}}}}}"#,
+        link.display(),
+        link_cover.display()
+    );
+    let parsed = crate::ingest::parse_lock("album", Arc::from(raw), schema, &vm)
+        .expect("parse")
+        .expect("entity");
+
+    assert_eq!(parsed.entity.path, real_root);
+    assert_eq!(parsed.entity.locations[0].path, real_root);
+    assert_eq!(
+        parsed.images[0].source,
+        cover.canonicalize().expect("canonical cover")
+    );
+}
+
+/// Configuration evaluation and a required chunk read relative `d.fs` paths
+/// from the canonical configuration directory.
+///
+/// This catches a config load that leaves the VM working directory at the
+/// process directory.
+#[test]
+fn config_evaluation_resolves_relative_reads_from_the_config_dir() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let config_dir = f.config.parent().expect("config dir");
+    write(&config_dir.join("config-note.txt"), "config");
+    write(
+        &config_dir.join("helper.lua"),
+        r#"
+        local note = d.fs.read("config-note.txt")
+        return note .. "-helper"
+        "#,
+    );
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local loaded = d.fs.read("config-note.txt") .. "|" .. require("helper")
+            local album = d.media("album", {{
+                init = "{}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+            }})
+            album.tag("loaded", function() return loaded end)
+            "#,
+            f.cache.display(),
+            f.lib.display()
+        ),
+    );
+
+    let engine = engine_for(&f.config);
+    let compiled = compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None)
+        .expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    assert_eq!(
+        lock["album"]["tags"]["loaded"],
+        json!("config|config-helper")
+    );
+}
+
+/// Media root `select` runs with the canonical `init` directory as its working
+/// directory, so a relative `d.fs.abspath` resolves from it.
+///
+/// This catches discovery that runs `select` from the process directory.
+#[test]
+fn media_root_select_runs_from_the_canonical_init_dir() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local album = d.media("album", {{
+                init = "{}",
+                select = function() return {{ d.fs.abspath("A") }} end,
+                id = function() return "a" end,
+            }})
+            "#,
+            f.cache.display(),
+            f.lib.display()
+        ),
+    );
+
+    let (state, _) = media_state(&f);
+    assert_eq!(state.roots.len(), 1);
+    assert_eq!(
+        state.roots[0].dir,
+        f.lib.join("A").canonicalize().expect("canonical root")
+    );
+}
+
+/// Root and Node hooks read relative `d.fs` paths from the canonical Entity
+/// root, including a Node whose file lives in a subdirectory.
+///
+/// This catches a Node scope that sets its working directory to the Node file
+/// or leaves the root scope's base behind.
+#[test]
+fn entity_and_node_hooks_read_from_the_entity_root() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    write(&f.lib.join("A/note.txt"), "root");
+    write(&f.lib.join("A/sub/note.txt"), "sub");
+    write(&f.lib.join("A/sub/track.flac"), "audio");
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local track = d.node("track", {{
+                select = function() return {{ d.fs.abspath("sub/track.flac") }} end,
+            }})
+            track.tag("note", function() return d.fs.read("note.txt") end)
+            local album = d.media("album", {{
+                init = "{}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+                nodes = {{ "track" }},
+            }})
+            album.tag("note", function() return d.fs.read("note.txt") end)
+            "#,
+            f.cache.display(),
+            f.lib.display()
+        ),
+    );
+
+    let engine = engine_for(&f.config);
+    let compiled = compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None)
+        .expect("compile");
+    let lock: Value = serde_json::from_str(&compiled.lock_json).expect("json");
+    let root = f
+        .lib
+        .join("A")
+        .canonicalize()
+        .expect("canonical entity root");
+
+    assert_eq!(lock["album"]["tags"]["note"], json!("root"));
+    let track = &lock["album"]["nodes"]["track"][0];
+    assert_eq!(track["tags"]["note"], json!("root"));
+    assert_eq!(
+        track["location"]["path"],
+        json!(root.join("sub/track.flac").to_string_lossy())
+    );
+}
+
+/// Relative missing reads record canonical-prefix absolute paths in sorted
+/// order.
+///
+/// This catches dependency paths that keep a relative or symlink form, or an
+/// unsorted dependency list.
+#[test]
+fn relative_missing_reads_record_sorted_canonical_prefix_paths() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let external = f.lib.parent().expect("temp root").join("external");
+    let canonical_external = external.canonicalize().expect("canonical external");
+    std::os::unix::fs::symlink(&external, f.lib.join("ext-link")).expect("symlink");
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local album = d.media("album", {{
+                init = "{}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+            }})
+            album.tag("optional", function()
+                d.fs.read_toml("../ext-link/zzz.toml")
+                d.fs.read_toml("../ext-link/aaa.toml")
+                return "checked"
+            end)
+            "#,
+            f.cache.display(),
+            f.lib.display()
+        ),
+    );
+
+    let engine = engine_for(&f.config);
+    let compiled = compile_root(&engine, "album", &f.lib.join("A"), &f.cache, None)
+        .expect("compile");
+
+    assert_eq!(
+        compiled.dependencies,
+        vec![
+            canonical_external.join("aaa.toml"),
+            canonical_external.join("zzz.toml"),
+        ]
+    );
+}
+
+/// A missing external read records its resolved absolute path, and the root
+/// recompiles when that file first appears.
+///
+/// This catches a missing dependency that is forgotten after the pass, so a
+/// later file creation never dirties the root.
+#[test]
+fn missing_external_dependency_recompiles_when_it_appears() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let missing = f
+        .lib
+        .parent()
+        .expect("temp root")
+        .join("external/optional.toml");
+    assert!(!missing.exists());
+    write(
+        &f.config,
+        &format!(
+            r#"
+            d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+            local album = d.media("album", {{
+                init = "{}",
+                select = function(dir) return d.fs.roots(dir, "album.toml") end,
+                id = function() return "a" end,
+            }})
+            album.tag("optional", function()
+                local value = d.fs.read_toml("{}")
+                return value and value.optional or "absent"
+            end)
+            "#,
+            f.cache.display(),
+            f.lib.display(),
+            missing.display()
+        ),
+    );
+
+    let shared = shared_for(&f);
+    let (first, _) = pass(&shared, &UpdateScope::All, ForceMode::Force);
+    assert_eq!(first.added, 1, "{first:?}");
+    let lock = read_lock(&lock_path(&f.lib, "A"));
+    assert_eq!(lock["album"]["tags"]["optional"], json!("absent"));
+
+    let states = load_state(&state_file(&f, "album", &f.lib)).expect("state");
+    let entry = states.values().next().expect("state entry");
+    assert!(
+        entry.missing.contains(&missing),
+        "missing dependency recorded: {:?}",
+        entry.missing
+    );
+
+    let (clean, _) = pass(&shared, &UpdateScope::All, ForceMode::Preserve);
+    assert_eq!(clean.unchanged, 1, "{clean:?}");
+
+    write(&missing, "optional = \"present\"\n");
+    let (changed, _) = pass(&shared, &UpdateScope::All, ForceMode::Preserve);
+    assert_eq!(
+        changed.updated, 1,
+        "a missing dependency appearing must recompile: {changed:?}"
+    );
+    let lock = read_lock(&lock_path(&f.lib, "A"));
+    assert_eq!(lock["album"]["tags"]["optional"], json!("present"));
 }

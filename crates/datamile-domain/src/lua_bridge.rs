@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use datamile_images::ImageError;
@@ -26,9 +26,10 @@ pub(crate) fn register_native_helpers(engine: &MediaVm) -> Result<()> {
     let dir_fn = lua.create_function(|lua, root: String| dir_location(lua, &root))?;
     lua.globals().set("__DATAMILE_DIR_LOCATION", dir_fn)?;
 
-    let node_fn = lua.create_function(|lua, (root, raw): (String, String)| {
-        node_location(lua, &root, &raw)
-    })?;
+    let node_fn =
+        lua.create_function(|lua, (root, raw, node_name): (String, String, String)| {
+            node_location(lua, &root, &raw, &node_name)
+        })?;
     lua.globals().set("__DATAMILE_NODE_LOCATION", node_fn)?;
 
     let datamile: Table = lua.globals().get("datamile")?;
@@ -93,15 +94,6 @@ fn probe_image(path: &Path, cache_root: &Path) -> Result<Option<ImageInfo>> {
     }
 }
 
-fn resolve_target(root: &Path, raw: &str) -> PathBuf {
-    let expanded = datamile_fs::expand_path(raw);
-    if expanded.is_absolute() {
-        expanded
-    } else {
-        root.join(expanded)
-    }
-}
-
 fn mtime_seconds(meta: &std::fs::Metadata) -> u64 {
     datamile_fs::file_meta(meta).map_or(0, |m| m.mtime)
 }
@@ -118,14 +110,27 @@ fn dir_location(lua: &Lua, root: &str) -> mlua::Result<Value> {
 
 /// Resolves one `select` result and returns `{ path, location }`, or `nil` when
 /// the target no longer exists.
-fn node_location(lua: &Lua, root: &str, raw: &str) -> mlua::Result<Value> {
+///
+/// The path must be absolute after expanding a leading tilde. A relative path
+/// fails and names the Node owner, `select`, and the raw path.
+fn node_location(
+    lua: &Lua,
+    root: &str,
+    raw: &str,
+    node_name: &str,
+) -> mlua::Result<Value> {
     let root_path = datamile_fs::expand_path(root);
     let root_canon = root_path
         .canonicalize()
         .unwrap_or_else(|_| root_path.clone());
-    let target = resolve_target(&root_path, raw);
+    let expanded = datamile_fs::expand_path(raw);
+    if !expanded.is_absolute() {
+        return Err(mlua::Error::runtime(format!(
+            "d.node '{node_name}' select must return an absolute path: {raw}"
+        )));
+    }
 
-    let Ok(canonical) = target.canonicalize() else {
+    let Ok(canonical) = expanded.canonicalize() else {
         return Ok(Value::Nil);
     };
     let Ok(meta) = std::fs::metadata(&canonical) else {

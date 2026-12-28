@@ -17,7 +17,7 @@ local function image_file(dir, name)
 end
 
 local album = d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir)
         return d.fs.roots(dir, "album.toml")
     end,
@@ -45,7 +45,7 @@ album.image("wide", function(ctx)
 end)
 
 local book = d.media("book", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir)
         return d.fs.roots(dir, "book.toml")
     end,

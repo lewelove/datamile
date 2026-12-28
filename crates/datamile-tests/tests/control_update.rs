@@ -304,7 +304,7 @@ d.config({{
     mpd = {{ enabled = false }},
 }})
 local album = d.media("album", {{
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(_ctx)
         d.system({{ "sh", "-c", "touch '{}' && sleep 0.5" }})
@@ -389,7 +389,7 @@ d.config({{
     mpd = {{ enabled = false }},
 }})
 local album = d.media("album", {{
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(_ctx)
         d.system({{ "sh", "-c", "touch '{}' && sleep 0.6 && touch '{}'" }})

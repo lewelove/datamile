@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use mlua::Table;
 
-use crate::tests::lua;
+use crate::tests::{lua, path_string};
 
 fn trimmed(value: &str) -> &str {
     value.trim()
@@ -331,6 +331,47 @@ fn cwd_sets_the_working_directory() {
         )
         .eval();
     assert!(missing.is_err(), "a missing cwd must fail to spawn");
+}
+
+/// The child working directory defaults to the execution working directory,
+/// and a relative or blank `cwd` follows the same base.
+///
+/// This catches a child that inherits the process directory after a host set
+/// another execution working directory.
+#[test]
+fn cwd_defaults_to_the_execution_working_directory() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let work = dir.path().canonicalize().expect("canonical temp dir");
+    std::fs::create_dir(work.join("sub")).expect("create sub dir");
+
+    let lua = lua();
+    crate::set_working_dir(&lua, &work).expect("set working dir");
+
+    let cases = [
+        (r#"return d.system({ "pwd" }).stdout"#, path_string(&work)),
+        (
+            r#"return d.system({ "pwd" }, { cwd = "sub" }).stdout"#,
+            path_string(&work.join("sub")),
+        ),
+        (
+            r#"return d.system({ "pwd" }, { cwd = "sub/.." }).stdout"#,
+            path_string(&work),
+        ),
+        (
+            r#"return d.system({ "pwd" }, { cwd = "" }).stdout"#,
+            path_string(&work),
+        ),
+    ];
+
+    for (code, expected) in cases {
+        let printed: String = lua.load(code).eval().expect("run pwd");
+        assert_eq!(trimmed(&printed), expected, "{code}");
+    }
+
+    let missing: mlua::Result<Table> = lua
+        .load(r#"return d.system({ "pwd" }, { cwd = "missing" })"#)
+        .eval();
+    assert!(missing.is_err(), "a missing relative cwd must fail");
 }
 
 /// A timeout kills the child, marks the result and returns without waiting for

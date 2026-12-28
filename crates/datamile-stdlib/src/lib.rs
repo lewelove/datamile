@@ -9,12 +9,15 @@
 //!    filter directory walks and memoize parsed objects per entity.
 //! 3. [`install_isolated_env`] gives user scripts a private environment, so a
 //!    config global and a per-entity global never meet.
+//! 4. [`set_working_dir`] sets the VM execution working directory that `d.fs`
+//!    and `d.system` resolve relative paths against.
 
 #[cfg(test)]
 mod tests;
 
 mod functions;
 mod helpers;
+mod path_rule;
 mod serde_lua;
 
 use std::collections::HashMap;
@@ -44,8 +47,9 @@ pub enum ObjectFormat {
 }
 
 /// Signature of [`FsHooks::read_object`].
-pub type ObjectReader =
-    fn(&Lua, ObjectFormat, &Path, &Path) -> mlua::Result<serde_json::Value>;
+///
+/// The path argument is the resolved absolute path of the existing file.
+pub type ObjectReader = fn(&Lua, ObjectFormat, &Path) -> mlua::Result<serde_json::Value>;
 
 /// Host callbacks the stdlib runs around its own file access.
 ///
@@ -54,14 +58,15 @@ pub type ObjectReader =
 /// re-enter the VM or borrow host state without a panic.
 #[derive(Clone, Copy, Default)]
 pub struct FsHooks {
-    /// Runs before a read and before a memo lookup, so a host can refuse the
-    /// path (a compile guard) and record it as a dependency.
+    /// Runs with the resolved absolute path before a read and before a memo
+    /// lookup, so a host can refuse the path (a compile guard) and record it
+    /// as a dependency.
     pub on_read: Option<fn(&Lua, &Path) -> mlua::Result<()>>,
     /// Decides whether a directory entry is visible to `d.fs.files`/`dirs`.
     pub allow_entry: Option<fn(&Lua, &Path) -> bool>,
     /// Parses a JSON or TOML object through the host cache instead of disk.
     ///
-    /// Arguments are the path the script named and its canonical form. The
+    /// The argument is the resolved absolute path of the existing file. The
     /// host reads its own cache root from `lua.app_data`; the stdlib has none.
     pub read_object: Option<ObjectReader>,
 }
@@ -73,7 +78,11 @@ pub struct EnvHooks {
     pub on_load: Option<fn(&Lua, &Path) -> mlua::Result<()>>,
 }
 
-/// One memoized reader result, keyed by reader kind and canonical file path.
+/// VM execution working directory. An absent value uses the host process
+/// working directory.
+struct WorkingDir(PathBuf);
+
+/// One memoized reader result, keyed by reader kind and resolved file path.
 #[derive(PartialEq, Eq, Hash)]
 struct MemoKey {
     kind: String,
@@ -141,28 +150,80 @@ pub const fn serialize_options() -> SerializeOptions {
         .serialize_unit_to_null(false)
 }
 
-/// Expands a leading `~` to the current user's home directory.
+/// Expands a leading `~` or `~/...` to the current user's home directory.
 ///
 /// `"~"` becomes the home directory, `"~/music"` becomes `<home>/music`, and
-/// every other input is returned unchanged. A missing home directory leaves the
-/// input untouched.
+/// every other input is returned unchanged, including `"~user"`. A missing
+/// home directory leaves the input untouched.
 ///
 /// The few lines are a deliberate copy, not an oversight: this crate must not
 /// depend on `datamile-fs`, so the helper stays private and self-contained.
 #[must_use]
 pub fn expand_path(raw: &str) -> PathBuf {
-    expand_path_buf(Path::new(raw))
+    path_rule::expand_tilde(Path::new(raw))
 }
 
-/// [`expand_path`] for callers that already hold a typed path.
-fn expand_path_buf(path: &Path) -> PathBuf {
-    if let Ok(rest) = path.strip_prefix("~")
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
+/// Returns the VM execution working directory.
+///
+/// A new VM uses the host process working directory until the host calls
+/// [`set_working_dir`].
+pub fn working_dir(lua: &Lua) -> mlua::Result<PathBuf> {
+    if let Some(dir) = lua.app_data_ref::<WorkingDir>() {
+        return Ok(dir.0.clone());
     }
 
-    path.to_path_buf()
+    let process_dir = std::env::current_dir().map_err(mlua::Error::external)?;
+
+    process_dir.canonicalize().map_err(mlua::Error::external)
+}
+
+/// Sets the VM execution working directory.
+///
+/// `dir` is an absolute canonical path. A caller saves [`working_dir`] before
+/// a nested scope and passes that value back here after the scope ends.
+pub fn set_working_dir(lua: &Lua, dir: &Path) -> mlua::Result<()> {
+    if !dir.is_absolute() {
+        return Err(mlua::Error::runtime(format!(
+            "working directory must be absolute: {}",
+            dir.display()
+        )));
+    }
+
+    let canonical = dir.canonicalize().map_err(mlua::Error::external)?;
+    if canonical != dir {
+        return Err(mlua::Error::runtime(format!(
+            "working directory must be canonical: {} (canonical path is {})",
+            dir.display(),
+            canonical.display()
+        )));
+    }
+
+    lua.set_app_data(WorkingDir(dir.to_path_buf()));
+
+    Ok(())
+}
+
+/// Resolves one path argument against the VM execution working directory.
+///
+/// A blank path returns `None`, so the caller applies its own absent rule
+/// without touching the filesystem.
+pub(crate) fn resolve_argument(lua: &Lua, raw: &Path) -> mlua::Result<Option<PathBuf>> {
+    if path_rule::path_is_blank(raw) {
+        return Ok(None);
+    }
+
+    let base = working_dir(lua)?;
+
+    Ok(Some(path_rule::resolve_with_base(raw, &base)))
+}
+
+/// Resolves one path argument against the VM execution working directory.
+///
+/// A blank path resolves to the execution working directory itself.
+pub(crate) fn resolve_argument_or_base(lua: &Lua, raw: &Path) -> mlua::Result<PathBuf> {
+    let base = working_dir(lua)?;
+
+    Ok(path_rule::resolve_or_base(raw, &base))
 }
 
 /// Canonical form of `path`, or `path` itself when it does not exist yet.
@@ -192,15 +253,15 @@ pub(crate) fn copy_hooks<T: Copy + Default + 'static>(lua: &Lua) -> T {
     T::default()
 }
 
-/// Runs `FsHooks::on_read` for an already canonical path.
+/// Runs `FsHooks::on_read` for an already resolved absolute path.
 ///
 /// The hook runs with no `app_data` borrow held: `copy_hooks` returns a copy.
-pub(crate) fn notify_read(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
+pub(crate) fn notify_read(lua: &Lua, resolved_path: &Path) -> mlua::Result<()> {
     let Some(on_read) = copy_hooks::<FsHooks>(lua).on_read else {
         return Ok(());
     };
 
-    on_read(lua, canon_path)
+    on_read(lua, resolved_path)
 }
 
 /// Starts an empty per-entity memo.
@@ -239,9 +300,11 @@ fn memo_store(lua: &Lua, kind: &str, canon_path: &Path, value: mlua::Value) {
 
 /// Reads a file through the memo and the filesystem hooks.
 ///
-/// The pipeline is: expand `~`, canonicalize, run [`FsHooks::on_read`], look in
-/// the memo, run `compute`, store the converted value. `compute` receives the
-/// canonical path, so a cache lookup inside it needs no second syscall.
+/// The pipeline is: resolve the path through the `d.fs` path rule, run
+/// [`FsHooks::on_read`], look in the memo for an existing file, run `compute`,
+/// and store the converted value for an existing file. A missing file is never
+/// memoized, and a blank path returns `nil`. `compute` receives the resolved
+/// absolute path, so a cache lookup inside it needs no second syscall.
 ///
 /// `on_read` runs before the memo lookup on purpose: a compile guard must
 /// refuse a `*.lock.json` path even when its value is already in hand.
@@ -275,19 +338,23 @@ where
     F: FnOnce(&Path) -> AnyResult<T>,
     C: FnOnce(&Lua, &T) -> mlua::Result<mlua::Value>,
 {
-    let expanded = expand_path_buf(path);
-    let canon_path = canonical_path(&expanded);
+    let Some(resolved) = resolve_argument(lua, path)? else {
+        return Ok(mlua::Value::Nil);
+    };
 
-    notify_read(lua, &canon_path)?;
+    notify_read(lua, &resolved)?;
 
-    if let Some(value) = memo_value(lua, kind, &canon_path) {
+    let exists = resolved.exists();
+    if exists && let Some(value) = memo_value(lua, kind, &resolved) {
         return Ok(value);
     }
 
-    let computed = compute(&canon_path)?;
+    let computed = compute(&resolved)?;
     let value = convert(lua, &computed)?;
 
-    memo_store(lua, kind, &canon_path, value.clone());
+    if exists {
+        memo_store(lua, kind, &resolved, value.clone());
+    }
 
     Ok(value)
 }
@@ -319,7 +386,7 @@ fn notify_load(lua: &Lua, raw: &str) -> mlua::Result<()> {
         return Ok(());
     };
 
-    let canon_path = canonical_path(&expand_path_buf(Path::new(raw)));
+    let canon_path = canonical_path(&path_rule::expand_tilde(Path::new(raw)));
 
     on_load(lua, &canon_path)
 }

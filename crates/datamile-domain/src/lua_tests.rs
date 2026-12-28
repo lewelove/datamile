@@ -97,6 +97,14 @@ fn setup(init: &str) -> (TempDir, MediaVm, PathBuf) {
     (dir, engine, path)
 }
 
+/// The canonical configuration directory that owns one test `init.lua`.
+fn config_dir_of(path: &Path) -> PathBuf {
+    path.parent()
+        .expect("config directory")
+        .canonicalize()
+        .expect("canonical config directory")
+}
+
 /// One VM whose config refers to an existing canonical music directory.
 struct MusicSetup {
     _dir: TempDir,
@@ -496,7 +504,7 @@ fn action_runs_with_the_target_context() {
     };
 
     engine
-        .execute_action_with_host("probe", &input, None)
+        .execute_action_with_host("probe", &input, None, &config_dir_of(&path))
         .expect("action must run");
 
     assert_action_target_values(&engine);
@@ -582,7 +590,7 @@ fn action_bytecode_lock_is_fresh_for_each_run() {
 
     for _ in 0..2 {
         engine
-            .execute_action_with_host("mutate", &input, None)
+            .execute_action_with_host("mutate", &input, None, &config_dir_of(&path))
             .expect("action must run");
         let title: String = env_value(&engine, "PROBE_TITLE");
         assert_eq!(title, "Abbey Road", "each run gets a fresh lock table");
@@ -613,7 +621,7 @@ fn action_globals_do_not_leak_between_runs() {
 
     for _ in 0..2 {
         engine
-            .execute_action_with_host("clean", &input, None)
+            .execute_action_with_host("clean", &input, None, &config_dir_of(&path))
             .expect("each action run starts from the config baseline");
     }
 }
@@ -639,7 +647,7 @@ fn action_runs_targetless_with_an_empty_list() {
         isatty: false,
     };
     engine
-        .execute_action_with_host("probe", &input, None)
+        .execute_action_with_host("probe", &input, None, &config_dir_of(&path))
         .expect("action must run");
 
     let targets: usize = env_value(&engine, "PROBE_TARGETS");
@@ -2757,7 +2765,12 @@ fn action_mpd_queue_commands_send_named_calls() {
 
     let host = RecordingHost::new();
     engine
-        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            Some(&as_host(&host)),
+            &config_dir_of(&path),
+        )
         .expect("action runs");
     assert!(!env_value::<bool>(&engine, "(d.mpd ~= nil)"));
 
@@ -2814,6 +2827,7 @@ fn action_mpd_rejects_bad_arguments_before_call() {
                 "probe",
                 &empty_action_input(),
                 Some(&as_host(&host)),
+                &config_dir_of(&path),
             )
             .expect_err("the action must fail");
         let message = format!("{error:#}");
@@ -2837,7 +2851,12 @@ fn action_mpd_reports_disabled_and_connection_down() {
     );
     engine.evaluate_config(&path).expect("evaluate config");
     let error = engine
-        .execute_action_with_host("probe", &empty_action_input(), None)
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            None,
+            &config_dir_of(&path),
+        )
         .expect_err("disabled MPD must fail");
     let message = format!("{error:#}");
     assert!(message.contains("MPD is disabled"), "{message}");
@@ -2857,7 +2876,12 @@ fn action_mpd_reports_disabled_and_connection_down() {
     engine.evaluate_config(&path).expect("evaluate config");
     let host = RecordingHost::failing("MPD connection is down for clear");
     let error = engine
-        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            Some(&as_host(&host)),
+            &config_dir_of(&path),
+        )
         .expect_err("a down host must fail");
     let message = format!("{error:#}");
     assert!(message.contains("MPD connection is down"), "{message}");
@@ -2877,7 +2901,12 @@ fn action_mpd_session_reports_disabled() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     engine
-        .execute_action_with_host("probe", &empty_action_input(), None)
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            None,
+            &config_dir_of(&path),
+        )
         .expect("session reads the disabled lifecycle state");
     let seen: String = env_value(&engine, "PROBE");
     assert_eq!(seen, "disabled");
@@ -2902,7 +2931,12 @@ fn action_mpd_session_reports_unavailable() {
     let host = RecordingHost::with_session(crate::SessionObject::Unavailable);
 
     engine
-        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            Some(&as_host(&host)),
+            &config_dir_of(&path),
+        )
         .expect("session reads the unavailable lifecycle state");
     let seen: String = env_value(&engine, "PROBE");
     assert_eq!(seen, "unavailable");
@@ -2921,7 +2955,12 @@ fn action_mpd_argument_error_precedes_disabled_error() {
     engine.evaluate_config(&path).expect("evaluate config");
 
     let error = engine
-        .execute_action_with_host("probe", &empty_action_input(), None)
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            None,
+            &config_dir_of(&path),
+        )
         .expect_err("the bad argument must fail");
     let message = format!("{error:#}");
     assert!(message.contains("percent"), "{message}");
@@ -2968,7 +3007,12 @@ fn action_mpd_player_and_settings_commands() {
     engine.evaluate_config(&path).expect("evaluate config");
     let host = RecordingHost::new();
     engine
-        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            Some(&as_host(&host)),
+            &config_dir_of(&path),
+        )
         .expect("action runs");
 
     let calls = host.calls.lock().expect("calls lock");
@@ -3070,7 +3114,12 @@ fn action_mpd_session_returns_the_host_session() {
     });
     let host = RecordingHost::with_session(session);
     engine
-        .execute_action_with_host("probe", &empty_action_input(), Some(&as_host(&host)))
+        .execute_action_with_host(
+            "probe",
+            &empty_action_input(),
+            Some(&as_host(&host)),
+            &config_dir_of(&path),
+        )
         .expect("action runs");
     let seen: String = env_value(&engine, "PROBE");
     assert_eq!(seen, "playing|12.5|7|/music/A/01.flac|T");
@@ -3108,6 +3157,7 @@ fn action_mpd_rejects_bad_player_arguments() {
                 "probe",
                 &empty_action_input(),
                 Some(&as_host(&host)),
+                &config_dir_of(&path),
             )
             .expect_err("the action must fail");
         let message = format!("{error:#}");

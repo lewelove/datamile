@@ -104,12 +104,13 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
     let media = read_media_manifest(&vm)?;
     validate_media_schema(&media)?;
 
-    let discovery = discover_roots(&vm, &media, &config_dir)?;
+    let discovery = discover_roots(&vm, &media)?;
     if let Some((media_type, error)) = discovery.failures.first() {
         return Err(anyhow::anyhow!(
             "d.media '{media_type}' discovery failed: {error}"
         ));
     }
+    let inits = crate::schema::media_inits(&media)?;
 
     let cache_root = evaluated.config.storage.cache_root(&config_dir);
 
@@ -123,6 +124,7 @@ pub fn load_discovered(config_path: &Path) -> Result<DiscoveredStandalone> {
         config_dir,
         cache_root,
         media,
+        inits,
         roots: discovery.roots,
         mpd: evaluated.config.mpd.clone(),
         compiler_jobs: evaluated.compiler_jobs,

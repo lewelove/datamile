@@ -21,7 +21,7 @@ track.tag("title", function(ctx)
 end)
 
 local album = d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir)
         return d.fs.roots(dir, "album.toml")
     end,
@@ -38,7 +38,7 @@ album.tag("albumartist", function(ctx)
 end)
 
 local book = d.media("book", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir)
         return d.fs.roots(dir, "book.toml")
     end,

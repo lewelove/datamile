@@ -29,6 +29,7 @@ const LUA_LOGIC: &str = include_str!("logic.lua");
 pub struct MediaVm {
     pub(crate) lua: Lua,
     pub(crate) manifest: Option<LogicManifest>,
+    config_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -65,6 +66,7 @@ impl MediaVm {
         let vm = Self {
             lua,
             manifest: None,
+            config_dir: None,
         };
 
         for (name, script) in [
@@ -134,8 +136,10 @@ impl MediaVm {
         let config_path_text = config_path.to_str().ok_or_else(|| {
             anyhow!("config path is not valid UTF-8: {}", config_path.display())
         })?;
-        self.exec_user_chunk(&content, config_path_text)
-            .context("Failed to execute init.lua")?;
+        self.with_working_dir(config_dir, || {
+            self.exec_user_chunk(&content, config_path_text)
+                .context("Failed to execute init.lua")
+        })?;
 
         let mut config: DomainConfig = self.call_global("__DATAMILE_GET_CONFIG")?;
         config.server.validate().map_err(anyhow::Error::msg)?;
@@ -168,6 +172,7 @@ impl MediaVm {
         // a global by accident can be told apart from the config's own globals.
         self.config_loaded()?;
         self.manifest = Some(manifest.clone());
+        self.config_dir = Some(config_dir.to_path_buf());
 
         Ok(EvaluatedDomainData {
             config,
@@ -179,6 +184,48 @@ impl MediaVm {
             manifest,
             compiler_jobs,
         })
+    }
+
+    /// The canonical configuration directory of the loaded configuration.
+    fn loaded_config_dir(&self) -> Result<&Path> {
+        self.config_dir
+            .as_deref()
+            .context("the Lua VM has no loaded configuration")
+    }
+
+    /// Runs `run` with the VM execution working directory set to `dir`.
+    ///
+    /// The previous directory is restored after `run`, even when it fails, so a
+    /// nested scope cannot leak its base to the caller.
+    pub(crate) fn with_working_dir<T>(
+        &self,
+        dir: &Path,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let previous = datamile_stdlib::working_dir(&self.lua)?;
+        datamile_stdlib::set_working_dir(&self.lua, dir)?;
+        let result = run();
+        let restored = datamile_stdlib::set_working_dir(&self.lua, &previous);
+
+        match (result, restored) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(_), Err(error)) => Err(error.into()),
+            (Err(error), Err(restore)) => Err(error.context(format!(
+                "failed to restore the working directory: {restore}"
+            ))),
+        }
+    }
+
+    /// Runs `run` with the execution working directory set to the canonical
+    /// configuration directory.
+    ///
+    /// Interface runs and Logic hooks use this base, so relative `d.fs` calls
+    /// and child processes resolve from the configuration.
+    fn with_config_dir<T>(&self, run: impl FnOnce() -> Result<T>) -> Result<T> {
+        let config_dir = self.loaded_config_dir()?.to_path_buf();
+
+        self.with_working_dir(&config_dir, run)
     }
 
     /// Reads every `d.preset` declaration from the Lua registry.
@@ -204,15 +251,18 @@ impl MediaVm {
         Ok(result)
     }
 
+    /// Runs one interface with the canonical configuration directory as its
+    /// execution working directory.
     pub fn execute_interface(&self, name: &str, ctx: &serde_json::Value) -> Result<()> {
         let run_fn = self.run_function("interfaces", "Interface", name)?;
         let lua_ctx = self.encode(ctx)?;
 
-        run_fn
-            .call::<()>(lua_ctx)
-            .with_context(|| format!("Error executing interface '{name}'"))?;
-
-        Ok(())
+        self.with_config_dir(|| {
+            run_fn
+                .call::<()>(lua_ctx)
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("Error executing interface '{name}'"))
+        })
     }
 
     /// Runs one action once over every target in `input` with the MPD host the
@@ -223,11 +273,15 @@ impl MediaVm {
     /// lock is loaded and called here, once per distinct Entity in the call.
     /// The `d.mpd` table is installed only around this call and removed before
     /// returning, so compile and Logic hooks on the same VM never see it.
+    /// `working_dir` is the execution working directory for the run; the caller
+    /// passes the canonical configuration directory for daemon Actions and the
+    /// canonical CLI process directory for `datamile x`.
     pub fn execute_action_with_host(
         &self,
         name: &str,
         input: &ActionInput,
         host: Option<&Arc<dyn MpdHost>>,
+        working_dir: &Path,
     ) -> Result<()> {
         self.clear_entity_env()?;
         let run_fn = self.run_function("actions", "Action", name)?;
@@ -236,7 +290,9 @@ impl MediaVm {
             .cloned()
             .unwrap_or_else(crate::mpd_action::disabled_host);
         install_mpd_host(&self.lua, &host)?;
-        let result = run_fn.call::<()>(ctx);
+        let result = self.with_working_dir(working_dir, || {
+            run_fn.call::<()>(ctx).map_err(anyhow::Error::from)
+        });
         clear_mpd_host(&self.lua)?;
 
         result.with_context(|| format!("Error executing action '{name}'"))?;
@@ -339,7 +395,9 @@ impl MediaVm {
     ///
     /// Each read locator becomes one loaded chunk function. The Logic script
     /// calls that function for every covering read, so every hook run gets a
-    /// fresh Lua value and never sees the Lock tree or the chunk itself.
+    /// fresh Lua value and never sees the Lock tree or the chunk itself. Hooks
+    /// run with the canonical configuration directory as their execution
+    /// working directory.
     pub fn evaluate_logic_chunks(
         &self,
         media_type: &str,
@@ -354,7 +412,7 @@ impl MediaVm {
             read_fns.set(read.as_str(), function)?;
         }
 
-        self.run_logic(media_type, read_fns)
+        self.with_config_dir(|| self.run_logic(media_type, read_fns))
     }
 
     fn load_chunk(&self, bytes: &[u8]) -> Result<mlua::Function> {
@@ -385,6 +443,8 @@ impl MediaVm {
     ///
     /// Observed names arrive in natural string order. A hook error or an
     /// invalid result returns an error so the caller can keep the old state.
+    /// Hooks run with the canonical configuration directory as their execution
+    /// working directory.
     pub fn evaluate_facet_values(
         &self,
         observed: &HashMap<String, Vec<String>>,
@@ -393,9 +453,11 @@ impl MediaVm {
         let order_fn: mlua::Function =
             self.lua.globals().get("__DATAMILE_ORDER_FACETS")?;
         let argument = self.encode(observed)?;
-        let value: mlua::Value = order_fn
-            .call(argument)
-            .context("Failed to order facet values")?;
+        let value: mlua::Value = self.with_config_dir(|| {
+            order_fn
+                .call(argument)
+                .context("Failed to order facet values")
+        })?;
 
         self.decode(value)
             .context("Facet values hook returned an invalid map")
@@ -406,14 +468,18 @@ impl MediaVm {
     pub(crate) fn select_media_roots(
         &self,
         media_type: &str,
-        init: &Path,
+        dir: &Path,
+        working_dir: &Path,
     ) -> Result<Vec<String>> {
-        let init = init.to_str().ok_or_else(|| {
-            anyhow!("media root is not valid UTF-8: {}", init.display())
+        let dir_text = dir
+            .to_str()
+            .ok_or_else(|| anyhow!("media root is not valid UTF-8: {}", dir.display()))?;
+        let selected: mlua::Value = self.with_working_dir(working_dir, || {
+            let select_fn: mlua::Function =
+                self.lua.globals().get("__DATAMILE_MEDIA_SELECT")?;
+
+            Ok(select_fn.call((media_type, dir_text))?)
         })?;
-        let select_fn: mlua::Function =
-            self.lua.globals().get("__DATAMILE_MEDIA_SELECT")?;
-        let selected: mlua::Value = select_fn.call((media_type, init))?;
 
         self.decode(selected)
             .context("select must return a list of paths")
@@ -505,10 +571,17 @@ impl MediaVm {
     /// host `d.mpd` uses for this eval run.
     ///
     /// The chunk sees the promoted configuration baseline and the module path
-    /// from the configuration load. Return values are discarded.
-    pub fn execute_eval(&self, code: &str, host: &Arc<dyn MpdHost>) -> Result<()> {
+    /// from the configuration load. Return values are discarded. `working_dir`
+    /// is the execution working directory for the chunk; the CLI passes its
+    /// canonical process directory.
+    pub fn execute_eval(
+        &self,
+        code: &str,
+        host: &Arc<dyn MpdHost>,
+        working_dir: &Path,
+    ) -> Result<()> {
         install_mpd_host(&self.lua, host)?;
-        self.exec_user_chunk(code, "eval")
+        self.with_working_dir(working_dir, || self.exec_user_chunk(code, "eval"))
     }
 
     pub(crate) fn call_global<T: DeserializeOwned>(&self, fn_name: &str) -> Result<T> {

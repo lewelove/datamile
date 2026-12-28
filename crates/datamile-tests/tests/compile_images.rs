@@ -41,7 +41,7 @@ fn cached_master(cache: &Path, image: &Value) -> PathBuf {
 #[test]
 fn image_without_edit_copies_the_source() -> Result<()> {
     let env = image_run(
-        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+        r#"album.image("main", function(ctx) return { sources = ctx.path .. "/cover.png" } end)"#,
     )?;
     let image = compiled_image(&env, "main")?;
 
@@ -64,8 +64,8 @@ fn image_without_edit_copies_the_source() -> Result<()> {
 #[test]
 fn image_edit_resizes_and_records_the_filter() -> Result<()> {
     let explicit = image_run(
-        r#"album.image("main", function()
-            return { edit = { fit = { "crop", 4, 4 }, filter = "lanczos" }, sources = "cover.png" }
+        r#"album.image("main", function(ctx)
+            return { edit = { fit = { "crop", 4, 4 }, filter = "lanczos" }, sources = ctx.path .. "/cover.png" }
         end)"#,
     )?;
     let image = compiled_image(&explicit, "main")?;
@@ -78,8 +78,8 @@ fn image_edit_resizes_and_records_the_filter() -> Result<()> {
     assert_eq!((header.width, header.height, header.channels), (4, 4, 3));
 
     let defaulted = image_run(
-        r#"album.image("main", function()
-            return { edit = { fit = { "inside", 4, 4 } }, sources = "cover.png" }
+        r#"album.image("main", function(ctx)
+            return { edit = { fit = { "inside", 4, 4 } }, sources = ctx.path .. "/cover.png" }
         end)"#,
     )?;
     let image = compiled_image(&defaulted, "main")?;
@@ -94,9 +94,9 @@ fn image_edit_resizes_and_records_the_filter() -> Result<()> {
 fn image_edit_matching_the_source_collapses_to_identity() -> Result<()> {
     let env = image_run(
         r#"
-        album.image("raw", function() return { sources = "cover.png" } end)
-        album.image("same", function()
-            return { edit = { fit = { "inside", 8, 8 } }, sources = "cover.png" }
+        album.image("raw", function(ctx) return { sources = ctx.path .. "/cover.png" } end)
+        album.image("same", function(ctx)
+            return { edit = { fit = { "inside", 8, 8 } }, sources = ctx.path .. "/cover.png" }
         end)
         "#,
     )?;
@@ -115,8 +115,8 @@ fn image_edit_matching_the_source_collapses_to_identity() -> Result<()> {
 #[test]
 fn ingest_keeps_the_rendered_size_for_a_rebuild() -> Result<()> {
     let env = image_run(
-        r#"album.image("main", function()
-            return { edit = { fit = { "inside", 4, 4 } }, sources = "cover.png" }
+        r#"album.image("main", function(ctx)
+            return { edit = { fit = { "inside", 4, 4 } }, sources = ctx.path .. "/cover.png" }
         end)"#,
     )?;
     let source = env.library().join("A/cover.png");
@@ -187,7 +187,7 @@ fn child_node_images_compile_into_the_node() -> Result<()> {
                 return d.fs.files(ctx.path, {{ ext = "png", paths_only = true }})
             end,
         }})
-        art.image("main", function() return {{ sources = "cover.png" }} end)
+        art.image("main", function(ctx) return {{ sources = ctx.path }} end)
 
         local album = d.media("album", {{
             init = "{lib}",
@@ -209,7 +209,15 @@ fn child_node_images_compile_into_the_node() -> Result<()> {
             .is_some_and(|address| address.len() == 16),
         "the node image compiled: {image}"
     );
-    assert_eq!(image["source"]["file"]["path"], json!("cover.png"));
+    assert_eq!(
+        image["source"]["file"]["path"],
+        json!(
+            env.library()
+                .join("A/cover.png")
+                .canonicalize()?
+                .to_string_lossy()
+        )
+    );
     assert!(
         lock["album"].get("images").is_none(),
         "the root has no image of its own"
@@ -267,16 +275,16 @@ fn image_hook_can_branch_on_the_source_size() -> Result<()> {
         album.image("small", function(ctx)
             local info = d.fs.read_image(ctx.path .. "/cover.png")
             if info and info.width <= 8 then
-                return { sources = "cover.png" }
+                return { sources = ctx.path .. "/cover.png" }
             end
-            return { edit = { fit = { "crop", 4, 4 } }, sources = "cover.png" }
+            return { edit = { fit = { "crop", 4, 4 } }, sources = ctx.path .. "/cover.png" }
         end)
         album.image("large", function(ctx)
             local info = d.fs.read_image(ctx.path .. "/large.png")
             if info and info.width <= 8 then
-                return { sources = "large.png" }
+                return { sources = ctx.path .. "/large.png" }
             end
-            return { edit = { fit = { "crop", 4, 4 } }, sources = "large.png" }
+            return { edit = { fit = { "crop", 4, 4 } }, sources = ctx.path .. "/large.png" }
         end)
         "#,
     )?;
@@ -424,11 +432,11 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
             select = function(dir) return d.fs.roots(dir, "album.toml") end,
             id = function() return "a" end,
         }})
-        album.image("main", function()
+        album.image("main", function(ctx)
             local info = d.fs.read_image("{probe}")
             return {{
                 edit = {{ fit = {{ "crop", info.width, info.width }} }},
-                sources = "cover.png",
+                sources = ctx.path .. "/cover.png",
             }}
         end)
         "#,
@@ -471,7 +479,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
 #[test]
 fn undecodable_image_source_is_skipped() -> Result<()> {
     let env = image_run(
-        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+        r#"album.image("main", function(ctx) return { sources = ctx.path .. "/cover.png" } end)"#,
     )?;
     env.write("library/A/cover.png", "not an image")?;
 
@@ -488,7 +496,7 @@ fn undecodable_image_source_is_skipped() -> Result<()> {
 #[test]
 fn failed_master_write_names_the_image_and_source() -> Result<()> {
     let env = image_run(
-        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+        r#"album.image("main", function(ctx) return { sources = ctx.path .. "/cover.png" } end)"#,
     )?;
     // `images` as a file makes every master write fail while the probe cache
     // still works under `objects/`.
@@ -511,27 +519,27 @@ fn failed_master_write_names_the_image_and_source() -> Result<()> {
 fn invalid_image_specs_fail_the_compile() -> Result<()> {
     let cases = [
         (
-            r#"{ edit = {}, sources = "cover.png" }"#,
+            r#"{ edit = {}, sources = ctx.path .. "/cover.png" }"#,
             "must not be empty",
         ),
         (
-            r#"{ edit = { filter = "lanczos" }, sources = "cover.png" }"#,
+            r#"{ edit = { filter = "lanczos" }, sources = ctx.path .. "/cover.png" }"#,
             "'fit' must be a [mode, w, h] tuple",
         ),
         (
-            r#"{ edit = "crop", sources = "cover.png" }"#,
+            r#"{ edit = "crop", sources = ctx.path .. "/cover.png" }"#,
             "'edit' must be a table",
         ),
         (
-            r#"{ edit = { fit = { "crop", 4, 4 }, nope = 1 }, sources = "cover.png" }"#,
+            r#"{ edit = { fit = { "crop", 4, 4 }, nope = 1 }, sources = ctx.path .. "/cover.png" }"#,
             "unknown key 'nope' in 'edit'",
         ),
         (
-            r#"{ sources = "cover.png", nope = 1 }"#,
+            r#"{ sources = ctx.path .. "/cover.png", nope = 1 }"#,
             "unknown key 'nope'",
         ),
         (
-            r#"{ fit = { "crop", 4, 4 }, filter = "lanczos", sources = "cover.png" }"#,
+            r#"{ fit = { "crop", 4, 4 }, filter = "lanczos", sources = ctx.path .. "/cover.png" }"#,
             "must be moved inside 'edit'",
         ),
         (
@@ -539,14 +547,14 @@ fn invalid_image_specs_fail_the_compile() -> Result<()> {
             "'sources' must be a string or list of strings",
         ),
         (
-            r#"{ sources = { "cover.png", 42 } }"#,
+            r#"{ sources = { ctx.path .. "/cover.png", 42 } }"#,
             "'sources' must be a string or list of strings",
         ),
     ];
 
     for (body, expected) in cases {
         let env = image_run(&format!(
-            r#"album.image("main", function() return {body} end)"#
+            r#"album.image("main", function(ctx) return {body} end)"#
         ))?;
         let err = album_lock(&env).expect_err("invalid spec must fail");
         let message = format!("{err:#}");
@@ -586,7 +594,7 @@ fn empty_image_emits_no_entry_but_still_validates_edit() -> Result<()> {
     );
 
     let env = image_run(
-        r#"album.image("main", function()
+        r#"album.image("main", function(ctx)
             return { edit = { fit = { "crop", 0, 0 } }, sources = nil }
         end)"#,
     )?;
@@ -603,7 +611,7 @@ fn empty_image_emits_no_entry_but_still_validates_edit() -> Result<()> {
 #[test]
 fn invalid_image_fit_fails_the_compile() -> Result<()> {
     let env = image_run(
-        r#"album.image("main", function()
+        r#"album.image("main", function(ctx)
             return { edit = { fit = { "crop", 0, 0 }, filter = "lanczos" } }
         end)"#,
     )?;
@@ -611,6 +619,92 @@ fn invalid_image_fit_fails_the_compile() -> Result<()> {
     assert!(
         format!("{err:#}").contains("image 'main'"),
         "unexpected: {err:#}"
+    );
+
+    Ok(())
+}
+
+/// An empty source string is skipped while the other sources still render.
+///
+/// This catches an empty source that reaches path admission or drops the whole
+/// spec.
+#[test]
+fn empty_image_source_is_skipped() -> Result<()> {
+    let env = image_run(
+        r#"album.image("main", function(ctx)
+            return { sources = { "", ctx.path .. "/cover.png" } }
+        end)"#,
+    )?;
+    let image = compiled_image(&env, "main")?;
+    assert_eq!(image["width"], json!(8));
+
+    Ok(())
+}
+
+/// A relative image source fails the compile and names the owner, namespace,
+/// and raw path.
+///
+/// This catches a source that resolves against the Entity root without saying
+/// so.
+#[test]
+fn relative_image_source_fails_and_names_the_owner() -> Result<()> {
+    let env = image_run(
+        r#"album.image("main", function() return { sources = "cover.png" } end)"#,
+    )?;
+    let err = album_lock(&env).expect_err("a relative source must fail");
+    let message = format!("{err:#}");
+    for part in ["d.media 'album'", "main", "cover.png", "absolute"] {
+        assert!(message.contains(part), "'{part}' missing from: {message}");
+    }
+
+    let env = TestEnv::blank()?;
+    env.add_album("A", &[])?;
+    env.copy_image("rgb_8x8.png", "library/A/cover.png")?;
+    env.write_config(&format!(
+        r#"
+        d.config({{ storage = {{ cache = "{cache}" }}, mpd = {{ enabled = false }} }})
+        local art = d.node("art", {{
+            select = function() return {{ {{}} }} end,
+        }})
+        art.image("main", function() return {{ sources = "cover.png" }} end)
+        local album = d.media("album", {{
+            init = "{lib}",
+            select = function(dir) return d.fs.roots(dir, "album.toml") end,
+            id = function() return "a" end,
+            nodes = {{ "art" }},
+        }})
+        "#,
+        cache = env.cache().display(),
+        lib = env.library().display(),
+    ))?;
+    let err = album_lock(&env).expect_err("a relative Node image source must fail");
+    let message = format!("{err:#}");
+    for part in ["d.node 'art'", "main", "cover.png", "absolute"] {
+        assert!(message.contains(part), "'{part}' missing from: {message}");
+    }
+
+    Ok(())
+}
+
+/// The stored image source path is the canonical absolute path, so a symlink
+/// source stores its target.
+///
+/// This catches a Lock that keeps the symlink path or a path relative to the
+/// Entity root.
+#[test]
+fn image_source_stores_the_canonical_absolute_path() -> Result<()> {
+    let env = image_run(
+        r#"album.image("main", function(ctx)
+            return { sources = ctx.path .. "/link.png" }
+        end)"#,
+    )?;
+    let target = env.library().join("A/cover.png");
+    std::os::unix::fs::symlink(&target, env.library().join("A/link.png"))?;
+
+    let image = compiled_image(&env, "main")?;
+    assert_eq!(
+        image["source"]["file"]["path"],
+        json!(target.canonicalize()?.to_string_lossy())
     );
 
     Ok(())

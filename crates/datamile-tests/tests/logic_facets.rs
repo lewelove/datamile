@@ -13,7 +13,7 @@ d.config({
 })
 
 local album = d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
 })
@@ -48,7 +48,7 @@ d.config({
 })
 
 local album = d.media("album", {
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "album.toml") end,
     id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
 })
@@ -102,6 +102,75 @@ fn bucket_values(body: &Value) -> Vec<String> {
         .iter()
         .map(|bucket| bucket["value"].as_str().expect("value").to_string())
         .collect()
+}
+
+/// Logic hooks resolve relative `d.fs` reads and child processes from the
+/// canonical configuration directory.
+///
+/// This catches a Logic VM that keeps the directory the daemon started in.
+#[tokio::test]
+async fn logic_hooks_run_with_config_dir_as_working_dir() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write("config/logic-note.txt", "logic-note")?;
+    env.write_config(
+        r#"
+d.config({
+    storage = { cache = "../cache" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+local album = d.media("album", {
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.album end,
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+d.filter("cwd_ok", {
+    reads = "album.tags.album",
+    match = function(_)
+        local note = d.fs.read("logic-note.txt")
+        local cwd = d.str.trim(d.system({ "pwd" }).stdout)
+        return note == "logic-note" and cwd == REGISTRY.config_dir
+    end,
+})
+d.facet("note", {
+    reads = "album.tags.album",
+    select = function(_)
+        local note = d.fs.read("logic-note.txt")
+        local cwd = d.str.trim(d.system({ "pwd" }).stdout)
+        return note .. "|" .. cwd
+    end,
+    values = function(values)
+        local note = d.fs.read("logic-note.txt")
+        local cwd = d.str.trim(d.system({ "pwd" }).stdout)
+        if note ~= "logic-note" or cwd ~= REGISTRY.config_dir then
+            error("facet values hook ran outside the config dir")
+        end
+        return values
+    end,
+})
+"#,
+    )?;
+    add_genre_album(&env, "A", "A", "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let filtered = server
+        .post_view(&json!({ "predicate": { "filter": "cwd_ok" } }))
+        .await?;
+    assert_eq!(filtered["targets"].as_array().expect("targets").len(), 1);
+
+    let config_dir = env.path("config").canonicalize()?;
+    let split = server
+        .post_view(&json!({ "split": [{ "facet": "note" }] }))
+        .await?;
+    assert_eq!(
+        bucket_values(&split),
+        vec![format!("logic-note|{}", config_dir.display())]
+    );
+
+    server.shutdown().await
 }
 
 /// A changed facet value list broadcasts a snapshot update and reaches View

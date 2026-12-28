@@ -17,6 +17,8 @@ pub struct MediaState {
     pub(crate) config_dir: PathBuf,
     pub cache_root: PathBuf,
     pub(crate) media: MediaManifest,
+    /// Canonical `init` directory of every Media root, in declaration order.
+    pub(crate) inits: Vec<(String, PathBuf)>,
     pub roots: Vec<DiscoveredRoot>,
     pub(crate) mpd: MpdConfig,
     pub(crate) compiler_jobs: Option<usize>,
@@ -28,7 +30,7 @@ impl MediaState {
     /// The VM already evaluated `init.lua`, so one VM serves discovery,
     /// logic evaluation and actions without a second config load.
     pub fn discover(&self, vm: &MediaVm) -> Result<Discovery> {
-        crate::schema::discover_roots(vm, &self.media, &self.config_dir)
+        crate::schema::discover_roots(vm, &self.media)
     }
 
     /// The directory holding `init.lua`; relative storage paths resolve
@@ -66,15 +68,7 @@ impl MediaState {
     /// that return none.
     #[must_use]
     pub(crate) fn media_roots(&self) -> Vec<(String, PathBuf)> {
-        self.media
-            .roots_order
-            .iter()
-            .filter_map(|media_type| {
-                let init = self.media.roots.get(media_type)?.init.as_deref()?;
-                let init = datamile_fs::resolve_path(init, &self.config_dir);
-                Some((media_type.clone(), canonical(&init)))
-            })
-            .collect()
+        self.inits.clone()
     }
 
     /// Canonical `init` of one media root, needed to find its state file.

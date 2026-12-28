@@ -1,10 +1,11 @@
-//! Contract of the three host seams: installation, filesystem hooks plus the
-//! memo, and the isolated environment.
+//! Contract of the host seams: installation, filesystem hooks plus the memo,
+//! the isolated environment, and the execution working directory.
 
 mod env;
 mod hooks;
 mod install;
 mod memo;
+mod paths;
 
 use std::fs;
 use std::path::Path;
@@ -26,6 +27,11 @@ pub(crate) fn read_text(lua: &Lua, path: &Path) -> mlua::Result<String> {
     })?;
 
     lua.from_value(value)
+}
+
+/// Renders a path as one Lua string.
+pub(crate) fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 /// Returns the names from `names` that `d.<module>` still exposes.

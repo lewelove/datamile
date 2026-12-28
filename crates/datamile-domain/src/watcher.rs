@@ -245,7 +245,7 @@ fn collect_media_changes(
         }
 
         if let Some(known) = known_root_ancestor(indexed, &media_type, canon) {
-            handle_known_root(vm, &media_type, &known, entities, vanished);
+            handle_known_root(vm, &media_type, &known, &init, entities, vanished);
             continue;
         }
 
@@ -258,7 +258,7 @@ fn collect_media_changes(
         }
 
         let scan_dir = nearest_existing_dir(canon, &init);
-        match select_roots(vm, &media_type, &scan_dir) {
+        match select_roots(vm, &media_type, &scan_dir, &init) {
             Ok(found) => {
                 for dir in found {
                     if !indexed.contains(&EntityKey {
@@ -284,6 +284,7 @@ fn handle_known_root(
     vm: &MediaVm,
     media_type: &str,
     known: &Path,
+    init: &Path,
     entities: &mut BTreeSet<EntityKey>,
     vanished: &mut HashSet<PathBuf>,
 ) {
@@ -292,7 +293,7 @@ fn handle_known_root(
         return;
     }
 
-    match select_roots(vm, media_type, known) {
+    match select_roots(vm, media_type, known, init) {
         Ok(roots) if roots.iter().any(|root| root == known) => {
             entities.insert(EntityKey {
                 media_type: media_type.to_string(),
@@ -336,15 +337,18 @@ fn known_root_ancestor(
     }
 }
 
-fn select_roots(vm: &MediaVm, media_type: &str, dir: &Path) -> Result<Vec<PathBuf>> {
-    let raw = vm.select_media_roots(media_type, dir)?;
+fn select_roots(
+    vm: &MediaVm,
+    media_type: &str,
+    dir: &Path,
+    init: &Path,
+) -> Result<Vec<PathBuf>> {
+    let raw = vm.select_media_roots(media_type, dir, init)?;
 
     let mut roots = Vec::new();
     for entry in raw {
-        if let Ok(canon) = PathBuf::from(entry).canonicalize()
-            && canon.is_dir()
-        {
-            roots.push(canon);
+        if let Ok(dir) = crate::schema::admit_selected_root(media_type, &entry) {
+            roots.push(dir);
         }
     }
     roots.sort();

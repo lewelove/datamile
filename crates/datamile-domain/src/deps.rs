@@ -7,7 +7,9 @@ use datamile_fs::SelfWrites;
 use datamile_lock::EntityKey;
 
 use crate::compiler::CompiledRoot;
-use crate::stat::{FileStat, RootState, RootStates, load_state, root_files, save_state};
+use crate::stat::{
+    FileStat, RootState, RootStateFiles, RootStates, load_state, root_files, save_state,
+};
 use crate::state::MediaState;
 
 /// Reverse index `external file -> root entities that read it`, rebuilt at boot
@@ -44,11 +46,13 @@ pub fn rebuild_external_index(state: &MediaState) -> ExternalIndex {
     index
 }
 
-/// Entries outside the root entity's own directory are external dependencies.
+/// Entries outside the root entity's own directory are external dependencies,
+/// including the external paths that were missing after the last pass.
 fn external_files(dir: &Path, entry: &RootState) -> Vec<PathBuf> {
     entry
         .files
         .keys()
+        .chain(entry.missing.iter())
         .filter(|path| !path.starts_with(dir))
         .cloned()
         .collect()
@@ -164,14 +168,11 @@ impl MediaShared {
     }
 }
 
-/// The fingerprints of one root entity: its walked files plus the external ones.
-pub(crate) type RootFiles = BTreeMap<PathBuf, FileStat>;
-
 /// One pending state entry: the root entity's directory, its file map, and the
 /// stat of the lock the pass wrote or verified.
 pub(crate) struct StateEntry {
     pub(crate) dir: PathBuf,
-    pub(crate) files: RootFiles,
+    pub(crate) files: RootStateFiles,
     pub(crate) lock_stat: FileStat,
 }
 
@@ -214,11 +215,7 @@ impl MediaShared {
     ) -> Result<()> {
         self.write_state(state, media_type, |states| {
             for entry in entries {
-                let state = RootState {
-                    files: entry.files,
-                    lock_stat: Some(entry.lock_stat),
-                };
-                states.insert(entry.dir, state);
+                states.insert(entry.dir, entry.files.into_state(Some(entry.lock_stat)));
             }
         })
     }

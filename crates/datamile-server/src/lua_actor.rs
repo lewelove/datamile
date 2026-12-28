@@ -507,8 +507,10 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
                 let _ = reply.send(Err(anyhow::anyhow!("the MPD host lock is poisoned")));
                 return;
             };
-            let result = require_vm(state.vm.as_ref())
-                .and_then(|vm| vm.execute_action_with_host(&name, &input, host.as_ref()));
+            let result = require_vm(state.vm.as_ref()).and_then(|vm| {
+                let config_dir = media.state()?.config_dir().to_path_buf();
+                vm.execute_action_with_host(&name, &input, host.as_ref(), &config_dir)
+            });
             let _ = reply.send(result);
         }
         Command::Reload { .. }

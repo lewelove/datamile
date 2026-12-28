@@ -32,7 +32,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
                 {"tags": {"title": "First"}}
             ]},
             "images": {"main": [{
-                "source": {"file": {"mtime": 7, "byte_size": 3, "path": "cover.jpg"}},
+                "source": {"file": {"mtime": 7, "byte_size": 3, "path": "/lib/A/cover.jpg"}},
                 "edit": {"filter": "lanczos", "fit": "crop"},
                 "height": 4, "width": 4, "address": "abc"
             }]},
@@ -72,7 +72,7 @@ fn lock_serializes_keys_in_the_opinionated_order() {
           },
           "source": {
             "file": {
-              "path": "cover.jpg",
+              "path": "/lib/A/cover.jpg",
               "byte_size": 3,
               "mtime": 7
             }
@@ -645,6 +645,30 @@ fn expand_locator_rejects_an_empty_locator_and_an_index_first_step() {
             matches!(error, LockError::InvalidTargetPath(_)),
             "{error:?}"
         );
+    }
+}
+
+/// A stored image source path must be absolute so no reader joins it with the
+/// Entity root.
+///
+/// A relative or tilde path fails as `Shape` and names the Entity id, image
+/// namespace, and path. This catches a parser that accepts a path needing a
+/// hidden base.
+#[test]
+fn lock_refuses_a_relative_or_tilde_image_source_path() {
+    for bad in ["cover.png", "~/cover.png"] {
+        let raw = format!(
+            r#"{{"album":{{"id":"x","location":{{"kind":"dir","path":"/lib/A"}},"images":{{"main":[{{"address":"abc","width":1,"height":1,"source":{{"file":{{"path":"{bad}","byte_size":1,"mtime":1}}}}}}]}}}}}}"#
+        );
+        let error = parse(&raw).expect_err("a non-absolute image source must fail");
+        assert!(matches!(error, LockError::Shape(_)), "{bad}: {error:?}");
+        let message = error.to_string();
+        for part in ["x", "main", bad] {
+            assert!(
+                message.contains(part),
+                "{bad}: '{part}' missing from '{message}'"
+            );
+        }
     }
 }
 

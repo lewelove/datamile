@@ -563,12 +563,16 @@ async fn eval_uses_local_context_and_reports_errors() {
     let output = fixture
         .eval_in(
             &cwd,
-            r#"local env = d.system({"sh", "-c", "printf %s \"$EVAL_ENV_TEST\""}).stdout; print(d.fs.read("local.txt") .. "|" .. env)"#,
+            r#"local env = d.system({"sh", "-c", "printf %s \"$EVAL_ENV_TEST\""}).stdout; local pwd = d.str.trim(d.system({"pwd"}).stdout); print(d.fs.read("local.txt") .. "|" .. env .. "|" .. pwd)"#,
             &[("EVAL_ENV_TEST", "local-env")],
         )
         .await;
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "local-file|local-env\n");
+    let expected = cwd.canonicalize().expect("canonical work dir");
+    assert_eq!(
+        stdout(&output),
+        format!("local-file|local-env|{}\n", expected.display())
+    );
 
     let syntax = fixture.eval("1 + 2").await;
     assert!(!syntax.status.success());

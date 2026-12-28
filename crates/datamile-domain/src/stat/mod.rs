@@ -1,7 +1,7 @@
 //! State entries: what one root entity looked like at the end of the last
 //! compile pass, so the next pass can tell a clean root from a dirty one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,10 @@ pub(crate) fn calculate_path_hash(path: &Path) -> String {
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq, Debug)]
 pub struct RootState {
     pub files: BTreeMap<PathBuf, FileStat>,
+    /// External dependency paths that did not exist at the end of the last
+    /// pass, so their appearance makes the root dirty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing: BTreeSet<PathBuf>,
     /// Stat of `<dir>/<media_type>.lock.json` at the end of the last pass.
     ///
     /// `None` means the entry predates lock tracking, so the root recompiles
@@ -84,25 +88,40 @@ pub(crate) fn walk_files(dir: &Path) -> Result<BTreeMap<PathBuf, FileStat>> {
     Ok(files)
 }
 
+/// The fingerprint maps for a root entity: its walked files, the stat of every
+/// external file it read, and the external paths that were missing.
+pub(crate) struct RootStateFiles {
+    pub(crate) files: BTreeMap<PathBuf, FileStat>,
+    pub(crate) missing: BTreeSet<PathBuf>,
+}
+
+impl RootStateFiles {
+    /// Builds one state entry with the given lock stat.
+    pub(crate) fn into_state(self, lock_stat: Option<FileStat>) -> RootState {
+        RootState {
+            files: self.files,
+            missing: self.missing,
+            lock_stat,
+        }
+    }
+}
+
 /// The full fingerprint map for a root entity.
 ///
-/// Its walked files plus the stat of every external file it read. An external
-/// file that no longer exists is dropped, which makes the next pass retry the
-/// compile.
-pub(crate) fn root_files(
-    dir: &Path,
-    external: &[PathBuf],
-) -> Result<BTreeMap<PathBuf, FileStat>> {
+/// A missing external path is recorded in `missing` so it keeps a predictable
+/// path while a file is absent, and its appearance makes the root dirty.
+pub(crate) fn root_files(dir: &Path, external: &[PathBuf]) -> Result<RootStateFiles> {
     let mut files = walk_files(dir)?;
+    let mut missing = BTreeSet::new();
 
     for dep in external {
         match fs::metadata(dep) {
             Ok(meta) => {
                 files.insert(dep.clone(), FileStat::read(&meta)?);
             }
-            // A vanished external file drops out so the next pass retries the
-            // compile. Any other read error is real and must fail the pass.
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                missing.insert(dep.clone());
+            }
             Err(error) => {
                 return Err(error)
                     .with_context(|| format!("failed to stat {}", dep.display()));
@@ -110,7 +129,7 @@ pub(crate) fn root_files(
         }
     }
 
-    Ok(files)
+    Ok(RootStateFiles { files, missing })
 }
 
 /// The dirty rule: no state entry, no recorded lock stat, a changed walked set,
@@ -131,6 +150,7 @@ pub(crate) fn root_is_dirty(
 
     walked_changed(dir, walked, entry)
         || external_changed(dir, entry)
+        || missing_appeared(entry)
         || lock_changed(dir, media_type, lock_stat)
 }
 
@@ -166,6 +186,19 @@ fn external_changed(dir: &Path, entry: &RootState) -> bool {
                 .and_then(|meta| FileStat::read(&meta))
                 .map_or(true, |found| found != *stat)
         })
+}
+
+/// A missing external dependency appearing later invalidates the root.
+///
+/// A metadata error other than `NotFound` counts as dirty, matching the other
+/// external dependency checks beside it.
+fn missing_appeared(entry: &RootState) -> bool {
+    entry.missing.iter().any(|path| {
+        !matches!(
+            fs::metadata(path),
+            Err(error) if error.kind() == ErrorKind::NotFound
+        )
+    })
 }
 
 /// A deleted or hand-edited lock means the artifact is not the one this entry

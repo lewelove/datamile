@@ -44,12 +44,28 @@ pub(crate) fn register(
     let fs_table = lua.create_table()?;
     let natives = lua.create_table()?;
 
-    natives.set("cwd", lua.create_function(|_, ()| cwd())?)?;
     natives.set(
         "expand_path",
         lua.create_function(|_, raw: String| {
             Ok(crate::expand_path(&raw).to_string_lossy().into_owned())
         })?,
+    )?;
+    natives.set(
+        "resolve",
+        lua.create_function(|lua, (raw, base): (String, Option<String>)| {
+            let base = match base {
+                Some(base) => PathBuf::from(base),
+                None => crate::working_dir(lua)?,
+            };
+
+            let resolved = crate::path_rule::resolve_or_base(Path::new(&raw), &base);
+
+            Ok(resolved.to_string_lossy().into_owned())
+        })?,
+    )?;
+    natives.set(
+        "is_blank",
+        lua.create_function(|_, raw: String| Ok(crate::path_rule::is_blank(&raw)))?,
     )?;
     natives.set(
         "files",
@@ -111,36 +127,26 @@ pub(crate) fn register(
     datamile.set("fs", fs_table)
 }
 
-/// The real process working directory, which `d.fs.abspath` resolves against.
-fn cwd() -> mlua::Result<String> {
-    let dir = std::env::current_dir().map_err(mlua::Error::external)?;
-
-    Ok(dir.to_string_lossy().into_owned())
-}
-
-/// Expands a Lua path argument, or `None` when it is absent or blank.
-fn expand_path_arg(raw: Option<String>) -> Option<PathBuf> {
-    let raw = raw?;
-    if raw.trim().is_empty() {
-        return None;
-    }
-
-    Some(crate::expand_path(&raw))
-}
-
-/// Expands the path argument and runs the read hook before any file access.
-fn hooked_path(lua: &Lua, raw: Option<String>) -> mlua::Result<Option<PathBuf>> {
-    let Some(path) = expand_path_arg(raw) else {
+/// Resolves one path argument through the `d.fs` path rule and runs the read
+/// hook with the resolved absolute path.
+///
+/// An absent or blank path skips the path steps and returns `None`.
+fn resolved_path(lua: &Lua, raw: Option<String>) -> mlua::Result<Option<PathBuf>> {
+    let Some(raw) = raw else {
         return Ok(None);
     };
 
-    crate::notify_read(lua, &crate::canonical_path(&path))?;
+    let Some(path) = crate::resolve_argument(lua, Path::new(&raw))? else {
+        return Ok(None);
+    };
+
+    crate::notify_read(lua, &path)?;
 
     Ok(Some(path))
 }
 
 fn exists(lua: &Lua, raw: Option<String>) -> mlua::Result<bool> {
-    let Some(path) = hooked_path(lua, raw)? else {
+    let Some(path) = resolved_path(lua, raw)? else {
         return Ok(false);
     };
 
@@ -148,7 +154,7 @@ fn exists(lua: &Lua, raw: Option<String>) -> mlua::Result<bool> {
 }
 
 fn read(lua: &Lua, raw: Option<String>) -> mlua::Result<Option<String>> {
-    let Some(path) = hooked_path(lua, raw)? else {
+    let Some(path) = resolved_path(lua, raw)? else {
         return Ok(None);
     };
 
@@ -164,7 +170,7 @@ fn read(lua: &Lua, raw: Option<String>) -> mlua::Result<Option<String>> {
 fn read_lines(lua: &Lua, raw: Option<String>) -> mlua::Result<Table> {
     let table = lua.create_table()?;
 
-    let Some(path) = hooked_path(lua, raw)? else {
+    let Some(path) = resolved_path(lua, raw)? else {
         return Ok(table);
     };
 
@@ -189,7 +195,7 @@ fn read_lines(lua: &Lua, raw: Option<String>) -> mlua::Result<Table> {
 }
 
 fn read_dotenv(lua: &Lua, raw: Option<String>) -> mlua::Result<Option<Table>> {
-    let Some(path) = hooked_path(lua, raw)? else {
+    let Some(path) = resolved_path(lua, raw)? else {
         return Ok(None);
     };
 
@@ -234,15 +240,15 @@ fn read_object(
     raw: Option<String>,
     empty_dict_mt: &Table,
 ) -> mlua::Result<Value> {
-    let Some(path) = expand_path_arg(raw) else {
+    let Some(raw) = raw else {
         return Ok(Value::Nil);
     };
 
     crate::read_memoized_with(
         lua,
         object_kind(format),
-        &path,
-        |canon| parse_object(lua, format, &path, canon),
+        Path::new(&raw),
+        |resolved| parse_object(lua, format, resolved),
         |lua, tree| serde_lua::to_lua(lua, tree, empty_dict_mt),
     )
 }
@@ -262,20 +268,19 @@ const fn object_kind(format: ObjectFormat) -> &'static str {
 fn parse_object(
     lua: &Lua,
     format: ObjectFormat,
-    path: &Path,
-    canon: &Path,
+    resolved: &Path,
 ) -> AnyResult<serde_lua::Value> {
-    if !canon.exists() {
+    if !resolved.exists() {
         return Ok(serde_lua::Value::Null);
     }
 
     if let Some(read_object) = crate::copy_hooks::<FsHooks>(lua).read_object {
-        let json = read_object(lua, format, path, canon)?;
+        let json = read_object(lua, format, resolved)?;
 
         return serde_lua::from_json_value(json);
     }
 
-    let text = std::fs::read_to_string(canon)?;
+    let text = std::fs::read_to_string(resolved)?;
 
     match format {
         ObjectFormat::Json => serde_lua::from_json(&text),
@@ -373,7 +378,9 @@ fn files(
     extensions: &[String],
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    let root = crate::expand_path(dir);
+    let Some(root) = crate::resolve_argument(lua, Path::new(dir))? else {
+        return Ok(table);
+    };
 
     if !root.is_dir() {
         return Ok(table);
@@ -388,7 +395,9 @@ fn files(
 /// Lists subdirectory entries with their mtime in one walk.
 fn dirs(lua: &Lua, dir: &str, depth: WalkDepth) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    let root = crate::expand_path(dir);
+    let Some(root) = crate::resolve_argument(lua, Path::new(dir))? else {
+        return Ok(table);
+    };
 
     if !root.is_dir() {
         return Ok(table);
@@ -416,7 +425,9 @@ fn set_entry_tables(
 /// Finds directories holding any marker, canonicalized and naturally sorted.
 fn roots(lua: &Lua, dir: &str, markers: &[String], prune: Prune) -> mlua::Result<Table> {
     let table = lua.create_table()?;
-    let root = crate::expand_path(dir);
+    let Some(root) = crate::resolve_argument(lua, Path::new(dir))? else {
+        return Ok(table);
+    };
 
     if !root.is_dir() {
         return Ok(table);

@@ -275,6 +275,14 @@ datamile.action("session_probe", {{
         print("session:" .. d.mpd.session().state)
     end,
 }})
+
+datamile.action("cwd_probe", {{
+    run = function(_ctx)
+        local note = d.fs.read("cwd-note.txt")
+        local cwd = d.str.trim(d.system({{"pwd"}}).stdout)
+        print(tostring(note) .. "|" .. cwd)
+    end,
+}})
 "#,
         cache = root.join("cache").display(),
         lib = lib.display(),
@@ -357,6 +365,28 @@ async fn repeated_targets_keep_order_and_duplicates() {
     assert_eq!(
         lines(&output),
         ["album:Beta:-f,x", "album:Alpha:-f,x", "album:Beta:-f,x"]
+    );
+}
+
+/// A CLI Action resolves relative `d.fs` reads and child processes from the CLI
+/// process directory.
+///
+/// This catches an Action that uses the configuration directory for CLI runs.
+#[tokio::test]
+async fn action_runs_with_cli_process_dir_as_working_dir() {
+    let fixture = Fixture::single();
+    write(&fixture.config_dir.join("cwd-note.txt"), "config-note");
+    let _daemon = fixture.start_daemon().await;
+    let work = fixture.root.path().join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    write(&work.join("cwd-note.txt"), "work-note");
+
+    let output = fixture.x_in(&work, &["cwd_probe"]).await;
+    let expected = work.canonicalize().expect("canonical work dir");
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        lines(&output),
+        [format!("work-note|{}", expected.display())]
     );
 }
 

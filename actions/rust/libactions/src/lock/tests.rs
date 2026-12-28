@@ -42,14 +42,12 @@ fn touch(path: &Path) {
 #[test]
 fn lock_image_wins_over_candidates() {
     let album = TempDir::new().expect("album dir");
-    write_lock(album.path(), "album", Path::new("art/main.png"));
-    touch(&album.path().join("art/main.png"));
+    let image = album.path().join("art/main.png");
+    write_lock(album.path(), "album", &image);
+    touch(&image);
     touch(&album.path().join("cover.jpg"));
 
-    assert_eq!(
-        resolve_album_image(album.path()),
-        Some(album.path().join("art/main.png"))
-    );
+    assert_eq!(resolve_album_image(album.path()), Some(image));
 }
 
 /// An absolute lock path is used as-is instead of being joined to the album.
@@ -64,11 +62,22 @@ fn absolute_lock_path_is_returned_unchanged() {
     assert_eq!(resolve_album_image(album.path()), Some(image));
 }
 
+/// A relative stored source path makes the Lock unreadable, so the resolver
+/// falls back to candidate files in the album directory.
+#[test]
+fn relative_lock_path_is_not_joined_to_the_album() {
+    let album = TempDir::new().expect("album dir");
+    write_lock(album.path(), "album", Path::new("art/main.png"));
+    touch(&album.path().join("art/main.png"));
+
+    assert_eq!(resolve_album_image(album.path()), None);
+}
+
 /// A lock path whose file disappeared falls back to the probe list.
 #[test]
 fn missing_lock_target_falls_back_to_candidates() {
     let album = TempDir::new().expect("album dir");
-    write_lock(album.path(), "album", Path::new("art/gone.png"));
+    write_lock(album.path(), "album", &album.path().join("art/gone.png"));
     touch(&album.path().join("front.jpg"));
 
     assert_eq!(
@@ -103,13 +112,11 @@ fn missing_lock_and_candidates_returns_none() {
 #[test]
 fn generic_resolver_reads_its_own_media_type() {
     let movie = TempDir::new().expect("movie dir");
-    write_lock(movie.path(), "movie", Path::new("poster.png"));
-    touch(&movie.path().join("poster.png"));
+    let image = movie.path().join("poster.png");
+    write_lock(movie.path(), "movie", &image);
+    touch(&image);
 
-    assert_eq!(
-        resolve_image(movie.path(), "movie"),
-        Some(movie.path().join("poster.png"))
-    );
+    assert_eq!(resolve_image(movie.path(), "movie"), Some(image));
     assert_eq!(resolve_image(movie.path(), "album"), None);
 }
 

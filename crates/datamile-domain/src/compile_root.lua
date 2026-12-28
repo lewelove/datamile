@@ -94,10 +94,10 @@ local function eval_child_nodes(def, ctx, root_dir)
 
         if type(selected) == "table" then
             for _, raw in ipairs(selected) do
-                items[#items + 1] = eval_node(child, ctx, raw, root_dir)
+                items[#items + 1] = eval_node(child, ctx, raw, root_dir, name)
             end
         elseif selected ~= nil then
-            items[1] = eval_node(child, ctx, selected, root_dir)
+            items[1] = eval_node(child, ctx, selected, root_dir, name)
         end
 
         if #items > 0 then
@@ -108,11 +108,11 @@ local function eval_child_nodes(def, ctx, root_dir)
     return out
 end
 
-eval_node = function(def, parent_ctx, raw, root_dir)
+eval_node = function(def, parent_ctx, raw, root_dir, name)
     local ctx = { parent = parent_ctx, item = nil }
 
     if type(raw) == "string" then
-        local located = __DATAMILE_NODE_LOCATION(root_dir, raw)
+        local located = __DATAMILE_NODE_LOCATION(root_dir, raw, name)
         if located == nil then
             error(string.format("node select returned a missing path: %s", raw), 0)
         end

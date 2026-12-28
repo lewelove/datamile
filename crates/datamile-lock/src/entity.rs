@@ -52,6 +52,14 @@ impl EntityLock {
     pub(crate) fn relative_node_path(&self) -> Option<&Path> {
         self.nodes.relative_location_path()
     }
+
+    /// The first stored image source path that breaks the absolute-path rule,
+    /// with its namespace.
+    pub(crate) fn relative_image_source(&self) -> Option<(&str, &Path)> {
+        self.images
+            .relative_source()
+            .or_else(|| self.nodes.relative_image_source())
+    }
 }
 
 /// One child node of an entity or of another node.
@@ -460,6 +468,21 @@ impl Images {
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<ImageEntry>)> {
         self.0.iter()
     }
+
+    /// The first stored image source path that breaks the absolute-path rule,
+    /// with its namespace.
+    fn relative_source(&self) -> Option<(&str, &Path)> {
+        for (namespace, entries) in &self.0 {
+            for entry in entries {
+                let path = &entry.source.file.path;
+                if !path.is_absolute() {
+                    return Some((namespace.as_str(), path.as_path()));
+                }
+            }
+        }
+
+        None
+    }
 }
 
 impl Serialize for Images {
@@ -501,7 +524,7 @@ pub struct ImageSource {
 /// The file a master was rendered from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageSourceFile {
-    pub path: String,
+    pub path: PathBuf,
     pub byte_size: u64,
     pub mtime: u64,
 }
@@ -560,6 +583,24 @@ impl Nodes {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<NodeLock>)> {
         self.0.iter()
+    }
+
+    /// The first node image source path that breaks the absolute-path rule,
+    /// with its namespace.
+    fn relative_image_source(&self) -> Option<(&str, &Path)> {
+        for items in self.0.values() {
+            for node in items {
+                if let Some(found) = node.images.relative_source() {
+                    return Some(found);
+                }
+
+                if let Some(found) = node.nodes.relative_image_source() {
+                    return Some(found);
+                }
+            }
+        }
+
+        None
     }
 }
 

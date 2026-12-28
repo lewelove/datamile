@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -60,6 +61,7 @@ fn state_round_trips_and_is_byte_stable() {
                 FileStat { mtime: 7, size: 42 },
             ))
             .collect(),
+            missing: BTreeSet::default(),
             lock_stat: Some(FileStat { mtime: 8, size: 2 }),
         },
     );
@@ -126,6 +128,7 @@ fn dirty_rule_covers_the_walked_set() {
     let mut walked = walk_files(&root).expect("walk");
     let clean = RootState {
         files: walked.clone(),
+        missing: BTreeSet::default(),
         lock_stat: Some(write_lock(&root, "album")),
     };
 
@@ -155,6 +158,7 @@ fn dirty_rule_covers_the_lock_file() {
     let walked = walk_files(&root).expect("walk");
     let untracked = RootState {
         files: walked.clone(),
+        missing: BTreeSet::default(),
         lock_stat: None,
     };
     assert!(
@@ -164,6 +168,7 @@ fn dirty_rule_covers_the_lock_file() {
 
     let clean = RootState {
         files: walked.clone(),
+        missing: BTreeSet::default(),
         lock_stat: Some(write_lock(&root, "album")),
     };
     assert!(!root_is_dirty(&root, "album", &walked, Some(&clean)));
@@ -184,6 +189,7 @@ fn dirty_rule_covers_the_lock_file() {
     // same dir never satisfies it.
     let album = RootState {
         files: walked.clone(),
+        missing: BTreeSet::default(),
         lock_stat: Some(write_lock(&root, "album")),
     };
     fs::write(root.join("vinyl.lock.json"), "{\"vinyl\":{}}").unwrap();
@@ -205,9 +211,11 @@ fn dirty_rule_covers_external_files() {
     fs::write(root.join("album.toml"), "a").unwrap();
     fs::write(&external, "genre = \"Rock\"").unwrap();
 
-    let files = root_files(&root, std::slice::from_ref(&external)).expect("root files");
+    let root_files =
+        root_files(&root, std::slice::from_ref(&external)).expect("root files");
     let entry = RootState {
-        files,
+        files: root_files.files,
+        missing: root_files.missing,
         lock_stat: Some(write_lock(&root, "album")),
     };
     let walked = walk_files(&root).expect("walk");
@@ -219,5 +227,34 @@ fn dirty_rule_covers_external_files() {
     assert!(root_is_dirty(&root, "album", &walked, Some(&entry)));
 
     fs::remove_file(&external).unwrap();
+    assert!(root_is_dirty(&root, "album", &walked, Some(&entry)));
+}
+
+/// A missing external dependency is recorded as missing, keeps the root clean
+/// while absent, and makes it dirty when the file appears.
+///
+/// This catches a state entry that forgets an absent dependency, so its first
+/// appearance would never recompile the root.
+#[test]
+fn missing_external_dependency_triggers_dirty_when_it_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("A");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("album.toml"), "a").unwrap();
+    let missing = dir.path().join("external").join("genre.toml");
+
+    let root_files =
+        root_files(&root, std::slice::from_ref(&missing)).expect("root files");
+    assert!(root_files.missing.contains(&missing));
+    let entry = RootState {
+        files: root_files.files,
+        missing: root_files.missing,
+        lock_stat: Some(write_lock(&root, "album")),
+    };
+    let walked = walk_files(&root).expect("walk");
+    assert!(!root_is_dirty(&root, "album", &walked, Some(&entry)));
+
+    fs::create_dir_all(missing.parent().unwrap()).unwrap();
+    fs::write(&missing, "genre = \"Rock\"").unwrap();
     assert!(root_is_dirty(&root, "album", &walked, Some(&entry)));
 }

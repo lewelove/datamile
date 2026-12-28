@@ -4,7 +4,7 @@
 //! limit while the flag says otherwise, and only timing shows the difference.
 //! The check runs before the config is loaded, so a refusal needs no library.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
@@ -24,28 +24,48 @@ fn too_many() -> String {
     (available + 1).to_string()
 }
 
-/// A config directory holding the smallest `init.lua` that resolves.
-fn config_dir() -> TempDir {
-    let dir = TempDir::new().expect("temp");
-    std::fs::write(
-        dir.path().join("init.lua"),
-        "d.config({ mpd = { enabled = false } })\n",
-    )
-    .expect("write init.lua");
-
-    dir
+/// One temporary config directory and home for one CLI test.
+struct Fixture {
+    _root: TempDir,
+    config_dir: PathBuf,
+    home: PathBuf,
 }
 
-fn run(config: &Path, args: &[&str]) -> Output {
-    let (subcommand, rest) = args.split_first().expect("subcommand");
+impl Fixture {
+    /// Writes the smallest `init.lua` that resolves inside a temporary config
+    /// directory and gives the command its own empty home.
+    fn new() -> Self {
+        let root = TempDir::new().expect("temp");
+        let config_dir = root.path().join("config");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::create_dir_all(&home).expect("home dir");
+        std::fs::write(
+            config_dir.join("init.lua"),
+            "d.config({ mpd = { enabled = false } })\n",
+        )
+        .expect("write init.lua");
 
-    Command::new(BIN)
-        .arg(subcommand)
-        .arg("--config")
-        .arg(config)
-        .args(rest)
-        .output()
-        .expect("run datamile")
+        Self {
+            _root: root,
+            config_dir,
+            home,
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let (subcommand, rest) = args.split_first().expect("subcommand");
+
+        Command::new(BIN)
+            .arg(subcommand)
+            .arg("--config")
+            .arg(&self.config_dir)
+            .args(rest)
+            .env("HOME", &self.home)
+            .env_remove("DATAMILE_CONFIG_PATH")
+            .output()
+            .expect("run datamile")
+    }
 }
 
 /// `compile -j` refuses a count above this machine's threads, and the message
@@ -53,9 +73,9 @@ fn run(config: &Path, args: &[&str]) -> Output {
 /// guessing which machine limit was hit.
 #[test]
 fn compile_refuses_a_worker_count_this_machine_cannot_run() {
-    let config = config_dir();
+    let fixture = Fixture::new();
     let too_many = too_many();
-    let output = run(config.path(), &["compile", "-j", &too_many, "."]);
+    let output = fixture.run(&["compile", "-j", &too_many, "."]);
 
     assert!(!output.status.success(), "jobs above the limit must fail");
 
@@ -75,9 +95,9 @@ fn compile_refuses_a_worker_count_this_machine_cannot_run() {
 /// the library or the daemon.
 #[test]
 fn update_refuses_a_worker_count_this_machine_cannot_run() {
-    let config = config_dir();
+    let fixture = Fixture::new();
     let too_many = too_many();
-    let output = run(config.path(), &["update", "-j", &too_many]);
+    let output = fixture.run(&["update", "-j", &too_many]);
 
     assert!(!output.status.success(), "jobs above the limit must fail");
     assert!(stderr(&output).contains(&too_many), "{}", stderr(&output));
@@ -87,7 +107,7 @@ fn update_refuses_a_worker_count_this_machine_cannot_run() {
 /// value and the available thread count.
 #[test]
 fn compile_and_update_refuse_count_below_one() {
-    let config = config_dir();
+    let fixture = Fixture::new();
     let available =
         std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
@@ -98,7 +118,7 @@ fn compile_and_update_refuse_count_below_one() {
                 args.push(path);
             }
 
-            let output = run(config.path(), &args);
+            let output = fixture.run(&args);
             assert!(
                 !output.status.success(),
                 "{subcommand} -j {value} must fail"

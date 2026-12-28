@@ -100,6 +100,14 @@ impl LockFile {
             });
         }
 
+        if let Some((namespace, path)) = self.entity.relative_image_source() {
+            return Err(LockError::Shape(format!(
+                "entity '{}' image '{namespace}' source path must be absolute: {}",
+                self.entity.id,
+                path.display()
+            )));
+        }
+
         Ok(())
     }
 

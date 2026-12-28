@@ -73,7 +73,7 @@ fn walk_nodes(
     }
 }
 
-fn parse_images(entity: &EntityLock, root: &Path) -> (ImageEntries, ImageNamespaces) {
+fn parse_images(entity: &EntityLock) -> (ImageEntries, ImageNamespaces) {
     let mut images = Vec::new();
     let mut namespaces = Vec::new();
 
@@ -90,14 +90,7 @@ fn parse_images(entity: &EntityLock, root: &Path) -> (ImageEntries, ImageNamespa
                 height: entry.height,
             });
 
-            // The cold-cache recovery path reads the source without knowing the
-            // entity, so a relative source is resolved here, once.
-            let path = Path::new(&entry.source.file.path);
-            let source = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                root.join(path)
-            };
+            let source = canonical_location(&entry.source.file.path);
 
             images.push(ImageUpsert {
                 address: entry.address.clone(),
@@ -144,20 +137,21 @@ pub fn from_lock(
     let media_type = lock.media_type.clone();
     let entity = &lock.entity;
     let id = entity.id.clone();
-    // A parsed entity location is always an absolute dir.
-    let root = entity.location.path().to_path_buf();
+    // A parsed entity location is always an absolute dir. Ingest keeps the
+    // canonical path so the record and the owner lookup agree.
+    let root = canonical_location(entity.location.path());
 
     let mut walk = WalkCtx {
         path: Vec::new(),
         locations: vec![LocationOwner {
-            path: canonical_location(&root),
+            path: root.clone(),
             steps: Vec::new(),
         }],
     };
     walk_nodes(&entity.nodes, &schema.nodes, &mut walk);
     let locations = walk.locations;
 
-    let (images, image_namespaces) = parse_images(entity, &root);
+    let (images, image_namespaces) = parse_images(entity);
 
     let record = EntityRecord {
         media_type,

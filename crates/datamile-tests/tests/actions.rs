@@ -22,6 +22,47 @@ fn root(id: &str) -> Value {
     json!({ "media": "album", "id": id, "steps": [] })
 }
 
+/// A daemon Action resolves relative `d.fs` reads and child processes from the
+/// canonical configuration directory.
+///
+/// This catches an Action that inherits the directory the daemon started in.
+#[tokio::test]
+async fn action_runs_with_config_dir_as_working_dir() -> Result<()> {
+    let env = TestEnv::blank()?;
+    let marker = env.path("cache/action-cwd.txt");
+    env.write("config/note.txt", "config-note")?;
+    env.write_config(&format!(
+        r#"
+d.config({{
+    storage = {{ cache = "../cache" }},
+    server = {{ host = "127.0.0.1", port = 0 }},
+    mpd = {{ enabled = false }},
+}})
+d.action("cwd_probe", {{
+    run = function(_ctx)
+        local note = d.fs.read("note.txt")
+        local cwd = d.str.trim(d.system({{ "pwd" }}).stdout)
+        local file = assert(io.open("{}", "w"))
+        file:write(tostring(note) .. "|" .. cwd)
+        file:close()
+    end,
+}})
+"#,
+        marker.display()
+    ))?;
+    let mut server = TestServer::start(&env).await?;
+
+    let (status, body) = run_action(&server, &json!({ "name": "cwd_probe" })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let config_dir = env.path("config").canonicalize()?;
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        format!("config-note|{}", config_dir.display())
+    );
+
+    server.shutdown().await
+}
+
 /// A request runs `run(ctx)` once over every target, and each target
 /// resolves against the stored lock. This catches a resolver that reads disk
 /// instead of the index, and a value walk that stops at the media envelope.

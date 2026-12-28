@@ -61,6 +61,17 @@ pub(crate) struct ConfigOption {
     config: Option<PathBuf>,
 }
 
+/// The canonical directory of the CLI process.
+///
+/// The `eval` and `x` scopes use it as their execution working directory, so
+/// relative `d.fs` calls and child processes stay local to the caller.
+pub(crate) fn process_working_dir() -> Result<PathBuf> {
+    let cwd = std::env::current_dir().context("cannot read the working directory")?;
+
+    cwd.canonicalize()
+        .context("cannot resolve the working directory")
+}
+
 impl ConfigOption {
     pub(crate) fn resolve(&self) -> Result<PathBuf> {
         datamile_domain::resolve_config_path(self.config.as_deref())

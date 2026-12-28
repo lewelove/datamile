@@ -117,7 +117,7 @@ d.config({{
 }})
 {ALBUM_MEDIA}
 local book = d.media("book", {{
-    init = "../library",
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
     select = function(dir) return d.fs.roots(dir, "book.toml") end,
     id = function(ctx) return ctx.tags.title end,
 }})

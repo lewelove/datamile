@@ -67,27 +67,24 @@ impl EngineState {
         self.cache_root = cache_root;
     }
 
-    /// Records an already canonical `path` as a hot-reload dependency.
+    /// Records the resolved absolute `path` as a hot-reload dependency.
+    ///
+    /// The path is canonical for an existing file and keeps its canonical
+    /// existing prefix plus the missing suffix for a missing path. A directory
+    /// path is skipped because a directory read is not a file dependency.
     ///
     /// During a compile a `*.lock.json` path is an error instead: a lock is
     /// always an output, so reading one must never feed the next lock.
-    ///
-    /// The caller canonicalizes first, so this method does no path walking. The
-    /// one `is_file` check below cannot re-enter the VM, so it may stay inside
-    /// the caller's borrow.
-    pub(crate) fn record_dependency_canonical(
-        &mut self,
-        canon_path: &Path,
-    ) -> mlua::Result<()> {
-        if self.is_compiling() && datamile_lock::is_lock_file(canon_path) {
+    pub(crate) fn record_dependency_path(&mut self, path: &Path) -> mlua::Result<()> {
+        if self.is_compiling() && datamile_lock::is_lock_file(path) {
             return Err(mlua::Error::runtime(format!(
                 "compile cannot read lock file '{}'; a lock is never an input",
-                canon_path.display()
+                path.display()
             )));
         }
 
-        if canon_path.is_file() {
-            self.captured_deps.insert(canon_path.to_path_buf());
+        if !path.is_dir() {
+            self.captured_deps.insert(path.to_path_buf());
         }
 
         Ok(())
@@ -141,15 +138,15 @@ fn missing_state() -> mlua::Error {
     mlua::Error::runtime("EngineState is not initialized")
 }
 
-/// Records an already canonical `path` as a hot-reload dependency of `lua`'s
+/// Records the resolved absolute `path` as a hot-reload dependency of `lua`'s
 /// VM.
 ///
 /// The borrow is taken and dropped inside this function, so no caller can hold
 /// it across a file read or a Lua call.
-pub(crate) fn record_dependency(lua: &Lua, canon_path: &Path) -> mlua::Result<()> {
+pub(crate) fn record_dependency(lua: &Lua, path: &Path) -> mlua::Result<()> {
     let mut state = state_mut(lua)?;
 
-    state.record_dependency_canonical(canon_path)
+    state.record_dependency_path(path)
 }
 
 /// Copies the cache root, so the caller can read files and call Lua with no
@@ -197,13 +194,12 @@ fn allow_entry(lua: &Lua, path: &Path) -> bool {
 
 /// `FsHooks::read_object`: parses a JSON or TOML object through the disk cache.
 ///
-/// The host owns the cache root; the stdlib has none. `named` is the path the
-/// script wrote and it decides the format, while `canon` keys the cache.
+/// The host owns the cache root; the stdlib has none. The path is the resolved
+/// absolute path of the existing file.
 fn read_object_cached(
     lua: &Lua,
     format: ObjectFormat,
-    named: &Path,
-    canon: &Path,
+    path: &Path,
 ) -> mlua::Result<serde_json::Value> {
     let cache_root = engine_cache_root(lua)?;
     let format = match format {
@@ -212,8 +208,8 @@ fn read_object_cached(
     };
 
     datamile_cache::read_object_cached_canonical_with_format(
-        named,
-        canon,
+        path,
+        path,
         &cache_root,
         format,
     )

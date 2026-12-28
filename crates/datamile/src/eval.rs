@@ -28,13 +28,14 @@ impl EvalArgs {
 }
 
 fn run_eval(code: &str) -> Result<ExitCode> {
+    let working_dir = crate::process_working_dir()?;
     let mut client = ControlClient::connect()?;
     let session = client.open_session()?;
     let config_path = PathBuf::from(&session.config_path);
     let loaded = load_config_only_matching_digest(&config_path, &session.config_digest)?;
 
     let host: Arc<dyn MpdHost> = ControlMpdHost::new(client);
-    match loaded.vm.execute_eval(code, &host) {
+    match loaded.vm.execute_eval(code, &host, &working_dir) {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(error) => {
             eprintln!("error: {error:#}");

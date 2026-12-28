@@ -180,7 +180,9 @@ connection. A client can use names such as `"grid"`, `"focus"`, or `"queue"`.
   "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
   "sequence": { "order": "az" },
   "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
-  "branches": [["tags"], ["info"], ["images"], ["objects"]]
+  "branches": {
+    "album": [["tags"], ["info"], ["images"], ["objects"]]
+  }
 }
 ```
 

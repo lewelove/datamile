@@ -105,7 +105,7 @@ option Presets:
 - An `action` Preset exposes a declared Action. The app shows its label and
   description and calls the Action by its `action` field value with its chosen
   targets.
-- The app sets `branches` for its rendering in the request.
+- The app sets the `branches` Media type map for its rendering in the request.
 - The selected option is kept as a Preset reference while the screen is open,
   so its label and description are available without another lookup.
 
@@ -121,13 +121,14 @@ does not send `VIEW_CLOSE` during normal use.
 
 | View id | Request | Purpose |
 | --- | --- | --- |
-| `"grid"` | The active View request composed from the screen Preset per `config/presets.md`, with the app's row `branches` and `split` | Paints the grid rows and sidebar buckets |
-| `"focus"` | `predicate: false` and `branches: [[]]` when the drawer is closed. While the drawer is open, `predicate: { "media": media, "id": id }` and `branches: [[]]`. `sequence` and `split` are omitted. | Gives the focused Entity object to the drawer |
-| `"queue"` | `branches: [[]]`, with `sequence` and `split` omitted. With owned albums, `predicate` is `{ "or": [ { "media": "album", "id": id }, ... ] }` over the unique album owner ids from the queue items and the current item. With no owned album, `predicate` is `false`. | Gives one whole album Entity object per owned album in the queue and current item |
-| `"covers"` | `predicate: { "media": "album" }`, with `sequence` and `split` omitted, and `branches: [["images", "main", 1, "address"]]`. When `album` is not declared, `predicate` is `false`. | Gives the cover address of every album for the prewarmer |
+| `"grid"` | The active View request composed from the screen Preset per `config/presets.md`, with the app's row `branches` map and `split` | Paints the grid rows and sidebar buckets |
+| `"focus"` | `predicate: false` and `branches: {}` when the drawer is closed. While the drawer is open, `predicate: { "media": media, "id": id }` and `branches: { "<media>": [[]] }`. `sequence` and `split` are omitted. | Gives the focused Entity object to the drawer |
+| `"queue"` | `branches: { "album": [[]] }` when `album` is declared, else `branches: {}`, with `sequence` and `split` omitted. With owned albums, `predicate` is `{ "or": [ { "media": "album", "id": id }, ... ] }` over the unique album owner ids from the queue items and the current item. With no owned album, `predicate` is `false`. | Gives one whole album Entity object per owned album in the queue and current item |
+| `"covers"` | `predicate: { "media": "album" }`, with `sequence` and `split` omitted, and `branches: { "album": [["images", "main", 1, "address"]] }`. When `album` is not declared, `predicate` is `false` and `branches` is `{}`. | Gives the cover address of every album for the prewarmer |
 
-The `"grid"` row branches carry the Entity `tags`, `info`, `images`, and
-`objects`.
+The `"grid"` row `branches` is a map over the declared Media types in the
+snapshot `media` list. Each entry carries the Entity `tags`, `info`,
+`images`, and `objects`.
 
 ## Lifecycle
 

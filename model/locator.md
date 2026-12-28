@@ -50,7 +50,7 @@ An empty `Steps` is the identity path and returns its root unchanged.
 
 - `d.get(table)`, `d.get(table, nil)`, and `d.get(table, [])` all return the table itself.
 - A configuration read is lock-rooted, so an empty locator is invalid because the Media type is absent.
-- The View request `branches` has two distinct empty spellings. `branches: []` returns the full Lock envelope as the tree root. `branches: [[]]` is one branch with zero steps and returns the whole entity object as the tree root. See `engine/view.md`.
+- The View request `branches` is a map from Media type to a branch list. `{ "<media>": [] }` returns the full Lock envelope as the tree root for that Media type. `{ "<media>": [[]] }` is one branch with zero steps and returns the whole entity object as the tree root for that Media type. See `engine/view.md`.
 - An action target `steps` may be omitted or be `[]`. Both select the whole entity object. A non-empty `steps` selects the value at that path inside the entity. See `config/actions.md`.
 - An empty step list inside a walk returns the current value without further steps.
 

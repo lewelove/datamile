@@ -13,7 +13,9 @@ POST /api/view
   "predicate": { "and": [ { "media": "album" }, { "filter": "main_library" } ] },
   "sequence": { "order": "az" },
   "split": [ { "facet": "artist_tree" }, { "facet": "year" } ],
-  "branches": [["tags"], ["info"], ["images"], ["objects"]]
+  "branches": {
+    "album": [["tags"], ["info"], ["images"], ["objects"]]
+  }
 }
 ```
 
@@ -24,7 +26,7 @@ The request has exactly these top-level keys: `predicate`, `sequence`, `split`, 
 | `predicate` | no | `true` | The boolean condition choosing the target Entities over `U` |
 | `sequence` | no | `{ "reverse": false }` | The order of the target list |
 | `split` | no | absent | An ordered list of facet leaves that group the targets into nested buckets |
-| `branches` | no | absent | The Lock projection paths that produce each target's tree |
+| `branches` | no | absent | Media type map to the Lock projection paths that produce each target's tree |
 
 ### `predicate`
 
@@ -60,10 +62,11 @@ The targets are the Entities in the sequence order that satisfy the predicate. E
 
 ### `branches`
 
-`branches` is optional. It has two forms:
+`branches` is optional. When present, it is an object keyed by Media type. Every key must be a declared Media type. The value for a Media type is a list of `Steps` paths that produce the tree for targets of that Media type. A target whose Media type is absent from the map gets no tree entry.
 
-- A list of `Steps` paths applying to every target.
-- A map from Media type to a list of `Steps` paths. Each key must be a declared Media type. The map includes the Media types that receive trees.
+- `branches: {}` requests no trees. The response carries `trees: {}`.
+- `{ "album": [] }` returns the full Lock envelope `{ [media] = entity }` as the tree root for album targets.
+- `{ "album": [[]] }` is one branch with zero steps and returns the whole entity object as the tree root for album targets.
 
 A branch is an entity-rooted `Steps` path as defined in `model/locator.md`. The first step is inside the Entity. The server prepends the Media type to read the path from the full Lock.
 
@@ -73,9 +76,7 @@ Tree rules:
 - A leaf value is the value at that path in the Entity object.
 - A key absent from the Lock stays absent. The tree copies keys the Lock holds.
 - A path that ends at an array returns the whole array unchanged.
-- `branches: []` returns the full Lock envelope `{ [media] = entity }` as the tree root.
-- `branches: [[]]` is one branch with zero steps and returns the whole entity object as the tree root.
-- A malformed branch `Steps` list, or a branches map key that is not a declared Media type, is an error before any Entity is read.
+- A value that is not a list, a malformed branch `Steps` list, or a branches key that is not a declared Media type is an error before any Entity is read.
 
 Array rules:
 
@@ -171,7 +172,7 @@ Bucket rules:
 
 ### Single-entity read
 
-A focused Entity read is a View with `predicate: { "media": "...", "id": "..." }`, `branches: [[]]`, and omitted `sequence` and `split`. The response is one target and its whole entity tree.
+A focused Entity read is a View with `predicate: { "media": "...", "id": "..." }`, `branches: { "<media>": [[]] }`, and omitted `sequence` and `split`. The response is one target and its whole entity tree.
 
 ## Validation and errors
 
@@ -184,7 +185,7 @@ HTTP errors use the JSON body `{ "error": "<message>" }`.
 | Malformed predicate, wrong value type, unknown Filter, Facet, Order, Media type, or facet value | `400` naming the field path |
 | `sequence: {}`, unknown key in sequence, unknown Order | `400` naming the field |
 | `split` not a non-empty list, bad facet leaf, unknown Facet, duplicate Facet | `400` naming the field path |
-| Malformed branch `Steps` list or unknown branches map key | `400` naming the field path before any Entity is read |
+| `branches` not an object, a value that is not a list, a malformed branch `Steps` list, or an unknown Media type key | `400` naming the field path before any Entity is read |
 | Known Media type with an absent Entity id | `200` with an empty target list |
 | Stored Lock unreadable during tree projection | `500` naming the target and error |
 

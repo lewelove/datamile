@@ -96,8 +96,8 @@ The response has up to three sections:
   ],
   "trees": {
     "album": {
-      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "info": {}, "images": {}, "objects": {} },
-      "Aphex Twin - 1996 - Richard D. James Album": { "tags": {}, "info": {}, "images": {}, "objects": {} }
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": { "album": "Hangable Auto Bulb" }, "info": { "total_discs": 1 } },
+      "Aphex Twin - 1996 - Richard D. James Album": { "tags": { "album": "Richard D. James Album" }, "info": { "total_discs": 1 } }
     }
   },
   "buckets": [

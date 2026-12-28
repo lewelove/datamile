@@ -225,7 +225,7 @@ The current snapshot from `wire/http.md` with `"type": "INIT"`.
   ],
   "trees": {
     "album": {
-      "AFX - 2005 - Hangable Auto Bulb": { "tags": {}, "info": {}, "images": {}, "objects": {} }
+      "AFX - 2005 - Hangable Auto Bulb": { "tags": { "album": "Hangable Auto Bulb" }, "info": { "total_discs": 1 } }
     }
   },
   "buckets": [
@@ -260,7 +260,7 @@ The server sends `VIEW`:
   "view": "grid",
   "trees": {
     "album": {
-      "Syro": { "tags": {}, "info": {}, "images": {}, "objects": {} }
+      "Syro": { "tags": { "album": "Syro" }, "info": { "total_discs": 1 } }
     }
   }
 }

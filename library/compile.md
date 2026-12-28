@@ -10,15 +10,15 @@ returns the same value and writes nothing.
 
 ## Compile context
 
-Every Entity and Node compile uses one `ctx` table. The owner in a compile
-error is `d.media '<name>'` for an Entity or `d.node '<name>'` for a Node. A
-field is named as `<map>.<name>`.
+Every Entity and Node compile uses one `ctx` table. An error that names an
+owner uses `d.media '<name>'` for an Entity and `d.node '<name>'` for a
+Node. A field is named as `<map>.<name>`.
 
-`ctx.tags`, `ctx.info`, and `ctx.objects` are reserved names on it. The
-`ctx` hook runs first and cannot set a reserved name: a value set under one
-fails with `ctx.<name> is reserved`. The names are absent while the `ctx`
-hook runs. A Node context also holds `parent`, the context of the parent
-Entity or Node.
+`ctx.tags`, `ctx.info`, and `ctx.objects` are reserved names on every
+context. A Node context also reserves `parent` and holds it from the start,
+set to the context of the parent Entity or Node. The `ctx` hook runs first.
+A write to a reserved name fails with `ctx.<name> is reserved`. The three
+computed maps are absent while the `ctx` hook runs.
 
 After the `ctx` hook, the engine installs the three computed maps. Reading
 a field name runs that field hook on first read. The result is validated
@@ -36,9 +36,8 @@ and a later read returns `nil` from the cache.
   no copy.
 - Reading an undeclared name fails and names the owner, the map, and the
   name.
-- Assigning into `ctx.tags`, `ctx.info`, or `ctx.objects` fails and names
-  the owner and the field. Fields enter only through `tag`, `info`, and
-  `object`.
+- Assigning into a reserved name fails and names the owner and the field.
+  Fields enter only through `tag`, `info`, and `object`.
 - One evaluation stack spans all three maps. A read of a field already on
   the stack fails with `cyclic field dependency:` and names the full chain
   of `<map>.<name>` entries, with the first field repeated at the end.
@@ -50,8 +49,9 @@ is `nil` or a value in the Info shape. An object hook result is `nil` or any
 JSON value; the Objects normalization in `model/lock.md` runs before the
 value is cached, so a reader and the Lock see the same normalized value.
 A hook result outside its shape fails the compile and names the owner and
-the field. A non-finite number in an info or object value fails when its
-hook runs.
+the field. A non-finite number in an info or object hook result fails when
+its hook runs. A non-finite number in an object hook result fails with
+`object numbers must be finite` and names the field.
 
 ## Entity compile
 

@@ -131,11 +131,10 @@ Example:
 Info is a JSON object of info name to info value. Names serialize in byte
 string order.
 
-- An info value is one scalar, in one of two forms: the scalar, or a
-  non-empty list of scalars of one kind. A scalar is a string, an integer,
-  a finite float, or a boolean. Integer and float share one number kind, so
-  a list mixes them freely. A list that mixes kinds fails with `info lists
-  must be homogeneous`.
+- An info value is a scalar or a non-empty list of scalars of one kind.
+  A scalar is a string, an integer, a finite float, or a boolean. Integer
+  and float share one number kind, so a list mixes them freely. A list that
+  mixes kinds fails with `info lists must be homogeneous`.
 - An empty string, an empty list, an empty object, and `null` fail with
   `info values must not be empty` wherever they occur in the value.
 - A non-empty object, or a list item that is not a scalar, fails with
@@ -143,8 +142,8 @@ string order.
 - Numbers must be finite and, when written as an integer, fit in signed 64
   bits. Errors: `info numbers must be finite`, `integer info exceeds the
   i64 range`.
-- The empty-value rule fires first, then the scalar shape rules, then the
-  homogeneous-kind rule.
+- The empty-value rule fires first, then the scalar rules for type,
+  finiteness, and integer range, then the homogeneous-kind rule.
 
 Two readers fetch the common shapes:
 
@@ -172,8 +171,6 @@ read:
 - Empty strings, `null`, empty objects, and empty arrays are removed from
   objects and arrays.
 - An object entry that becomes empty is dropped.
-- A non-finite number fails with `object numbers must be finite` and names
-  the field.
 
 ## Images
 

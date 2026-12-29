@@ -207,11 +207,6 @@ fn read_object_cached(
         ObjectFormat::Toml => datamile_cache::ObjectFormat::Toml,
     };
 
-    datamile_cache::read_object_cached_canonical_with_format(
-        path,
-        path,
-        &cache_root,
-        format,
-    )
-    .map_err(mlua::Error::external)
+    datamile_cache::read_object_cached_with_format(path, &cache_root, format)
+        .map_err(mlua::Error::external)
 }

@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use image::{GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
@@ -8,9 +8,8 @@ use crate::codec::{calculate_rendered_dimensions, parse_filter, read_qoi_dimensi
 use crate::master::{compute_image_address, probe_image_cached};
 use crate::{
     FilterType, FitMode, ImageError, ImageSpec, ImageWireFormat, derivative_filename,
-    master_path, probe_image_cached_canonical, read_master_dimension,
-    render_derivative_from_master, render_master_cached, write_master_at_size,
-    write_master_qoi,
+    master_path, read_master_dimension, render_derivative_from_master,
+    render_master_cached, write_master_at_size, write_master_qoi,
 };
 
 /// Every cached reader result lives under `<cache_root>/objects`.
@@ -581,16 +580,17 @@ fn probe_image_cached_skips_pixel_decoding() {
     assert_eq!(object_cache_entries(&cache_root), 1);
 }
 
-/// The plain and canonical entry points share the `read_image` cache slot.
+/// A symlinked source and its target share the `read_image` cache slot.
 #[test]
-fn probe_image_cached_canonical_reuses_the_read_image_entry() {
+fn probe_image_cached_reuses_the_entry_for_a_symlink_and_its_target() {
     let dir = tempfile::tempdir().unwrap();
     let source = write_source(dir.path(), "cover.png");
-    let canon = source.canonicalize().unwrap();
+    let link = dir.path().join("cover-link.png");
+    symlink(&source, &link).unwrap();
     let cache_root = dir.path().join("cache");
 
     let first = probe_image_cached(&source, &cache_root).unwrap();
-    let second = probe_image_cached_canonical(&canon, &cache_root).unwrap();
+    let second = probe_image_cached(&link, &cache_root).unwrap();
 
     assert_eq!(first.width, second.width);
     assert_eq!(first.raw_hash, second.raw_hash);

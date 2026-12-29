@@ -62,34 +62,25 @@ const HASH_SEPARATOR: u8 = 0;
 ///
 /// The requested format comes from `path`, so a symlink is parsed as the reader
 /// asked for, not as the target's extension.
-pub fn read_object_cached_canonical(
-    path: &Path,
-    canon_path: &Path,
-    cache_root: &Path,
-) -> Result<Value, CacheError> {
+pub fn read_object_cached(path: &Path, cache_root: &Path) -> Result<Value, CacheError> {
     let format = object_format(path)?;
 
-    read_object_cached_canonical_with_format(path, canon_path, cache_root, format)
+    read_object_cached_with_format(path, cache_root, format)
 }
 
-/// [`read_object_cached_canonical`] with a caller-chosen format.
+/// [`read_object_cached`] with a caller-chosen format.
 ///
 /// A host reader such as `d.fs.read_json` already knows the format, so the
 /// file extension must not override it. A `.txt` file read by `read_json` is
 /// parsed as JSON, and the cache entry still belongs to the JSON reader.
-pub fn read_object_cached_canonical_with_format(
+pub fn read_object_cached_with_format(
     path: &Path,
-    canon_path: &Path,
     cache_root: &Path,
     format: ObjectFormat,
 ) -> Result<Value, CacheError> {
-    read_or_compute_cached_at(
-        path,
-        canon_path,
-        cache_root,
-        format.reader_key(),
-        |source| parse_object(source, format),
-    )
+    read_or_compute_cached(path, cache_root, format.reader_key(), |source| {
+        parse_object(source, format)
+    })
 }
 
 fn object_format(path: &Path) -> Result<ObjectFormat, CacheError> {
@@ -125,40 +116,9 @@ where
     E: From<std::io::Error>,
     F: FnOnce(&Path) -> Result<T, E>,
 {
-    let canon_path = canonical_path(path);
-
-    read_or_compute_cached_at(path, &canon_path, cache_root, key, compute)
-}
-
-/// [`read_or_compute_cached`] for a path that is already canonical.
-pub fn read_or_compute_cached_canonical<T, E, F>(
-    canon_path: &Path,
-    cache_root: &Path,
-    key: &str,
-    compute: F,
-) -> Result<T, E>
-where
-    T: Serialize + DeserializeOwned,
-    E: From<std::io::Error>,
-    F: FnOnce(&Path) -> Result<T, E>,
-{
-    read_or_compute_cached_at(canon_path, canon_path, cache_root, key, compute)
-}
-
-fn read_or_compute_cached_at<T, E, F>(
-    path: &Path,
-    canon_path: &Path,
-    cache_root: &Path,
-    key: &str,
-    compute: F,
-) -> Result<T, E>
-where
-    T: Serialize + DeserializeOwned,
-    E: From<std::io::Error>,
-    F: FnOnce(&Path) -> Result<T, E>,
-{
+    let canon_path = datamile_fs::canonical_existing(path)?;
     let stamp = file_stamp(&fs::metadata(path)?)?;
-    let cache_file = disk_cache_file(cache_root, canon_path, key, stamp);
+    let cache_file = disk_cache_file(cache_root, &canon_path, key, stamp);
 
     if let Some(cached) = read_cached_value(&cache_file) {
         return Ok(cached);
@@ -166,15 +126,24 @@ where
 
     let computed = compute(path)?;
 
-    if let Ok(json_str) = serde_json::to_string(&computed) {
-        let _ = datamile_fs::write_atomic(&cache_file, &json_str);
+    match serde_json::to_string(&computed) {
+        Ok(json_str) => {
+            if let Err(error) = datamile_fs::write_atomic(&cache_file, &json_str) {
+                log::warn!(
+                    "Failed to write object cache file {}: {error}",
+                    cache_file.display()
+                );
+            }
+        }
+        Err(error) => {
+            log::warn!(
+                "Failed to serialize object cache entry for {}: {error}",
+                cache_file.display()
+            );
+        }
     }
 
     Ok(computed)
-}
-
-fn canonical_path(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// One file per `(reader, stat, canonical path)`: a stale or sibling reader
@@ -202,8 +171,13 @@ fn read_cached_value<T: DeserializeOwned>(cache_file: &Path) -> Option<T> {
     let content = fs::read_to_string(cache_file).ok()?;
     let parsed = serde_json::from_str(&content);
 
-    if parsed.is_err() {
-        let _ = fs::remove_file(cache_file);
+    if parsed.is_err()
+        && let Err(error) = fs::remove_file(cache_file)
+    {
+        log::warn!(
+            "Failed to remove unparsable object cache file {}: {error}",
+            cache_file.display()
+        );
     }
 
     parsed.ok()

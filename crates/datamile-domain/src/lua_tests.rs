@@ -160,6 +160,42 @@ fn object_readers_follow_the_reader_format() {
     assert_eq!(toml["kind"], json!("toml"));
 }
 
+/// The domain object readers return nil for a missing path and propagate a
+/// canonicalization failure for an existing broken link.
+///
+/// This catches a broken image or object link that reads as a missing file.
+#[test]
+fn object_readers_fail_on_broken_symlink_and_return_nil_for_missing() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().expect("temp dir");
+    let engine = MediaVm::with_cache_root(dir.path().join("cache")).expect("engine");
+    let link = dir.path().join("broken.json");
+    symlink(dir.path().join("missing.json"), &link).expect("broken link");
+
+    for reader in ["read_json", "read_toml", "read_image"] {
+        let error = engine
+            .lua
+            .load(format!("return d.fs.{reader}('{}')", link.display()))
+            .eval::<mlua::Value>()
+            .expect_err("a broken symlink must fail");
+        assert!(
+            error.to_string().contains(&link.display().to_string()),
+            "{reader} error must name the path: {error}"
+        );
+
+        let missing: mlua::Value = engine
+            .lua
+            .load(format!(
+                "return d.fs.{reader}('{}')",
+                dir.path().join("absent.json").display()
+            ))
+            .eval()
+            .expect("a missing path returns nil");
+        assert!(matches!(missing, mlua::Value::Nil));
+    }
+}
+
 /// Calls one object reader on `path` and returns its value as JSON.
 fn read_object(engine: &MediaVm, reader: &str, path: &Path) -> serde_json::Value {
     let code = format!("return d.fs.{reader}('{}')", path.display());

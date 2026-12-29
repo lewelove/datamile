@@ -207,25 +207,12 @@ fn hash_source_bytes(source_path: &Path) -> Result<Vec<u8>, ImageError> {
 }
 
 /// Cached header probe for one source path.
-pub(crate) fn probe_image_cached(
+pub fn probe_image_cached(
     source_path: &Path,
     cache_root: &Path,
 ) -> Result<ImageSourceProbe, ImageError> {
     datamile_cache::read_or_compute_cached(
         source_path,
-        cache_root,
-        IMAGE_READER_KEY,
-        probe_source,
-    )
-}
-
-/// [`probe_image_cached`] for a path that is already canonical.
-pub fn probe_image_cached_canonical(
-    canon_path: &Path,
-    cache_root: &Path,
-) -> Result<ImageSourceProbe, ImageError> {
-    datamile_cache::read_or_compute_cached_canonical(
-        canon_path,
         cache_root,
         IMAGE_READER_KEY,
         probe_source,

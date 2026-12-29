@@ -1084,6 +1084,38 @@ fn symlinks_canonicalize_before_reads_hooks_and_memo_keys() {
     );
 }
 
+/// An object reader fails on a broken symlink with the path, while a missing
+/// path still returns nil.
+///
+/// This catches a broken link that reads as a missing file because `exists`
+/// follows the link and reports false.
+#[test]
+fn object_readers_fail_on_broken_symlink_and_return_nil_for_missing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical base");
+    let link = base.join("broken.json");
+    symlink(base.join("missing.json"), &link).expect("broken link");
+
+    let lua = lua_in(&base);
+
+    for reader in ["read_json", "read_toml"] {
+        let error = lua
+            .load(format!("return d.fs.{reader}('broken.json')"))
+            .eval::<mlua::Value>()
+            .expect_err("a broken symlink must fail");
+        assert!(
+            error.to_string().contains(&link.display().to_string()),
+            "{reader} error must name the path: {error}"
+        );
+
+        let missing: mlua::Value = lua
+            .load(format!("return d.fs.{reader}('absent.json')"))
+            .eval()
+            .expect("a missing path returns nil");
+        assert!(matches!(missing, mlua::Value::Nil));
+    }
+}
+
 /// A missing path resolves its canonical existing prefix plus the missing
 /// suffix, reaches `on_read` with that path, is never memoized, and takes the
 /// missing result of each call.

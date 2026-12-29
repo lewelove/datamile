@@ -97,18 +97,9 @@ fn probe_file(path: &Path) -> Result<AudioMetadata> {
     })
 }
 
-/// Reads audio metadata through the disk cache for a path that is already
-/// canonical.
-pub(crate) fn probe_file_cached_canonical(
-    canon_path: &Path,
-    cache_root: &Path,
-) -> Result<AudioMetadata> {
-    datamile_cache::read_or_compute_cached_canonical(
-        canon_path,
-        cache_root,
-        AUDIO_READER_KEY,
-        probe_file,
-    )
+/// Reads audio metadata through the disk cache.
+pub(crate) fn probe_file_cached(path: &Path, cache_root: &Path) -> Result<AudioMetadata> {
+    datamile_cache::read_or_compute_cached(path, cache_root, AUDIO_READER_KEY, probe_file)
 }
 
 fn extract_physics(

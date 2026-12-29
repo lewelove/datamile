@@ -846,6 +846,39 @@ fn upsert_entity_registers_lookups() {
     assert!(engine.image_lookup.contains_key("a-img"));
 }
 
+/// Lookup and removal use the path key as given, so only the canonical root
+/// directory finds the indexed Entity.
+///
+/// This catches a path alias that resolves to the same Entity under two
+/// spellings.
+#[test]
+fn lookup_and_removal_use_the_canonical_root_key() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).expect("real dir");
+    let canonical = real.canonicalize().expect("canonical root");
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).expect("alias symlink");
+    let mut engine = LogicEngine::new(PathBuf::from("/config/init.lua"), manifest());
+    let path = canonical.to_str().expect("utf8 root path");
+
+    engine
+        .upsert_entity(
+            record(ALBUM, "a", path),
+            Vec::new(),
+            eval("owned", "Rock", "A"),
+        )
+        .expect("album ingests");
+
+    assert_eq!(engine.entity_id_by_path(ALBUM, &canonical), Some("a"));
+    assert_eq!(engine.entity_id_by_path(ALBUM, &alias), None);
+    assert_eq!(engine.remove_entity_by_type_and_path(ALBUM, &alias), None);
+    assert_eq!(
+        engine.remove_entity_by_type_and_path(ALBUM, &canonical),
+        Some("a".to_string())
+    );
+}
+
 /// Observed facet values are unique and in natural string order.
 /// This catches a hook input that repeats a value or arrives unsorted.
 #[test]

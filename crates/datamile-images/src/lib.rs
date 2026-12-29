@@ -17,6 +17,5 @@ pub use derivative::{
 pub use error::ImageError;
 pub use master::{
     ImageSourceProbe, ImageSpec, RenderedEdit, RenderedMaster, master_dir, master_path,
-    probe_image_cached_canonical, render_master_cached, write_master_at_size,
-    write_master_qoi,
+    probe_image_cached, render_master_cached, write_master_at_size, write_master_qoi,
 };

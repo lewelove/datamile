@@ -263,24 +263,31 @@ const fn object_kind(format: ObjectFormat) -> &'static str {
 
 /// Parses the object, preferring the host cache over disk.
 ///
-/// A missing path is `nil`; an existing path that is not a readable file makes
-/// the read fail loudly.
+/// A missing path is `nil`; an existing path that cannot be canonicalized or
+/// read makes the read fail loudly.
 fn parse_object(
     lua: &Lua,
     format: ObjectFormat,
     resolved: &Path,
 ) -> AnyResult<serde_lua::Value> {
-    if !resolved.exists() {
-        return Ok(serde_lua::Value::Null);
-    }
+    let canonical = match datamile_fs::canonical_existing(resolved) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(serde_lua::Value::Null);
+        }
+        Err(error) => return Err(error.into()),
+    };
 
     if let Some(read_object) = crate::copy_hooks::<FsHooks>(lua).read_object {
-        let json = read_object(lua, format, resolved)?;
+        let json = read_object(lua, format, &canonical)?;
 
         return serde_lua::from_json_value(json);
     }
 
-    let text = std::fs::read_to_string(resolved)?;
+    let text = std::fs::read_to_string(&canonical).map_err(|error| {
+        anyhow::Error::new(error)
+            .context(format!("failed to read {}", canonical.display()))
+    })?;
 
     match format {
         ObjectFormat::Json => serde_lua::from_json(&text),

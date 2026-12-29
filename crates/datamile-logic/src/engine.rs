@@ -416,13 +416,13 @@ impl LogicEngine {
         self.entities.len()
     }
 
+    /// Removes the Entity keyed by one canonical media type and directory.
     pub fn remove_entity_by_type_and_path(
         &mut self,
         media_type: &str,
         path: &Path,
     ) -> Option<String> {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let key = entity_key(media_type, &canon);
+        let key = entity_key(media_type, path);
         let uid = *self.path_to_uid.get(&key)?;
         let id = self.entities.get(&uid)?.id.clone();
 
@@ -660,10 +660,10 @@ impl LogicEngine {
         self.entities.get(&uid)
     }
 
+    /// Looks up the Entity id keyed by one canonical media type and directory.
     #[must_use]
     pub fn entity_id_by_path(&self, media_type: &str, path: &Path) -> Option<&str> {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let key = entity_key(media_type, &canon);
+        let key = entity_key(media_type, path);
         let uid = *self.path_to_uid.get(&key)?;
         self.entities.get(&uid).map(|r| r.id.as_str())
     }

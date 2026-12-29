@@ -85,7 +85,7 @@ fn audio_reader(lua: &Lua) -> mlua::Result<mlua::Function> {
         let cache_root = engine_cache_root(lua)?;
 
         read_memoized(lua, "audio", Path::new(&path), |probe_path| {
-            crate::audio::probe_file_cached_canonical(probe_path, &cache_root)
+            crate::audio::probe_file_cached(probe_path, &cache_root)
         })
     })
 }
@@ -113,11 +113,17 @@ fn image_reader(lua: &Lua) -> mlua::Result<mlua::Function> {
 /// "no image here" answers, so a hook can test for one without failing the
 /// whole compile.
 fn probe_image(path: &Path, cache_root: &Path) -> Result<Option<ImageInfo>> {
-    if !path.is_file() {
+    let canonical = match datamile_fs::canonical_existing(path) {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ImageError::Io(error).into()),
+    };
+
+    if !canonical.is_file() {
         return Ok(None);
     }
 
-    match datamile_images::probe_image_cached_canonical(path, cache_root) {
+    match datamile_images::probe_image_cached(&canonical, cache_root) {
         Ok(probe) => Ok(Some(ImageInfo {
             width: probe.width,
             height: probe.height,

@@ -9,6 +9,9 @@ mod interface;
 mod update;
 mod x;
 
+#[cfg(test)]
+mod cli_tests;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -107,16 +110,19 @@ impl Commands {
         match self {
             Self::Server(cmd) => {
                 cmd.run().await?;
-
                 Ok(ExitCode::SUCCESS)
             }
             Self::Interface(cmd) => {
-                cmd.run()?;
+                tokio::task::spawn_blocking(move || cmd.run())
+                    .await
+                    .context("the interface task panicked")??;
 
                 Ok(ExitCode::SUCCESS)
             }
             Self::Compile(cmd) => {
-                cmd.run()?;
+                tokio::task::spawn_blocking(move || cmd.run())
+                    .await
+                    .context("the compile task panicked")??;
 
                 Ok(ExitCode::SUCCESS)
             }
@@ -132,14 +138,14 @@ impl Commands {
     }
 }
 
-fn init_logger(level: log::LevelFilter) {
+fn init_logger(level: log::LevelFilter) -> Result<()> {
     simple_logger::SimpleLogger::new()
         .with_level(level)
         .with_module_level("mpd_protocol", log::LevelFilter::Warn)
         .with_module_level("mpd_client", log::LevelFilter::Warn)
         .with_module_level("tracing", log::LevelFilter::Warn)
         .init()
-        .ok();
+        .map_err(|error| anyhow::anyhow!("Failed to initialize the logger: {error}"))
 }
 
 #[tokio::main]
@@ -154,7 +160,9 @@ async fn main() -> ExitCode {
     } else {
         log::LevelFilter::Info
     };
-    init_logger(level);
+    if let Err(error) = init_logger(level) {
+        return report_error(&error);
+    }
 
     let x_matches = matches.subcommand_matches("x").cloned();
 

@@ -60,14 +60,12 @@ requests.
 
 ## Shutdown
 
-The server ends on its shutdown signal or on a fatal lock error. A thread that
-finds a poisoned lock returns the poison error to its caller. The server treats
-any poison error from a lock inside the daemon process as fatal. It logs the
-failing lock and exits with status 1 without the graceful shutdown sequence. A
-fatal lock error during startup logs the failing lock and fails the command
-with status 1. For example, a poisoned `LogicEngine` lock
-(`engine/runtime.md`) or self-write set lock (`library/storage.md`) ends the
-daemon and leaves exit status 1.
+The server ends on its shutdown signal or a fatal lock panic. A panic while a
+lock guard is alive stops the process immediately without the graceful shutdown
+sequence. `library/storage.md` owns the lock guard check. `clients/cli.md` owns
+the panic report and exit status. A panic in a task with no live lock guard ends
+that task, and the server continues serving; for example, an image render task
+answers 500.
 
 Shutdown stops accepting new HTTP and
 control connections and stops the watcher. It closes every open control

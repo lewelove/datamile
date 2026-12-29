@@ -37,6 +37,9 @@ command.
 ## Exit codes and errors
 
 - A failing command prints `Error: <error chain>` to stderr and exits 1.
+- A panic while a lock guard is alive writes its source location and panic
+  message to stderr, then writes a fatal lock report that names the lock, and
+  exits 1. `--silent` does not suppress those reports.
 - A logger initialization failure prints `Error: <message>` to stderr and
   exits 1.
 - An Action or Lua run error from `x` or `eval` prints
@@ -69,7 +72,7 @@ datamile server [--config <DIR>]
 Runs the daemon. It acquires the instance lock, resolves and loads the
 selected configuration, and starts the server described in `wire/system.md`.
 A busy instance lock prints the busy error and exits 1. The command exits 0
-when the server ends gracefully and 1 when it ends on a fatal lock error.
+when the server ends gracefully and 1 on a fatal lock panic.
 
 ## `datamile compile`
 

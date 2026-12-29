@@ -1,12 +1,47 @@
 # Storage
 
-Owns: path expansion, resolution, lexical normalization, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
+Owns: path expansion, resolution, lexical normalization, file stamps and metadata, atomic write and self-write tracking, process lock guards, and the object cache layout and key rule.
 Code homes: crates/datamile-fs, crates/datamile-cache
 
-Shared low-level file services: path expansion, resolution, and lexical
-normalization, file stamps, atomic writes with self-write tracking, and the
-on-disk object cache. Every crate that touches the filesystem for path
-resolution, stamps, or cached reader results uses these contracts.
+Shared low-level services: path expansion, resolution, and lexical
+normalization, file stamps, atomic writes with self-write tracking, process
+lock guards, and the on-disk object cache. Every crate that touches the
+filesystem for path resolution, stamps, or cached reader results uses these
+contracts.
+
+## Process locks
+
+`datamile-fs` owns the process lock guard for long-lived daemon std locks:
+
+```rust
+pub struct LockGuard<G> { /* inner guard and lock name */ }
+
+pub fn lock_mutex<'a, T>(
+    mutex: &'a Mutex<T>,
+    name: &'static str,
+) -> LockGuard<MutexGuard<'a, T>>;
+
+pub fn lock_read<'a, T>(
+    lock: &'a RwLock<T>,
+    name: &'static str,
+) -> LockGuard<RwLockReadGuard<'a, T>>;
+
+pub fn lock_write<'a, T>(
+    lock: &'a RwLock<T>,
+    name: &'static str,
+) -> LockGuard<RwLockWriteGuard<'a, T>>;
+```
+
+The guard forwards access to the inner guard and carries the lock name.
+
+- A panic while the guard is alive writes a fatal lock report that names the
+  lock and stops the process with status 1.
+- A lock call that finds a poisoned lock writes the same report and stops the
+  process with status 1.
+- A panic in a task with no live lock guard unwinds to the task boundary and
+  fails that task only.
+- For example, `lock_read(&self.logic, "LogicEngine")` names `LogicEngine` in a
+  fatal lock report.
 
 ## Paths
 
@@ -63,8 +98,9 @@ bytes, never a partial file:
   If the chosen temp name already exists, the old file is removed and the
   same name is created once more.
 - All bytes are written, then the temp file renames over the target.
-- On a write error or a panic, the temp file is removed. No temp file
-  survives a failed write.
+- On a write error, the temp file is removed. A process that stops during a
+  write can leave the temp file. The target path holds either the old bytes or
+  the new bytes.
 
 `write_atomic_declared` takes a self-write set. It records the temp path
 and the target path before creating either file, and forgets them when the
@@ -78,9 +114,7 @@ path ownership. The daemon records every write outside that root in the
 self-write set. Each such write uses `write_atomic_declared`, which records
 the temp path and the target path before creating either file and forgets
 them when the write fails or the temp is removed. The watcher drops paths
-found in the set before classifying a filesystem event. A poisoned
-self-write set lock returns the poison error to its caller. See
-`wire/system.md`.
+found in the set before classifying a filesystem event.
 
 ## Object cache
 
@@ -170,3 +204,5 @@ The read-only and write error mapping of Locks is in `model/lock.md`.
 - `config/config.md` owns the `storage.cache` key and its default
   expansion.
 - `config/stdlib.md` owns the `d.fs` functions that call these services.
+- `wire/system.md` owns the server shutdown rule that a fatal lock panic
+  triggers.

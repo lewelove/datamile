@@ -229,7 +229,7 @@ Path functions:
 | `d.fs.basename(file)` | Last `/`-delimited component. |
 | `d.fs.dirname(file)` | Drops the last component; a relative bare name returns `.`. |
 | `d.fs.joinpath(...)` | Joins non-`nil` string parts with `/`, collapsing repeats; `nil` and `""` parts are skipped. All empty yields `""`. |
-| `d.fs.normalize(path, [opts])` | `opts.expand_env` defaults true. Expands `$VAR`, `${VAR}`, and `~`, then collapses `.` and `..` lexically. |
+| `d.fs.normalize(path, [opts])` | `opts.expand_env` defaults true. Expands `$VAR`, `${VAR}`, and `~`, then applies `normalize_path` from `library/storage.md`. |
 | `d.fs.abspath(path, [opts])` | Resolves `path` against the execution working directory; `opts.cwd` sets the base. |
 | `d.fs.relpath(base, target)` | The relative path when `target` is under `base` (`.` for equal), else `nil`. Never returns `..`. |
 | `d.fs.parents(start)` | Resolves `start` against the execution working directory and iterates its absolute parent directories up to the root. |
@@ -246,7 +246,8 @@ A `d.fs` path argument resolves in this order:
 1. Expand a leading `~` or `~/...` to the home directory. `~user` is not
    expanded.
 2. Join a relative path to the execution working directory.
-3. Normalize `.` and `..` lexically, so the result is an absolute path.
+3. Apply `normalize_path` from `library/storage.md`, so the result is an
+   absolute path.
 4. Canonicalize the longest existing prefix and append the missing suffix.
    An existing path therefore resolves symlinks, and a missing path still
    has an absolute resolved path.

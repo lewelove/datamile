@@ -1,20 +1,24 @@
 # Storage
 
-Owns: path expansion and resolution, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
+Owns: path expansion, resolution, lexical normalization, file stamps and metadata, atomic write and self-write tracking, and the object cache layout and key rule.
 Code homes: crates/datamile-fs, crates/datamile-cache
 
-Shared low-level file services: path expansion and resolution, file
-stamps, atomic writes with self-write tracking, and the on-disk object
-cache. Every crate that touches the filesystem for path resolution,
-stamps, or cached reader results uses these contracts.
+Shared low-level file services: path expansion, resolution, and lexical
+normalization, file stamps, atomic writes with self-write tracking, and the
+on-disk object cache. Every crate that touches the filesystem for path
+resolution, stamps, or cached reader results uses these contracts.
 
 ## Paths
 
-Two operations serve every caller:
+Three operations serve every caller:
 
 - `expand_path(text)`: expands a leading `~` or `~/...` into the home
   directory. Every other string returns unchanged. With no home directory,
   the text returns unchanged.
+- `normalize_path(path)`: collapses `.` and `..` segments without consulting
+  the filesystem. A parent segment pops the previous segment, and a parent
+  segment with no previous segment has no effect. For example,
+  `/music/../music/album/./` becomes `/music/album`.
 - `resolve_path(text, config_dir)`: expands `~` first. An absolute result
   is returned as is. A relative result is tried as `config_dir/<text>`; if
   that does not exist, each immediate subdirectory of `config_dir` is

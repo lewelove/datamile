@@ -117,7 +117,7 @@ layer checks argument types and ranges. The daemon translation step runs
 these checks in order:
 
 1. A path that is not absolute fails naming the path.
-2. Normalize the path lexically: drop `.` segments and resolve `..` segments.
+2. Apply `normalize_path` from `library/storage.md`.
 3. The normalized path must equal the canonical base or start with the base
    followed by a path separator. Otherwise it fails naming the path and
    `mpd.music_directory`.
@@ -131,8 +131,8 @@ these checks in order:
   inside the daemon.
 - On read, the daemon applies the remote URL rule first. For a local `file`
   value, it joins the value with the canonical `mpd.music_directory` and
-  normalizes the result lexically; an absolute value replaces the base at the
-  join. When the normalized path is outside the base, the item `path` is that
+  applies `normalize_path` from `library/storage.md`; an absolute value
+  replaces the base at the join. When the normalized path is outside the base, the item `path` is that
   normalized absolute path, the item skips canonicalization, and `owners` is
   `[]`. When the normalized path is inside the base, the session builder
   canonicalizes it for the item `path` and owner lookup (`Session object`);

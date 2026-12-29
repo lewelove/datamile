@@ -443,7 +443,7 @@ impl MediaEngine {
     pub fn shared(&self) -> Arc<MediaShared>;
     pub fn load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
     pub fn prepare_load(&self) -> anyhow::Result<(ConfigSnapshot, MediaVm)>;
-    pub fn install_state(&self, state: &MediaState) -> anyhow::Result<()>;
+    pub fn install_state(&self, state: &MediaState);
     pub fn state(&self) -> anyhow::Result<MediaState>;
     pub fn scan_locks<'a>(
         &self,
@@ -462,7 +462,7 @@ impl MediaEngine {
         dependencies: &HashSet<PathBuf>,
         indexed: &BTreeSet<EntityKey>,
         vm: &MediaVm,
-    ) -> anyhow::Result<WatchOutcome>;
+    ) -> WatchOutcome;
 }
 ```
 
@@ -478,6 +478,8 @@ evaluation pass.
 - `load` re-reads the config, re-runs discovery, and swaps the media state. It
   returns the snapshot and the VM that already evaluated `init.lua`. The caller
   keeps that VM for logic, discovery, and actions, so the config runs once.
+- `install_state` installs one prepared media state and rebuilds the external
+  index.
 - `state` returns the state the last load installed. It fails when nothing is
   loaded.
 - `scan_locks` parses every lock on disk, one at a time, and builds its
@@ -491,24 +493,26 @@ evaluation pass.
   kept entry is trusted as clean, so the next pass must compile them again.
 - `extra_watch_dirs` returns `(recursive, non-recursive)` extra targets: the
   parent directories of external dependencies. Nothing is recursive today.
-- `resolve_watch` turns one batch of filesystem events into a typed outcome.
+- `resolve_watch` returns the typed outcome for one batch of filesystem
+  events.
 
 ### `ConfigSnapshot`
 
 ```rust
 pub struct ConfigSnapshot {
     pub server: ServerConfig,
+    pub config_digest: String,
     pub dependencies: Vec<PathBuf>,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub actions: ActionNames,
     pub manifest: LogicManifest,
-    pub watch_roots: Vec<PathBuf>,
     pub state: MediaState,
 }
 ```
 
 Everything one config load resolves, in one place. `server.port` is already
-resolved. `dependencies` holds every file the config read plus `init.lua`
+resolved. `config_digest` is the digest of the committed configuration
+directory. `dependencies` holds every file the config read plus `init.lua`
 itself.
 
 ## `MediaState`

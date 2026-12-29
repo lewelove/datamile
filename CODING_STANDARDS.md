@@ -70,16 +70,16 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
    - *Use instead:* Direct calls on concrete types, concrete fields, or `match` over a closed `enum`. Introduce a trait only when multiple real implementations exist and a caller chooses between them at runtime.
 
 2. **Process termination (`std::process::exit`)**
-   - *Avoid:* Calling `std::process::exit` anywhere in libraries or binary crates.
-   - *Use instead:* Propagate typed `Result` errors or return `ExitCode` from `main`.
+   - *Avoid:* Calling `std::process::exit` in libraries or ordinary binary code, or terminating the process to report a recoverable input error or I/O error.
+   - *Use instead:* Propagate typed `Result` errors or return `ExitCode` from `main`. The shared lock guard is the one library owner that stops the process with status 1 when a panic occurs while its guard is alive.
 
 3. **Hidden global and ambient state (`OnceLock`, `static mut`, global registries)**
    - *Avoid:* Mutable or lazily initialized process-wide singletons that hide runtime dependencies from function signatures.
    - *Use instead:* Pass configuration, paths, and handles explicitly as arguments or struct fields. *(Plain immutable `static` data and stateless `LazyLock<Regex>` constants are permitted.)*
 
-4. **Runtime borrow traps, lock soup, and poisoned-lock silencing (`RefCell`, `PoisonError::into_inner`)**
-   - *Avoid:* `RefCell`/`UnsafeCell` runtime borrow checking, holding blocking locks (`std::sync::Mutex`/`RwLock`) across `.await`, mixing sync and async locks on the same state, or discarding lock poison via `.unwrap_or_else(PoisonError::into_inner)`.
-   - *Use instead:* Pass `&mut` borrows or owned values, keep locks private to a single owning struct, drop blocking locks before `.await` or `spawn_blocking`, and propagate poison errors explicitly.
+4. **Runtime borrow traps, lock soup, and poisoned-lock recovery (`RefCell`, `PoisonError::into_inner`)**
+   - *Avoid:* `RefCell`/`UnsafeCell` runtime borrow checking, holding blocking locks (`std::sync::Mutex`/`RwLock`) across `.await`, mixing sync and async locks on the same state, discarding lock poison via `.unwrap_or_else(PoisonError::into_inner)`, catching a panic while a lock guard is alive and continuing with suspect shared state.
+   - *Use instead:* Pass `&mut` borrows or owned values, keep locks private to a single owning struct, and drop blocking locks before `.await` or `spawn_blocking`. Acquire every long-lived daemon std lock through the shared lock guard in `datamile-fs`. A command-local std lock that pairs with `Condvar` can use its raw guard with an `expect` that names the lock. A panic while a lock guard is alive stops the process. A panic in a task with no lock guard unwinds to the task boundary and fails that task. Domain error types carry only operational failures.
 
 5. **Higher-order closure inversion (`impl FnOnce(&mut State)`, callback-wrapped steps)**
    - *Avoid:* Wrapping a linear `load -> mutate -> save` or `check -> compute -> store` sequence inside a generic closure parameter.

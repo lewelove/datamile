@@ -1,8 +1,8 @@
 # `datamile-fs`
 
-Paths, file stats, atomic writes, and a TOML-to-JSON conversion. The crate
-depends on nothing else in the workspace. It owns no domain concept: it knows
-no lock, no entity, and no cache.
+Paths, file stats, atomic writes, process lock guards, and a TOML-to-JSON
+conversion. The crate depends on nothing else in the workspace. It owns no
+domain concept: it knows no entity and no cache.
 
 ## `FileMeta`
 
@@ -67,7 +67,9 @@ Writes `bytes` to a temp file in the same directory, then renames it onto
   content is on disk.
 - The temp file is created with mode `0600`.
 - A temp file left by an earlier crash is removed once, then written again.
-- A failed or panicked write removes the temp file.
+- On a write error, the temp file is removed. A process that stops during a
+  write can leave the temp file. The target path holds either the old bytes or
+  the new bytes.
 
 ### `write_atomic_declared`
 
@@ -106,8 +108,39 @@ impl SelfWrites {
 The type derives `Default`. It is safe to share behind an `Arc` or to hold as a
 field.
 
-A poisoned lock panics. A panicked writer left the set sound, so the process
-must stop instead of ignoring the poison.
+The set lock uses the shared lock guard below, so a panic while its guard is
+alive stops the process.
+
+## Process locks
+
+```rust
+pub struct LockGuard<G> { /* inner guard and lock name */ }
+
+pub fn lock_mutex<'a, T>(
+    mutex: &'a Mutex<T>,
+    name: &'static str,
+) -> LockGuard<MutexGuard<'a, T>>;
+
+pub fn lock_read<'a, T>(
+    lock: &'a RwLock<T>,
+    name: &'static str,
+) -> LockGuard<RwLockReadGuard<'a, T>>;
+
+pub fn lock_write<'a, T>(
+    lock: &'a RwLock<T>,
+    name: &'static str,
+) -> LockGuard<RwLockWriteGuard<'a, T>>;
+```
+
+One shared guard for every long-lived std lock in the daemon. The guard
+forwards reads and writes to the inner guard and carries the lock name.
+
+- On a panic, dropping the guard writes `Fatal lock error: the <name> lock is
+  poisoned` to standard error and exits the process with status 1.
+- A lock call that sees a poisoned lock writes the same report and exits with
+  status 1.
+- A panic in a task with no live lock guard unwinds to the Tokio task boundary
+  and fails that task only.
 
 ## Path helpers
 

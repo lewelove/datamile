@@ -44,6 +44,9 @@ The command runs until the process stops. There is no stop subcommand.
 
 - A bind change asks for a clean stop, and the process exits with `0`.
 - A stop signal ends the process. The kernel releases the lock.
+- A panic while a lock guard is alive stops the process without the graceful
+  shutdown sequence and exits with `1`. A panic in a task with no lock guard
+  fails that task and the server keeps serving.
 - A startup failure prints `Error: <message>` and exits with `1`.
 
 A startup failure covers a missing `init.lua`, a configuration error, a

@@ -79,6 +79,10 @@ same line. A per-target failure of `x` prints `error: <message>` instead.
 A failed Update pass and a failed Action run exit `1`, even under `--silent`.
 `--silent` hides the log lines, never the status.
 
+A panic while a lock guard is alive writes its source location and panic
+message to standard error, writes a fatal lock report that names the lock, and
+exits `1`. `--silent` does not hide those reports.
+
 ## The instance lock
 
 One Daemon per user. The lock lives at

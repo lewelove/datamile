@@ -28,7 +28,7 @@ datamile-server
              ├──> datamile-lock ─────────────────────────> datamile-fs
              ├──> datamile-logic ────────────────────────> datamile-lock
              ├──> datamile-stdlib
-             ├──> datamile-mpd
+             ├──> datamile-mpd ──────────────────────────> datamile-fs
              └──> datamile-fs
 
 datamile-server also depends on datamile-fs, datamile-images, datamile-lock,
@@ -43,7 +43,7 @@ The same graph as a table:
 | --- | --- |
 | `datamile-fs` | nothing in the workspace |
 | `datamile-stdlib` | nothing in the workspace |
-| `datamile-mpd` | nothing in the workspace |
+| `datamile-mpd` | `datamile-fs` |
 | `datamile-lock` | `datamile-fs` |
 | `datamile-cache` | `datamile-fs` |
 | `datamile-logic` | `datamile-lock` |
@@ -62,8 +62,8 @@ levels above it.
 | 4 | `datamile-server` | The daemon: HTTP, WebSocket, the entity index, and the Lua actor thread. |
 | 3 | `datamile-domain` | The media engine: `init.lua`, discovery, compile, state files, and the watcher. |
 | 2 | `datamile-images`, `libactions` | Image rendering, and the shared helpers of the action binaries. |
-| 1 | `datamile-cache`, `datamile-logic` | The object cache and the query index. |
-| 0 | `datamile-fs`, `datamile-lock`, `datamile-stdlib`, `datamile-mpd` | Paths and atomic writes, the lock shape, the Lua standard library, and the MPD run actor. |
+| 1 | `datamile-cache`, `datamile-logic`, `datamile-mpd` | The object cache, the query index, and the MPD run actor. |
+| 0 | `datamile-fs`, `datamile-lock`, `datamile-stdlib` | Paths, atomic writes, and process lock guards; the lock shape; and the Lua standard library. |
 
 ## Layer rules
 
@@ -104,7 +104,8 @@ or a panic, not a compile error.
 
 Read the pages bottom-up when you are new to the workspace:
 
-1. [datamile-fs.md](datamile-fs.md): paths, stats, and atomic writes.
+1. [datamile-fs.md](datamile-fs.md): paths, stats, atomic writes, and process
+   lock guards.
 2. [datamile-lock.md](datamile-lock.md): the compiled lock.
 3. [datamile-cache.md](datamile-cache.md): the object cache.
 4. [datamile-logic.md](datamile-logic.md): the query index.

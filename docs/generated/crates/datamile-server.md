@@ -31,9 +31,11 @@ pub async fn run(config_path: PathBuf) -> anyhow::Result<()>;
 1. Start the Lua actor thread and load the config on it.
 2. Create the cache directory.
 3. Scan every lock on disk into a fresh `LogicEngine` and build its caches.
-4. Apply the MPD reconcile rule from the loaded configuration.
-5. Run the first update pass over everything. Existing state is kept.
-6. Start the watcher.
+4. Resolve the MPD translation base.
+5. Apply the MPD reconcile rule from the loaded configuration.
+6. Run the first update pass over everything. Existing state is kept.
+7. Start the watcher.
+8. Bind the control socket.
 
 `run` binds `server.host:server.port` and serves. `run_on` serves on a caller's
 listener, so a test binds `127.0.0.1:0` and never races for a port. After it
@@ -180,11 +182,10 @@ A mismatch has one of three causes:
 ## Shutdown
 
 ```rust
-pub struct ShutdownSignal { /* a watch channel */ }
+pub struct ShutdownSignal { /* a cancellation token */ }
 
 impl ShutdownSignal {
     pub fn request(&self);
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool>;
     pub async fn wait(&self);
 }
 ```
@@ -193,8 +194,6 @@ The stop signal every long-lived task listens to.
 
 - `request` asks every waiter to stop. The request is stored, so a stop asked
   for before anyone waits still reaches the next waiter.
-- `subscribe` returns a receiver another task can select on, such as the MPD
-  actor.
 - `wait` resolves once a stop was requested, now or earlier.
 
 The type implements `Default`, so a test can build one and never request a stop.

@@ -1,8 +1,8 @@
 # `datamile-mpd`
 
 One MPD run actor. One background task keeps one connection to MPD, runs
-commands, and publishes raw sample events. The crate depends on nothing else in
-the workspace.
+commands, and publishes raw sample events. The crate depends on `datamile-fs`
+for the process lock guard.
 
 The crate knows no Media type and no Entity index. It publishes raw MPD data.
 The server builds the session object from a sample and the Entity index. The

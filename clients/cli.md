@@ -107,9 +107,13 @@ compile failure stops the output and exits 1.
 datamile update [--config <DIR>] [--force] [-j|--jobs <N>]
 ```
 
-Runs an update pass over every discovered root. In an offline pass, `--jobs`
-validates first. A forced pass compiles every root. Without `--force`, the
-pass checks each root against its state entry and compiles only dirty roots.
+Runs an update pass over every discovered root. An explicit `--jobs`
+overrides `compiler.jobs` for the pass. An omitted `--jobs` uses
+`compiler.jobs`, else the available parallelism. A bad value fails with the
+job error defined in `config/config.md` and `engine/runtime.md`. In an offline
+pass, `--jobs` validates before the lock. A forced pass compiles every root.
+Without `--force`, the pass checks each root against its state entry and
+compiles only dirty roots.
 
 - When the control socket connection succeeds, the command sends one `update`
   request on a control connection without a session. The request carries the
@@ -138,12 +142,13 @@ A stream that ends without `finished` fails
 
 The offline CLI and the online CLI call the same `log_event` function
 (`engine/update.md`). The daemon calls that function for the same events, so
-the CLI logs match the daemon update logs in both modes. Each event writes
-one `Display` line through the logger to stderr at its event level. `-v` adds
-`Unchanged` lines. `--silent` turns off all logging, including event lines.
-The command writes no stdout for update. It runs to `finished` even when a log
-write fails. The command exits 0 when the pass reports no failure and 1
-otherwise.
+each event has the same text and level in the CLI and daemon logs. Each
+process logger filter decides which lines appear. Offline and online CLI use
+the same CLI filter, so their output matches. Each event writes one `Display`
+line through the logger to stderr at its event level. `-v` adds `Unchanged`
+lines. `--silent` turns off all logging, including event lines. The command
+writes no stdout for update. It runs to `finished` even when a log write
+fails. The command exits 0 when the pass reports no failure and 1 otherwise.
 
 ## `datamile interface`
 

@@ -5,8 +5,8 @@ Code homes: crates/datamile-server
 
 The daemon loads the configuration, indexes Entities, serves HTTP, `/ws`,
 and the local control socket, and watches the filesystem. This document owns
-the process lifecycle, the mutating HTTP routes, the request guard, update
-streams, and the watcher.
+the process lifecycle, the mutating HTTP routes, the request guard, the update
+event stream, and the watcher.
 
 ## Startup
 
@@ -18,7 +18,9 @@ streams, and the watcher.
 4. Apply the MPD reconcile rule from `playback/mpd.md` from the Off state
    to the loaded configuration.
 5. Run one full update pass (`UpdateScope::All`, `ForceMode::Preserve`).
-   A pass error logs `Startup auto-update error` and startup continues.
+   The pass callback logs any failure that happens after the pass starts. If
+   the pass fails before it starts, startup logs `Startup auto-update error`
+   with the error. Startup continues after either failure.
 6. Start the watcher and complete its initial watch sync.
 7. Create the control socket (`wire/control.md`), bind the HTTP listener,
    and begin serving.
@@ -125,11 +127,11 @@ its reload-error and `config_path` checks and its whole run. A reload holds
 the write side while it installs the new configuration, VM, Logic state,
 Entity index, and MPD service state, and while it builds the publish payload.
 An Action therefore sees one configuration and its matching MPD service from
-start to end. An update pass checks reload error and `config_path` and runs on
-one configuration and VM from its start through its publish. A failed reload
-releases the gate with the previous state intact. Applying the MPD reconcile
-rule changes no Entity record or Lock. A `music_directory` change updates only
-the MPD service translation base.
+start to end. A control `update` pass checks reload error and `config_path`
+and runs on one configuration and VM from its start through its publish. A
+failed reload releases the gate with the previous state intact. Applying the
+MPD reconcile rule changes no Entity record or Lock. A `music_directory` change
+updates only the MPD service translation base.
 
 ### `POST /api/reset`
 
@@ -147,13 +149,12 @@ revision, sends `CONFIG_UPDATE` to every socket, and answers 200
 
 One update pass runs at a time. A pass waits for the update slot and then
 runs with its scope, force mode, worker count, and one Update callback. The
-callback receives each Update event in emission order.
+callback receives each Update event in emission order. Waiting passes take
+the slot in arrival order. A pass never merges with another waiting request.
 
 Startup and watcher passes use a callback that calls `log_event`. A control
 `update` request uses a callback that calls `log_event` and sends
-`encode_line` to the connection. A control request waits for the pass slot
-and then runs its own all-root pass. A pass never merges with another waiting
-request.
+`encode_line` to the connection. A control request runs an all-root pass.
 
 Each event is one JSON line tagged by `event`:
 
@@ -167,10 +168,18 @@ Each event is one JSON line tagged by `event`:
 | `failed` | `media_type`, `dir` or null, `error` |
 | `finished` | `discovered`, `added`, `updated`, `unchanged`, `removed`, `failed` |
 
-- A pass sends `started` first, then events in emission order, then `finished`
-  last.
+- A pass sends `started` first, then the root outcomes, then the `removed`
+  events, then `finished` last.
+- `started.discovered` is the number of Entity roots in the pass scope.
+  `started.dirty` is the number of those roots selected to compile by scope,
+  state, and force mode. An `UpdateScope::Removal` pass reports both as zero.
+- The pass emits one root outcome event for every root in its pass scope in
+  discovery order: `added`, `updated`, `unchanged`, or `failed`. A clean root
+  emits `unchanged`.
 - Each per-Entity failure emits one `failed` event with that Entity's
   `media_type`. Its `dir` is the Entity dir when one exists, else null.
+- `removed` events follow the root outcomes, ordered by `media_type` then
+  `dir`.
 - A failure that stops a started pass before it produces a result emits one
   `failed` event with `media_type: "-"`, `dir: null`, and the error.
 - `finished` closes every pass, including a failure. `finished.discovered`
@@ -222,8 +231,8 @@ Classification:
    ignored.
 3. A path matching an indexed external dependency selects that Entity.
 4. A changed file under a media root selects its Entity root.
-5. A removed path asks for a removal scope over the removed paths and the
-   affected Entity directories.
+5. A removed path asks for the `UpdateScope::Removal` scope defined in
+   `engine/update.md`.
 6. Otherwise the pass covers the selected Entity keys.
 
 A reload runs the same path as `POST /api/reload`. An update pass runs with

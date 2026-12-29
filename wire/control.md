@@ -227,9 +227,11 @@ request:
 - `version` is the `datamile` CLI crate version and equals the
   `datamile-server` daemon version.
 - `force` defaults to `false`.
-- `jobs` is optional. A non-integer `jobs` or an integer below 1 or above
-  available parallelism fails validation with an error object naming `jobs`
-  and starts no pass.
+- `jobs` is optional. A present value overrides `compiler.jobs` for the pass.
+  An absent value uses `compiler.jobs`, else the available parallelism. A
+  non-integer `jobs` or an integer outside the valid range fails with the job
+  error defined in `config/config.md` and `engine/runtime.md`. It answers one
+  error object and starts no pass.
 - `config_path` is an optional configuration path as defined in
   `config/config.md`. A present `config_path` that differs from the daemon's
   committed configuration path fails naming both paths and starts no pass.

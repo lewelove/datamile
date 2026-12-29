@@ -11,9 +11,9 @@ publishes one new Entity index. Only one Update pass runs at a time.
 Discovery from the Lua Media declarations defines the complete root set. The
 scope type is `UpdateScope`. A pass scope is one of three kinds:
 `UpdateScope::All`, `UpdateScope::Entities` over Entity keys, or
-`UpdateScope::Removal` over vanished directories. `ForceMode::Preserve`
-checks state entries and compiles only dirty roots. `ForceMode::Force`
-compiles every root.
+`UpdateScope::Removal` over the removed paths and the affected Entity
+directories. `ForceMode::Preserve` checks state entries and compiles only
+dirty roots. `ForceMode::Force` compiles every root.
 
 A pass runs Discovery and Compile for its requested scope. The pass evaluates
 Logic for every Entity root it compiled, that is, every dirty or new root.
@@ -45,11 +45,13 @@ publishes the copy only when every step succeeds:
 
 A path conflict aborts the whole pass and keeps the previous Entity index
 active. An upsert that fails for another reason refuses that Entity: the pass
-drops its state entry and continues with the rest.
+drops its state entry, emits one `Failed` event for it, and continues with the
+rest.
 
 A hook error or a wrong hook return shape for one Entity fails only that
-Entity's evaluation. The engine logs it, and that Entity contributes nothing to
-Filter, Facet, or Order results. The rest of the pass continues.
+Entity's evaluation. The pass emits one `Failed` event for it, and that Entity
+contributes nothing to Filter, Facet, or Order results. The rest of the pass
+continues.
 
 A pass with no compiled or removed Entity still runs the Facet `values` hooks,
 rebuilds the caches, and swaps in the new index. It publishes no update frame
@@ -73,25 +75,29 @@ fields in `wire/system.md`. The pass takes one callback for Update events.
 The callback is the only delivery seam. The pass calls the callback once for
 each event in emission order.
 
-The `datamile-domain` module `update` owns `UpdateEvent`, the `log_event`
-function, and the `encode_line` function.
+The `datamile-domain` module `update` owns `UpdateEvent`, the pass entry
+`run_update`, the `log_event` function, and the `encode_line` function.
 
 ```rust
+pub fn run_update(
+    scope: UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> Result<PassOutcome>;
+
 pub fn log_event(event: &UpdateEvent);
 
 pub fn encode_line(event: &UpdateEvent) -> String;
 ```
 
-The offline CLI passes a callback that calls `log_event`. The daemon passes
-a callback that calls `log_event` and, for a control `update` request, sends
-`encode_line` to the connection. The online CLI calls `log_event` for each
-event it reads. All three paths call the same function, so the update text
-and level match.
+`run_update` calls `on_event` once for each Update event. The CLI and the
+daemon choose their callbacks in `clients/cli.md` and `wire/system.md`.
 
 `log_event` writes through the `log` facade at the event level. `Failed`
 uses error, `Unchanged` uses debug, and every other event uses info. The
-logger filter decides which lines appear. At the default info filter,
-`Unchanged` lines do not appear. The text is the event `Display` text:
+logger filter decides which lines appear. The text is the event `Display`
+text:
 
 | Event | `Display` text |
 | --- | --- |
@@ -114,9 +120,9 @@ Finished: 12 discovered, 1 added, 0 updated, 10 unchanged, 0 removed, 1 failed.
 ```
 
 A failure that stops a started pass before it produces a result has
-`media_type` `-` and no `dir`, so its `Display` text is `Failed -: <error>`.
-A failure before a pass starts is an ordinary command or control error and
-emits no Update event.
+`media_type` `-` and `dir` null, so its `Display` text is
+`Failed -: <error>`. A failure before a pass starts is an ordinary command or
+control error and emits no Update event.
 
 `encode_line` returns the one JSON line text for the event object shape from
 `wire/system.md`. Every Update event produces exactly one line, and the line
@@ -130,13 +136,14 @@ has no newline. For example:
 failure. A control connection whose receiver stops reading closes. The pass
 continues and logs every event.
 
-Update progress and per-Entity compile failures are carried as Update
-events. A per-Entity compile failure is one `Failed` event for that Entity.
+Update progress and per-Entity failures are carried as Update events. Every
+per-Entity failure emits one `Failed` event for that Entity. This covers
+compile, Logic hook, state record, and upsert failures.
 
 ## Boundaries
 
 - This document owns pass ingest, Logic update rules, Update event text,
-  `log_event`, and `encode_line`.
+  Update logging, `log_event`, and `encode_line`.
 - The pass publishes one Entity index snapshot. A reader sees either the previous
   Entity index or the new one.
 - The pass returns changed ids and facet changes to the server layer. The server

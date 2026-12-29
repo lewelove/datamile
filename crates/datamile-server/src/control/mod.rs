@@ -4,7 +4,6 @@
 //! protocol carries LF-terminated UTF-8 JSON object messages. This module owns
 //! the socket lifecycle, the framing rules, and the configuration session.
 
-use std::collections::VecDeque;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,10 +14,8 @@ use datamile_domain::{
     SessionObject, validate_jobs,
 };
 use datamile_lock::LockFile;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{DeserializeOwned, DeserializeSeed, MapAccess, Visitor};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
 };
@@ -747,6 +744,11 @@ enum ControlRequest {
     MpdCommand(MpdCall),
 }
 
+#[derive(Deserialize)]
+struct ControlMethod {
+    method: String,
+}
+
 impl ControlRequest {
     fn name(&self) -> &'static str {
         match self {
@@ -756,137 +758,6 @@ impl ControlRequest {
             Self::MpdSession(_) => MPD_SESSION_METHOD,
             Self::MpdCommand(_) => MPD_COMMAND_METHOD,
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for ControlRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_map(RequestVisitor)
-    }
-}
-
-struct RequestVisitor;
-
-impl<'de> Visitor<'de> for RequestVisitor {
-    type Value = ControlRequest;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a control request object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(
-        self,
-        mut map: A,
-    ) -> std::result::Result<Self::Value, A::Error> {
-        let mut method = None;
-        let mut fields = Vec::new();
-
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "method" {
-                if method.is_some() {
-                    return Err(serde::de::Error::custom("duplicate field `method`"));
-                }
-                method = Some(map.next_value::<Box<RawValue>>()?);
-                continue;
-            }
-            if fields
-                .iter()
-                .any(|(existing, _): &(String, Box<RawValue>)| existing == &key)
-            {
-                return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
-            }
-            fields.push((key, map.next_value::<Box<RawValue>>()?));
-        }
-
-        let Some(method) = method else {
-            return Err(serde::de::Error::custom("missing field `method`"));
-        };
-        let method: String = serde_json::from_str(method.get())
-            .map_err(|error| serde::de::Error::custom(format!("`method`: {error}")))?;
-        let field_map = RequestFields {
-            entries: fields.into(),
-        };
-
-        match method.as_str() {
-            OPEN_SESSION_METHOD => deserialize_fields::<OpenSessionRequest>(
-                field_map,
-                ControlRequest::OpenSession,
-            )
-            .map_err(serde::de::Error::custom),
-            UPDATE_METHOD => deserialize_fields::<ControlUpdateRequest>(
-                field_map,
-                ControlRequest::Update,
-            )
-            .map_err(serde::de::Error::custom),
-            RESOLVE_TARGETS_METHOD => deserialize_fields::<ResolveTargetsRequest>(
-                field_map,
-                ControlRequest::ResolveTargets,
-            )
-            .map_err(serde::de::Error::custom),
-            MPD_SESSION_METHOD => deserialize_fields::<MpdSessionRequest>(
-                field_map,
-                ControlRequest::MpdSession,
-            )
-            .map_err(serde::de::Error::custom),
-            MPD_COMMAND_METHOD => {
-                deserialize_fields::<MpdCall>(field_map, ControlRequest::MpdCommand)
-                    .map_err(serde::de::Error::custom)
-            }
-            _ => Err(serde::de::Error::custom(format!(
-                "unknown control method '{method}'"
-            ))),
-        }
-    }
-}
-
-fn deserialize_fields<T: DeserializeOwned>(
-    fields: RequestFields,
-    wrap: impl FnOnce(T) -> ControlRequest,
-) -> Result<ControlRequest, serde_json::Error> {
-    T::deserialize(MapAccessDeserializer::new(fields)).map(wrap)
-}
-
-struct RequestFields {
-    entries: VecDeque<(String, Box<RawValue>)>,
-}
-
-impl<'de> MapAccess<'de> for RequestFields {
-    type Error = serde_json::Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> std::result::Result<Option<K::Value>, Self::Error> {
-        let Some((key, _)) = self.entries.front() else {
-            return Ok(None);
-        };
-        let key =
-            serde::de::value::StringDeserializer::<serde_json::Error>::new(key.clone());
-
-        seed.deserialize(key).map(Some)
-    }
-
-    fn next_value_seed<V: DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> std::result::Result<V::Value, Self::Error> {
-        let Some((key, raw)) = self.entries.pop_front() else {
-            return Err(serde::de::Error::custom("value without a field name"));
-        };
-        let bytes = raw.get().as_bytes().to_vec();
-        let mut deserializer =
-            serde_json::Deserializer::from_reader(std::io::Cursor::new(bytes));
-        let value = seed
-            .deserialize(&mut deserializer)
-            .and_then(|value| {
-                deserializer.end()?;
-                Ok(value)
-            })
-            .map_err(|error| serde::de::Error::custom(format!("`{key}`: {error}")))?;
-
-        Ok(value)
     }
 }
 
@@ -902,30 +773,55 @@ fn parse_request(text: &str) -> std::result::Result<ControlRequest, RequestFailu
         return Err(RequestFailure::Close);
     }
 
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let request = match ControlRequest::deserialize(&mut deserializer) {
-        Ok(request) => request,
-        Err(error) => {
-            if error.is_syntax() || error.is_eof() {
-                return Err(RequestFailure::Close);
-            }
-
-            return Err(RequestFailure::Shape(shape_error(&error.to_string())));
+    let method: ControlMethod = parse_request_body(text)?;
+    let request = match method.method.as_str() {
+        OPEN_SESSION_METHOD => ControlRequest::OpenSession(parse_request_body(text)?),
+        UPDATE_METHOD => ControlRequest::Update(parse_request_body(text)?),
+        RESOLVE_TARGETS_METHOD => {
+            ControlRequest::ResolveTargets(parse_request_body(text)?)
+        }
+        MPD_SESSION_METHOD => ControlRequest::MpdSession(parse_request_body(text)?),
+        MPD_COMMAND_METHOD => ControlRequest::MpdCommand(parse_request_body(text)?),
+        other => {
+            return Err(RequestFailure::Shape(format!(
+                "method: unknown control method '{other}'"
+            )));
         }
     };
-    deserializer.end().map_err(|_| RequestFailure::Close)?;
 
     Ok(request)
 }
 
-fn shape_error(message: &str) -> String {
-    if let Some(rest) = message.strip_prefix('`')
-        && let Some((field, tail)) = rest.split_once("`: ")
-    {
-        return format!("{field}: {tail}");
-    }
+fn parse_request_body<T: DeserializeOwned>(text: &str) -> Result<T, RequestFailure> {
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let value = match serde_path_to_error::deserialize(&mut deserializer) {
+        Ok(value) => value,
+        Err(error) => {
+            let path = error.path().to_string();
+            let inner = error.into_inner();
+            if inner.is_syntax() || inner.is_eof() {
+                return Err(RequestFailure::Close);
+            }
 
-    let identifier = backtick_field(message).unwrap_or_else(|| "method".to_string());
+            return Err(RequestFailure::Shape(shape_error(
+                &path,
+                &inner.to_string(),
+            )));
+        }
+    };
+    deserializer.end().map_err(|_| RequestFailure::Close)?;
+
+    Ok(value)
+}
+
+fn shape_error(path: &str, message: &str) -> String {
+    let identifier = if !path.is_empty() && path != "." {
+        path.trim_start_matches('.').to_string()
+    } else if let Some(field) = backtick_field(message) {
+        field
+    } else {
+        "method".to_string()
+    };
 
     format!("{identifier}: {message}")
 }

@@ -6,20 +6,19 @@ use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use mlua::{Lua, Table, Value};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use wait_timeout::ChildExt;
 
 /// Reads one output stream of the child.
 type ReaderHandle = JoinHandle<std::io::Result<Vec<u8>>>;
 
 /// Writes the child's standard input.
 type WriterHandle = JoinHandle<std::io::Result<()>>;
-
-/// Error text when the waiter thread disappears without a status.
-const WAITER_STOPPED: &str = "the child waiter stopped";
 
 const STDIN_FD: i32 = 0;
 const STDOUT_FD: i32 = 1;
@@ -449,94 +448,14 @@ fn write_stream<W: Write + Send + 'static>(
     Some(thread::spawn(move || pipe.write_all(input.as_bytes())))
 }
 
-/// Blocks until the child exits, without reaping it.
-///
-/// `WNOWAIT` leaves the child in a waitable state, so the pid stays owned by
-/// the zombie. The timeout path can therefore signal the pid without risking a
-/// recycled process. `Child::wait` reaps afterwards.
-fn wait_without_reaping(pid: u32) -> std::io::Result<()> {
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-
-    loop {
-        // SAFETY: `info` points at a writable `siginfo_t`, and the other
-        // arguments are plain values.
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-
-        if result == 0 {
-            return Ok(());
-        }
-
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
-}
-
 /// Sends SIGKILL to the child's process group.
-fn kill_group(pid: u32) -> std::io::Result<()> {
-    // SAFETY: `kill` reads only the process group id and the signal number.
-    let result = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+fn kill_group(pid: u32) -> mlua::Result<()> {
+    let pid = i32::try_from(pid)
+        .map_err(|_| mlua::Error::runtime("child pid is out of range"))?;
 
-    if result == 0 {
-        return Ok(());
-    }
-
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::ESRCH) {
-        // The group exited between the deadline and the signal; the waiter
-        // reports the real status.
-        return Ok(());
-    }
-
-    Err(err)
-}
-
-/// Waits for the waiter thread to report that the child exited.
-fn wait_for_child_status(rx: &Receiver<std::io::Result<()>>) -> mlua::Result<()> {
-    let result = rx
-        .recv()
-        .map_err(|_| mlua::Error::runtime(WAITER_STOPPED))?;
-
-    result.map_err(mlua::Error::external)
-}
-
-/// Blocks until the child exits or the deadline passes, then reports whether
-/// the deadline killed it.
-///
-/// This is a channel wait, not a `try_wait` poll loop: the thread sleeps until
-/// the waiter sends or the timeout fires.
-fn wait_for_exit(
-    rx: &Receiver<std::io::Result<()>>,
-    timeout: Option<Duration>,
-    pid: u32,
-) -> mlua::Result<bool> {
-    let Some(timeout) = timeout else {
-        wait_for_child_status(rx)?;
-
-        return Ok(false);
-    };
-
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            result.map_err(mlua::Error::external)?;
-
-            Ok(false)
-        }
-        Err(RecvTimeoutError::Timeout) => {
-            kill_group(pid).map_err(mlua::Error::external)?;
-            wait_for_child_status(rx)?;
-
-            Ok(true)
-        }
-        Err(RecvTimeoutError::Disconnected) => Err(mlua::Error::runtime(WAITER_STOPPED)),
+    match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(mlua::Error::external(error)),
     }
 }
 
@@ -554,26 +473,25 @@ fn execute_sync(
     }
 
     let mut child = command.spawn().map_err(mlua::Error::external)?;
-    let pid = child.id();
 
     let stdout_handle = read_stream(child.stdout.take(), opts.stdout);
     let stderr_handle = read_stream(child.stderr.take(), opts.stderr);
     let stdin_handle = write_stream(child.stdin.take(), opts.stdin);
 
-    let (ready_tx, ready_rx) = mpsc::channel();
-    thread::spawn(move || {
-        let result = wait_without_reaping(pid);
-        // A send error means the caller stopped waiting, so the result is
-        // dropped on purpose.
-        let _ = ready_tx.send(result);
-    });
-
     let timeout = opts.timeout.map(Duration::from_millis);
-    let outcome = wait_for_exit(&ready_rx, timeout, pid);
-
-    // Reap the child even when the wait failed, so it cannot stay a zombie.
-    let status = child.wait().map_err(mlua::Error::external)?;
-    let timed_out = outcome?;
+    let (status, timed_out) = match timeout {
+        Some(limit) => {
+            if let Some(status) =
+                child.wait_timeout(limit).map_err(mlua::Error::external)?
+            {
+                (status, false)
+            } else {
+                kill_group(child.id())?;
+                (child.wait().map_err(mlua::Error::external)?, true)
+            }
+        }
+        None => (child.wait().map_err(mlua::Error::external)?, false),
+    };
 
     if let Some(handle) = stdin_handle {
         let written = handle

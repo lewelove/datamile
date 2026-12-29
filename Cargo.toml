@@ -79,6 +79,7 @@ lofty = "0.25.5"
 log = "0.4.35"
 mlua = { version = "0.12.3", features = ["anyhow", "luajit", "serialize", "vendored"] }
 mpd_client = "1.4.1"
+nix = { version = "0.27.1", default-features = false, features = ["signal"] }
 notify = "9.0.0"
 palette = "0.7.7"
 qoi = "0.4.1"
@@ -89,6 +90,7 @@ reqwest = { version = "0.13.5", features = ["json"] }
 roaring = "0.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_path_to_error = "0.1.20"
 simple_logger = { version = "5.2.0", features = ["stderr"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
@@ -96,6 +98,7 @@ tikv-jemallocator = "0.6"
 tokio = { version = "1.54.1", features = ["full"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
 tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
+wait-timeout = "0.2.1"
 walkdir = "2.5.1"
 xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
 

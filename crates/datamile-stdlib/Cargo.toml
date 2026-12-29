@@ -15,9 +15,11 @@ dirs = { workspace = true }
 dotenv-ng-core = { workspace = true }
 libc = { workspace = true }
 mlua = { workspace = true }
+nix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 
 [dev-dependencies]

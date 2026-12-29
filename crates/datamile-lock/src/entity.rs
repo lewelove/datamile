@@ -260,7 +260,8 @@ fn tag_value_from_json(value: Value) -> Result<TagValue, TagValueError> {
 }
 
 /// Every tag of one entity or node, keyed by name.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Value>")]
 pub struct Tags(BTreeMap<String, TagValue>);
 
 impl Tags {
@@ -277,15 +278,10 @@ impl Tags {
     }
 }
 
-impl Serialize for Tags {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
+impl TryFrom<BTreeMap<String, Value>> for Tags {
+    type Error = String;
 
-impl<'de> Deserialize<'de> for Tags {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    fn try_from(raw: BTreeMap<String, Value>) -> Result<Self, Self::Error> {
         let mut tags = BTreeMap::new();
 
         for (name, value) in raw {
@@ -295,10 +291,10 @@ impl<'de> Deserialize<'de> for Tags {
                     tags.insert(name, tag);
                 }
                 Err(reason) => {
-                    return Err(de::Error::custom(format!(
+                    return Err(format!(
                         "tags.{name}: {}, got {bad_value}",
                         reason.reason()
-                    )));
+                    ));
                 }
             }
         }
@@ -462,7 +458,8 @@ fn same_info_kind(scalars: &[InfoScalar]) -> bool {
 }
 
 /// Every info field of one entity or node, keyed by name.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Value>")]
 pub struct Info(BTreeMap<String, InfoValue>);
 
 impl Info {
@@ -507,20 +504,15 @@ impl Info {
     }
 }
 
-impl Serialize for Info {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
+impl TryFrom<BTreeMap<String, Value>> for Info {
+    type Error = String;
 
-impl<'de> Deserialize<'de> for Info {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    fn try_from(raw: BTreeMap<String, Value>) -> Result<Self, Self::Error> {
         let mut info = BTreeMap::new();
 
         for (name, value) in raw {
             if let Some(reason) = info_name_error(&name) {
-                return Err(de::Error::custom(format!("info name '{name}': {reason}")));
+                return Err(format!("info name '{name}': {reason}"));
             }
             let bad_value = value.to_string();
             match InfoValue::try_from_value(value) {
@@ -528,9 +520,7 @@ impl<'de> Deserialize<'de> for Info {
                     info.insert(name, info_value);
                 }
                 Err(reason) => {
-                    return Err(de::Error::custom(format!(
-                        "info.{name}: {reason}, got {bad_value}"
-                    )));
+                    return Err(format!("info.{name}: {reason}, got {bad_value}"));
                 }
             }
         }
@@ -541,7 +531,8 @@ impl<'de> Deserialize<'de> for Info {
 
 /// Free-form objects a hook produced, kept verbatim and sorted for byte
 /// stability.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, Value>")]
 pub struct Objects(BTreeMap<String, Value>);
 
 impl Objects {
@@ -566,15 +557,9 @@ impl Objects {
     }
 }
 
-impl Serialize for Objects {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Objects {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::new(BTreeMap::deserialize(deserializer)?))
+impl From<BTreeMap<String, Value>> for Objects {
+    fn from(objects: BTreeMap<String, Value>) -> Self {
+        Self::new(objects)
     }
 }
 
@@ -600,7 +585,8 @@ fn sort_object_keys(value: &mut Value) {
 }
 
 /// Image namespaces of one entity or node: each list is compiled in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, Vec<ImageEntry>>")]
 pub struct Images(BTreeMap<String, Vec<ImageEntry>>);
 
 impl Images {
@@ -646,15 +632,9 @@ impl Images {
     }
 }
 
-impl Serialize for Images {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Images {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_map(BTreeMap::deserialize(deserializer)?))
+impl From<BTreeMap<String, Vec<ImageEntry>>> for Images {
+    fn from(images: BTreeMap<String, Vec<ImageEntry>>) -> Self {
+        Self::from_map(images)
     }
 }
 
@@ -696,7 +676,8 @@ pub struct ImageSourceFile {
     clippy::derive_partial_eq_without_eq,
     reason = "a node carries scalar fields, and a float is not `Eq`"
 )]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, Vec<NodeLock>>")]
 pub struct Nodes(BTreeMap<String, Vec<NodeLock>>);
 
 impl Nodes {
@@ -765,14 +746,8 @@ impl Nodes {
     }
 }
 
-impl Serialize for Nodes {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Nodes {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_map(BTreeMap::deserialize(deserializer)?))
+impl From<BTreeMap<String, Vec<NodeLock>>> for Nodes {
+    fn from(nodes: BTreeMap<String, Vec<NodeLock>>) -> Self {
+        Self::from_map(nodes)
     }
 }

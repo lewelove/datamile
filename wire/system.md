@@ -119,7 +119,8 @@ Request body:
 
 The handler answers 200 with `Content-Type:
 application/x-ndjson; charset=utf-8` and streams one JSON event per line
-for the pass. The body is the update event stream described below.
+for the pass. The body is the update event stream described below. The wire
+carries Update event objects, not rendered log text.
 
 ### `POST /api/reload`
 
@@ -167,6 +168,12 @@ revision, sends `CONFIG_UPDATE` to every socket, and answers 200
 500.
 
 ## Update request stream
+
+Every Update event goes through the daemon Update output
+(`engine/update.md`). The daemon log receives every event. Each attached HTTP
+or control request is one Update sink and receives the same events as JSON
+lines. Each event line is the output of the shared `encode_line` function
+(`engine/update.md`), so every stream sees the same line text.
 
 An update pass processes one request at a time in a single task. An HTTP
 request or a control-socket `update` request submits an all scope. The
@@ -252,7 +259,8 @@ A reload runs the same path as `POST /api/reload`. An update pass runs with
   `allowed_origins` and `server.host` inputs.
 - `wire/http.md` owns the read-route table, including `GET /api/init`.
 - `wire/ws.md` owns socket frames, the revision rule, and frame ordering.
-- `engine/update.md` owns pass scope, dirty selection, and atomic publish.
+- `engine/update.md` owns pass scope, dirty selection, atomic publish, and
+  the Update output.
 - `library/compile.md` owns the state files and the dirty predicate.
 - `library/storage.md` owns atomic writes and the self-write set.
 - `clients/cli.md` owns the CLI commands.

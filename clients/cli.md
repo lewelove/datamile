@@ -118,8 +118,9 @@ pass checks each root against its state entry and compiles only dirty roots.
   resolves its configuration path (`config/config.md`), sends it in
   `config_path`, and the daemon fails naming both paths when it differs from
   its committed configuration path. Without the flag, the daemon uses its
-  committed configuration. The command reads the NDJSON event stream from the
-  socket and prints each event.
+  committed configuration. The command reads the NDJSON Update event stream
+  from the socket, decodes each line as an Update event, and passes the event
+  to its Update sink (`engine/update.md`).
 - A daemon error object `{"ok": false, "error": "<error>"}` prints
   `Error: <error>` and exits 1. It starts no event stream and gets no
   missing-`finished` error.
@@ -130,12 +131,15 @@ pass checks each root against its state entry and compiles only dirty roots.
   the command fails naming the instance lock and the control socket. The
   holder is another CLI, a starting daemon, or a hung daemon.
 
-A broken stdout pipe ends the command successfully without waiting for
-`finished`. Otherwise a stream that ends without `finished` fails
+A stream that ends without `finished` fails
 `The update stream ended without a Finished event`.
 
-Event lines print one per event; silent mode prints none. The command
-exits 0 when the pass reports no failure and 1 otherwise.
+Offline and online passes use the same Update output owner
+(`engine/update.md`). Each event writes one `Display` line through the logger
+to stderr at its event level. `-v` adds `Unchanged` lines. `--silent` writes
+no event lines. The command writes no stdout for update. It runs to `finished`
+even when a log write fails. The command exits 0 when the pass reports no
+failure and 1 otherwise.
 
 ## `datamile interface`
 
@@ -275,4 +279,4 @@ datamile eval '1 + 2'
 - `playback/playback.md` owns `d.mpd` and the session object.
 - `clients/interfaces.md` owns the interface declaration, context, and
   program contract.
-- `engine/update.md` owns the Update pass and its scope.
+- `engine/update.md` owns the Update pass, its scope, and the Update output.

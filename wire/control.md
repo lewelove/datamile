@@ -248,7 +248,9 @@ request:
   identifier or both paths, starts no pass, and closes the connection.
 - A valid pass answers the update event stream from `wire/system.md`, one
   event object per line, ending with `finished`. The connection closes after
-  `finished`.
+  `finished`. The wire carries Update event objects, not rendered log text.
+  The CLI decodes each line and passes the event to its Update sink
+  (`clients/cli.md`).
 
 ## Boundaries
 

@@ -1,8 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserializer};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The unique identity of one compiled entity: its media type and entity dir.
@@ -103,54 +104,48 @@ impl NodeLock {
 /// answer where its own relative paths start. The path stays private because an
 /// absolute path is the invariant, not a suggestion. [`crate::LockFile::parse`]
 /// checks that a stored path is absolute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "EntityLocationWire", into = "EntityLocationWire")]
 pub struct EntityLocation {
     path: PathBuf,
 }
 
-/// The one wire word an entity root location may carry.
 const DIR_KIND: &str = "dir";
+
+#[derive(Serialize, Deserialize)]
+struct EntityLocationWire {
+    kind: Cow<'static, str>,
+    path: PathBuf,
+}
+
+impl TryFrom<EntityLocationWire> for EntityLocation {
+    type Error = String;
+
+    fn try_from(wire: EntityLocationWire) -> Result<Self, Self::Error> {
+        if wire.kind != DIR_KIND {
+            return Err(format!(
+                "entity location kind must be '{DIR_KIND}', got '{}'",
+                wire.kind
+            ));
+        }
+
+        Ok(Self { path: wire.path })
+    }
+}
+
+impl From<EntityLocation> for EntityLocationWire {
+    fn from(location: EntityLocation) -> Self {
+        Self {
+            kind: Cow::Borrowed(DIR_KIND),
+            path: location.path,
+        }
+    }
+}
 
 impl EntityLocation {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Serialize for EntityLocation {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            kind: &'static str,
-            path: &'a Path,
-        }
-
-        Wire {
-            kind: DIR_KIND,
-            path: &self.path,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for EntityLocation {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Wire {
-            kind: String,
-            path: PathBuf,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        if wire.kind != DIR_KIND {
-            return Err(de::Error::custom(format!(
-                "entity location kind must be '{DIR_KIND}', got '{}'",
-                wire.kind
-            )));
-        }
-
-        Ok(Self { path: wire.path })
     }
 }
 

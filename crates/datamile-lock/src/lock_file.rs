@@ -56,9 +56,15 @@ impl LockFile {
     /// Entity and Node location paths. The returned lock takes its Media type
     /// from the envelope.
     pub fn parse(raw: &str) -> Result<Self, LockError> {
-        let mut entries: BTreeMap<String, EntityLock> =
+        let entries: BTreeMap<String, EntityLock> =
             serde_json::from_str(raw).map_err(json_error)?;
 
+        Self::from_entries(entries)
+    }
+
+    fn from_entries(
+        mut entries: BTreeMap<String, EntityLock>,
+    ) -> Result<Self, LockError> {
         if entries.len() != 1 {
             return Err(LockError::MediaTypeMismatch(envelope_error(entries.len())));
         }
@@ -191,17 +197,7 @@ impl Serialize for LockFile {
 
 impl<'de> Deserialize<'de> for LockFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut entries = BTreeMap::<String, EntityLock>::deserialize(deserializer)?;
-        if entries.len() != 1 {
-            return Err(de::Error::custom(envelope_error(entries.len())));
-        }
-
-        let (media_type, entity) = entries
-            .pop_first()
-            .expect("the envelope held exactly one key");
-        let lock = Self { media_type, entity };
-        lock.check_paths().map_err(de::Error::custom)?;
-
-        Ok(lock)
+        let entries = BTreeMap::<String, EntityLock>::deserialize(deserializer)?;
+        Self::from_entries(entries).map_err(de::Error::custom)
     }
 }

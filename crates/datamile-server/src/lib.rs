@@ -20,6 +20,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 pub use api::x::XRequest;
 use axum::extract::{Request, State};
+use axum::http::uri::{Authority, Uri};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -333,15 +334,17 @@ impl AllowList {
 
     /// A full `Origin` value (`scheme://host[:port]`) names an allowed host.
     fn origin_allowed(&self, origin: &HeaderValue) -> bool {
-        let Ok(origin) = origin.to_str() else {
+        let Ok(text) = origin.to_str() else {
             return false;
         };
-        let Some((_, rest)) = origin.split_once("://") else {
+        let Ok(uri) = text.parse::<Uri>() else {
             return false;
         };
-        let host = rest.split('/').next().unwrap_or(rest);
+        let Some(authority) = uri.authority() else {
+            return false;
+        };
 
-        self.host_allowed(strip_port(host))
+        self.host_allowed(authority.host())
     }
 }
 
@@ -352,24 +355,6 @@ const fn is_lan(ip: IpAddr) -> bool {
     let octets = ip.octets();
 
     octets[0] == LAN_OCTETS.0 && octets[1] == LAN_OCTETS.1
-}
-
-/// `[::1]:8000` becomes `[::1]`; `127.0.0.1:8000` becomes `127.0.0.1`.
-fn strip_port(value: &str) -> &str {
-    if value.starts_with('[') {
-        return value.find(']').map_or(value, |end| &value[..=end]);
-    }
-
-    match value.rsplit_once(':') {
-        Some((host, port))
-            if !host.contains(':')
-                && !port.is_empty()
-                && port.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            host
-        }
-        _ => value,
-    }
 }
 
 async fn guard(
@@ -405,7 +390,10 @@ pub(crate) fn check_request(
     let Ok(host) = host.to_str() else {
         return Err("invalid Host header".to_string());
     };
-    if !allow.host_allowed(strip_port(host)) {
+    let Ok(authority) = host.parse::<Authority>() else {
+        return Err(format!("Host '{host}' is not allowed"));
+    };
+    if !allow.host_allowed(authority.host()) {
         return Err(format!("Host '{host}' is not allowed"));
     }
 

@@ -30,6 +30,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{
     OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch,
 };
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::lua_actor::LuaActor;
 use crate::mpd_bridge::{MpdLaunch, MpdService, ServerMpdHost};
@@ -167,88 +170,26 @@ fn render_slots(config: &ConfigSnapshot) -> usize {
 /// socket. It asks the server to stop instead of killing the process, so the
 /// instance lock is released and `datamile server` exits with `Ok(())`. The
 /// next start binds the new address.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ShutdownSignal {
-    requested: Arc<watch::Sender<bool>>,
-}
-
-impl Default for ShutdownSignal {
-    fn default() -> Self {
-        let (requested, _) = watch::channel(false);
-        Self {
-            requested: Arc::new(requested),
-        }
-    }
+    token: CancellationToken,
 }
 
 impl ShutdownSignal {
     /// Asks every waiter to stop.
-    ///
-    /// A `watch` channel stores the request, so a stop asked for before anyone
-    /// waits still reaches the next waiter. `Notify::notify_one` would wake
-    /// only one of the watcher and the serve loop, which hangs the other.
     pub fn request(&self) {
-        self.requested.send_replace(true);
+        self.token.cancel();
     }
 
-    /// A receiver another task can select on, for example an MPD run.
+    /// The cancellation token for another task, for example an MPD run.
     #[must_use]
-    pub fn subscribe(&self) -> watch::Receiver<bool> {
-        self.requested.subscribe()
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.token.clone()
     }
 
     /// Resolves once [`Self::request`] has been called, now or earlier.
     pub async fn wait(&self) {
-        let mut receiver = self.requested.subscribe();
-        while !*receiver.borrow_and_update() {
-            if receiver.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-}
-
-/// Tracks in-flight update work so shutdown can wait for it.
-pub(crate) struct WorkTracker {
-    count: watch::Sender<usize>,
-}
-
-/// Keeps one update task counted until it drops.
-pub(crate) struct WorkGuard {
-    tracker: Arc<WorkTracker>,
-}
-
-impl WorkTracker {
-    fn new() -> Self {
-        let (count, _receiver) = watch::channel(0usize);
-        Self { count }
-    }
-
-    fn start(self: &Arc<Self>) -> WorkGuard {
-        self.count.send_modify(|count| *count += 1);
-        WorkGuard {
-            tracker: Arc::clone(self),
-        }
-    }
-
-    async fn wait_idle(&self) {
-        let mut receiver = self.count.subscribe();
-        loop {
-            if *receiver.borrow_and_update() == 0 {
-                return;
-            }
-            if receiver.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-}
-
-impl Drop for WorkGuard {
-    fn drop(&mut self) {
-        self.tracker
-            .count
-            .send_modify(|count| *count = count.saturating_sub(1));
+        self.token.cancelled().await;
     }
 }
 
@@ -378,7 +319,7 @@ pub struct ServerState {
     /// Monotonic revision of the committed server state.
     revision: AtomicU64,
     /// In-flight update passes that shutdown waits for.
-    work: Arc<WorkTracker>,
+    work: TaskTracker,
 }
 
 impl ServerState {
@@ -422,7 +363,7 @@ impl ServerState {
             update_slot: Arc::new(tokio::sync::Mutex::new(())),
             logic_cost,
             revision: AtomicU64::new(0),
-            work: Arc::new(WorkTracker::new()),
+            work: TaskTracker::new(),
         })
     }
 
@@ -482,14 +423,15 @@ impl ServerState {
         (config.server.host.clone(), config.server.port)
     }
 
-    /// Counts one update task until its guard drops.
-    pub(crate) fn track_work(&self) -> WorkGuard {
-        self.work.start()
+    /// Counts one update task until its token drops.
+    pub(crate) fn track_work(&self) -> TaskTrackerToken {
+        self.work.token()
     }
 
     /// Waits until every tracked update task ends.
     pub(crate) async fn wait_work_idle(&self) {
-        self.work.wait_idle().await;
+        self.work.close();
+        self.work.wait().await;
     }
 
     /// Waits for the one update pass slot in arrival order.
@@ -622,7 +564,7 @@ impl ServerState {
         }
 
         let stop = self.mpd.child_stop();
-        let prepared = datamile_mpd::prepare_actor(address.clone(), stop.subscribe());
+        let prepared = datamile_mpd::prepare_actor(address.clone(), stop.token());
         let engine = prepared.engine();
         let run_id = self.mpd.install_run(address, base, engine, stop.clone());
         Some(MpdLaunch {

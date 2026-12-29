@@ -40,9 +40,11 @@ pub enum PredicateExpr {
 
 /// One sequence request. An omitted `order` uses the builtin identity
 /// sequence over `(media type, id)` natural order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Sequence {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reverse: Option<bool>,
 }
 
@@ -55,21 +57,13 @@ impl Sequence {
 }
 
 /// One facet leaf in a split or a predicate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FacetLeaf {
     pub facet: String,
 }
 
-impl Serialize for FacetLeaf {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry("facet", &self.facet)?;
-        map.end()
-    }
-}
-
 /// A non-empty ordered list of unique facet leaves.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Split(Vec<FacetLeaf>);
 
 impl Split {
@@ -77,12 +71,6 @@ impl Split {
     #[must_use]
     pub fn leaves(&self) -> &[FacetLeaf] {
         &self.0
-    }
-}
-
-impl Serialize for Split {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
     }
 }
 
@@ -136,19 +124,6 @@ fn serialize_children<S: Serializer>(
     let mut map = serializer.serialize_map(Some(1))?;
     map.serialize_entry(field, children)?;
     map.end()
-}
-
-impl Serialize for Sequence {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        if let Some(order) = &self.order {
-            map.serialize_entry("order", order)?;
-        }
-        if let Some(reverse) = self.reverse {
-            map.serialize_entry("reverse", &reverse)?;
-        }
-        map.end()
-    }
 }
 
 impl<'de> Deserialize<'de> for PredicateExpr {

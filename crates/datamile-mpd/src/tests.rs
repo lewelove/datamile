@@ -249,8 +249,8 @@ async fn connection_loss_clears_the_sample() {
         }
     });
 
-    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
-    let (engine, _samples) = crate::start_actor(addr.to_string(), shutdown_rx);
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let (engine, _samples) = crate::start_actor(addr.to_string(), shutdown.clone());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while engine.latest_sample().is_none() {
         assert!(std::time::Instant::now() < deadline, "no first sample");
@@ -265,6 +265,6 @@ async fn connection_loss_clears_the_sample() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    let _ = shutdown.send(true);
+    shutdown.cancel();
     server.await.expect("fake server task");
 }

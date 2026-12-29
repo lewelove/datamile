@@ -6,7 +6,8 @@ use mpd_client::Client;
 use mpd_client::client::{ConnectionEvent, Subsystem};
 use mpd_client::commands::SetBinaryLimit;
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::commands::{MpdCommand, execute_command};
 use crate::sample::{MpdSample, take_sample};
@@ -91,7 +92,7 @@ impl MpdEngine {
 /// call [`Self::start`] so the first sample cannot miss the active run.
 pub struct MpdPrepared {
     addr: String,
-    shutdown: watch::Receiver<bool>,
+    shutdown: CancellationToken,
     rx: mpsc::Receiver<ActorRequest>,
     engine: MpdEngine,
     sample_tx: broadcast::Sender<MpdEvent>,
@@ -124,7 +125,7 @@ impl MpdPrepared {
 
 /// Creates one actor handle and its sample receiver without starting the task.
 #[must_use]
-pub fn prepare_actor(addr: String, shutdown: watch::Receiver<bool>) -> MpdPrepared {
+pub fn prepare_actor(addr: String, shutdown: CancellationToken) -> MpdPrepared {
     let (tx, rx) = mpsc::channel::<ActorRequest>(COMMAND_QUEUE);
     let (sample_tx, samples) = broadcast::channel::<MpdEvent>(SAMPLE_QUEUE);
     let engine = MpdEngine {
@@ -148,7 +149,7 @@ pub fn prepare_actor(addr: String, shutdown: watch::Receiver<bool>) -> MpdPrepar
 #[must_use]
 pub fn start_actor(
     addr: String,
-    shutdown: watch::Receiver<bool>,
+    shutdown: CancellationToken,
 ) -> (MpdEngine, broadcast::Receiver<MpdEvent>) {
     let prepared = prepare_actor(addr, shutdown);
     let engine = prepared.engine();
@@ -159,7 +160,7 @@ pub fn start_actor(
 
 fn spawn_actor(
     addr: String,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: CancellationToken,
     mut rx: mpsc::Receiver<ActorRequest>,
     sample_tx: &broadcast::Sender<MpdEvent>,
     sample_store: &Arc<RwLock<Option<MpdSample>>>,
@@ -170,13 +171,13 @@ fn spawn_actor(
 
     tokio::spawn(async move {
         loop {
-            if *shutdown.borrow() {
+            if shutdown.is_cancelled() {
                 break;
             }
 
-            let connect = connect_attempt(&task_addr, &mut shutdown, &mut rx).await;
+            let connect = connect_attempt(&task_addr, &shutdown, &mut rx).await;
             let Some((client, mut events)) = connect else {
-                wait_for_reconnect(&mut shutdown, &mut rx).await;
+                wait_for_reconnect(&shutdown, &mut rx).await;
                 continue;
             };
 
@@ -189,7 +190,7 @@ fn spawn_actor(
                 Err(error) => {
                     log::error!("MPD initial sample failed: {error:#}");
                     clear_sample(&task_store);
-                    wait_for_reconnect(&mut shutdown, &mut rx).await;
+                    wait_for_reconnect(&shutdown, &mut rx).await;
                     continue;
                 }
             }
@@ -233,20 +234,16 @@ fn spawn_actor(
                             }
                         }
                     }
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            break;
-                        }
-                    }
+                    () = shutdown.cancelled() => break,
                 }
             }
 
             clear_sample(&task_store);
-            if *shutdown.borrow() {
+            if shutdown.is_cancelled() {
                 break;
             }
             let _ = task_tx.send(MpdEvent::Disconnected);
-            wait_for_reconnect(&mut shutdown, &mut rx).await;
+            wait_for_reconnect(&shutdown, &mut rx).await;
         }
 
         clear_sample(&task_store);
@@ -259,11 +256,11 @@ fn clear_sample(store: &RwLock<Option<MpdSample>>) {
 
 async fn connect_attempt(
     addr: &str,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &CancellationToken,
     rx: &mut mpsc::Receiver<ActorRequest>,
 ) -> Option<(Client, mpd_client::client::ConnectionEvents)> {
     let stream = loop {
-        if *shutdown.borrow() {
+        if shutdown.is_cancelled() {
             return None;
         }
 
@@ -282,11 +279,7 @@ async fn connect_attempt(
                     return None;
                 }
             }
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return None;
-                }
-            }
+            () = shutdown.cancelled() => return None,
         }
     };
 
@@ -300,10 +293,10 @@ async fn connect_attempt(
 }
 
 async fn wait_for_reconnect(
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &CancellationToken,
     rx: &mut mpsc::Receiver<ActorRequest>,
 ) {
-    if *shutdown.borrow() {
+    if shutdown.is_cancelled() {
         return;
     }
 
@@ -318,11 +311,7 @@ async fn wait_for_reconnect(
                     return;
                 }
             }
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return;
-                }
-            }
+            () = shutdown.cancelled() => return,
         }
     }
 }

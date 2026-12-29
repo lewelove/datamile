@@ -96,6 +96,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tikv-jemallocator = "0.6"
 tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
 tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
 wait-timeout = "0.2.1"

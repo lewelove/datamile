@@ -987,12 +987,7 @@ impl Recorder {
 
 /// The state the shared slot holds, plus one VM and the discovery it found.
 fn discover_on(shared: &Arc<MediaShared>) -> (MediaState, Discovery) {
-    let state = shared
-        .state
-        .read()
-        .expect("state")
-        .clone()
-        .expect("loaded state");
+    let state = shared.state().expect("loaded state");
     let vm = open_engine(&state).expect("vm");
     let discovery = state.discover(&vm).expect("discovery");
 
@@ -1023,7 +1018,7 @@ fn pass(
 fn shared_for(f: &Fixture) -> Arc<MediaShared> {
     let (state, _) = media_state(f);
     let shared = Arc::new(MediaShared::default());
-    *shared.state.write().expect("state") = Some(state);
+    shared.install(&state);
     shared
 }
 
@@ -1161,69 +1156,6 @@ fn prepass_failure_returns_an_error() {
     );
 }
 
-/// A failure that stops a started pass emits one whole-pass Failed event and
-/// then Finished with counts that match the stream.
-///
-/// The failure this catches is a fatal record step that reports no failure
-/// event or closes the stream with the wrong counts.
-#[test]
-fn fatal_record_failure_aborts_the_pass_with_failed_events() {
-    let f = fixture();
-    make_album(&f.lib, "A", &["01.flac"]);
-    let shared = shared_for(&f);
-    let shared_for_lock = Arc::clone(&shared);
-    let poison_thread = std::thread::spawn(move || {
-        let _guard = shared_for_lock
-            .external_index
-            .write()
-            .expect("external index write lock");
-        panic!("poison the external index lock");
-    });
-    assert!(poison_thread.join().is_err());
-
-    let recorder = Recorder::default();
-    let result = run_local(&shared, ForceMode::Force, None, &|event| {
-        recorder.event(event);
-    })
-    .expect("aborted pass still returns its counts");
-    let events = recorder.events.into_inner().expect("events");
-
-    assert_eq!(result.discovered, 1);
-    assert_eq!(result.added, 1);
-    assert_eq!(result.failed, 1);
-    assert!(matches!(
-        events.first(),
-        Some(UpdateEvent::Started {
-            discovered: 1,
-            dirty: 1
-        })
-    ));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, UpdateEvent::Added { .. }))
-    );
-    assert!(events.iter().any(|event| matches!(
-        event,
-        UpdateEvent::Failed {
-            media_type,
-            dir: None,
-            error,
-        } if media_type == "-" && !error.is_empty()
-    )));
-    assert!(matches!(
-        events.last(),
-        Some(UpdateEvent::Finished {
-            discovered: 1,
-            added: 1,
-            updated: 0,
-            unchanged: 0,
-            removed: 0,
-            failed: 1,
-        })
-    ));
-}
-
 /// One worker compiling every entity still gives each entity a clean VM.
 #[test]
 fn one_worker_does_not_leak_a_hook_global_between_entities() {
@@ -1327,12 +1259,7 @@ fn record_roots_writes_a_whole_batch() {
     make_album(&f.lib, "A", &["01.flac"]);
     make_album(&f.lib, "B", &["01.flac"]);
     let shared = shared_for(&f);
-    let state = shared
-        .state
-        .read()
-        .expect("state")
-        .clone()
-        .expect("media state");
+    let state = shared.state().expect("media state");
 
     let entries: Vec<_> = [f.lib.join("A"), f.lib.join("B")]
         .into_iter()
@@ -1401,12 +1328,7 @@ fn concurrent_state_writers_do_not_lose_entries() {
     make_album(&f.lib, "B", &["01.flac"]);
     let shared = shared_for(&f);
 
-    let state = shared
-        .state
-        .read()
-        .expect("state")
-        .clone()
-        .expect("media state");
+    let state = shared.state().expect("media state");
 
     let dirs = [f.lib.join("A"), f.lib.join("B")];
     std::thread::scope(|scope| {
@@ -1629,15 +1551,13 @@ fn self_written_lock_event_is_ignored() {
     let lock = lock_path(&f.lib, "A");
     engine.shared().active_writes.record(&lock);
 
-    let outcome = engine
-        .resolve_watch(
-            std::slice::from_ref(&lock),
-            f.config.parent().expect("dir"),
-            &HashSet::new(),
-            &indexed,
-            &vm,
-        )
-        .expect("resolve");
+    let outcome = engine.resolve_watch(
+        std::slice::from_ref(&lock),
+        f.config.parent().expect("dir"),
+        &HashSet::new(),
+        &indexed,
+        &vm,
+    );
 
     assert_eq!(outcome, crate::WatchOutcome::Ignore);
 }
@@ -1652,15 +1572,13 @@ fn recorded_unchanged_file_event_is_ignored() {
     let (engine, indexed, vm) = loaded_engine(&f);
 
     let manifest = f.lib.join("A/album.toml");
-    let outcome = engine
-        .resolve_watch(
-            std::slice::from_ref(&manifest),
-            f.config.parent().expect("dir"),
-            &HashSet::new(),
-            &indexed,
-            &vm,
-        )
-        .expect("resolve");
+    let outcome = engine.resolve_watch(
+        std::slice::from_ref(&manifest),
+        f.config.parent().expect("dir"),
+        &HashSet::new(),
+        &indexed,
+        &vm,
+    );
 
     assert_eq!(outcome, crate::WatchOutcome::Ignore);
 }
@@ -1675,15 +1593,13 @@ fn watcher_resolves_a_track_edit_to_one_entity_key() {
 
     let track = f.lib.join("A/01.flac");
     std::fs::write(&track, "edited audio").expect("edit the track");
-    let outcome = engine
-        .resolve_watch(
-            std::slice::from_ref(&track),
-            f.config.parent().expect("dir"),
-            &HashSet::new(),
-            &indexed,
-            &vm,
-        )
-        .expect("resolve");
+    let outcome = engine.resolve_watch(
+        std::slice::from_ref(&track),
+        f.config.parent().expect("dir"),
+        &HashSet::new(),
+        &indexed,
+        &vm,
+    );
 
     let expected = EntityKey {
         media_type: "album".to_string(),
@@ -1708,15 +1624,13 @@ fn watcher_resolves_a_deleted_root_from_the_key_set() {
     let album = f.lib.join("A").canonicalize().expect("canonical");
     std::fs::remove_dir_all(&album).expect("remove the album");
 
-    let outcome = engine
-        .resolve_watch(
-            std::slice::from_ref(&album),
-            f.config.parent().expect("dir"),
-            &HashSet::new(),
-            &indexed,
-            &vm,
-        )
-        .expect("resolve");
+    let outcome = engine.resolve_watch(
+        std::slice::from_ref(&album),
+        f.config.parent().expect("dir"),
+        &HashSet::new(),
+        &indexed,
+        &vm,
+    );
 
     assert_eq!(
         outcome,

@@ -9,7 +9,7 @@ use datamile_lock::EntityKey;
 
 use super::UpdateEvent;
 use crate::compiler::CompiledRoot;
-use crate::deps::{MediaShared, index_entity, state_entries, unindex_entity};
+use crate::deps::{MediaShared, state_entries};
 use crate::state::MediaState;
 
 /// What the record step did: the entries it removed and the writes it failed.
@@ -32,14 +32,7 @@ pub(super) fn record_state(
 ) -> Result<Recorded> {
     let mut recorded = Recorded::default();
 
-    let mut index = shared
-        .external_index
-        .write()
-        .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
-
-    for root in compiled {
-        index_entity(&mut index, &root.key(), &root.dependencies);
-    }
+    shared.index_compiled(compiled);
 
     for (media_type, entries) in state_entries(compiled)? {
         let dirs: Vec<PathBuf> = entries.iter().map(|entry| entry.dir.clone()).collect();
@@ -58,12 +51,12 @@ pub(super) fn record_state(
 
     let mut by_type: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
     for key in removals {
-        unindex_entity(&mut index, key);
         by_type
             .entry(key.media_type.as_str())
             .or_default()
             .push(key.dir.as_path());
     }
+    shared.unindex_removed(removals);
 
     for (media_type, mut dirs) in by_type {
         dirs.sort();

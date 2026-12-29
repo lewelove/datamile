@@ -70,7 +70,7 @@ impl MediaEngine {
     /// logic evaluation, discovery and actions, so the config runs once.
     pub fn load(&self) -> Result<(ConfigSnapshot, MediaVm)> {
         let (snapshot, vm) = self.prepare_load()?;
-        self.install_state(&snapshot.state)?;
+        self.install_state(&snapshot.state);
 
         Ok((snapshot, vm))
     }
@@ -111,13 +111,13 @@ impl MediaEngine {
     }
 
     /// Installs one prepared media state and rebuilds the external index.
-    pub fn install_state(&self, state: &MediaState) -> Result<()> {
-        self.shared.install(state)
+    pub fn install_state(&self, state: &MediaState) {
+        self.shared.install(state);
     }
 
     /// The state the last load installed.
     pub fn state(&self) -> Result<MediaState> {
-        self.current_state()?.context("Media state is not loaded")
+        self.current_state().context("Media state is not loaded")
     }
 
     /// Parses every lock file on disk for the loaded config, one at a time.
@@ -179,24 +179,17 @@ impl MediaEngine {
     /// `(recursive, non-recursive)`.
     pub fn extra_watch_dirs(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         let inits = self
-            .current_state()?
+            .current_state()
             .map_or_else(Vec::new, |s| s.init_dirs());
 
-        let index = self
-            .shared
-            .external_index
-            .read()
-            .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
-
         let mut non_recursive = Vec::new();
-        for dep_file in index.keys() {
+        for dep_file in self.shared.external_files() {
             if !inits.iter().any(|init| dep_file.starts_with(init))
                 && let Some(parent) = dep_file.parent()
             {
                 non_recursive.push(parent.to_path_buf());
             }
         }
-        drop(index);
 
         Ok((Vec::new(), non_recursive))
     }
@@ -206,6 +199,7 @@ impl MediaEngine {
     ///
     /// `indexed` is the caller's entity index and `vm` its long-lived VM, so
     /// this never reads an entity index and never opens a second VM.
+    #[must_use]
     pub fn resolve_watch(
         &self,
         paths: &[PathBuf],
@@ -213,16 +207,12 @@ impl MediaEngine {
         dependencies: &HashSet<PathBuf>,
         indexed: &BTreeSet<EntityKey>,
         vm: &MediaVm,
-    ) -> Result<WatchOutcome> {
+    ) -> WatchOutcome {
         resolve_watch(self, paths, config_dir, dependencies, indexed, vm)
     }
 
-    fn current_state(&self) -> Result<Option<MediaState>> {
-        self.shared
-            .state
-            .read()
-            .map(|guard| guard.clone())
-            .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))
+    fn current_state(&self) -> Option<MediaState> {
+        self.shared.state()
     }
 }
 

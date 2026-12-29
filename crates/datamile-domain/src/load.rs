@@ -83,7 +83,7 @@ impl DiscoveredStandalone {
         on_event: &dyn Fn(&UpdateEvent),
     ) -> Result<PassResult> {
         let shared = Arc::new(MediaShared::default());
-        shared.install(&self.state)?;
+        shared.install(&self.state);
 
         crate::update::run_local(&shared, force, jobs, on_event)
     }

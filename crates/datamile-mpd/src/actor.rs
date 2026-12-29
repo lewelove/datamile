@@ -2,6 +2,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Result;
+use datamile_fs::{lock_read, lock_write};
 use mpd_client::Client;
 use mpd_client::client::{ConnectionEvent, Subsystem};
 use mpd_client::commands::SetBinaryLimit;
@@ -78,10 +79,7 @@ impl MpdEngine {
     /// The last raw sample the actor received, in arrival order.
     #[must_use]
     pub fn latest_sample(&self) -> Option<MpdSample> {
-        self.sample
-            .read()
-            .expect("MPD sample lock poisoned")
-            .clone()
+        lock_read(&self.sample, "MPD sample").clone()
     }
 }
 
@@ -185,11 +183,9 @@ fn spawn_actor(
             if let Err(error) = client.command(SetBinaryLimit(BINARY_LIMIT)).await {
                 log::warn!("MPD SetBinaryLimit failed: {error}");
             }
-            match take_sample(&client).await {
-                Ok(sample) => publish_sample(sample, &task_store, &task_tx),
-                Err(error) => {
-                    log::error!("MPD initial sample failed: {error:#}");
-                    clear_sample(&task_store);
+            match initial_sample(&client, &task_store, &task_tx).await {
+                InitialSample::Published => {}
+                InitialSample::Failed => {
                     wait_for_reconnect(&shutdown, &mut rx).await;
                     continue;
                 }
@@ -250,8 +246,31 @@ fn spawn_actor(
     });
 }
 
+enum InitialSample {
+    Published,
+    Failed,
+}
+
+async fn initial_sample(
+    client: &Client,
+    store: &RwLock<Option<MpdSample>>,
+    tx: &broadcast::Sender<MpdEvent>,
+) -> InitialSample {
+    match take_sample(client).await {
+        Ok(sample) => {
+            publish_sample(sample, store, tx);
+            InitialSample::Published
+        }
+        Err(error) => {
+            log::error!("MPD initial sample failed: {error:#}");
+            clear_sample(store);
+            InitialSample::Failed
+        }
+    }
+}
+
 fn clear_sample(store: &RwLock<Option<MpdSample>>) {
-    *store.write().expect("MPD sample lock poisoned") = None;
+    *lock_write(store, "MPD sample") = None;
 }
 
 async fn connect_attempt(
@@ -336,7 +355,9 @@ async fn take_and_publish(
 ) {
     match take_sample(client).await {
         Ok(sample) => publish_sample(sample, store, tx),
-        Err(error) => log::error!("MPD sample failed: {error:#}"),
+        Err(error) => {
+            log::error!("MPD sample failed: {error:#}");
+        }
     }
 }
 
@@ -345,6 +366,6 @@ fn publish_sample(
     store: &RwLock<Option<MpdSample>>,
     tx: &broadcast::Sender<MpdEvent>,
 ) {
-    *store.write().expect("MPD sample lock poisoned") = Some(sample.clone());
+    *lock_write(store, "MPD sample") = Some(sample.clone());
     let _ = tx.send(MpdEvent::Sample(sample));
 }

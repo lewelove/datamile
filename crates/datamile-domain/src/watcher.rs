@@ -41,11 +41,11 @@ pub fn resolve_watch(
     dependencies: &HashSet<PathBuf>,
     indexed: &BTreeSet<EntityKey>,
     vm: &MediaVm,
-) -> Result<WatchOutcome> {
+) -> WatchOutcome {
     let shared = engine.shared();
     let relevant = drain_active_writes(&shared, paths);
     if relevant.is_empty() {
-        return Ok(WatchOutcome::Ignore);
+        return WatchOutcome::Ignore;
     }
 
     if relevant
@@ -55,20 +55,15 @@ pub fn resolve_watch(
         // A config change reloads live state only. Locks are rebuilt by an
         // explicit `datamile update --force`, because most config edits
         // (actions, interfaces, logic) never touch the compile hooks.
-        return Ok(WatchOutcome::ReloadConfig);
+        return WatchOutcome::ReloadConfig;
     }
 
-    let Some(state) = shared
-        .state
-        .read()
-        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
-        .clone()
-    else {
-        return Ok(WatchOutcome::Ignore);
+    let Some(state) = shared.state() else {
+        return WatchOutcome::Ignore;
     };
 
-    Ok(resolve_targets(&shared, &state, vm, indexed, &relevant)?
-        .map_or(WatchOutcome::Ignore, WatchOutcome::RunUpdate))
+    resolve_targets(&shared, &state, vm, indexed, &relevant)
+        .map_or(WatchOutcome::Ignore, WatchOutcome::RunUpdate)
 }
 
 /// The scope a set of changed paths asks for, or `None` when nothing indexed is
@@ -80,7 +75,7 @@ pub(crate) fn resolve_targets(
     vm: &MediaVm,
     indexed: &BTreeSet<EntityKey>,
     paths: &[PathBuf],
-) -> Result<Option<UpdateScope>> {
+) -> Option<UpdateScope> {
     let mut entities: BTreeSet<EntityKey> = BTreeSet::new();
     let mut vanished: HashSet<PathBuf> = HashSet::new();
     let states = load_root_states(state);
@@ -90,7 +85,7 @@ pub(crate) fn resolve_targets(
         if recorded_unchanged(shared, indexed, &states, &canon) {
             continue;
         }
-        collect_external_dependencies(shared, &canon, &mut entities)?;
+        collect_external_dependencies(shared, &canon, &mut entities);
         collect_media_changes(
             state,
             vm,
@@ -107,14 +102,14 @@ pub(crate) fn resolve_targets(
         // directories. A clean sibling in a shared dir is still only verified,
         // never recompiled.
         vanished.extend(entities.into_iter().map(|key| key.dir));
-        return Ok(Some(UpdateScope::Removal { paths: vanished }));
+        return Some(UpdateScope::Removal { paths: vanished });
     }
 
     if entities.is_empty() {
-        return Ok(None);
+        return None;
     }
 
-    Ok(Some(UpdateScope::Entities(entities)))
+    Some(UpdateScope::Entities(entities))
 }
 
 /// Every media type's recorded root state, loaded once per batch.
@@ -168,11 +163,8 @@ fn recorded_unchanged(
         roots += 1;
     }
 
-    let Ok(index) = shared.external_index.read() else {
-        return false;
-    };
-    if let Some(keys) = index.get(canon) {
-        for key in keys {
+    if let Some(keys) = shared.external_owners(canon) {
+        for key in &keys {
             let recorded = states
                 .get(&key.media_type)
                 .and_then(|root_states| root_states.get(&key.dir))
@@ -217,17 +209,10 @@ fn collect_external_dependencies(
     shared: &MediaShared,
     canon: &Path,
     entities: &mut BTreeSet<EntityKey>,
-) -> Result<()> {
-    let index = shared
-        .external_index
-        .read()
-        .map_err(|_| anyhow::anyhow!("media external index lock is poisoned"))?;
-
-    if let Some(keys) = index.get(canon) {
-        entities.extend(keys.iter().cloned());
+) {
+    if let Some(keys) = shared.external_owners(canon) {
+        entities.extend(keys);
     }
-
-    Ok(())
 }
 
 fn collect_media_changes(

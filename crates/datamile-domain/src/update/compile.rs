@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
 use datamile_fs::SelfWrites;
 
 use crate::compiler::{CompiledRoot, compile_root};
@@ -128,7 +127,9 @@ fn compile_worker(
             }
             // The VM is dropped here, not put back: a failed compile may have
             // left it half-built.
-            Err(error) => compiled.push((index, Err(error.to_string()))),
+            Err(error) => {
+                compiled.push((index, Err(error.to_string())));
+            }
         }
     }
 

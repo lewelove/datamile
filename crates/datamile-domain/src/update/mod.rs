@@ -344,12 +344,7 @@ pub fn emit_whole_pass_failure(
 
 /// The state the shared slot holds, or an error when nothing loaded it yet.
 fn loaded_state(shared: &Arc<MediaShared>) -> Result<MediaState> {
-    shared
-        .state
-        .read()
-        .map_err(|_| anyhow::anyhow!("media state lock is poisoned"))?
-        .clone()
-        .context("Media state is not loaded")
+    shared.state().context("Media state is not loaded")
 }
 
 /// One compile and state update pass over an already discovered root set.
@@ -440,9 +435,7 @@ pub fn run_update(
     let Recorded { removed, failed } =
         match record_state(shared, state, &compiled_roots, &removals, on_event) {
             Ok(recorded) => recorded,
-            Err(error) => {
-                return Ok(aborted_outcome(result, &error, on_event));
-            }
+            Err(error) => return Ok(aborted_outcome(result, &error, on_event)),
         };
     result.removed += removed;
     result.failed += failed;

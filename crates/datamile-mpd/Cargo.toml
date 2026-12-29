@@ -10,6 +10,7 @@ repository = "https://github.com/lewelove/datamile"
 workspace = true
 
 [dependencies]
+datamile-fs = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 mpd_client = { workspace = true }

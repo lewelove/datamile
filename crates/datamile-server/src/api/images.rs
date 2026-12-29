@@ -12,6 +12,7 @@ use datamile_images::{
     write_master_qoi,
 };
 use serde::Deserialize;
+use tokio::sync::watch;
 
 use super::error_response;
 use crate::state::{ImageClaim, ImageTaskGuard, ServerState};
@@ -79,19 +80,14 @@ async fn ensure_master_image(
 
     // A prewarm worker or a parallel request may already render this address.
     let guard = match state.images.claim(master_qoi.clone()) {
-        Some(ImageClaim::Claimed(guard)) => guard,
-        Some(ImageClaim::InFlight(mut rx)) => {
-            let _ = rx.wait_for(|done| *done).await;
+        ImageClaim::Claimed(guard) => guard,
+        ImageClaim::InFlight(rx) => {
+            wait_for_in_flight(rx, address).await?;
+
             return exists(&master_qoi)
                 .await?
                 .then_some(master_qoi)
                 .ok_or(not_found);
-        }
-        None => {
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Image task registry unavailable",
-            ));
         }
     };
 
@@ -100,7 +96,7 @@ async fn ensure_master_image(
         return Ok(master_qoi);
     }
 
-    let Some(lookup) = state.image_lookup(address).await else {
+    let Some(lookup) = state.image_lookup(address) else {
         return Err(not_found);
     };
 
@@ -146,7 +142,7 @@ async fn ensure_master_image(
     // The guard travels with the blocking work: a dropped request must not
     // release the claim while the image is still being rendered.
     let gen_result = tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+        let mut guard = guard;
         let result = match render {
             Some((fit, filter, width, height)) => write_master_at_size(
                 &original_path,
@@ -158,6 +154,9 @@ async fn ensure_master_image(
             ),
             None => write_master_qoi(&original_path, &blob_path_clone, None),
         };
+        if result.is_ok() {
+            guard.succeed();
+        }
         result.map_err(|error| master_render_error(&error))
     })
     .await;
@@ -458,7 +457,7 @@ async fn render_and_store(
     let permit = state.image_render_permit().await;
 
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+        let mut guard = guard;
         let _permit = permit;
         let encoded = render_derivative_bytes(&master_qoi, master_dimension, request)?;
 
@@ -469,6 +468,7 @@ async fn render_and_store(
                 "Image cache is not writable",
             )
         })?;
+        guard.succeed();
 
         Ok(encoded)
     })
@@ -489,18 +489,14 @@ async fn render_and_store(
 /// answer `500` instead of pretending the file is there.
 async fn persist_derivative(
     state: &ServerState,
+    address: &str,
     master_qoi: PathBuf,
     master_dimension: u32,
     derivative_path: PathBuf,
     request: ImageRequest,
     body: ResponseBody,
 ) -> Result<Vec<u8>, (StatusCode, &'static str)> {
-    let Some(claim) = state.images.claim(derivative_path.clone()) else {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Image task registry unavailable",
-        ));
-    };
+    let claim = state.images.claim(derivative_path.clone());
 
     match claim {
         ImageClaim::Claimed(guard) => {
@@ -520,13 +516,8 @@ async fn persist_derivative(
                 bytes
             })
         }
-        ImageClaim::InFlight(mut rx) => {
-            // The file check below decides the answer, not the wait: a failed
-            // render also wakes the waiters, and the channel closes only when
-            // the whole registry goes away.
-            if let Err(error) = rx.wait_for(|done| *done).await {
-                log::debug!("image claim closed before the write finished: {error}");
-            }
+        ImageClaim::InFlight(rx) => {
+            wait_for_in_flight(rx, address).await?;
 
             if !exists(&derivative_path).await? {
                 return Err((
@@ -548,6 +539,7 @@ async fn persist_derivative(
 /// render too.
 async fn serve_derivative(
     state: &ServerState,
+    address: &str,
     master_qoi: PathBuf,
     master_dimension: u32,
     derivative_path: PathBuf,
@@ -562,6 +554,7 @@ async fn serve_derivative(
         CacheMode::Persist => {
             persist_derivative(
                 state,
+                address,
                 master_qoi,
                 master_dimension,
                 derivative_path,
@@ -666,6 +659,7 @@ pub(crate) async fn image(
 
     let bytes = match serve_derivative(
         &state,
+        address,
         master_qoi,
         master_dimension,
         derivative_path,
@@ -679,4 +673,19 @@ pub(crate) async fn image(
     };
 
     derivative_response(request, etag, bytes)
+}
+
+async fn wait_for_in_flight(
+    mut rx: watch::Receiver<bool>,
+    address: &str,
+) -> Result<(), (StatusCode, &'static str)> {
+    if let Err(error) = rx.wait_for(|done| *done).await {
+        log::error!("Image wait for '{address}' failed: {error}");
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Image render task failed",
+        ));
+    }
+
+    Ok(())
 }

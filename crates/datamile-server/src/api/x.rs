@@ -52,12 +52,13 @@ pub(crate) async fn run(
         isatty: false,
     };
 
-    let state = Arc::clone(&state);
+    let state_for_action = Arc::clone(&state);
     let name = request.name;
     let action = name.clone();
-    let result =
-        tokio::task::spawn_blocking(move || state.actor.execute_action(&action, input))
-            .await;
+    let result = tokio::task::spawn_blocking(move || {
+        state_for_action.actor.execute_action(&action, input)
+    })
+    .await;
 
     match result {
         Ok(Ok(())) => Json(json!({ "status": "ok" })).into_response(),
@@ -67,7 +68,7 @@ pub(crate) async fn run(
         }
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("action task panicked: {error}"),
+            &format!("action task failed: {error}"),
         ),
     }
 }

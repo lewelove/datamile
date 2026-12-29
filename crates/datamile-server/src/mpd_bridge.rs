@@ -7,6 +7,7 @@ use datamile_domain::{
     MpdCommand, MpdHost, ServiceState, SessionObject, SessionView, build_session,
     run_mpd_call,
 };
+use datamile_fs::{LockGuard, lock_read, lock_write};
 use datamile_mpd::{MpdEngine, MpdEvent, MpdPrepared};
 use tokio::sync::broadcast;
 
@@ -63,11 +64,7 @@ impl MpdService {
     }
 
     pub(crate) fn view(&self) -> MpdView {
-        let current = self
-            .inner
-            .current
-            .read()
-            .expect("MPD service lock poisoned");
+        let current = self.current_read();
 
         MpdView {
             enabled: current.enabled,
@@ -86,18 +83,13 @@ impl MpdService {
         let base = view
             .base
             .ok_or_else(|| "mpd.music_directory is not configured".to_string())?;
-        Ok(SessionView::On {
-            base,
-            sample: view.engine.latest_sample(),
-        })
+        let sample = view.engine.latest_sample();
+
+        Ok(SessionView::On { base, sample })
     }
 
     pub(crate) fn update_base(&self, base: Option<PathBuf>) {
-        let mut current = self
-            .inner
-            .current
-            .write()
-            .expect("MPD service lock poisoned");
+        let mut current = self.current_write();
         current.base = base;
     }
 
@@ -138,12 +130,16 @@ impl MpdService {
     }
 
     fn replace(&self, next: MpdCurrent) -> Option<ShutdownSignal> {
-        let mut current = self
-            .inner
-            .current
-            .write()
-            .expect("MPD service lock poisoned");
+        let mut current = self.current_write();
         std::mem::replace(&mut *current, next).stop
+    }
+
+    fn current_read(&self) -> LockGuard<std::sync::RwLockReadGuard<'_, MpdCurrent>> {
+        lock_read(&self.inner.current, "MPD service")
+    }
+
+    fn current_write(&self) -> LockGuard<std::sync::RwLockWriteGuard<'_, MpdCurrent>> {
+        lock_write(&self.inner.current, "MPD service")
     }
 
     pub(crate) fn child_stop(&self) -> ShutdownSignal {
@@ -163,13 +159,13 @@ impl MpdService {
 
 /// The action host that exposes the daemon's one MPD service to Lua.
 pub(crate) struct ServerMpdHost {
-    logic: Arc<tokio::sync::RwLock<datamile_logic::LogicEngine>>,
+    logic: Arc<std::sync::RwLock<datamile_logic::LogicEngine>>,
     service: MpdService,
 }
 
 impl ServerMpdHost {
     pub(crate) fn new(
-        logic: Arc<tokio::sync::RwLock<datamile_logic::LogicEngine>>,
+        logic: Arc<std::sync::RwLock<datamile_logic::LogicEngine>>,
         service: MpdService,
     ) -> Self {
         Self { logic, service }
@@ -179,7 +175,7 @@ impl ServerMpdHost {
 impl MpdHost for ServerMpdHost {
     fn session(&self) -> std::result::Result<SessionObject, String> {
         let view = self.service.session_view()?;
-        let logic = self.logic.blocking_read();
+        let logic = lock_read(&self.logic, "LogicEngine");
 
         build_session(&view, &logic.path_owners, Instant::now())
             .map_err(|error| format!("{error:#}"))

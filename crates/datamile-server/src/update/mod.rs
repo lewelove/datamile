@@ -16,6 +16,7 @@ use datamile_domain::{
     ForceMode, ParsedEntity, PassCompletion, PassOutcome, PassResult, UpdateEvent,
     UpdateScope, encode_line, log_event,
 };
+use datamile_fs::lock_mutex;
 use datamile_lock::EntityKey;
 use datamile_logic::{EvaluatedEntity, LogicEngine};
 use tokio::sync::mpsc::UnboundedSender;
@@ -56,10 +57,7 @@ impl ControlStream {
     }
 
     fn send(&self, event: &UpdateEvent) {
-        let Ok(mut slot) = self.tx.lock() else {
-            log::error!("The control update stream lock is poisoned");
-            return;
-        };
+        let mut slot = lock_mutex(&self.tx, "control update stream");
         let Some(tx) = slot.as_ref() else {
             return;
         };
@@ -109,10 +107,7 @@ impl StartSignal {
     }
 
     fn resolve(&self, result: std::result::Result<(), String>) {
-        let Ok(mut slot) = self.sender.lock() else {
-            log::error!("The control update start signal lock is poisoned");
-            return;
-        };
+        let mut slot = lock_mutex(&self.sender, "control update start signal");
         if let Some(sender) = slot.take() {
             let _ = sender.send(result);
         }

@@ -168,7 +168,9 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
                 log::error!("Watcher update failed: {e}");
             }
         }
-        Ok(Err(e)) => log::error!("Watcher resolution failed: {e}"),
+        Ok(Err(e)) => {
+            log::error!("Watcher resolution failed: {e}");
+        }
         Err(e) => log::error!("Watcher resolution task failed: {e}"),
     }
 }

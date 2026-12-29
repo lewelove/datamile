@@ -18,6 +18,7 @@ use datamile_domain::{
     ActionInput, ConfigSnapshot, Discovery, EvaluationRequest, MediaEngine, MediaState,
     MediaVm, MpdHost, ParsedEntity, WatchOutcome, evaluate_on_vm,
 };
+use datamile_fs::{lock_read, lock_write};
 use datamile_lock::EntityKey;
 use datamile_logic::{BytecodeChunk, EvaluatedEntity, LogicEngine, ReadChunkJob};
 use tokio::sync::{mpsc, oneshot};
@@ -270,13 +271,9 @@ impl LuaActor {
     }
 
     /// Sets the MPD host that `d.mpd` uses on this actor.
-    pub fn set_mpd_host(&self, host: Arc<dyn MpdHost>) -> Result<()> {
-        let mut slot = self
-            .mpd_host
-            .write()
-            .map_err(|_| anyhow::anyhow!("the MPD host lock is poisoned"))?;
+    pub fn set_mpd_host(&self, host: Arc<dyn MpdHost>) {
+        let mut slot = lock_write(&self.mpd_host, "MPD host");
         *slot = Some(host);
-        Ok(())
     }
 
     /// Sends one command and waits for its reply.
@@ -360,7 +357,7 @@ impl ActorState {
     fn commit(&mut self, media: &MediaEngine, token: u64) -> Result<()> {
         match self.pending.take() {
             Some(prepared) if prepared.token == token => {
-                media.install_state(&prepared.state)?;
+                media.install_state(&prepared.state);
                 self.vm = Some(prepared.vm);
                 Ok(())
             }
@@ -490,7 +487,7 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
             indexed,
             reply,
         } => {
-            let result = require_vm(state.vm.as_ref()).and_then(|vm| {
+            let result = require_vm(state.vm.as_ref()).map(|vm| {
                 media.resolve_watch(&paths, &config_dir, &dependencies, &indexed, vm)
             });
             let _ = reply.send(result);
@@ -501,12 +498,7 @@ fn handle_command(state: &mut ActorState, media: &MediaEngine, command: Command)
             let _ = reply.send(result);
         }
         Command::ExecuteAction { name, input, reply } => {
-            let host = if let Ok(host) = state.mpd_host.read() {
-                host.clone()
-            } else {
-                let _ = reply.send(Err(anyhow::anyhow!("the MPD host lock is poisoned")));
-                return;
-            };
+            let host = lock_read(&state.mpd_host, "MPD host").clone();
             let result = require_vm(state.vm.as_ref()).and_then(|vm| {
                 let config_dir = media.state()?.config_dir().to_path_buf();
                 vm.execute_action_with_host(&name, &input, host.as_ref(), &config_dir)

@@ -20,6 +20,7 @@ use datamile_domain::{
     ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, SessionView,
     UpdateEvent, UpdateScope, build_session,
 };
+use datamile_fs::{LockGuard, lock_mutex, lock_read, lock_write};
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
     CachedImageLookup, FacetDef, LogicEngine, LogicManifest, PresetDef, ViewError,
@@ -113,38 +114,44 @@ pub struct ImageTaskGuard {
     path: PathBuf,
     tx: watch::Sender<bool>,
     registry: Arc<ImageTaskRegistry>,
+    succeeded: bool,
 }
 
 impl ImageTaskRegistry {
-    /// Returns `None` only if the task map is poisoned.
-    #[must_use]
-    pub(crate) fn claim(self: &Arc<Self>, path: PathBuf) -> Option<ImageClaim> {
-        let Ok(mut tasks) = self.tasks.lock() else {
-            return None;
-        };
+    /// Claims the path for one render or returns the signal for its waiter.
+    pub(crate) fn claim(self: &Arc<Self>, path: PathBuf) -> ImageClaim {
+        let mut tasks = lock_mutex(&self.tasks, "image task registry");
 
         if let Some(tx) = tasks.get(&path) {
-            return Some(ImageClaim::InFlight(tx.subscribe()));
+            return ImageClaim::InFlight(tx.subscribe());
         }
 
         let (tx, _rx) = watch::channel(false);
         tasks.insert(path.clone(), tx.clone());
 
-        Some(ImageClaim::Claimed(ImageTaskGuard {
+        ImageClaim::Claimed(ImageTaskGuard {
             path,
             tx,
             registry: Arc::clone(self),
-        }))
+            succeeded: false,
+        })
+    }
+}
+
+impl ImageTaskGuard {
+    /// Marks the render as written so its waiters wake with success.
+    pub(crate) fn succeed(&mut self) {
+        self.succeeded = true;
     }
 }
 
 impl Drop for ImageTaskGuard {
     fn drop(&mut self) {
-        if let Ok(mut tasks) = self.registry.tasks.lock() {
-            tasks.remove(&self.path);
+        let mut tasks = lock_mutex(&self.registry.tasks, "image task registry");
+        tasks.remove(&self.path);
+        if self.succeeded {
+            let _ = self.tx.send(true);
         }
-        // Wake waiters even when the render failed: they re-check the file.
-        let _ = self.tx.send(true);
     }
 }
 
@@ -275,7 +282,7 @@ fn session_if_changed(
 }
 
 pub struct ServerState {
-    logic: Arc<RwLock<LogicEngine>>,
+    logic: Arc<std::sync::RwLock<LogicEngine>>,
     /// The one config snapshot. A reload replaces the whole value, so a reader
     /// never sees half of the old config next to half of the new one.
     config: RwLock<Arc<ConfigSnapshot>>,
@@ -330,13 +337,13 @@ impl ServerState {
         media: Arc<MediaEngine>,
         shutdown: ShutdownSignal,
         logic_cost: Arc<PoolCost>,
-    ) -> Result<Self> {
+    ) -> Self {
         let Startup { logic, snapshot } = startup;
         let render_jobs = render_slots(&snapshot);
         let mpd = MpdService::new(shutdown.clone());
-        let logic = Arc::new(RwLock::new(logic));
+        let logic = Arc::new(std::sync::RwLock::new(logic));
         let host = Arc::new(ServerMpdHost::new(Arc::clone(&logic), mpd.clone()));
-        actor.set_mpd_host(Arc::clone(&host) as Arc<dyn datamile_domain::MpdHost>)?;
+        actor.set_mpd_host(Arc::clone(&host) as Arc<dyn datamile_domain::MpdHost>);
         let config = Arc::new(snapshot);
         let allow = std::sync::RwLock::new(AllowList::from_config(
             &config.server.host,
@@ -344,7 +351,7 @@ impl ServerState {
         ));
         let (events, _) = broadcast::channel(1024);
 
-        Ok(Self {
+        Self {
             logic,
             config: RwLock::new(config),
             allow,
@@ -364,7 +371,19 @@ impl ServerState {
             logic_cost,
             revision: AtomicU64::new(0),
             work: TaskTracker::new(),
-        })
+        }
+    }
+
+    fn logic_read(&self) -> LockGuard<std::sync::RwLockReadGuard<'_, LogicEngine>> {
+        lock_read(&self.logic, "LogicEngine")
+    }
+
+    fn logic_write(&self) -> LockGuard<std::sync::RwLockWriteGuard<'_, LogicEngine>> {
+        lock_write(&self.logic, "LogicEngine")
+    }
+
+    fn allow_read(&self) -> LockGuard<std::sync::RwLockReadGuard<'_, AllowList>> {
+        lock_read(&self.allow, "allowlist")
     }
 
     /// The whole config snapshot. A reload swaps it in one step, so a caller
@@ -396,7 +415,7 @@ impl ServerState {
         frame_type: Option<&str>,
         revision: u64,
     ) -> Value {
-        let manifest = self.logic.read().await.manifest.clone();
+        let manifest = self.logic_read().manifest.clone();
         let config = self.config.read().await;
         let media = natural_names(config.state.media_types().iter().cloned());
         let actions = natural_names(config.actions.iter().cloned());
@@ -491,7 +510,7 @@ impl ServerState {
                 }
             };
 
-            let mut current = logic.blocking_write();
+            let mut current = lock_write(&logic, "LogicEngine");
             let mut next = current.clone();
             let built = (|| -> Result<()> {
                 next.set_declared_media(snapshot.state.media_types());
@@ -597,7 +616,7 @@ impl ServerState {
         base: Option<PathBuf>,
     ) -> Option<MpdLaunch> {
         let launch = self.reconcile_mpd(snapshot.state.mpd(), base);
-        *self.allow.write().expect("allowlist lock poisoned") = AllowList::from_config(
+        *lock_write(&self.allow, "allowlist") = AllowList::from_config(
             &snapshot.server.host,
             &snapshot.server.allowed_origins,
         );
@@ -612,30 +631,23 @@ impl ServerState {
     }
 
     /// Whether a request's `Host` or `Origin` header is allowed.
-    ///
-    /// A poisoned allowlist must stop the process instead of guessing, so this
-    /// panics rather than answering with a stale list.
     pub(crate) fn request_denied(
         &self,
         headers: &axum::http::HeaderMap,
     ) -> Option<String> {
-        let allow = self.allow_guard();
+        let allow = self.allow_read();
 
         crate::check_request(&allow, headers).err()
     }
 
     /// Whether a CORS `Origin` header is allowed.
     pub(crate) fn origin_allowed(&self, origin: &axum::http::HeaderValue) -> bool {
-        self.allow_guard().origin_allowed(origin)
-    }
-
-    fn allow_guard(&self) -> std::sync::RwLockReadGuard<'_, AllowList> {
-        self.allow.read().expect("allowlist lock poisoned")
+        self.allow_read().origin_allowed(origin)
     }
 
     /// Builds one session object from one service view and the current index.
-    async fn session_from_view(&self, view: &SessionView) -> Result<SessionObject> {
-        let logic = self.logic.read().await;
+    fn session_from_view(&self, view: &SessionView) -> Result<SessionObject> {
+        let logic = self.logic_read();
 
         build_session(view, &logic.path_owners, Instant::now())
     }
@@ -643,13 +655,13 @@ impl ServerState {
     /// Records the current session as the publish baseline without sending a
     /// frame.
     pub(crate) async fn record_current_session(&self) {
-        let session = self.session_object().await;
+        let session = self.session_object();
         *self.published_session.lock().await = Some(session);
     }
 
     /// Builds one session object and falls back to `unavailable` on failure.
-    async fn session_or_unavailable(&self, view: &SessionView) -> SessionObject {
-        match self.session_from_view(view).await {
+    fn session_or_unavailable(&self, view: &SessionView) -> SessionObject {
+        match self.session_from_view(view) {
             Ok(session) => session,
             Err(error) => {
                 log::error!("Failed to build MPD session: {error:#}");
@@ -662,7 +674,7 @@ impl ServerState {
     ///
     /// A failed build logs the error and uses the `unavailable` object, so
     /// every frame still carries a valid session.
-    pub(crate) async fn session_object(&self) -> SessionObject {
+    pub(crate) fn session_object(&self) -> SessionObject {
         let view = match self.mpd.session_view() {
             Ok(view) => view,
             Err(error) => {
@@ -671,7 +683,7 @@ impl ServerState {
             }
         };
 
-        self.session_or_unavailable(&view).await
+        self.session_or_unavailable(&view)
     }
 
     /// Publishes one new raw MPD sample when its run is still active.
@@ -701,7 +713,7 @@ impl ServerState {
                         base,
                         sample: Some(sample.clone()),
                     };
-                    match self.session_from_view(&session_view).await {
+                    match self.session_from_view(&session_view) {
                         Ok(session) => (session, true),
                         Err(error) => {
                             log::error!("Failed to build MPD session: {error:#}");
@@ -719,7 +731,7 @@ impl ServerState {
                 let session_view =
                     view.base.map(|base| SessionView::On { base, sample: None });
                 let session = if let Some(session_view) = &session_view {
-                    self.session_or_unavailable(session_view).await
+                    self.session_or_unavailable(session_view)
                 } else {
                     log::error!(
                         "Failed to build MPD session: mpd.music_directory is not configured"
@@ -751,7 +763,7 @@ impl ServerState {
         media_updates: Vec<MediaUpdateNotice>,
     ) {
         let mut last_published = self.published_session.lock().await;
-        let rebuilt = self.session_object().await;
+        let rebuilt = self.session_object();
         let session = session_if_changed(&mut last_published, rebuilt);
         let revision = self.advance_revision();
 
@@ -764,8 +776,10 @@ impl ServerState {
     }
 
     /// The image lookup item one address points at.
-    pub(crate) async fn image_lookup(&self, address: &str) -> Option<CachedImageLookup> {
-        self.logic.read().await.image_lookup.get(address).cloned()
+    pub(crate) fn image_lookup(&self, address: &str) -> Option<CachedImageLookup> {
+        let logic = self.logic_read();
+
+        logic.image_lookup.get(address).cloned()
     }
 
     /// Claims one slot of the image render budget for one derivative.
@@ -785,7 +799,9 @@ impl ServerState {
         &self,
         request: &ViewQueryRequest,
     ) -> std::result::Result<ViewResponse, ViewError> {
-        self.logic.blocking_read().view(request)
+        let logic = self.logic_read();
+
+        logic.view(request)
     }
 
     /// Parses and evaluates one JSON View request in the documented field order.
@@ -795,7 +811,7 @@ impl ServerState {
         &self,
         value: &Value,
     ) -> std::result::Result<(ViewQueryRequest, ViewResponse), ViewError> {
-        let logic = self.logic.blocking_read();
+        let logic = self.logic_read();
         let request = logic.parse_view_request(value)?;
         let response = logic.view(&request)?;
 
@@ -806,7 +822,7 @@ impl ServerState {
     ///
     /// Blocks the calling thread, so call it from a blocking task.
     pub(crate) fn indexed_keys_blocking(&self) -> BTreeSet<EntityKey> {
-        self.logic.blocking_read().entity_keys()
+        self.logic_read().entity_keys()
     }
 
     /// Resolves targets for one named Action to its deduplicated locks.
@@ -877,7 +893,10 @@ impl ServerState {
         name: &str,
         targets: &[ActionTarget],
     ) -> Result<
-        (TargetPlan, tokio::sync::RwLockReadGuard<'_, LogicEngine>),
+        (
+            TargetPlan,
+            LockGuard<std::sync::RwLockReadGuard<'_, LogicEngine>>,
+        ),
         ActionTargetError,
     > {
         let config = self.config.blocking_read();
@@ -885,7 +904,7 @@ impl ServerState {
             return Err(ActionTargetError::UnknownAction(name.to_string()));
         }
         let declared = config.state.media_types();
-        let logic = self.logic.blocking_read();
+        let logic = self.logic_read();
         let plan = plan_targets(declared, &logic, targets)?;
 
         Ok((plan, logic))
@@ -899,7 +918,7 @@ impl ServerState {
         // The index must not change between the scan and the clear, or a
         // concurrent update pass would be wiped. Hold the write lock for the
         // whole rebuild.
-        let mut logic = self.logic.blocking_write();
+        let mut logic = self.logic_write();
         let parsed: Vec<ParsedEntity> = self.actor.scan_locks()?;
         let requests = crate::evaluate::requests_from_parsed(&parsed);
         let evaluations = crate::evaluate::evaluate_requests(
@@ -934,7 +953,7 @@ impl ServerState {
     pub(crate) fn ingest(&self, outcome: &PassOutcome) -> Result<IngestResult> {
         let parsed = self.media.ingest(outcome)?;
         let actor = self.actor.clone();
-        let mut logic = self.logic.blocking_write();
+        let mut logic = self.logic_write();
 
         crate::update::ingest_outcome(&mut logic, &actor, outcome, parsed)
     }

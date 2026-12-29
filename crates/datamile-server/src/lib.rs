@@ -121,6 +121,20 @@ impl Server {
     /// Tests use one temporary home per server, so control sockets never
     /// collide while integration tests run in parallel.
     pub async fn load_under_home(config_path: PathBuf, home: &Path) -> Result<Self> {
+        Self::load_under_home_with(config_path, home, |mpd_config| {
+            mpd_translation_base(&mpd_config)
+        })
+        .await
+    }
+
+    async fn load_under_home_with<F>(
+        config_path: PathBuf,
+        home: &Path,
+        base_lookup: F,
+    ) -> Result<Self>
+    where
+        F: FnOnce(datamile_mpd::MpdConfig) -> Result<Option<PathBuf>> + Send + 'static,
+    {
         let media = Arc::new(MediaEngine::new(config_path));
         let actor = LuaActor::start(Arc::clone(&media))?;
 
@@ -165,12 +179,18 @@ impl Server {
         .await
         .context("config load task panicked")??;
         let shutdown = ShutdownSignal::default();
-        let state = Arc::new(
-            ServerState::new(startup, actor, Arc::clone(&media), shutdown, logic_cost)
-                .context("Failed to build the server state")?,
-        );
+        let state = Arc::new(ServerState::new(
+            startup,
+            actor,
+            Arc::clone(&media),
+            shutdown,
+            logic_cost,
+        ));
         let mpd_config = state.config_snapshot().await.state.mpd().clone();
-        let base = mpd_translation_base(&mpd_config)?;
+        let lookup_config = mpd_config.clone();
+        let base = tokio::task::spawn_blocking(move || base_lookup(lookup_config))
+            .await
+            .context("MPD translation base task panicked")??;
         let launch = state.reconcile_mpd(&mpd_config, base);
         state.record_current_session().await;
 
@@ -182,7 +202,9 @@ impl Server {
             .await
         {
             Ok(_) => {}
-            Err(e) => log::error!("Startup auto-update error: {e}"),
+            Err(e) => {
+                log::error!("Startup auto-update error: {e}");
+            }
         }
 
         watcher::start(Arc::clone(&state)).await;
@@ -232,7 +254,8 @@ impl Server {
         let running_control =
             control.start(Arc::clone(&self.state), self.state.shutdown.clone());
 
-        let served = serve(listener, app, self.state.shutdown.clone()).await;
+        let shutdown = self.state.shutdown.clone();
+        let served = serve(listener, app, shutdown.clone()).await;
         let control_result = running_control.finish().await;
         self.state.wait_work_idle().await;
         self.state.retire_mpd();

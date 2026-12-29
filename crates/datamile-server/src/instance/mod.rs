@@ -24,6 +24,9 @@ pub enum InstanceError {
         path: PathBuf,
         source: std::io::Error,
     },
+
+    #[error("cannot read the instance lock pid at {path}: {message}")]
+    Pid { path: PathBuf, message: String },
 }
 
 /// The lock path comes from `$HOME` only: `XDG_STATE_HOME` is ignored on
@@ -90,7 +93,10 @@ impl InstanceLock {
         }
 
         let mut lock = Self { file };
-        lock.write_pid();
+        lock.write_pid().map_err(|source| InstanceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
 
         Ok(lock)
     }
@@ -106,16 +112,23 @@ impl InstanceLock {
     pub(crate) fn holder_at(path: &Path) -> Result<Option<u32>, InstanceError> {
         match Self::acquire_at(path) {
             Ok(_lock) => Ok(None),
-            Err(InstanceError::Busy { .. }) => Ok(read_pid(path)),
+            Err(InstanceError::Busy { .. }) => {
+                read_pid(path)
+                    .map(Some)
+                    .map_err(|error| InstanceError::Pid {
+                        path: path.to_path_buf(),
+                        message: error.to_string(),
+                    })
+            }
             Err(e) => Err(e),
         }
     }
 
-    fn write_pid(&mut self) {
+    fn write_pid(&mut self) -> std::io::Result<()> {
         let pid = std::process::id();
-        let _ = self.file.set_len(0);
-        let _ = self.file.write_all(pid.to_string().as_bytes());
-        let _ = self.file.flush();
+        self.file.set_len(0)?;
+        self.file.write_all(pid.to_string().as_bytes())?;
+        self.file.flush()
     }
 }
 
@@ -139,16 +152,54 @@ pub(crate) fn create_state_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, Permissions::from_mode(STATE_DIR_MODE))
 }
 
-fn read_pid(path: &Path) -> Option<u32> {
-    let mut content = String::new();
-    File::open(path).ok()?.read_to_string(&mut content).ok()?;
+enum PidError {
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Parse {
+        path: PathBuf,
+    },
+}
 
-    content.trim().parse().ok()
+impl std::fmt::Display for PidError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read { path, source } => {
+                write!(
+                    formatter,
+                    "cannot read pid file {}: {source}",
+                    path.display()
+                )
+            }
+            Self::Parse { path } => {
+                write!(
+                    formatter,
+                    "pid file {} does not hold a process id",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+fn read_pid(path: &Path) -> Result<u32, PidError> {
+    let mut content = String::new();
+    File::open(path)
+        .and_then(|mut file| file.read_to_string(&mut content))
+        .map_err(|source| PidError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+    content.trim().parse().map_err(|_| PidError::Parse {
+        path: path.to_path_buf(),
+    })
 }
 
 fn holder_description(path: &Path) -> String {
-    read_pid(path).map_or_else(
-        || format!("an unknown process holding {}", path.display()),
-        |pid| format!("pid {pid}"),
-    )
+    match read_pid(path) {
+        Ok(pid) => format!("pid {pid}"),
+        Err(error) => error.to_string(),
+    }
 }

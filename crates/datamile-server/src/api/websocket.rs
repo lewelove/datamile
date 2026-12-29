@@ -724,7 +724,7 @@ async fn send_init_and_sessions(
 ) -> Option<SessionCursor> {
     let revision = state.revision();
     let init_payload = state.snapshot_payload(Some(FRAME_INIT), revision).await;
-    let session = state.session_object().await;
+    let session = state.session_object();
     if !send_text(socket, init_payload.to_string()).await {
         return None;
     }

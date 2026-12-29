@@ -195,16 +195,13 @@ fn test_state_with_config(logic: LogicEngine, config: &str) -> TestState {
     let (root, snapshot) = test_snapshot_with(config);
     let startup = crate::Startup { logic, snapshot };
 
-    let state = Arc::new(
-        ServerState::new(
-            startup,
-            actor,
-            media,
-            crate::ShutdownSignal::default(),
-            Arc::new(PoolCost::new()),
-        )
-        .expect("server state"),
-    );
+    let state = Arc::new(ServerState::new(
+        startup,
+        actor,
+        media,
+        crate::ShutdownSignal::default(),
+        Arc::new(PoolCost::new()),
+    ));
 
     TestState { state, root }
 }
@@ -350,18 +347,107 @@ fn image_registry_singleflights_and_notifies() {
     let registry = Arc::new(ImageTaskRegistry::default());
     let path = PathBuf::from("/cache/master.qoi");
 
-    let Some(ImageClaim::Claimed(guard)) = registry.claim(path.clone()) else {
+    let ImageClaim::Claimed(mut guard) = registry.claim(path.clone()) else {
         panic!("first claim must own the path");
     };
 
-    let Some(ImageClaim::InFlight(mut rx)) = registry.claim(path.clone()) else {
+    let ImageClaim::InFlight(mut rx) = registry.claim(path.clone()) else {
         panic!("second claim must wait");
     };
 
+    guard.succeed();
     drop(guard);
 
     assert!(*rx.borrow_and_update());
-    assert!(matches!(registry.claim(path), Some(ImageClaim::Claimed(_))));
+    assert!(matches!(registry.claim(path), ImageClaim::Claimed(_)));
+}
+
+/// A failed in-flight wait answers `500`, never a quiet `404`.
+///
+/// The failure this catches is an ignored wait error that falls through to the
+/// not-found answer.
+#[tokio::test]
+async fn image_route_returns_500_when_in_flight_wait_fails() {
+    use axum::extract::{Path as AxumPath, Query, State};
+    use axum::http::{HeaderMap, Method};
+
+    let state = test_state(empty_engine());
+    let cache_root = state.config_snapshot().await.state.cache_root.clone();
+    let address = "0123456789abcdef";
+    let master = datamile_images::master_path(&cache_root, address);
+    let ImageClaim::Claimed(guard) = state.images.claim(master) else {
+        panic!("the owner claim must start");
+    };
+
+    let state_for_request = Arc::clone(&state.state);
+    let mut request = Box::pin(async move {
+        crate::api::images::image(
+            Method::GET,
+            AxumPath(format!("{address}.png")),
+            Query(crate::api::images::ImageQuery {
+                size: None,
+                filter: None,
+                quality: None,
+                cache: None,
+            }),
+            State(state_for_request),
+            HeaderMap::new(),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut request)
+            .await
+            .is_err(),
+        "the route must wait for the in-flight owner"
+    );
+    drop(guard);
+
+    let response = request.await;
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("response body");
+    let json: Value = serde_json::from_slice(&body).expect("error json");
+    assert_eq!(json["error"], json!("Image render task failed"));
+}
+
+/// Server load runs the MPD translation base lookup on the blocking pool and
+/// returns its path error.
+///
+/// This catches a filesystem lookup that blocks the async runtime thread.
+#[tokio::test]
+async fn load_returns_mpd_base_error_off_the_async_thread() {
+    let (root, _snapshot) = test_snapshot();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).expect("home dir");
+    let config_path = root.path().join("config/init.lua");
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let lookup_observed = Arc::clone(&observed);
+    let test_thread = std::thread::current().id();
+
+    let Err(error) = crate::Server::load_under_home_with(config_path, &home, move |_mpd| {
+        *lookup_observed.lock().expect("record thread") =
+            Some(std::thread::current().id());
+        std::thread::sleep(Duration::from_millis(10));
+        Err(anyhow::anyhow!(
+            "mpd.music_directory '/missing' cannot be resolved: No such file or directory"
+        ))
+    })
+    .await
+    else {
+        panic!("load must return the path error");
+    };
+
+    assert!(error.to_string().contains("cannot be resolved"));
+    let recorded = observed
+        .lock()
+        .expect("recorded thread")
+        .expect("lookup ran");
+    assert_ne!(recorded, test_thread);
 }
 
 /// A client dials one normalised authority, so a wildcard bind still reaches
@@ -530,16 +616,13 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
     );
     logic.set_declared_media(snapshot.state.media_types());
     logic.build_cache();
-    let state = Arc::new(
-        ServerState::new(
-            crate::Startup { logic, snapshot },
-            actor,
-            media,
-            crate::ShutdownSignal::default(),
-            Arc::new(PoolCost::new()),
-        )
-        .expect("server state"),
-    );
+    let state = Arc::new(ServerState::new(
+        crate::Startup { logic, snapshot },
+        actor,
+        media,
+        crate::ShutdownSignal::default(),
+        Arc::new(PoolCost::new()),
+    ));
 
     std::fs::write(&config_path, NEW_RELOAD_CONFIG).expect("write new config");
     assert!(state.reload_config().await.is_err(), "the reload must fail");
@@ -745,7 +828,7 @@ async fn snapshot_payload_is_shared_with_config_updates() {
 /// This catches a host that invents a player state for a disabled service.
 #[test]
 fn mpd_action_host_returns_the_disabled_session() {
-    let logic = Arc::new(tokio::sync::RwLock::new(LogicEngine::new(
+    let logic = Arc::new(std::sync::RwLock::new(LogicEngine::new(
         PathBuf::from("/config/init.lua"),
         LogicManifest::default(),
     )));

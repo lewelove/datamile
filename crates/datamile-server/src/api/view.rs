@@ -24,15 +24,17 @@ pub(crate) async fn view(
         Err(response) => return response,
     };
 
+    let state_for_query = Arc::clone(&state);
     let result =
-        tokio::task::spawn_blocking(move || state.view_query_value(&request)).await;
+        tokio::task::spawn_blocking(move || state_for_query.view_query_value(&request))
+            .await;
 
     match result {
         Ok(Ok((_, response))) => Json(response).into_response(),
         Ok(Err(error)) => view_error_response(&error),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("view task panicked: {error}"),
+            &format!("view task failed: {error}"),
         ),
     }
 }

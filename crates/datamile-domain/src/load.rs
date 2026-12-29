@@ -16,7 +16,7 @@ use crate::deps::MediaShared;
 use crate::lua_vm::{EvaluatedDomainData, MediaVm};
 use crate::schema::{discover_roots, read_media_manifest, validate_media_schema};
 use crate::state::MediaState;
-use crate::update::{ForceMode, PassResult, UpdateSink};
+use crate::update::{ForceMode, PassResult, UpdateEvent};
 
 /// A VM with `init.lua` evaluated and nothing discovered.
 pub struct ConfigOnly {
@@ -80,12 +80,12 @@ impl DiscoveredStandalone {
         &self,
         force: ForceMode,
         jobs: Option<i64>,
-        sink: &dyn UpdateSink,
+        on_event: &dyn Fn(&UpdateEvent),
     ) -> Result<PassResult> {
         let shared = Arc::new(MediaShared::default());
         shared.install(&self.state)?;
 
-        crate::update::run_local(&shared, force, jobs, sink)
+        crate::update::run_local(&shared, force, jobs, on_event)
     }
 }
 

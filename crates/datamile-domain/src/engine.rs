@@ -16,13 +16,12 @@ use datamile_logic::LogicManifest;
 
 use crate::compiler::CompiledRoot;
 use crate::config::{ActionNames, InterfaceDef, ServerConfig, default_port};
-use crate::deps::{MediaShared, UpdateScope};
+use crate::deps::MediaShared;
 use crate::ingest::ParsedEntity;
 use crate::load::{DiscoveredStandalone, load_discovered};
 use crate::lua_vm::MediaVm;
-use crate::schema::Discovery;
 use crate::state::MediaState;
-use crate::update::{ForceMode, PassOutcome, UpdateSink};
+use crate::update::PassOutcome;
 use crate::watcher::{WatchOutcome, resolve_watch};
 
 /// Everything one config load resolves, in one place.
@@ -216,33 +215,6 @@ impl MediaEngine {
         vm: &MediaVm,
     ) -> Result<WatchOutcome> {
         resolve_watch(self, paths, config_dir, dependencies, indexed, vm)
-    }
-
-    /// Runs one synchronous pass over an already discovered root set.
-    ///
-    /// `state` is the snapshot discovery ran against, so the roots and the
-    /// schemas they compile with always come from the same load. The pass
-    /// compiles roots and records their state, but touches no entity index and
-    /// sends no payload. The caller ingests the records and decides what to
-    /// broadcast.
-    pub fn run_discovered(
-        &self,
-        state: &MediaState,
-        discovery: &Discovery,
-        scope: &UpdateScope,
-        force: ForceMode,
-        jobs: Option<usize>,
-        sink: &dyn UpdateSink,
-    ) -> Result<PassOutcome> {
-        crate::update::run_discovered(
-            &self.shared,
-            state,
-            discovery,
-            scope,
-            force,
-            jobs,
-            sink,
-        )
     }
 
     fn current_state(&self) -> Result<Option<MediaState>> {

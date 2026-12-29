@@ -16,7 +16,9 @@ datamile-lock = { workspace = true }
 datamile-logic = { workspace = true }
 datamile-domain = { workspace = true }
 datamile-server = { workspace = true }
+log = { workspace = true, features = ["alloc"] }
 reqwest = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }

@@ -2,7 +2,7 @@
 //! and a failed pass that keeps the previous state.
 
 use anyhow::{Context, Result};
-use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT};
+use datamile_tests::{ControlUpdate, TestEnv, TestServer, TestSocket, WAIT};
 use serde_json::{Value, json};
 
 const CONFIG: &str = r#"
@@ -198,7 +198,7 @@ async fn a_facet_value_change_broadcasts_a_snapshot_update() -> Result<()> {
     assert_eq!(bucket_values(&before), vec!["Rock"]);
 
     add_genre_album(&env, "B", "B", "Jazz")?;
-    let _events = server.post_ndjson("/api/update", &json!({})).await?;
+    let _events = server.control_update(ControlUpdate::preserving()).await?;
 
     let event = next_message(&mut socket, "CONFIG_UPDATE").await?;
     assert_eq!(event["type"], json!("CONFIG_UPDATE"));
@@ -234,7 +234,7 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
     assert_eq!(sessions["type"], json!("SESSIONS"));
 
     add_genre_album(&env, "B", "B", "Jazz")?;
-    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    let events = server.control_update(ControlUpdate::preserving()).await?;
     assert!(
         events.iter().any(|event| event["event"] == json!("failed")),
         "{events:?}"
@@ -256,5 +256,80 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
 
     drop(fresh);
     drop(socket);
+    server.shutdown().await
+}
+
+const HOOK_FAIL_CONFIG: &str = r#"
+d.config({
+    storage = { cache = "../cache" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+
+local album = d.media("album", {
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+album.tag("albumartist", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).albumartist
+end)
+
+d.filter("safe", {
+    reads = "album.tags.album",
+    match = function(album)
+        if album == "Bad" then
+            error("logic exploded")
+        end
+        return true
+    end,
+})
+"#;
+
+/// A Logic hook failure emits one Failed event with the Entity Media type and
+/// dir, leaves the Entity indexed, and does not stop the pass.
+///
+/// The failure this catches is a hook failure that becomes a whole-pass error,
+/// drops the Entity, or reports no Media type and dir.
+#[tokio::test]
+async fn a_logic_hook_failure_emits_one_entity_failed_event() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(HOOK_FAIL_CONFIG)?;
+    add_genre_album(&env, "A", "Good", "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+
+    add_genre_album(&env, "B", "Bad", "Jazz")?;
+    let events = server.control_update(ControlUpdate::preserving()).await?;
+
+    let failed = events
+        .iter()
+        .find(|event| event["event"] == json!("failed"))
+        .expect("a Failed event");
+    assert_eq!(failed["media_type"], json!("album"), "{failed}");
+    let dir = failed["dir"].as_str().expect("an Entity dir");
+    assert!(dir.ends_with("library/B"), "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("logic exploded")),
+        "{failed}"
+    );
+    assert!(!events.iter().any(|event| {
+        event["event"] == json!("failed") && event["media_type"] == json!("-")
+    }));
+    let finished = events.last().expect("finished");
+    assert_eq!(finished["failed"], json!(1), "{finished}");
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        2,
+        "the Entity stays indexed with an empty evaluation"
+    );
+
     server.shutdown().await
 }

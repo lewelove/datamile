@@ -24,19 +24,18 @@ use tokio::io::{
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::OwnedRwLockReadGuard;
-use tokio::sync::mpsc::channel;
+use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinSet;
 
 use crate::ShutdownSignal;
 use crate::instance::{VERSION as SERVER_VERSION, create_state_dir};
 use crate::state::{ActionTargetError, ServerState};
-use crate::update::{PendingControlUpdate, submit_control_update};
+use crate::update::{ControlPassRequest, spawn_control_update};
 
 /// The largest one control line may be, in bytes.
 pub const MAX_CONTROL_LINE: usize = 1_048_576;
 
 const SOCKET_MODE: u32 = 0o600;
-const UPDATE_EVENT_QUEUE: usize = 100;
 
 /// The method name of a session open request.
 const OPEN_SESSION_METHOD: &str = "open_session";
@@ -532,16 +531,10 @@ fn log_write(result: std::io::Result<()>, label: &str) {
     }
 }
 
-struct PreparedUpdate {
-    force: bool,
-    jobs: Option<usize>,
-    config_path: Option<PathBuf>,
-}
-
 async fn prepare_update_request<W: AsyncWrite + Unpin>(
     request: ControlUpdateRequest,
     writer: &mut W,
-) -> Option<PreparedUpdate> {
+) -> Option<ControlPassRequest> {
     if request.version != SERVER_VERSION {
         let message = format!(
             "version mismatch: daemon '{SERVER_VERSION}', CLI '{}'",
@@ -556,17 +549,15 @@ async fn prepare_update_request<W: AsyncWrite + Unpin>(
     let jobs = match validate_jobs(request.jobs) {
         Ok(jobs) => jobs,
         Err(message) => {
-            for line in crate::state::start_failure_lines(&message) {
-                if let Err(error) = write_line(writer, &line).await {
-                    log::debug!("Control event write failed: {error}");
-                    return None;
-                }
-            }
+            log_write(
+                write_error(writer, &message).await,
+                "Control error write failed",
+            );
             return None;
         }
     };
 
-    Some(PreparedUpdate {
+    Some(ControlPassRequest {
         force: request.force,
         jobs,
         config_path: request.config_path,
@@ -583,43 +574,29 @@ async fn serve_update_connection<W: AsyncWrite + Unpin>(
         return;
     };
 
-    let (event_tx, event_rx) = channel::<String>(UPDATE_EVENT_QUEUE);
-    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    let control = PendingControlUpdate {
-        force: prepared.force,
-        jobs: prepared.jobs,
-        config_path: prepared.config_path,
-        event_tx,
-        reply: reply_tx,
-    };
-    if let Err(error) = submit_control_update(state, control) {
-        let message = format!("update queue failed: {error:#}");
-        log_write(
-            write_error(writer, &message).await,
-            "Control error write failed",
-        );
-        return;
-    }
+    let (event_tx, event_rx) = unbounded_channel::<String>();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    spawn_control_update(state, prepared, event_tx, started_tx);
 
-    let reply = tokio::select! {
+    let started = tokio::select! {
         biased;
         () = shutdown.wait() => return,
-        reply = reply_rx => reply,
+        started = started_rx => started,
     };
-    match reply {
+    match started {
         Ok(Ok(())) => stream_update_events(event_rx, writer, shutdown).await,
         Ok(Err(message)) => log_write(
             write_error(writer, &message).await,
             "Control error write failed",
         ),
         Err(error) => {
-            log::debug!("Control update reply channel closed: {error}");
+            log::debug!("Control update start channel closed: {error}");
         }
     }
 }
 
 async fn stream_update_events<W: AsyncWrite + Unpin>(
-    mut events: tokio::sync::mpsc::Receiver<String>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<String>,
     writer: &mut W,
     shutdown: ShutdownSignal,
 ) {
@@ -632,7 +609,12 @@ async fn stream_update_events<W: AsyncWrite + Unpin>(
         let Some(line) = line else {
             return;
         };
-        if let Err(error) = write_line(writer, &line).await {
+        let written = tokio::select! {
+            biased;
+            () = shutdown.wait() => return,
+            result = write_line(writer, &line) => result,
+        };
+        if let Err(error) = written {
             log::debug!("Control event write failed: {error}");
             return;
         }
@@ -731,7 +713,7 @@ async fn open_session(
 
     let gate = state.commit_read().await;
     if let Some(error) = state.reload_error().await {
-        return Err(format!("reload_error: {error}"));
+        return Err(crate::reload_error_message(&error));
     }
 
     let config = state.config_snapshot().await;

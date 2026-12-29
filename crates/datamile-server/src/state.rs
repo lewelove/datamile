@@ -1,7 +1,7 @@
 //! The daemon's shared state and the domain operations that own its locks.
 //!
 //! The handles that already own their internals (`mpd`, `shutdown`, `images`,
-//! `actor`, `events`, `media`, `update_queue`) are visible inside the crate, so
+//! `actor`, `events`, `media`) are visible inside the crate, so
 //! a handler calls them direct instead of through a forwarder. Every raw lock
 //! (`RwLock`, `Mutex`) stays private: the domain operations below are the only
 //! way to read the values behind them, so a caller cannot hold two locks in an
@@ -18,7 +18,7 @@ use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
     ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, SessionView,
-    UpdateScope, UpdateSink, build_session,
+    UpdateEvent, UpdateScope, build_session,
 };
 use datamile_lock::{EntityKey, LockFile};
 use datamile_logic::{
@@ -27,14 +27,13 @@ use datamile_logic::{
 };
 use datamile_mpd::{MpdConfig, MpdSample};
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc::Sender;
-use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch};
+use tokio::sync::{
+    OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore, broadcast, watch,
+};
 
 use crate::lua_actor::LuaActor;
 use crate::mpd_bridge::{MpdLaunch, MpdService, ServerMpdHost};
-use crate::update::{
-    IngestResult, UpdateOutcome, UpdateQueue, UpdateRequest, run_scope_update,
-};
+use crate::update::{IngestResult, UpdateOutcome};
 use crate::{AllowList, Startup};
 
 const UPDATE_HINT: &str = "run 'datamile update'";
@@ -370,8 +369,9 @@ pub struct ServerState {
     pub(crate) media: Arc<MediaEngine>,
     /// The one thread that owns the Lua VM.
     pub(crate) actor: LuaActor,
-    /// One pass at a time; a request that arrives during a pass waits here.
-    pub(crate) update_queue: UpdateQueue,
+    /// One pass at a time. This is a fair mutex, so waiting passes take the
+    /// slot in arrival order.
+    update_slot: Arc<tokio::sync::Mutex<()>>,
     /// What a logic pass costs on this machine, measured across passes. It
     /// decides between the actor's warm VM and a pool of worker VMs.
     logic_cost: Arc<PoolCost>,
@@ -419,7 +419,7 @@ impl ServerState {
             shutdown,
             media,
             actor,
-            update_queue: UpdateQueue::default(),
+            update_slot: Arc::new(tokio::sync::Mutex::new(())),
             logic_cost,
             revision: AtomicU64::new(0),
             work: Arc::new(WorkTracker::new()),
@@ -490,6 +490,11 @@ impl ServerState {
     /// Waits until every tracked update task ends.
     pub(crate) async fn wait_work_idle(&self) {
         self.work.wait_idle().await;
+    }
+
+    /// Waits for the one update pass slot in arrival order.
+    pub(crate) async fn update_slot(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.update_slot).lock_owned().await
     }
 
     /// Holds one Action run against a reload commit.
@@ -1000,12 +1005,14 @@ impl ServerState {
         scope: &UpdateScope,
         force: ForceMode,
         jobs: Option<usize>,
-        sink: &dyn UpdateSink,
+        on_event: &dyn Fn(&UpdateEvent),
     ) -> Result<PassOutcome> {
         let (state, discovery) = self.actor.discover()?;
+        let shared = self.media.shared();
 
-        self.media
-            .run_discovered(&state, &discovery, scope, force, jobs, sink)
+        datamile_domain::update::run_update(
+            &shared, &state, &discovery, scope, force, jobs, on_event,
+        )
     }
 
     /// The recursive and non-recursive directories the external dependencies
@@ -1017,29 +1024,6 @@ impl ServerState {
             recursive,
             non_recursive,
         })
-    }
-
-    /// Runs one update request in the background and broadcasts what changed.
-    ///
-    /// A pass that cannot start still ends every attached stream with `Failed`
-    /// then `Finished`, so the CLI reports the failure instead of reading a
-    /// truncated stream.
-    pub(crate) fn spawn_update(
-        self: &Arc<Self>,
-        request: &UpdateRequest,
-        event_txs: Vec<Sender<String>>,
-    ) {
-        let state = Arc::clone(self);
-        let force = ForceMode::from(request.force);
-        let jobs = request.jobs;
-        tokio::spawn(async move {
-            let scope = UpdateScope::All;
-
-            if let Err(e) = run_scope_update(&state, scope, force, jobs, event_txs).await
-            {
-                log::error!("Server update failed: {e}");
-            }
-        });
     }
 
     /// Sends one state publish with the config flag and one `MEDIA_UPDATE`
@@ -1140,28 +1124,6 @@ pub(crate) fn presets_payload(manifest: &LogicManifest) -> Value {
         .collect();
 
     Value::Object(roles)
-}
-
-/// The two lines that keep the update stream contract when a pass cannot even
-/// start: a `Failed` event, then `Finished` with one failure.
-pub(crate) fn start_failure_lines(error: &str) -> [String; 2] {
-    let failed = json!({
-        "event": "failed",
-        "media_type": "-",
-        "dir": null,
-        "error": error,
-    });
-    let finished = json!({
-        "event": "finished",
-        "discovered": 0,
-        "added": 0,
-        "updated": 0,
-        "unchanged": 0,
-        "removed": 0,
-        "failed": 1,
-    });
-
-    [failed.to_string(), finished.to_string()]
 }
 
 /// Validates every target and builds the deduplicated lock order.

@@ -28,8 +28,6 @@ pub(crate) enum JsonStatus {
     /// Missing content type is 415, a data error is 400, and other JSON errors
     /// are 422, as `/api/x` documents.
     ActionRoute,
-    /// The standard JSON rejection status codes, as `/api/update` documents.
-    Standard,
 }
 
 impl JsonStatus {
@@ -43,7 +41,6 @@ impl JsonStatus {
                 JsonRejection::JsonDataError(_) => StatusCode::BAD_REQUEST,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             },
-            Self::Standard => rejection.status(),
         }
     }
 }
@@ -71,7 +68,6 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
         // `get` answers `HEAD` too, and the handler keeps the bytes off the
         // wire for it.
         .route("/api/images/{file}", get(images::image))
-        .route("/api/update", post(system::trigger_update))
         .route("/api/reload", post(system::trigger_reload))
         .route("/api/reset", post(system::trigger_reset))
         .with_state(state)

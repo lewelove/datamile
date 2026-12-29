@@ -112,6 +112,11 @@ impl ControlClient {
     }
 
     pub(crate) fn read_line(&mut self) -> Result<String> {
+        self.read_line_optional()?
+            .context("the daemon closed the control connection")
+    }
+
+    pub(crate) fn read_line_optional(&mut self) -> Result<Option<String>> {
         let mut line = String::new();
         let read = self
             .reader
@@ -120,7 +125,7 @@ impl ControlClient {
             .read_line(&mut line)
             .context("cannot read the control answer")?;
         if read == 0 {
-            bail!("the daemon closed the control connection");
+            return Ok(None);
         }
         let Some(content) = line.strip_suffix('\n') else {
             bail!("the daemon sent a control line that is not LF-terminated");
@@ -129,7 +134,7 @@ impl ControlClient {
             bail!("the control answer exceeds the 1 MiB line limit");
         }
 
-        Ok(line)
+        Ok(Some(line))
     }
 }
 

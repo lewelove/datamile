@@ -38,20 +38,6 @@ struct Cli {
     command: Commands,
 }
 
-/// Whether command output lines go to the terminal.
-#[derive(Clone, Copy)]
-pub(crate) enum OutputMode {
-    Print,
-    Silent,
-}
-
-impl OutputMode {
-    #[must_use]
-    pub(crate) fn prints(self) -> bool {
-        matches!(self, Self::Print)
-    }
-}
-
 /// One shared `--config <DIR>` option for commands that select a
 /// configuration.
 #[derive(Args)]
@@ -117,11 +103,7 @@ impl Commands {
     /// Only `update` and `x` can report a failed run while still succeeding as
     /// commands, so only they choose an exit code. Every command returns through
     /// `main`, and nothing terminates the process mid-stack.
-    async fn execute(
-        self,
-        x_matches: Option<ArgMatches>,
-        output: OutputMode,
-    ) -> Result<ExitCode> {
+    async fn execute(self, x_matches: Option<ArgMatches>) -> Result<ExitCode> {
         match self {
             Self::Server(cmd) => {
                 cmd.run().await?;
@@ -138,7 +120,7 @@ impl Commands {
 
                 Ok(ExitCode::SUCCESS)
             }
-            Self::Update(cmd) => cmd.run(output).await,
+            Self::Update(cmd) => cmd.run().await,
             Self::Eval(cmd) => cmd.run().await,
             Self::X(cmd) => {
                 let matches =
@@ -176,12 +158,7 @@ async fn main() -> ExitCode {
 
     let x_matches = matches.subcommand_matches("x").cloned();
 
-    let output = if cli.silent {
-        OutputMode::Silent
-    } else {
-        OutputMode::Print
-    };
-    match cli.command.execute(x_matches, output).await {
+    match cli.command.execute(x_matches).await {
         Ok(code) => code,
         Err(err) => report_error(&err),
     }

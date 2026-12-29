@@ -1,10 +1,11 @@
-//! The client event stream and the update queue.
+//! The control stream adapter over the one pass callback.
 
 use std::path::PathBuf;
 
-use datamile_domain::{UpdateEvent, UpdateScope, UpdateSink};
+use datamile_domain::UpdateEvent;
+use tokio::sync::mpsc::unbounded_channel;
 
-use super::{PendingUpdate, StreamSink, UpdateQueue};
+use super::PassConsumer;
 
 fn added() -> UpdateEvent {
     UpdateEvent::Added {
@@ -14,90 +15,42 @@ fn added() -> UpdateEvent {
     }
 }
 
-fn pending() -> PendingUpdate {
-    PendingUpdate {
-        scope: Some(UpdateScope::All),
-        force: false,
-        jobs: None,
-        event_txs: Vec::new(),
-        controls: Vec::new(),
-    }
-}
-
-/// A request that arrives during a pass waits, and `finish` hands it back so
-/// the caller runs it next instead of dropping it.
+/// One event reaches a control client as one JSON object without a newline.
 ///
-/// The failure this catches is a queue that forgets the waiter, which loses an
-/// update the client already asked for.
-#[test]
-fn update_queue_hands_back_the_request_that_waited() {
-    let queue = UpdateQueue::default();
-
-    assert!(
-        queue.begin(pending()).expect("lock").is_some(),
-        "the first request runs"
-    );
-    assert!(
-        queue.begin(pending()).expect("lock").is_none(),
-        "the second request waits"
-    );
-
-    assert!(
-        queue.finish().expect("lock").is_some(),
-        "the queued request runs next"
-    );
-    assert!(queue.finish().expect("lock").is_none(), "the queue is idle");
-}
-
-/// A failed pass marks the queue idle and still returns the waiter, so the
-/// next request is not stuck behind a pass that already died.
-///
-/// The failure this catches is a queue left marked as running, which makes
-/// every later update wait forever.
-#[test]
-fn update_queue_fail_drains_the_waiter_and_stays_idle() {
-    let queue = UpdateQueue::default();
-
-    assert!(queue.begin(pending()).expect("lock").is_some());
-    assert!(queue.begin(pending()).expect("lock").is_none());
-
-    assert!(
-        queue.fail().expect("lock").is_some(),
-        "the failed pass returns the waiter"
-    );
-    assert!(
-        queue.begin(pending()).expect("lock").is_some(),
-        "the queue accepts a new pass"
-    );
-    assert!(queue.fail().expect("lock").is_none(), "nothing waited");
-}
-
-/// A client stream carries one JSON event per line and ends when its queue is
-/// full, so a slow client is unregistered instead of blocking the pass.
+/// The failure this catches is a stream that serializes its own shape or loses
+/// the event before delivery.
 #[tokio::test]
-async fn stream_sink_unregisters_a_full_queue() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(1);
-    let sink = StreamSink::new(tx);
+async fn control_consumer_sends_one_json_line_per_event() {
+    let (tx, mut rx) = unbounded_channel::<String>();
+    let consumer = PassConsumer::control(tx);
 
-    sink.event(&added());
-    sink.event(&added());
-    sink.event(&added());
-
-    assert!(rx.recv().await.is_some(), "the first event fits");
-    assert!(rx.recv().await.is_none(), "the stream ends after the drop");
-}
-
-/// Each event reaches the client as one JSON object on its own line.
-#[tokio::test]
-async fn stream_sink_sends_one_json_object_per_event() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
-    let sink = StreamSink::new(tx);
-
-    sink.event(&added());
+    consumer.event(&added());
 
     let line = rx.recv().await.expect("one line");
     assert!(!line.contains('\n'), "a line must not wrap: {line}");
     let value: serde_json::Value = serde_json::from_str(&line).expect("json object");
     assert_eq!(value["event"], serde_json::json!("added"));
     assert_eq!(value["id"], serde_json::json!("Artist - A"));
+}
+
+/// Every event reaches a live control reader in order, even when the pass
+/// emits more events than a small bounded queue would hold.
+///
+/// The failure this catches is a full queue that drops events and closes the
+/// stream before `Finished`.
+#[tokio::test]
+async fn control_consumer_sends_every_event_without_dropping() {
+    let (tx, mut rx) = unbounded_channel::<String>();
+    let consumer = PassConsumer::control(tx);
+
+    for _ in 0..1000 {
+        consumer.event(&added());
+    }
+    drop(consumer);
+
+    let mut count = 0;
+    while rx.recv().await.is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 1000);
 }

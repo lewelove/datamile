@@ -1,89 +1,43 @@
-//! The compile pool, its worker loop and the added, updated or unchanged
-//! decision.
+//! The compile pool and its ordered results.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use anyhow::Result;
 use datamile_fs::SelfWrites;
-use datamile_lock::EntityKey;
 
-use super::{UpdateEvent, UpdateSink};
 use crate::compiler::{CompiledRoot, compile_root};
 use crate::lua_vm::MediaVm;
 use crate::schema::DiscoveredRoot;
 use crate::state::{MediaState, open_engine};
 use crate::worker_pool;
 
-/// What the compile step produced: the roots it compiled and how many it
-/// failed to compile.
-pub(super) struct Compiled {
-    pub(super) roots: Vec<CompiledRoot>,
-    pub(crate) failures: usize,
+/// One dirty root's compile result. The results keep discovery order.
+pub(super) enum CompiledRootOutcome {
+    Compiled(Box<CompiledRoot>),
+    Failed {
+        entity: DiscoveredRoot,
+        error: String,
+    },
 }
 
-/// What a compiled entity became, against the entries known before the pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
-    Added,
-    Updated,
-    Unchanged,
-}
-
-/// The one decision behind both the event and the counter, so the two cannot
-/// disagree.
-pub(super) fn outcome_of(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> Outcome {
-    if !known.contains(&compiled.key()) {
-        Outcome::Added
-    } else if compiled.modified {
-        Outcome::Updated
-    } else {
-        Outcome::Unchanged
-    }
-}
-
-fn outcome_event(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> UpdateEvent {
-    let media_type = compiled.media_type().to_string();
-    let id = compiled.id().to_string();
-    let dir = compiled.dir.clone();
-
-    match outcome_of(compiled, known) {
-        Outcome::Added => UpdateEvent::Added {
-            media_type,
-            id,
-            dir,
-        },
-        Outcome::Updated => UpdateEvent::Updated {
-            media_type,
-            id,
-            dir,
-        },
-        Outcome::Unchanged => UpdateEvent::Unchanged {
-            media_type,
-            id,
-            dir,
-        },
-    }
-}
-
+/// Compiles every dirty root and returns one outcome per input in input order.
+///
+/// The pool starts one worker per thread and each worker opens its VM on its
+/// first root. An error that prevents the pool from starting fails every root
+/// with that error, so the pass counts them instead of calling the pass clean.
 pub(super) fn compile_roots(
     state: &MediaState,
     dirty: &[DiscoveredRoot],
     jobs: Option<usize>,
     active_writes: &SelfWrites,
-    known: &HashSet<EntityKey>,
-    sink: &dyn UpdateSink,
-) -> Compiled {
+) -> Vec<CompiledRootOutcome> {
     // A pass with nothing to compile is the common case: a watcher event that
     // changed nothing. Do not build a pool for it.
     if dirty.is_empty() {
-        return Compiled {
-            roots: Vec::new(),
-            failures: 0,
-        };
+        return Vec::new();
     }
 
     let threads = worker_pool::thread_count(jobs, dirty.len());
-    let failures = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
 
     // Opening one VM per entity runs the whole config once per entity, which
@@ -91,37 +45,41 @@ pub(super) fn compile_roots(
     // that cost once, and the shared cursor keeps fast entities from queueing
     // behind a slow one.
     let per_thread = worker_pool::run_on_each_thread(threads, || {
-        compile_worker(state, dirty, &next, active_writes, known, sink, &failures)
+        compile_worker(state, dirty, &next, active_writes)
     });
 
     let per_thread = match per_thread {
         Ok(per_thread) => per_thread,
         Err(error) => {
-            // No thread started, so no entity compiled. Report every one of
-            // them with the reason the pool did not start, so the caller counts
-            // the pass as failed instead of clean.
             let error = format!("{error:#}");
-            for entity in dirty {
-                sink.event(&UpdateEvent::Failed {
-                    media_type: entity.media_type.clone(),
-                    dir: Some(entity.dir.clone()),
+            return dirty
+                .iter()
+                .cloned()
+                .map(|entity| CompiledRootOutcome::Failed {
+                    entity,
                     error: error.clone(),
-                });
-            }
-
-            return Compiled {
-                roots: Vec::new(),
-                failures: dirty.len(),
-            };
+                })
+                .collect();
         }
     };
 
-    let compiled: Vec<CompiledRoot> = per_thread.into_iter().flatten().collect();
-
-    Compiled {
-        roots: compiled,
-        failures: failures.into_inner(),
+    let mut outcomes: Vec<Option<CompiledRootOutcome>> =
+        dirty.iter().map(|_| None).collect();
+    for (index, result) in per_thread.into_iter().flatten() {
+        let outcome = match result {
+            Ok(root) => CompiledRootOutcome::Compiled(Box::new(root)),
+            Err(error) => CompiledRootOutcome::Failed {
+                entity: dirty[index].clone(),
+                error,
+            },
+        };
+        outcomes[index] = Some(outcome);
     }
+
+    outcomes
+        .into_iter()
+        .map(|outcome| outcome.expect("every dirty root has one compile outcome"))
+        .collect()
 }
 
 /// Compiles entities off the shared cursor until it runs dry, on one VM.
@@ -134,28 +92,24 @@ fn compile_worker(
     entities: &[DiscoveredRoot],
     next: &AtomicUsize,
     active_writes: &SelfWrites,
-    known: &HashSet<EntityKey>,
-    sink: &dyn UpdateSink,
-    failures: &AtomicUsize,
-) -> Vec<CompiledRoot> {
+) -> Vec<(usize, Result<CompiledRoot, String>)> {
     let mut engine: Option<MediaVm> = None;
     let mut compiled = Vec::new();
 
-    while !sink.stopped() {
-        let Some(entity) = entities.get(next.fetch_add(1, Ordering::Relaxed)) else {
+    loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let Some(entity) = entities.get(index) else {
             break;
         };
         let vm = match engine.take() {
             Some(vm) => vm,
             None => match open_engine(state) {
                 Ok(vm) => vm,
-                Err(e) => {
-                    report_failure(
-                        sink,
-                        failures,
-                        entity,
-                        format!("failed to open a compile VM: {e}"),
-                    );
+                Err(error) => {
+                    compiled.push((
+                        index,
+                        Err(format!("failed to open a compile VM: {error}")),
+                    ));
                     continue;
                 }
             },
@@ -170,29 +124,13 @@ fn compile_worker(
         ) {
             Ok(compiled_root) => {
                 engine = Some(vm);
-                sink.event(&outcome_event(&compiled_root, known));
-                compiled.push(compiled_root);
+                compiled.push((index, Ok(compiled_root)));
             }
             // The VM is dropped here, not put back: a failed compile may have
             // left it half-built.
-            Err(error) => report_failure(sink, failures, entity, error.to_string()),
+            Err(error) => compiled.push((index, Err(error.to_string()))),
         }
     }
 
     compiled
-}
-
-/// Reports a failed entity on the pass sink and counts it.
-fn report_failure(
-    sink: &dyn UpdateSink,
-    failures: &AtomicUsize,
-    entity: &DiscoveredRoot,
-    error: String,
-) {
-    sink.event(&UpdateEvent::Failed {
-        media_type: entity.media_type.clone(),
-        dir: Some(entity.dir.clone()),
-        error,
-    });
-    failures.fetch_add(1, Ordering::Relaxed);
 }

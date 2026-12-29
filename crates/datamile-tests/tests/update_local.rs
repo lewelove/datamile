@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
-use datamile_domain::{ForceMode, MediaEngine, PassResult, UpdateEvent, UpdateSink};
+use datamile_domain::{ForceMode, MediaEngine, PassResult, UpdateEvent};
 use datamile_tests::{TestEnv, media};
 use serde_json::json;
 
@@ -15,7 +15,7 @@ struct Recorder {
     events: Mutex<Vec<UpdateEvent>>,
 }
 
-impl UpdateSink for Recorder {
+impl Recorder {
     fn event(&self, event: &UpdateEvent) {
         self.events.lock().expect("events").push(event.clone());
     }
@@ -33,7 +33,9 @@ fn local_pass(
 ) -> Result<(PassResult, Vec<UpdateEvent>)> {
     let recorder = Recorder::default();
     let result =
-        datamile_domain::update::run_local(&engine.shared(), force, None, &recorder)?;
+        datamile_domain::update::run_local(&engine.shared(), force, None, &|event| {
+            recorder.event(event);
+        })?;
     Ok((result, recorder.events.into_inner().expect("events")))
 }
 
@@ -153,13 +155,16 @@ fn external_file_is_clean_on_the_second_pass() -> Result<()> {
 
     let (result, second) = local_pass(&engine, ForceMode::Preserve)?;
     assert_eq!(result.failed, 0);
-    assert!(matches!(
-        second.as_slice(),
-        [
-            UpdateEvent::Started { dirty: 0, .. },
-            UpdateEvent::Finished { .. }
-        ]
-    ));
+    assert_eq!(
+        event_count(&second, |event| matches!(
+            event,
+            UpdateEvent::Unchanged { .. }
+        )),
+        1,
+        "a clean root still emits its outcome"
+    );
+    assert!(matches!(second.first(), Some(UpdateEvent::Started { .. })));
+    assert!(matches!(second.last(), Some(UpdateEvent::Finished { .. })));
 
     Ok(())
 }
@@ -340,6 +345,15 @@ fn failed_compile_keeps_the_state_entry() -> Result<()> {
         event_count(&events, |event| matches!(event, UpdateEvent::Failed { .. })),
         1
     );
+    let expected_dir = env.library().join("A").canonicalize()?;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Failed {
+            media_type,
+            dir: Some(dir),
+            ..
+        } if media_type == "album" && dir == &expected_dir
+    )));
     assert_eq!(std::fs::read(&file)?, before);
 
     Ok(())
@@ -657,9 +671,220 @@ fn media_roots_with_different_inits_do_not_invalidate_each_other() -> Result<()>
                     if media_type == "show"
             )
         }),
-        0,
-        "the show root is clean, so it emits no per-root event"
+        1,
+        "the show root is clean, so it emits one unchanged outcome"
     );
 
+    Ok(())
+}
+
+fn root_outcome_dirs(events: &[UpdateEvent]) -> Vec<PathBuf> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            UpdateEvent::Added { dir, .. }
+            | UpdateEvent::Updated { dir, .. }
+            | UpdateEvent::Unchanged { dir, .. }
+            | UpdateEvent::Failed { dir: Some(dir), .. } => Some(dir.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_finished_matches_events(events: &[UpdateEvent]) {
+    let Some(UpdateEvent::Finished {
+        discovered,
+        added,
+        updated,
+        unchanged,
+        removed,
+        failed,
+    }) = events.last()
+    else {
+        panic!("the last event must be Finished");
+    };
+    assert_eq!(
+        *added,
+        event_count(events, |event| matches!(event, UpdateEvent::Added { .. }))
+    );
+    assert_eq!(
+        *updated,
+        event_count(events, |event| matches!(event, UpdateEvent::Updated { .. }))
+    );
+    assert_eq!(
+        *unchanged,
+        event_count(events, |event| matches!(
+            event,
+            UpdateEvent::Unchanged { .. }
+        ))
+    );
+    assert_eq!(
+        *removed,
+        event_count(events, |event| matches!(event, UpdateEvent::Removed { .. }))
+    );
+    assert_eq!(
+        *failed,
+        event_count(events, |event| matches!(event, UpdateEvent::Failed { .. }))
+    );
+    let Some(UpdateEvent::Started {
+        discovered: started_discovered,
+        ..
+    }) = events.first()
+    else {
+        panic!("the first event must be Started");
+    };
+    assert_eq!(discovered, started_discovered);
+}
+
+/// Root outcomes follow discovery order even when the compile pool finishes
+/// roots in another order, and `Finished` matches the event lines.
+///
+/// The failure this catches is an event order that follows worker completion
+/// or count lines that disagree with the stream.
+#[test]
+fn root_outcomes_keep_discovery_order_and_finished_matches_lines() -> Result<()> {
+    let env = TestEnv::blank()?;
+    for name in ["A", "B", "C"] {
+        env.add_album(name, &["01.flac"])?;
+    }
+    let dir_a = env.library().join("A").canonicalize()?;
+    let dir_b = env.library().join("B").canonicalize()?;
+    let dir_c = env.library().join("C").canonicalize()?;
+    env.write_config(&format!(
+        r#"
+d.config({{ storage = {{ cache = "{}" }}, mpd = {{ enabled = false }} }})
+local album = d.media("album", {{
+    init = "{}",
+    select = function()
+        local selected = {{}}
+        for _, dir in ipairs({{ "{}", "{}", "{}" }}) do
+            if d.fs.exists(dir) then
+                table.insert(selected, dir)
+            end
+        end
+        return selected
+    end,
+    id = function(ctx) return ctx.tags.album end,
+}})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(ctx.path .. "/album.toml").album
+end)
+"#,
+        env.cache().display(),
+        env.library().display(),
+        dir_b.display(),
+        dir_a.display(),
+        dir_c.display()
+    ))?;
+    let engine = media::media_engine(&env)?;
+    let (result, events) = local_pass(&engine, ForceMode::Force)?;
+    assert_eq!(result.added, 3);
+    assert_eq!(
+        root_outcome_dirs(&events),
+        vec![dir_b.clone(), dir_a.clone(), dir_c.clone()]
+    );
+    assert_finished_matches_events(&events);
+
+    env.remove("library/A")?;
+    env.remove("library/C")?;
+    let engine = media::media_engine(&env)?;
+    let (result, events) = local_pass(&engine, ForceMode::Preserve)?;
+    assert_eq!(result.removed, 2);
+    let removed_dirs: Vec<PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            UpdateEvent::Removed { dir, .. } => Some(dir.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed_dirs, vec![dir_a, dir_c]);
+    assert!(matches!(events.first(), Some(UpdateEvent::Started { .. })));
+    assert!(matches!(events.last(), Some(UpdateEvent::Finished { .. })));
+    assert_finished_matches_events(&events);
+    Ok(())
+}
+
+/// Removal events are ordered by Media type and then Entity dir.
+///
+/// The failure this catches is removal events that follow state write order.
+#[test]
+fn removal_events_are_ordered_by_media_type_and_dir() -> Result<()> {
+    let env = TestEnv::new("multi_type")?;
+    for name in ["A", "B"] {
+        env.write(
+            &format!("library/{name}/album.toml"),
+            &format!("album = \"{name}\"\nalbumartist = \"Artist\"\n"),
+        )?;
+        env.write(&format!("library/{name}/book.toml"), "title = \"Book\"\n")?;
+    }
+    let engine = media::media_engine(&env)?;
+    local_pass(&engine, ForceMode::Force)?;
+
+    let dir_a = env.library().join("A").canonicalize()?;
+    let dir_b = env.library().join("B").canonicalize()?;
+    env.remove("library/A")?;
+    env.remove("library/B")?;
+    let engine = media::media_engine(&env)?;
+    let (result, events) = local_pass(&engine, ForceMode::Preserve)?;
+    assert_eq!(result.removed, 4);
+
+    let removed: Vec<(String, PathBuf)> = events
+        .iter()
+        .filter_map(|event| match event {
+            UpdateEvent::Removed { media_type, dir } => {
+                Some((media_type.clone(), dir.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut expected: Vec<(String, PathBuf)> = vec![
+        ("album".to_string(), dir_a.clone()),
+        ("album".to_string(), dir_b.clone()),
+        ("book".to_string(), dir_a),
+        ("book".to_string(), dir_b),
+    ];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert_finished_matches_events(&events);
+    Ok(())
+}
+
+/// A state file write failure emits one Failed event for the Entity dir and
+/// keeps the old state entry.
+///
+/// The failure this catches is a state record failure that loses its Entity
+/// dir or corrupts the old state entry.
+#[test]
+fn state_record_failure_reports_the_entity_dir() -> Result<()> {
+    let env = fixture()?;
+    env.add_album("A", &["01.flac"])?;
+    let engine = media::media_engine(&env)?;
+    local_pass(&engine, ForceMode::Force)?;
+
+    let state_file = env.state_file("album")?;
+    let before = std::fs::read(&state_file)?;
+    env.write(
+        "library/A/album.toml",
+        "album = \"A changed\"\nalbumartist = \"Artist\"\n",
+    )?;
+    let state_dir = state_file.parent().expect("state parent").to_path_buf();
+    let _restore = RestorePermissions::deny(state_dir)?;
+
+    let (result, events) = local_pass(&engine, ForceMode::Preserve)?;
+
+    assert_eq!(result.updated, 1);
+    assert_eq!(result.failed, 1);
+    let failed_dirs: Vec<PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            UpdateEvent::Failed {
+                media_type, dir, ..
+            } if media_type == "album" => dir.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed_dirs, vec![env.library().join("A").canonicalize()?]);
+    assert_eq!(std::fs::read(&state_file)?, before);
+    assert_finished_matches_events(&events);
     Ok(())
 }

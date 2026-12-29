@@ -1,7 +1,7 @@
 //! The worklist decision: which roots the pass compiles and which state entries
 //! it drops.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use datamile_lock::EntityKey;
@@ -23,14 +23,28 @@ fn in_scope(root: &DiscoveredRoot, scope: &UpdateScope) -> bool {
     }
 }
 
+/// Whether a root in scope compiles or only reports its clean outcome.
+pub(super) enum RootWork {
+    Compile,
+    ReportClean,
+}
+
+/// One root in the pass scope and the work the pass does for it.
+pub(super) struct ScopedRoot {
+    pub(super) root: DiscoveredRoot,
+    pub(super) work: RootWork,
+}
+
 /// What the pass will compile and what it must drop.
 pub(super) struct Planned {
+    /// Roots in the pass scope, in discovery order.
+    pub(super) scoped_roots: Vec<ScopedRoot>,
+    /// Dirty roots in discovery order.
     pub(super) dirty: Vec<DiscoveredRoot>,
+    /// State entries whose root is gone, ordered by media type then dir.
     pub(super) removals: Vec<EntityKey>,
     /// Root entities that had a state entry before this pass.
     pub(super) known: HashSet<EntityKey>,
-    /// Root entities in scope, which is what `Started` reports.
-    pub(super) scoped: usize,
 }
 
 pub(super) fn plan_work(
@@ -39,19 +53,15 @@ pub(super) fn plan_work(
     scope: &UpdateScope,
     force: ForceMode,
 ) -> Result<Planned> {
-    let mut planned = Planned {
-        dirty: Vec::new(),
-        removals: Vec::new(),
-        known: HashSet::new(),
-        scoped: 0,
-    };
+    let plans_by_type: HashMap<&str, &crate::stat::RootStates> = plans
+        .iter()
+        .map(|plan| (plan.media_type.as_str(), &plan.states))
+        .collect();
+
+    let mut known = HashSet::new();
+    let mut removals = Vec::new();
 
     for plan in plans {
-        let found: Vec<&DiscoveredRoot> = roots
-            .iter()
-            .filter(|root| root.media_type == plan.media_type)
-            .collect();
-
         for dir in plan.states.keys() {
             // The key set is the list of root entities that existed at the end
             // of the last pass.
@@ -60,31 +70,53 @@ pub(super) fn plan_work(
                 dir: dir.clone(),
             };
 
-            if !found.iter().any(|root| root.dir == *dir) {
-                planned.removals.push(key.clone());
+            let present = roots
+                .iter()
+                .any(|root| root.media_type == plan.media_type && root.dir == *dir);
+            if !present {
+                removals.push(key.clone());
             }
-            planned.known.insert(key);
-        }
-
-        for root in found {
-            if !in_scope(root, scope) {
-                continue;
-            }
-            planned.scoped += 1;
-
-            // A forced pass compiles every root, so the walk would be wasted.
-            if force == ForceMode::Force {
-                planned.dirty.push(root.clone());
-                continue;
-            }
-
-            let entry = plan.states.get(&root.dir);
-            let walked = walk_files(&root.dir)?;
-            if root_is_dirty(&root.dir, &root.media_type, &walked, entry) {
-                planned.dirty.push(root.clone());
-            }
+            known.insert(key);
         }
     }
+    removals.sort();
 
-    Ok(planned)
+    let mut scoped_roots = Vec::new();
+    let mut dirty = Vec::new();
+
+    for root in roots {
+        let Some(states) = plans_by_type.get(root.media_type.as_str()) else {
+            continue;
+        };
+        if !in_scope(root, scope) {
+            continue;
+        }
+
+        // A forced pass compiles every root, so the walk would be wasted.
+        let is_dirty = if force == ForceMode::Force {
+            true
+        } else {
+            let entry = states.get(&root.dir);
+            let walked = walk_files(&root.dir)?;
+            root_is_dirty(&root.dir, &root.media_type, &walked, entry)
+        };
+
+        let work = if is_dirty {
+            dirty.push(root.clone());
+            RootWork::Compile
+        } else {
+            RootWork::ReportClean
+        };
+        scoped_roots.push(ScopedRoot {
+            root: root.clone(),
+            work,
+        });
+    }
+
+    Ok(Planned {
+        scoped_roots,
+        dirty,
+        removals,
+        known,
+    })
 }

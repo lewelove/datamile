@@ -43,6 +43,11 @@ use serde_json::json;
 pub use state::ShutdownSignal;
 use state::{ServerState, mpd_translation_base};
 
+/// The control error text for a recorded reload failure.
+pub(crate) fn reload_error_message(error: &str) -> String {
+    format!("reload_error: {error}")
+}
+
 /// The `host:port` every client dials for a daemon bound to `host`.
 ///
 /// A wildcard bind is not a destination, so it dials loopback; an IPv6 literal
@@ -172,14 +177,8 @@ impl Server {
         // dependencies, so the watcher starts after it. The watcher then does
         // its first `sync_watches` before `load` returns, which is before the
         // listener accepts anything.
-        match update::run_scope_update(
-            &state,
-            UpdateScope::All,
-            ForceMode::Preserve,
-            None,
-            Vec::new(),
-        )
-        .await
+        match update::run_logged_pass(&state, UpdateScope::All, ForceMode::Preserve, None)
+            .await
         {
             Ok(_) => {}
             Err(e) => log::error!("Startup auto-update error: {e}"),

@@ -171,14 +171,9 @@ async fn handle_paths(state: &Arc<ServerState>, paths: &[PathBuf]) {
             }
         }
         Ok(Ok(WatchOutcome::RunUpdate(scope))) => {
-            let result = crate::update::run_scope_update(
-                state,
-                scope,
-                ForceMode::Preserve,
-                None,
-                Vec::new(),
-            )
-            .await;
+            let result =
+                crate::update::run_logged_pass(state, scope, ForceMode::Preserve, None)
+                    .await;
             if let Err(e) = result {
                 log::error!("Watcher update failed: {e}");
             }

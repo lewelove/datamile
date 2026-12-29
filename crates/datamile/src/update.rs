@@ -1,20 +1,18 @@
-//! The `update` subcommand: run one compile pass here or through the daemon's
-//! control socket.
+//! The `update` subcommand: run one pass here or through the daemon's control
+//! socket. Both paths log the same Update events to stderr.
 
-use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow, bail};
 use clap::Args;
 use datamile_domain::{
-    ForceMode, PassResult, UpdateEvent, UpdateSink, load_discovered, validate_jobs,
+    ForceMode, PassResult, UpdateEvent, load_discovered, log_event, validate_jobs,
 };
 use datamile_server::{ControlUpdateRequest, ErrorResponse, InstanceError, InstanceLock};
 
+use crate::ConfigOption;
 use crate::control_client::{CLI_VERSION, ControlClient};
-use crate::{ConfigOption, OutputMode};
 
 #[derive(Args)]
 pub(crate) struct UpdateArgs {
@@ -27,20 +25,26 @@ pub(crate) struct UpdateArgs {
 }
 
 impl UpdateArgs {
-    pub(crate) async fn run(self, output: OutputMode) -> Result<ExitCode> {
-        tokio::task::spawn_blocking(move || run_update(&self, output)).await?
+    pub(crate) async fn run(self) -> Result<ExitCode> {
+        tokio::task::spawn_blocking(move || run_update(&self)).await?
     }
 }
 
-fn run_update(args: &UpdateArgs, output: OutputMode) -> Result<ExitCode> {
+fn run_update(args: &UpdateArgs) -> Result<ExitCode> {
+    validate_jobs(args.jobs).map_err(anyhow::Error::msg)?;
+
     let socket_path = datamile_server::control_socket_path().ok_or_else(|| {
         anyhow!("cannot locate the control socket because the home directory is not set")
     })?;
 
     match ControlClient::connect_at(&socket_path) {
-        Ok(mut client) => run_online(&mut client, args, output),
-        Err(error) => run_offline(args, output, &socket_path, &error),
+        Ok(mut client) => run_online(&mut client, args),
+        Err(error) => run_offline(args, &socket_path, &error),
     }
+}
+
+fn unreadable_line(error: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!("The daemon sent an unreadable update line: {error}")
 }
 
 #[derive(serde::Deserialize)]
@@ -50,11 +54,7 @@ enum UpdateLine {
     Event(UpdateEvent),
 }
 
-fn run_online(
-    client: &mut ControlClient,
-    args: &UpdateArgs,
-    output: OutputMode,
-) -> Result<ExitCode> {
+fn run_online(client: &mut ControlClient, args: &UpdateArgs) -> Result<ExitCode> {
     let config_path = args.config.explicit_resolved()?;
     let request = ControlUpdateRequest {
         method: "update".to_string(),
@@ -65,18 +65,12 @@ fn run_online(
     };
     client.send(&request)?;
 
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    let finished;
-
-    loop {
-        let Ok(line) = client.read_line() else {
+    let finished = loop {
+        let Some(line) = client.read_line_optional().map_err(unreadable_line)? else {
             bail!("The update stream ended without a Finished event");
         };
         let line = line.trim_end_matches(['\r', '\n']);
-        let parsed: UpdateLine = serde_json::from_str(line).map_err(|error| {
-            anyhow!("The daemon sent an unreadable update line: {error}")
-        })?;
+        let parsed: UpdateLine = serde_json::from_str(line).map_err(unreadable_line)?;
 
         match parsed {
             UpdateLine::Error(error) => {
@@ -86,14 +80,7 @@ fn run_online(
                 bail!("{}", error.error);
             }
             UpdateLine::Event(event) => {
-                if output.prints()
-                    && let Err(error) = write_event_line(&mut out, line)
-                {
-                    if is_broken_pipe(&error) {
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    return Err(error.into());
-                }
+                log_event(&event);
                 if let UpdateEvent::Finished {
                     discovered,
                     added,
@@ -103,7 +90,7 @@ fn run_online(
                     failed,
                 } = event
                 {
-                    finished = PassResult {
+                    break PassResult {
                         discovered,
                         added,
                         updated,
@@ -111,9 +98,16 @@ fn run_online(
                         removed,
                         failed,
                     };
-                    break;
                 }
             }
+        }
+    };
+
+    match client.read_line_optional() {
+        Ok(None) => {}
+        Ok(Some(_)) => bail!("The daemon sent a line after Finished"),
+        Err(error) => {
+            return Err(unreadable_line(error));
         }
     }
 
@@ -126,11 +120,9 @@ fn run_online(
 
 fn run_offline(
     args: &UpdateArgs,
-    output: OutputMode,
     socket_path: &Path,
-    connect_error: &io::Error,
+    connect_error: &std::io::Error,
 ) -> Result<ExitCode> {
-    validate_jobs(args.jobs).map_err(anyhow::Error::msg)?;
     let lock = match InstanceLock::acquire() {
         Ok(lock) => lock,
         Err(InstanceError::Busy { path, holder }) => {
@@ -146,107 +138,12 @@ fn run_offline(
     let config_path = args.config.resolve()?;
     let force = ForceMode::from(args.force);
     let loaded = load_discovered(&config_path)?;
-    let sink = PrintSink::new(output);
-    let result = loaded.run_update(force, args.jobs, &sink)?;
+    let result = loaded.run_update(force, args.jobs, &log_event)?;
     drop(lock);
-
-    if let Some(error) = sink.into_error()? {
-        if is_broken_pipe(&error) {
-            return Ok(ExitCode::SUCCESS);
-        }
-        return Err(error.into());
-    }
 
     if result.ok() {
         return Ok(ExitCode::SUCCESS);
     }
 
     Ok(ExitCode::FAILURE)
-}
-
-/// Prints one event line for a local pass and keeps a broken pipe visible.
-struct PrintSink {
-    output: OutputMode,
-    error: Mutex<Option<io::Error>>,
-}
-
-impl PrintSink {
-    fn new(output: OutputMode) -> Self {
-        Self {
-            output,
-            error: Mutex::new(None),
-        }
-    }
-
-    fn error_slot(&self) -> io::Result<MutexGuard<'_, Option<io::Error>>> {
-        self.error
-            .lock()
-            .map_err(|_| io::Error::other("the update output error lock is poisoned"))
-    }
-
-    fn into_error(self) -> io::Result<Option<io::Error>> {
-        self.error
-            .into_inner()
-            .map_err(|_| io::Error::other("the update output error lock is poisoned"))
-    }
-
-    fn record_error(&self, error: io::Error) {
-        match self.error_slot() {
-            Ok(mut guard) => {
-                if guard.is_none() {
-                    *guard = Some(error);
-                }
-            }
-            Err(lock) => log::error!("{lock}"),
-        }
-    }
-}
-
-impl UpdateSink for PrintSink {
-    fn stopped(&self) -> bool {
-        match self.error.lock() {
-            Ok(guard) => guard.is_some(),
-            Err(error) => {
-                log::error!("the update output error lock is poisoned: {error}");
-                true
-            }
-        }
-    }
-
-    fn event(&self, event: &UpdateEvent) {
-        if !self.output.prints() {
-            return;
-        }
-        match self.error_slot() {
-            Ok(guard) => {
-                if guard.is_some() {
-                    return;
-                }
-            }
-            Err(error) => {
-                log::error!("{error}");
-                return;
-            }
-        }
-        let Ok(line) = serde_json::to_string(event) else {
-            log::warn!("Cannot encode update event for stdout");
-            return;
-        };
-
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        if let Err(error) = write_event_line(&mut out, &line) {
-            self.record_error(error);
-        }
-    }
-}
-
-fn write_event_line(out: &mut impl Write, line: &str) -> io::Result<()> {
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    out.flush()
-}
-
-fn is_broken_pipe(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::BrokenPipe
 }

@@ -29,7 +29,7 @@ use crate::schema::{
 };
 use crate::stat::{FileStat, load_state, walk_files};
 use crate::state::{MediaState, open_engine, state_path};
-use crate::update::{ForceMode, PassResult, UpdateEvent, UpdateSink, run_discovered};
+use crate::update::{ForceMode, PassResult, UpdateEvent, run_local, run_update};
 
 fn engine_and_data(config_path: &Path) -> (MediaVm, EvaluatedDomainData) {
     let content = std::fs::read_to_string(config_path).expect("read config");
@@ -979,7 +979,7 @@ struct Recorder {
     events: std::sync::Mutex<Vec<UpdateEvent>>,
 }
 
-impl UpdateSink for Recorder {
+impl Recorder {
     fn event(&self, event: &UpdateEvent) {
         self.events.lock().expect("events").push(event.clone());
     }
@@ -1009,9 +1009,10 @@ fn pass(
 ) -> (PassResult, Vec<UpdateEvent>) {
     let recorder = Recorder::default();
     let (state, discovery) = discover_on(shared);
-    let outcome =
-        run_discovered(shared, &state, &discovery, scope, force, None, &recorder)
-            .expect("pass");
+    let outcome = run_update(shared, &state, &discovery, scope, force, None, &|event| {
+        recorder.event(event);
+    })
+    .expect("pass");
 
     (
         outcome.result,
@@ -1030,6 +1031,199 @@ fn state_file(f: &Fixture, media_type: &str, init: &Path) -> PathBuf {
     state_path(&f.cache, &f.config, media_type, init)
 }
 
+/// A scoped pass counts only its scoped roots, emits one unchanged outcome for
+/// a clean root, and leaves a root outside the scope out of the stream.
+///
+/// The failure this catches is a pass that reports an out-of-scope root or
+/// omits a clean root outcome.
+#[test]
+fn scoped_pass_counts_and_emits_only_scoped_roots() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    let shared = shared_for(&f);
+    pass(&shared, &UpdateScope::All, ForceMode::Force);
+
+    let dir_a = f.lib.join("A").canonicalize().expect("canonical A");
+    let scope = UpdateScope::Entities(BTreeSet::from([EntityKey {
+        media_type: "album".to_string(),
+        dir: dir_a.clone(),
+    }]));
+    let (result, events) = pass(&shared, &scope, ForceMode::Preserve);
+
+    assert_eq!(result.discovered, 1);
+    assert_eq!(result.unchanged, 1);
+    assert_eq!(
+        events.first(),
+        Some(&UpdateEvent::Started {
+            discovered: 1,
+            dirty: 0,
+        })
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Unchanged { dir, .. } if dir == &dir_a
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Unchanged { dir, .. } if dir.ends_with("B")
+    )));
+}
+
+/// A removal-scope pass reports zero roots in scope and zero dirty roots,
+/// removes the vanished root, and still compiles an affected root.
+///
+/// The failure this catches is a removal pass that claims roots to compile or
+/// drops the work for an affected root and its removal event.
+#[test]
+fn removal_scope_pass_reports_zero_discovered_and_dirty() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    make_album(&f.lib, "B", &["01.flac"]);
+    let shared = shared_for(&f);
+    pass(&shared, &UpdateScope::All, ForceMode::Force);
+
+    let dir_a = f.lib.join("A").canonicalize().expect("canonical A");
+    let dir_b = f.lib.join("B").canonicalize().expect("canonical B");
+    std::fs::remove_dir_all(&dir_a).expect("remove A");
+    write(
+        &f.lib.join("B/album.toml"),
+        "album = \"B changed\"\nalbumartist = \"Artist\"\n",
+    );
+    let scope = UpdateScope::Removal {
+        paths: HashSet::from([dir_a.clone(), dir_b.clone()]),
+    };
+    let (result, events) = pass(&shared, &scope, ForceMode::Preserve);
+
+    assert_eq!(result.discovered, 0);
+    assert_eq!(result.removed, 1);
+    assert_eq!(result.updated, 1);
+    assert_eq!(
+        events.first(),
+        Some(&UpdateEvent::Started {
+            discovered: 0,
+            dirty: 0,
+        })
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Updated { media_type, dir, .. }
+            if media_type == "album" && dir == &dir_b
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Removed { media_type, dir }
+            if media_type == "album" && dir == &dir_a
+    )));
+}
+
+/// A media-root state load failure is emitted after `Started` with no dir, and
+/// the pass still counts the failure.
+///
+/// The failure this catches is a failure event emitted before `Started` or a
+/// failure that does not reach the counts.
+#[test]
+fn state_load_failure_is_emitted_after_started_without_a_dir() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let shared = shared_for(&f);
+    pass(&shared, &UpdateScope::All, ForceMode::Force);
+
+    std::fs::write(state_file(&f, "album", &f.lib), "not json").expect("corrupt state");
+    let (result, events) = pass(&shared, &UpdateScope::All, ForceMode::Preserve);
+
+    assert_eq!(result.failed, 1);
+    assert!(matches!(events.first(), Some(UpdateEvent::Started { .. })));
+    assert!(matches!(
+        events.get(1),
+        Some(UpdateEvent::Failed {
+            media_type,
+            dir: None,
+            ..
+        }) if media_type == "album"
+    ));
+}
+
+/// A failure before a pass starts returns an error before the callback runs.
+///
+/// The failure this catches is a pre-pass failure reported as a successful
+/// pass result.
+#[test]
+fn prepass_failure_returns_an_error() {
+    let shared = Arc::new(MediaShared::default());
+    let result = run_local(&shared, ForceMode::Preserve, None, &|_event| {});
+
+    assert_eq!(
+        result
+            .expect_err("a missing media state must fail")
+            .to_string(),
+        "Media state is not loaded"
+    );
+}
+
+/// A failure that stops a started pass emits one whole-pass Failed event and
+/// then Finished with counts that match the stream.
+///
+/// The failure this catches is a fatal record step that reports no failure
+/// event or closes the stream with the wrong counts.
+#[test]
+fn fatal_record_failure_aborts_the_pass_with_failed_events() {
+    let f = fixture();
+    make_album(&f.lib, "A", &["01.flac"]);
+    let shared = shared_for(&f);
+    let shared_for_lock = Arc::clone(&shared);
+    let poison_thread = std::thread::spawn(move || {
+        let _guard = shared_for_lock
+            .external_index
+            .write()
+            .expect("external index write lock");
+        panic!("poison the external index lock");
+    });
+    assert!(poison_thread.join().is_err());
+
+    let recorder = Recorder::default();
+    let result = run_local(&shared, ForceMode::Force, None, &|event| {
+        recorder.event(event);
+    })
+    .expect("aborted pass still returns its counts");
+    let events = recorder.events.into_inner().expect("events");
+
+    assert_eq!(result.discovered, 1);
+    assert_eq!(result.added, 1);
+    assert_eq!(result.failed, 1);
+    assert!(matches!(
+        events.first(),
+        Some(UpdateEvent::Started {
+            discovered: 1,
+            dirty: 1
+        })
+    ));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, UpdateEvent::Added { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        UpdateEvent::Failed {
+            media_type,
+            dir: None,
+            error,
+        } if media_type == "-" && !error.is_empty()
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(UpdateEvent::Finished {
+            discovered: 1,
+            added: 1,
+            updated: 0,
+            unchanged: 0,
+            removed: 0,
+            failed: 1,
+        })
+    ));
+}
+
 /// One worker compiling every entity still gives each entity a clean VM.
 #[test]
 fn one_worker_does_not_leak_a_hook_global_between_entities() {
@@ -1044,14 +1238,16 @@ fn one_worker_does_not_leak_a_hook_global_between_entities() {
     let shared = shared_for(&f);
     let recorder = Recorder::default();
     let (state, discovery) = discover_on(&shared);
-    run_discovered(
+    run_update(
         &shared,
         &state,
         &discovery,
         &UpdateScope::All,
         ForceMode::Force,
         Some(1),
-        &recorder,
+        &|event| {
+            recorder.event(event);
+        },
     )
     .expect("pass");
 
@@ -1087,14 +1283,16 @@ fn a_failed_entity_gets_a_fresh_vm_for_the_next_one() {
     let shared = shared_for(&f);
     let recorder = Recorder::default();
     let (state, discovery) = discover_on(&shared);
-    let outcome = run_discovered(
+    let outcome = run_update(
         &shared,
         &state,
         &discovery,
         &UpdateScope::All,
         ForceMode::Force,
         Some(1),
-        &recorder,
+        &|event| {
+            recorder.event(event);
+        },
     )
     .expect("pass");
     assert_eq!(outcome.result.failed, 1);
@@ -1381,16 +1579,16 @@ fn loaded_engine(f: &Fixture) -> (crate::MediaEngine, BTreeSet<EntityKey>, Media
     let engine = crate::MediaEngine::new(f.config.clone());
     let (snapshot, vm) = engine.load().expect("load");
     let discovery = snapshot.state.discover(&vm).expect("discovery");
-    engine
-        .run_discovered(
-            &snapshot.state,
-            &discovery,
-            &UpdateScope::All,
-            ForceMode::Force,
-            None,
-            &Recorder::default(),
-        )
-        .expect("pass");
+    run_update(
+        &engine.shared(),
+        &snapshot.state,
+        &discovery,
+        &UpdateScope::All,
+        ForceMode::Force,
+        None,
+        &|_event| {},
+    )
+    .expect("pass");
 
     let indexed = engine
         .scan_locks(&vm)
@@ -1543,16 +1741,18 @@ fn a_pass_and_its_ingest_need_no_logic_engine() {
     let discovery = snapshot.state.discover(&vm).expect("discovery");
     let recorder = Recorder::default();
 
-    let outcome = engine
-        .run_discovered(
-            &snapshot.state,
-            &discovery,
-            &UpdateScope::All,
-            ForceMode::Force,
-            None,
-            &recorder,
-        )
-        .expect("pass");
+    let outcome = run_update(
+        &engine.shared(),
+        &snapshot.state,
+        &discovery,
+        &UpdateScope::All,
+        ForceMode::Force,
+        None,
+        &|event| {
+            recorder.event(event);
+        },
+    )
+    .expect("pass");
     let mut ingested: Vec<String> = engine
         .ingest(&outcome)
         .expect("ingest")
@@ -1583,16 +1783,16 @@ fn scan_locks_reads_one_lock_at_a_time() {
     let engine = crate::MediaEngine::new(f.config.clone());
     let (snapshot, vm) = engine.load().expect("load");
     let discovery = snapshot.state.discover(&vm).expect("discovery");
-    engine
-        .run_discovered(
-            &snapshot.state,
-            &discovery,
-            &UpdateScope::All,
-            ForceMode::Force,
-            None,
-            &Recorder::default(),
-        )
-        .expect("pass");
+    run_update(
+        &engine.shared(),
+        &snapshot.state,
+        &discovery,
+        &UpdateScope::All,
+        ForceMode::Force,
+        None,
+        &|_event| {},
+    )
+    .expect("pass");
 
     let mut scan = engine.scan_locks(&vm).expect("scan");
     assert!(scan.next().is_some(), "the first lock is read");
@@ -1620,16 +1820,16 @@ fn ingest_refuses_a_missing_schema_before_the_first_record() {
     let engine = crate::MediaEngine::new(f.config.clone());
     let (snapshot, vm) = engine.load().expect("load");
     let discovery = snapshot.state.discover(&vm).expect("discovery");
-    let mut outcome = engine
-        .run_discovered(
-            &snapshot.state,
-            &discovery,
-            &UpdateScope::All,
-            ForceMode::Force,
-            None,
-            &Recorder::default(),
-        )
-        .expect("pass");
+    let mut outcome = run_update(
+        &engine.shared(),
+        &snapshot.state,
+        &discovery,
+        &UpdateScope::All,
+        ForceMode::Force,
+        None,
+        &|_event| {},
+    )
+    .expect("pass");
 
     // Pretend the pass compiled a root for a media type the state never
     // declared.

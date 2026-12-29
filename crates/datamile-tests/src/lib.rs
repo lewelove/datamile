@@ -18,11 +18,66 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use datamile_server::{Server, ShutdownSignal};
+use datamile_server::{ErrorResponse, Server, ShutdownSignal};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
 pub use ws::{TestHandshake, TestSocket};
+
+/// One typed control update request from a test.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ControlUpdate {
+    method: &'static str,
+    version: &'static str,
+    force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jobs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config_path: Option<String>,
+}
+
+impl ControlUpdate {
+    #[must_use]
+    pub const fn preserving() -> Self {
+        Self {
+            method: "update",
+            version: env!("CARGO_PKG_VERSION"),
+            force: false,
+            jobs: None,
+            config_path: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn forcing() -> Self {
+        Self {
+            method: "update",
+            version: env!("CARGO_PKG_VERSION"),
+            force: true,
+            jobs: None,
+            config_path: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_jobs(mut self, jobs: i64) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    #[must_use]
+    pub fn with_config_path(mut self, path: String) -> Self {
+        self.config_path = Some(path);
+        self
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ControlReply {
+    Error(ErrorResponse),
+    Event(Value),
+}
 
 /// One isolated config tree copied from `fixtures/configs/<name>/`.
 pub struct TestEnv {
@@ -242,6 +297,7 @@ fn fixtures_dir() -> PathBuf {
 /// A live daemon on a private loopback port.
 pub struct TestServer {
     base_url: String,
+    control_socket: PathBuf,
     client: Client,
     shutdown: ShutdownSignal,
     task: Option<tokio::task::JoinHandle<Result<()>>>,
@@ -263,6 +319,7 @@ impl TestServer {
 
         Ok(Self {
             base_url: format!("http://{addr}"),
+            control_socket: env.control_socket_path(),
             client: Client::builder().no_proxy().build().context("client")?,
             shutdown,
             task: Some(task),
@@ -330,21 +387,35 @@ impl TestServer {
         Ok(targets)
     }
 
-    /// Posts an update request and collects its NDJSON events.
-    pub async fn post_ndjson(&self, path: &str, body: &Value) -> Result<Vec<Value>> {
-        let response = self.post_json(path, body).await?;
-        let status = response.status();
-        let text = response.text().await.context("NDJSON body")?;
-        anyhow::ensure!(!text.trim().is_empty(), "empty NDJSON body ({status})");
+    /// Sends one control update request and collects its Update events.
+    pub async fn control_update(&self, request: ControlUpdate) -> Result<Vec<Value>> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-        text.lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line).with_context(|| {
-                    format!("one JSON event per line ({status}): {line}")
-                })
-            })
-            .collect()
+        let mut bytes = serde_json::to_vec(&request)?;
+        bytes.push(b'\n');
+
+        let stream = tokio::net::UnixStream::connect(&self.control_socket).await?;
+        let mut reader = BufReader::new(stream);
+        reader.get_mut().write_all(&bytes).await?;
+        reader.get_mut().flush().await?;
+
+        let mut events = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).await?;
+            if read == 0 {
+                break;
+            }
+            match serde_json::from_str::<ControlReply>(line.trim())? {
+                ControlReply::Error(error) => {
+                    anyhow::ensure!(!error.ok, "the daemon sent an invalid error object");
+                    anyhow::bail!("{}", error.error);
+                }
+                ControlReply::Event(event) => events.push(event),
+            }
+        }
+        Ok(events)
     }
 
     /// Polls an async `check` until it returns `true` or `timeout` runs out.

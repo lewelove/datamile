@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer, TestSocket, WAIT, action_status};
+use datamile_tests::{
+    ControlUpdate, TestEnv, TestServer, TestSocket, WAIT, action_status,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -189,7 +191,7 @@ async fn unrelated_edit_keeps_the_lock_unchanged() -> Result<()> {
     // pass recompiles it. The compile reads only `.flac` files, so the lock
     // bytes stay identical, the outcome is `Unchanged`, and the pass reports
     // no add and no update. This is the same resolution the watcher runs.
-    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    let events = server.control_update(ControlUpdate::preserving()).await?;
     assert!(
         !events.iter().any(|event| event["event"] == json!("added")
             || event["event"] == json!("updated")),
@@ -353,11 +355,18 @@ async fn a_refused_entity_is_reported_and_retried() -> Result<()> {
     )?;
     let mut server = TestServer::start(&env).await?;
 
-    let first = server.post_ndjson("/api/update", &json!({})).await?;
+    let first = server.control_update(ControlUpdate::preserving()).await?;
     let refused = first
         .iter()
         .find(|event| event["event"] == json!("failed"))
         .expect("a Failed event");
+    assert_eq!(refused["media_type"], json!("album"), "{refused}");
+    assert!(
+        refused["dir"]
+            .as_str()
+            .is_some_and(|dir| dir.ends_with("library/B")),
+        "{refused}"
+    );
     assert!(
         refused["error"]
             .as_str()
@@ -365,8 +374,13 @@ async fn a_refused_entity_is_reported_and_retried() -> Result<()> {
             .contains("Duplicate media id"),
         "{refused}"
     );
+    assert_eq!(
+        first.last().expect("finished")["failed"],
+        json!(1),
+        "{first:?}"
+    );
 
-    let second = server.post_ndjson("/api/update", &json!({})).await?;
+    let second = server.control_update(ControlUpdate::preserving()).await?;
     let retried = second
         .iter()
         .find(|event| event["event"] == json!("failed"))
@@ -412,15 +426,20 @@ end)
     assert_eq!(album_count(&server).await?, 1);
 
     env.add_album("B", &["01.flac"])?;
-    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    let events = server.control_update(ControlUpdate::preserving()).await?;
     let failed = events
         .iter()
         .find(|event| event["event"] == json!("failed"))
         .expect("a Failed event");
+    assert_eq!(failed["media_type"], json!("-"), "{failed}");
+    assert_eq!(failed["dir"], Value::Null, "{failed}");
     let error = failed["error"].as_str().expect("error");
     assert!(error.contains("media type 'album'"), "{error}");
     assert!(error.contains("shared.flac"), "{error}");
     assert!(error.contains("is owned by"), "{error}");
+    let finished = events.last().expect("finished");
+    assert_eq!(finished["event"], json!("finished"), "{finished}");
+    assert_eq!(finished["failed"], json!(1), "{finished}");
 
     assert_eq!(
         album_count(&server).await?,
@@ -442,7 +461,7 @@ async fn watcher_discovered_root_is_clean_on_the_next_pass() -> Result<()> {
     env.add_album("B", &["01.flac"])?;
     wait_for_albums(&server, 2).await?;
 
-    let events = server.post_ndjson("/api/update", &json!({})).await?;
+    let events = server.control_update(ControlUpdate::preserving()).await?;
     assert!(
         !events.iter().any(|event| event["event"] == json!("added")
             || event["event"] == json!("updated")),

@@ -1,17 +1,17 @@
-//! The update pass: the wire type, the sinks, the result types, the composition,
-//! the local path and the state-file load.
+//! The update pass: its event type, its callback seam, the pass entry, the
+//! shared log and JSON line functions, the local path, and the state-file load.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use datamile_lock::EntityKey;
+use datamile_lock::{EntityKey, LockFile};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::CompiledRoot;
 use crate::deps::MediaShared;
-use crate::schema::Discovery;
+use crate::schema::{DiscoveredRoot, Discovery};
 use crate::stat::{RootStates, load_state};
 use crate::state::{MediaState, state_path};
 
@@ -22,14 +22,17 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-use compile::{Compiled, Outcome, compile_roots, outcome_of};
-use plan::{Planned, plan_work};
+use compile::{CompiledRootOutcome, compile_roots};
+use plan::{Planned, RootWork, ScopedRoot, plan_work};
 use record::{Recorded, record_state};
 
 pub use crate::deps::UpdateScope;
 
-/// One typed line of a pass. Rendered through `Display` and delivered to the
-/// daemon log, the CLI and the HTTP response.
+/// Media type word used by a failure that stops a started pass.
+const WHOLE_PASS_FAILURE_MEDIA_TYPE: &str = "-";
+
+/// One typed line of a pass. Rendered through `Display` for logs and encoded
+/// by `encode_line` for a control connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum UpdateEvent {
@@ -121,27 +124,19 @@ impl std::fmt::Display for UpdateEvent {
     }
 }
 
-/// Anything that receives every event of a pass.
-pub trait UpdateSink: Send + Sync {
-    fn event(&self, event: &UpdateEvent);
-
-    /// Whether the consumer has stopped, so work can end early.
-    fn stopped(&self) -> bool {
-        false
+/// Writes one event to the process logger at its own level.
+pub fn log_event(event: &UpdateEvent) {
+    match event {
+        UpdateEvent::Failed { .. } => log::error!("{event}"),
+        UpdateEvent::Unchanged { .. } => log::debug!("{event}"),
+        _ => log::info!("{event}"),
     }
 }
 
-/// Writes every event to the logger at its own level.
-pub struct LogSink;
-
-impl UpdateSink for LogSink {
-    fn event(&self, event: &UpdateEvent) {
-        match event {
-            UpdateEvent::Failed { .. } => log::error!("{event}"),
-            UpdateEvent::Unchanged { .. } => log::debug!("{event}"),
-            _ => log::info!("{event}"),
-        }
-    }
+/// Encodes one event as one JSON line without a trailing newline.
+#[must_use]
+pub fn encode_line(event: &UpdateEvent) -> String {
+    serde_json::to_string(event).expect("an UpdateEvent always serializes")
 }
 
 /// Whether a pass must recompile everything or only dirty roots.
@@ -181,46 +176,76 @@ impl PassResult {
 ///
 /// The pass touches no entity index and no client payload. The caller ingests
 /// [`crate::ParsedEntity`] records and decides what to broadcast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassCompletion {
+    /// The pass produced its normal outcome.
+    Complete,
+    /// A failure stopped the pass after it emitted `Started`. The caller
+    /// emits `Finished` for the counts and ingests nothing.
+    Aborted,
+}
+
 pub struct PassOutcome {
     pub result: PassResult,
+    pub completion: PassCompletion,
     pub(crate) compiled: Vec<CompiledRoot>,
     /// Entities whose lock bytes changed or that are new. Only these are
     /// broadcast, so a re-verified root stays quiet for clients.
     pub changed: BTreeSet<EntityKey>,
     pub removed: Vec<EntityKey>,
-    /// Root entities that had a state entry before this pass, which is what
-    /// tells an added entity from an updated one.
-    pub(crate) known: HashSet<EntityKey>,
 }
 
-/// How one pass classified a compiled root.
+/// What a compiled root became against the entries known before the pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RootChange {
+enum Outcome {
     Added,
     Updated,
     Unchanged,
 }
 
-impl PassOutcome {
-    /// The keys of every root this pass compiled, in compile order.
-    pub fn compiled_keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
-        self.compiled.iter().map(CompiledRoot::key)
+fn outcome_of(compiled: &CompiledRoot, known: &HashSet<EntityKey>) -> Outcome {
+    if !known.contains(&compiled.key()) {
+        Outcome::Added
+    } else if compiled.modified {
+        Outcome::Updated
+    } else {
+        Outcome::Unchanged
     }
+}
 
-    /// How this pass classified one compiled entity.
-    ///
-    /// A key the index already knew is updated only when its lock bytes
-    /// changed, so a re-verified root stays unchanged.
-    #[must_use]
-    pub fn classification(&self, key: &EntityKey) -> RootChange {
-        if !self.known.contains(key) {
-            RootChange::Added
-        } else if self.changed.contains(key) {
-            RootChange::Updated
-        } else {
-            RootChange::Unchanged
-        }
+fn root_outcome_event(compiled: &CompiledRoot, outcome: Outcome) -> UpdateEvent {
+    let media_type = compiled.media_type().to_string();
+    let id = compiled.id().to_string();
+    let dir = compiled.dir.clone();
+
+    match outcome {
+        Outcome::Added => UpdateEvent::Added {
+            media_type,
+            id,
+            dir,
+        },
+        Outcome::Updated => UpdateEvent::Updated {
+            media_type,
+            id,
+            dir,
+        },
+        Outcome::Unchanged => UpdateEvent::Unchanged {
+            media_type,
+            id,
+            dir,
+        },
     }
+}
+
+/// Builds the `Unchanged` event for a clean root from its stored lock.
+fn clean_root_event(root: &DiscoveredRoot) -> std::result::Result<UpdateEvent, String> {
+    let lock = LockFile::read(&root.dir, &root.media_type).map_err(|e| e.to_string())?;
+
+    Ok(UpdateEvent::Unchanged {
+        media_type: root.media_type.clone(),
+        id: lock.entity.id,
+        dir: root.dir.clone(),
+    })
 }
 
 /// One media root's state, loaded before anything is compiled.
@@ -229,32 +254,32 @@ struct MediaRootPlan {
     states: RootStates,
 }
 
+/// One media root failure found while the pass prepared its worklist.
+struct LoadFailure {
+    media_type: String,
+    error: String,
+}
+
 /// What the load step produced: the plans it could build and the media roots it
 /// failed to load.
 struct Loaded {
     plans: Vec<MediaRootPlan>,
-    failed: usize,
+    failures: Vec<LoadFailure>,
 }
 
-/// Loads every media root's state file.
+/// Loads every media root's state file and returns the failures in [`Loaded`].
 ///
-/// A media root that fails on its own is reported without a dir and skipped; the
-/// rest of the pass continues.
-fn load_plans(
-    state: &MediaState,
-    discovery: &Discovery,
-    sink: &dyn UpdateSink,
-) -> Loaded {
-    let mut failed = 0;
+/// A media root that fails on its own is reported after `Started` and skipped;
+/// the rest of the pass continues.
+fn load_plans(state: &MediaState, discovery: &Discovery) -> Loaded {
+    let mut failures = Vec::new();
     let mut broken: HashSet<String> = HashSet::new();
 
     for (media_type, error) in &discovery.failures {
-        sink.event(&UpdateEvent::Failed {
+        failures.push(LoadFailure {
             media_type: media_type.clone(),
-            dir: None,
             error: error.to_string(),
         });
-        failed += 1;
         broken.insert(media_type.clone());
     }
 
@@ -268,33 +293,53 @@ fn load_plans(
 
         match load_state(&path) {
             Ok(states) => plans.push(MediaRootPlan { media_type, states }),
-            Err(error) => {
-                sink.event(&UpdateEvent::Failed {
-                    media_type,
-                    dir: None,
-                    error: error.to_string(),
-                });
-                failed += 1;
-            }
+            Err(error) => failures.push(LoadFailure {
+                media_type,
+                error: error.to_string(),
+            }),
         }
     }
 
-    Loaded { plans, failed }
+    Loaded { plans, failures }
 }
 
-/// Emits the line that closes the stream and gives the CLI its exit status.
-///
-/// The pass itself does not emit it: only the caller knows whether ingest is
-/// part of the update, and the counts must include what ingest refused.
-pub(crate) fn emit_finished(sink: &dyn UpdateSink, result: &PassResult) {
-    sink.event(&UpdateEvent::Finished {
+/// Builds the event that closes every Update event stream.
+fn finished_event(result: &PassResult) -> UpdateEvent {
+    UpdateEvent::Finished {
         discovered: result.discovered,
         added: result.added,
         updated: result.updated,
         unchanged: result.unchanged,
         removed: result.removed,
         failed: result.failed,
-    });
+    }
+}
+
+/// Emits the line that closes the stream and gives the CLI its exit status.
+///
+/// The pass itself does not emit it: only the caller knows whether ingest is
+/// part of the update, and the counts must include what ingest refused.
+pub fn emit_finished(on_event: &dyn Fn(&UpdateEvent), result: &PassResult) {
+    on_event(&finished_event(result));
+}
+
+/// Builds the one `Failed` event for a failure that stops a started pass.
+fn whole_pass_failure_event(error: &str) -> UpdateEvent {
+    UpdateEvent::Failed {
+        media_type: WHOLE_PASS_FAILURE_MEDIA_TYPE.to_string(),
+        dir: None,
+        error: error.to_string(),
+    }
+}
+
+/// Emits one whole-pass failure event and counts it in `result`.
+pub fn emit_whole_pass_failure(
+    on_event: &dyn Fn(&UpdateEvent),
+    result: &mut PassResult,
+    error: &str,
+) {
+    on_event(&whole_pass_failure_event(error));
+    result.failed += 1;
 }
 
 /// The state the shared slot holds, or an error when nothing loaded it yet.
@@ -307,79 +352,193 @@ fn loaded_state(shared: &Arc<MediaShared>) -> Result<MediaState> {
         .context("Media state is not loaded")
 }
 
-/// One compile and state update pass over an already discovered root set. It
-/// emits `Started` first and leaves `Finished` to the caller.
+/// One compile and state update pass over an already discovered root set.
 ///
-/// The scope narrows compilation only: removals are reported whatever it says.
-pub(crate) fn run_discovered(
+/// The pass emits `Started`, the root outcomes in discovery order, the removed
+/// events, and any per-Entity failures. The caller emits `Finished` after any
+/// Entity index ingest work.
+///
+/// A failure that stops the pass after `Started` emits one `Failed` event with
+/// media type `"-"` and no dir, then returns an aborted outcome so the caller
+/// can close the stream with `Finished`.
+pub fn run_update(
     shared: &Arc<MediaShared>,
     state: &MediaState,
     discovery: &Discovery,
     scope: &UpdateScope,
     force: ForceMode,
     jobs: Option<usize>,
-    sink: &dyn UpdateSink,
+    on_event: &dyn Fn(&UpdateEvent),
 ) -> Result<PassOutcome> {
-    let mut result = PassResult::default();
-    let Loaded { plans, failed } = load_plans(state, discovery, sink);
-    result.failed += failed;
-
+    let Loaded { plans, failures } = load_plans(state, discovery);
     let Planned {
+        scoped_roots,
         dirty,
         removals,
         known,
-        scoped,
     } = plan_work(&plans, &discovery.roots, scope, force)?;
 
-    result.discovered = scoped;
-    sink.event(&UpdateEvent::Started {
-        discovered: scoped,
-        dirty: dirty.len(),
+    // A removal scope does its affected-root work without reporting roots in
+    // its start counts.
+    let removal = matches!(scope, UpdateScope::Removal { .. });
+    let discovered = if removal { 0 } else { scoped_roots.len() };
+    let dirty_reported = if removal { 0 } else { dirty.len() };
+    let mut result = PassResult {
+        discovered,
+        ..PassResult::default()
+    };
+    on_event(&UpdateEvent::Started {
+        discovered,
+        dirty: dirty_reported,
     });
+
+    for failure in failures {
+        on_event(&UpdateEvent::Failed {
+            media_type: failure.media_type,
+            dir: None,
+            error: failure.error,
+        });
+        result.failed += 1;
+    }
 
     // The watcher drains this set while the update pass runs, so a lock write
     // must land here as it happens. A pass-local set reaches the watcher only
     // after the last compile, and every event fired meanwhile queues a second
     // update pass.
     let jobs = jobs.or(state.compiler_jobs);
-    let Compiled {
-        roots: compiled,
-        failures,
-    } = compile_roots(state, &dirty, jobs, &shared.active_writes, &known, sink);
-    result.failed += failures;
+    let mut compile_outcomes =
+        compile_roots(state, &dirty, jobs, &shared.active_writes).into_iter();
+
+    let mut compiled_roots = Vec::new();
+    let mut changed = BTreeSet::new();
+
+    // `plan_work` builds `dirty` from the compile entries of `scoped_roots`
+    // in this same discovery order, so each compile entry consumes one outcome.
+    for ScopedRoot { root, work } in scoped_roots {
+        match work {
+            RootWork::Compile => {
+                let outcome = compile_outcomes
+                    .next()
+                    .expect("every dirty root has one compile outcome");
+                if let Some(compiled) = emit_compile_outcome(
+                    outcome,
+                    &known,
+                    &mut result,
+                    &mut changed,
+                    on_event,
+                ) {
+                    compiled_roots.push(compiled);
+                }
+            }
+            RootWork::ReportClean => {
+                emit_clean_outcome(&root, &mut result, on_event);
+            }
+        }
+    }
+    debug_assert!(compile_outcomes.next().is_none());
 
     let Recorded { removed, failed } =
-        record_state(shared, state, &compiled, &removals, sink)?;
+        match record_state(shared, state, &compiled_roots, &removals, on_event) {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                return Ok(aborted_outcome(result, &error, on_event));
+            }
+        };
     result.removed += removed;
     result.failed += failed;
 
-    // One decision per root: the count and the broadcast set come from the
-    // same `Outcome`, so they cannot disagree.
-    let mut changed = BTreeSet::new();
-    for compiled in &compiled {
-        let outcome = outcome_of(compiled, &known);
-        if outcome != Outcome::Unchanged {
-            changed.insert(compiled.key());
-        }
-
-        match outcome {
-            Outcome::Added => result.added += 1,
-            Outcome::Updated => result.updated += 1,
-            Outcome::Unchanged => result.unchanged += 1,
-        }
-    }
-
-    // Roots that were verified and found clean are `unchanged` too, so the
-    // counts add up to `discovered` instead of all reading zero on a clean pass.
-    result.unchanged += scoped.saturating_sub(dirty.len());
-
     Ok(PassOutcome {
         result,
-        compiled,
+        completion: PassCompletion::Complete,
+        compiled: compiled_roots,
         changed,
         removed: removals,
-        known,
     })
+}
+
+/// Emits one compile outcome and returns the compiled root on success.
+fn emit_compile_outcome(
+    outcome: CompiledRootOutcome,
+    known: &HashSet<EntityKey>,
+    result: &mut PassResult,
+    changed: &mut BTreeSet<EntityKey>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> Option<CompiledRoot> {
+    match outcome {
+        CompiledRootOutcome::Compiled(compiled) => Some(record_compiled_root(
+            *compiled, known, result, changed, on_event,
+        )),
+        CompiledRootOutcome::Failed { entity, error } => {
+            on_event(&UpdateEvent::Failed {
+                media_type: entity.media_type,
+                dir: Some(entity.dir),
+                error,
+            });
+            result.failed += 1;
+            None
+        }
+    }
+}
+
+/// Emits one compiled root event and returns the root for state recording.
+fn record_compiled_root(
+    compiled: CompiledRoot,
+    known: &HashSet<EntityKey>,
+    result: &mut PassResult,
+    changed: &mut BTreeSet<EntityKey>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> CompiledRoot {
+    let outcome = outcome_of(&compiled, known);
+    on_event(&root_outcome_event(&compiled, outcome));
+    match outcome {
+        Outcome::Added => result.added += 1,
+        Outcome::Updated => result.updated += 1,
+        Outcome::Unchanged => result.unchanged += 1,
+    }
+    if outcome != Outcome::Unchanged {
+        changed.insert(compiled.key());
+    }
+    compiled
+}
+
+/// Emits the clean outcome for a root that did not compile.
+fn emit_clean_outcome(
+    root: &DiscoveredRoot,
+    result: &mut PassResult,
+    on_event: &dyn Fn(&UpdateEvent),
+) {
+    match clean_root_event(root) {
+        Ok(event) => {
+            on_event(&event);
+            result.unchanged += 1;
+        }
+        Err(error) => {
+            on_event(&UpdateEvent::Failed {
+                media_type: root.media_type.clone(),
+                dir: Some(root.dir.clone()),
+                error,
+            });
+            result.failed += 1;
+        }
+    }
+}
+
+/// Closes a started pass that hit a fatal error with one whole-pass `Failed`
+/// event and an outcome the caller can finish.
+fn aborted_outcome(
+    mut result: PassResult,
+    error: &anyhow::Error,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> PassOutcome {
+    emit_whole_pass_failure(on_event, &mut result, &format!("{error:#}"));
+
+    PassOutcome {
+        result,
+        completion: PassCompletion::Aborted,
+        compiled: Vec::new(),
+        changed: BTreeSet::new(),
+        removed: Vec::new(),
+    }
 }
 
 /// Runs one pass in this process, for a CLI that holds the instance lock.
@@ -391,7 +550,7 @@ pub fn run_local(
     shared: &Arc<MediaShared>,
     force: ForceMode,
     jobs: Option<i64>,
-    sink: &dyn UpdateSink,
+    on_event: &dyn Fn(&UpdateEvent),
 ) -> Result<PassResult> {
     let jobs = crate::config::validate_jobs(jobs).map_err(anyhow::Error::msg)?;
 
@@ -401,16 +560,16 @@ pub fn run_local(
         failures: Vec::new(),
     };
 
-    let outcome = run_discovered(
+    let outcome = run_update(
         shared,
         &state,
         &discovery,
         &UpdateScope::All,
         force,
         jobs,
-        sink,
+        on_event,
     )?;
-    emit_finished(sink, &outcome.result);
+    emit_finished(on_event, &outcome.result);
     Ok(outcome.result)
 }
 

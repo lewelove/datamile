@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use datamile_domain::{ForceMode, LogSink};
+use datamile_domain::{ForceMode, log_event};
 use datamile_tests::{TestEnv, media};
 use serde_json::{Value, json};
 
@@ -127,7 +127,7 @@ fn ingest_keeps_the_rendered_size_for_a_rebuild() -> Result<()> {
         &engine.shared(),
         ForceMode::Force,
         None,
-        &LogSink,
+        &log_event,
     )?;
 
     let lock = datamile_lock::LockFile::read(&env.library().join("A"), "album")?;
@@ -450,7 +450,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
         &engine.shared(),
         ForceMode::Force,
         None,
-        &LogSink,
+        &log_event,
     )?;
 
     env.copy_image("wide_10x3.png", "external/size.png")?;
@@ -467,7 +467,7 @@ fn external_image_change_recompiles_its_entity() -> Result<()> {
         &engine.shared(),
         ForceMode::Preserve,
         None,
-        &LogSink,
+        &log_event,
     )?;
     assert_eq!(result.updated, 1, "{result:?}");
 

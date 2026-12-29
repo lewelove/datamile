@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use datamile_lock::EntityKey;
 
-use super::{UpdateEvent, UpdateSink};
+use super::UpdateEvent;
 use crate::compiler::CompiledRoot;
 use crate::deps::{MediaShared, index_entity, state_entries, unindex_entity};
 use crate::state::MediaState;
@@ -28,7 +28,7 @@ pub(super) fn record_state(
     state: &MediaState,
     compiled: &[CompiledRoot],
     removals: &[EntityKey],
-    sink: &dyn UpdateSink,
+    on_event: &dyn Fn(&UpdateEvent),
 ) -> Result<Recorded> {
     let mut recorded = Recorded::default();
 
@@ -46,7 +46,7 @@ pub(super) fn record_state(
 
         if let Err(e) = shared.record_roots(state, &media_type, entries) {
             for dir in dirs {
-                sink.event(&UpdateEvent::Failed {
+                on_event(&UpdateEvent::Failed {
                     media_type: media_type.clone(),
                     dir: Some(dir),
                     error: format!("failed to record the state file: {e}"),
@@ -65,13 +65,14 @@ pub(super) fn record_state(
             .push(key.dir.as_path());
     }
 
-    for (media_type, dirs) in by_type {
+    for (media_type, mut dirs) in by_type {
+        dirs.sort();
         // A removal is reported only once the entry is really gone, or the next
         // pass would report the same root as removed again.
         match shared.remove_roots(state, media_type, &dirs) {
             Ok(()) => {
                 for dir in dirs {
-                    sink.event(&UpdateEvent::Removed {
+                    on_event(&UpdateEvent::Removed {
                         media_type: media_type.to_string(),
                         dir: dir.to_path_buf(),
                     });
@@ -80,7 +81,7 @@ pub(super) fn record_state(
             }
             Err(e) => {
                 for dir in dirs {
-                    sink.event(&UpdateEvent::Failed {
+                    on_event(&UpdateEvent::Failed {
                         media_type: media_type.to_string(),
                         dir: Some(dir.to_path_buf()),
                         error: format!("failed to record the state file: {e}"),

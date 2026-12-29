@@ -65,7 +65,7 @@ mod session_tests;
 pub use stat::{FileStat, RootState, RootStates, load_state, save_state};
 pub use state::MediaState;
 pub use update::{
-    ForceMode, LogSink, PassOutcome, PassResult, RootChange, UpdateEvent, UpdateScope,
-    UpdateSink,
+    ForceMode, PassCompletion, PassOutcome, PassResult, UpdateEvent, UpdateScope,
+    encode_line, log_event,
 };
 pub use watcher::WatchOutcome;

@@ -71,7 +71,6 @@ dirs = "7.0.0"
 discogs-rs = "0.1.0"
 dotenv-ng-core = "1.0.0"
 fast_image_resize = "6.2.0"
-futures = "0.3.34"
 image = "0.25.10"
 indexmap = { version = "2.14.2", features = ["serde"] }
 libc = "0.2.191"

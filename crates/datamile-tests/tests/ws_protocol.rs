@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use datamile_tests::{TestEnv, TestHandshake, TestServer, TestSocket};
+use datamile_tests::{ControlUpdate, TestEnv, TestHandshake, TestServer, TestSocket};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -390,10 +390,7 @@ async fn update_frames_share_revision_and_views_delta() -> Result<()> {
     assert_eq!(error["view"], json!("albums"));
 
     env.write("external/genre.toml", "genre = \"Zebra\"\n")?;
-    let response = server
-        .post_json("/api/update", &json!({ "force": true }))
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
 
     let config = next_json(&mut socket).await?;
     assert_eq!(config["type"], json!("CONFIG_UPDATE"));
@@ -424,8 +421,7 @@ async fn update_frames_share_revision_and_views_delta() -> Result<()> {
     assert_http_view_has_genre(&server, changed, "Zebra").await?;
 
     env.add_album("B", &["01.flac"])?;
-    let response = server.post_json("/api/update", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::preserving()).await?;
 
     let media = next_json(&mut socket).await?;
     assert_eq!(media["type"], json!("MEDIA_UPDATE"));
@@ -442,8 +438,7 @@ async fn update_frames_share_revision_and_views_delta() -> Result<()> {
     assert!(trees.contains_key("Artist - B"));
 
     env.remove("library/A2")?;
-    let response = server.post_json("/api/update", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::preserving()).await?;
 
     let media = next_json(&mut socket).await?;
     assert_eq!(media["type"], json!("MEDIA_UPDATE"));
@@ -566,10 +561,7 @@ async fn view_projects_info_and_validates_branches() -> Result<()> {
         "library/A/album.toml",
         "album = \"A\"\nalbumartist = \"Artist\"\ngenre = \"Rock\"\nyear = 2002\n",
     )?;
-    let response = server
-        .post_json("/api/update", &json!({ "force": true }))
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
     let media = next_json(&mut socket).await?;
     assert_eq!(media["type"], json!("MEDIA_UPDATE"));
     let delta = next_json(&mut socket).await?;
@@ -635,10 +627,7 @@ async fn reload_recompute_failure_keeps_state_and_reset_notifies() -> Result<()>
     );
 
     write_album(&env, "Jazz")?;
-    let response = server
-        .post_json("/api/update", &json!({ "force": true }))
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
     let config = next_json(&mut socket).await?;
     assert_eq!(config["type"], json!("CONFIG_UPDATE"));
     let revision = config["revision"].as_u64().expect("revision");

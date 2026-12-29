@@ -8,7 +8,7 @@ use std::os::unix::fs::symlink;
 use std::time::Duration;
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestHandshake, TestServer, TestSocket};
+use datamile_tests::{ControlUpdate, TestEnv, TestHandshake, TestServer, TestSocket};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -66,10 +66,7 @@ async fn update_sends_no_session_frame(env: &TestEnv) -> Result<()> {
         "library/A/album.toml",
         "album = \"A2\"\nalbumartist = \"Artist\"\n",
     )?;
-    let response = server
-        .post_json("/api/update", &json!({ "force": true }))
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
 
     let frames = read_until_quiet(&mut socket).await?;
     assert!(!frames.is_empty(), "the update must publish frames");
@@ -315,10 +312,7 @@ async fn index_publish_with_changed_owners_sends_one_session_frame() -> Result<(
     );
 
     env.remove("library/A")?;
-    let response = server
-        .post_json("/api/update", &json!({ "force": true }))
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
 
     let frames = read_until_quiet(&mut socket).await?;
     let session_at = frames

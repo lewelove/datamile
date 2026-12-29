@@ -85,39 +85,6 @@ pub enum UpdateScope {
     Entities(BTreeSet<EntityKey>),
 }
 
-impl UpdateScope {
-    /// Coalesces a queued request into this one, keeping the narrowest scope
-    /// that covers both.
-    pub fn merge(&mut self, other: Self) {
-        // The placeholder is never read: it only hands `merged` both sides by
-        // value.
-        *self = merged(std::mem::replace(self, Self::All), other);
-    }
-}
-
-/// Two scopes of one shape stay narrow, and any mix that cannot be represented
-/// widens to an all-root pass, which covers both.
-fn merged(existing: UpdateScope, incoming: UpdateScope) -> UpdateScope {
-    match (existing, incoming) {
-        (
-            UpdateScope::Removal {
-                paths: mut existing,
-            },
-            UpdateScope::Removal { paths: incoming },
-        ) => {
-            existing.extend(incoming);
-            UpdateScope::Removal { paths: existing }
-        }
-
-        (UpdateScope::Entities(mut existing), UpdateScope::Entities(incoming)) => {
-            existing.extend(incoming);
-            UpdateScope::Entities(existing)
-        }
-
-        _ => UpdateScope::All,
-    }
-}
-
 /// Shared engine state handed to the update and watcher pipelines.
 pub struct MediaShared {
     pub(crate) state: RwLock<Option<MediaState>>,

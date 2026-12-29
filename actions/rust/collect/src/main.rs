@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
     let target_url = args.url.trim();
     let mut album_data = AlbumData::default();
 
-    if let Some(mb_target) = musicbrainz::parse_musicbrainz_url(target_url) {
+    if let Some(mb_target) = libactions::musicbrainz::parse_musicbrainz_url(target_url) {
         musicbrainz::execute_musicbrainz(mb_target, &mut album_data).await?;
     } else if let Some(discogs_target) = discogs::parse_discogs_url(target_url) {
         discogs::execute_discogs(discogs_target, &mut album_data).await?;
@@ -50,11 +50,7 @@ async fn main() -> Result<()> {
         album: args.format_album,
     };
 
-    let root_expanded = if args.root.starts_with("~") {
-        libactions::paths::expand_path(&args.root.to_string_lossy())
-    } else {
-        args.root
-    };
+    let root_expanded = datamile_fs::expand_path(&args.root.to_string_lossy());
 
     fs::create_album_directory(&album_data, &formatting, &root_expanded)?;
 

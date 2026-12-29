@@ -1,8 +1,10 @@
-"""Shared Lock field readers for Python Action programs."""
+"""Shared Lock field readers and filename rules for Python Action programs."""
 
 from dataclasses import dataclass
+import re
 
 MAX_I64 = (1 << 63) - 1
+FILENAME_UNSAFE = re.compile(r'[<>:"/\\|?*]')
 
 
 @dataclass(frozen=True)
@@ -13,6 +15,11 @@ class TrackFields:
     track_number: int
     disc_number: int
     title: object
+
+
+def sanitize_filename(name):
+    """Replace each filename character the fs rule refuses with '_'."""
+    return FILENAME_UNSAFE.sub("_", name)
 
 
 def read_info_number(container, field, default, field_path):

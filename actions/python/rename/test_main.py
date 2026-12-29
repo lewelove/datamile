@@ -1,5 +1,7 @@
 """Behaviour tests for the rename Action."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,8 +9,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("main.py")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import main as rename_main
+from action_support import sanitize_filename
 MISSING = object()
 
 
@@ -262,6 +269,58 @@ class RenameActionTests(unittest.TestCase):
             )
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep me")
             self.assertEqual(temp_files(root), [])
+
+    def test_special_title_characters_use_the_shared_filename_rule(self) -> None:
+        """A title with refused filename characters becomes safe text.
+
+        This catches a rename that replaces a different character set.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_album(root, [("a.flac", 1, 1, "A/B:C*D?")])
+
+            result = run_rename(root)
+
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue((root / "01 - A_B_C_D_.flac").exists())
+
+    def test_action_support_sanitize_filename_replaces_each_refused_character(
+        self,
+    ) -> None:
+        """The shared helper replaces every fs rule character with '_'.
+
+        This catches a sanitizer that misses one character from the fs rule.
+        """
+        self.assertEqual(
+            sanitize_filename('a/b<c>d:e"f\\g|h?i*j'),
+            "a_b_c_d_e_f_g_h_i_j",
+        )
+
+    def test_tty_failure_is_reported_and_leaves_files(self) -> None:
+        """An unreadable /dev/tty prompt fails without moving files.
+
+        This catches a prompt error that looks like a declined confirmation.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_album(root, [("a.flac", 1, 1, "Song")])
+            real_open = open
+
+            def fake_open(path, *args, **kwargs):
+                if str(path) == "/dev/tty":
+                    raise OSError("no controlling tty")
+                return real_open(path, *args, **kwargs)
+
+            output = io.StringIO()
+            with (
+                mock.patch("builtins.open", side_effect=fake_open),
+                contextlib.redirect_stdout(output),
+            ):
+                success = rename_main.process_album(root, False)
+
+            self.assertFalse(success)
+            self.assertIn("/dev/tty", output.getvalue())
+            self.assertTrue((root / "a.flac").exists())
 
     def test_partial_rename_failure_restores_earlier_files(self) -> None:
         """A failed move restores every file staged earlier.

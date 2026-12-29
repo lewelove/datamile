@@ -1,6 +1,6 @@
 use anyhow::Result;
+use libactions::musicbrainz::MusicBrainzClient;
 
-use crate::client::MusicBrainzClient;
 use crate::models::{FetchPlan, OverwriteMode, TargetKind};
 use crate::writer::write_output;
 

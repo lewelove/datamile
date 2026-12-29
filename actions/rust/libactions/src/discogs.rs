@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use discogs_rs::{ArtistCredit, Auth, DiscogsClient, Master, Release};
 
 /// Discogs disambiguates duplicate artist names with a numeric suffix, e.g. "Nirvana (2)".
@@ -77,7 +77,9 @@ pub async fn download_discogs_cover(url: &str, dest: &Path) -> Result<()> {
         anyhow::bail!("Failed to download cover: {}", res.status());
     }
     let bytes = res.bytes().await?;
-    std::fs::write(dest, bytes)?;
+    tokio::fs::write(dest, bytes)
+        .await
+        .with_context(|| format!("Failed to write cover to {}", dest.display()))?;
     Ok(())
 }
 
@@ -100,6 +102,9 @@ pub fn format_artist_credits(artists: &[ArtistCredit]) -> String {
 fn clean_artist_name(name: &str) -> String {
     ARTIST_DUPLICATE_SUFFIX.replace(name, "").to_string()
 }
+
+#[cfg(test)]
+mod tests;
 
 pub fn parse_discogs_position(
     pos: &str,

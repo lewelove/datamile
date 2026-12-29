@@ -5,6 +5,9 @@ mod kmeansnh;
 mod kmeansnv;
 mod mean_shift;
 
+#[cfg(test)]
+mod tests;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -109,20 +112,35 @@ fn main() -> Result<()> {
     };
 
     let toml_content = format!("[album.colors]\n\nbackground = [{formatted_bg}]\n");
-    std::fs::write(&out_path, toml_content)?;
+    std::fs::write(&out_path, toml_content)
+        .with_context(|| format!("Failed to write {}", out_path.display()))?;
 
-    let abs_path = out_path.canonicalize().unwrap_or(out_path);
+    let abs_path = canonical_output_path(&out_path)?;
     println!("Created theme.toml at: {}", abs_path.display());
 
     if let Some(prog) = args.open_with {
-        let cmd_str = format!("{prog} \"{}\"", abs_path.display());
-        let _ = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&cmd_str)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        open_with(&prog, &abs_path)?;
+    }
+
+    Ok(())
+}
+
+fn canonical_output_path(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("Failed to resolve output path {}", path.display()))
+}
+
+fn open_with(program: &str, path: &Path) -> Result<()> {
+    let status = std::process::Command::new(program)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("Failed to start --open-with command")?;
+
+    if !status.success() {
+        anyhow::bail!("--open-with command failed with status {status}");
     }
 
     Ok(())

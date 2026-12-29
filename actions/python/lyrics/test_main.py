@@ -109,6 +109,20 @@ class LyricsActionTests(unittest.TestCase):
             self.assertTrue((root / "Lyrics" / "2.07 - Song.txt").exists())
             self.assertTrue((root / "Lyrics" / "1.08 - Other.txt").exists())
 
+    def test_title_special_characters_use_the_shared_filename_rule(self) -> None:
+        """A title with characters the fs rule refuses becomes safe text.
+
+        This catches a lyrics filename that replaces a different character set.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_album(root, [("a.flac", 1, 1, "A/B:C*D?")])
+
+            success, output = run_lyrics(root)
+
+            self.assertTrue(success, output)
+            self.assertTrue((root / "Lyrics" / "01 - A_B_C_D_.txt").exists())
+
     def test_invalid_album_total_discs_fails_naming_field(self) -> None:
         """Bad album total_discs values fail and name album.info.total_discs.
 

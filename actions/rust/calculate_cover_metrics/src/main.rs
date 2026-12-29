@@ -26,18 +26,18 @@ struct CoverMetrics {
     entropy: usize,
 }
 
-fn calculate_metrics(image: &DynamicImage) -> CoverMetrics {
-    CoverMetrics {
+fn calculate_metrics(image: &DynamicImage) -> Result<CoverMetrics> {
+    Ok(CoverMetrics {
         chroma: metrics::calculate_chroma(image),
-        entropy: metrics::calculate_entropy(image),
-    }
+        entropy: metrics::calculate_entropy(image)?,
+    })
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let image = image::open(&args.image)
         .with_context(|| format!("Failed to open image at {}", args.image.display()))?;
-    let result = calculate_metrics(&image);
+    let result = calculate_metrics(&image)?;
 
     println!("{}", serde_json::to_string(&result)?);
 

@@ -1,6 +1,7 @@
-use std::io::Cursor;
+use std::io::{Cursor, Seek, Write};
 
-use image::{DynamicImage, GenericImageView};
+use anyhow::{Context, Result};
+use image::{DynamicImage, GenericImageView, ImageFormat};
 
 #[must_use]
 pub fn calculate_chroma(img: &DynamicImage) -> f64 {
@@ -36,11 +37,19 @@ pub fn calculate_chroma(img: &DynamicImage) -> f64 {
     0.3f64.mul_add(mean_root, std_root)
 }
 
-#[must_use]
-pub fn calculate_entropy(img: &DynamicImage) -> usize {
-    let gray = img.grayscale();
+pub fn calculate_entropy(img: &DynamicImage) -> Result<usize> {
     let mut buf = Vec::new();
     let mut cursor = Cursor::new(&mut buf);
-    let _ = gray.write_to(&mut cursor, image::ImageFormat::Png);
-    buf.len()
+    write_grayscale_png(img, &mut cursor)?;
+    Ok(buf.len())
+}
+
+pub(crate) fn write_grayscale_png<W: Write + Seek>(
+    img: &DynamicImage,
+    writer: &mut W,
+) -> Result<()> {
+    img.grayscale()
+        .write_to(writer, ImageFormat::Png)
+        .context("Failed to encode grayscale PNG for entropy")?;
+    Ok(())
 }

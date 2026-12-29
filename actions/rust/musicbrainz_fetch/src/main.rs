@@ -1,4 +1,3 @@
-mod client;
 mod core;
 mod models;
 mod writer;
@@ -7,9 +6,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use libactions::musicbrainz::{MusicBrainzTarget, extract_mbid, parse_musicbrainz_url};
 use models::{
-    EntityType, FetchPlan, FetchTarget, OverwriteMode, TargetKind, extract_mbid,
-    is_valid_uuid, parse_url,
+    EntityType, FetchPlan, FetchTarget, OverwriteMode, TargetKind, is_valid_uuid,
 };
 
 #[derive(Parser, Debug)]
@@ -39,7 +38,12 @@ struct Cli {
 
 fn resolve_entity(cli: &Cli) -> Result<(String, EntityType)> {
     if let Some(url_str) = &cli.url {
-        return parse_url(url_str).context("Invalid or unsupported MusicBrainz URL");
+        let target = parse_musicbrainz_url(url_str)
+            .context("Invalid or unsupported MusicBrainz URL")?;
+        return Ok(match target {
+            MusicBrainzTarget::Release(id) => (id, EntityType::Release),
+            MusicBrainzTarget::ReleaseGroup(id) => (id, EntityType::ReleaseGroup),
+        });
     }
 
     if let Some(rel_id) = &cli.release_id {
@@ -91,7 +95,7 @@ async fn main() -> Result<()> {
     let output_path = cli.output.map(|p| {
         let p_str = p.to_string_lossy();
         if p_str.starts_with('~') {
-            libactions::paths::expand_path(&p_str)
+            datamile_fs::expand_path(&p_str)
         } else {
             p
         }

@@ -8,7 +8,7 @@ from pathlib import Path
 import lyricsgenius
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lock_fields import TrackFields, read_info_number
+from action_support import TrackFields, read_info_number, sanitize_filename
 
 def clean_genius_lyrics(lyrics, title):
     if not lyrics:
@@ -36,9 +36,6 @@ def clean_genius_lyrics(lyrics, title):
     cleaned = cleaned.strip()
 
     return cleaned
-
-def sanitize_filename(name):
-    return re.sub(r'[<>:"/\\|?*]', '_', name)
 
 
 def get_album_lyrics(target_dir, access_token, mpd_file):

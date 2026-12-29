@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 import sys
 import json
-import re
 import argparse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lock_fields import TrackFields, read_info_number, read_scalar_tag
-
-
-def sanitize_filename(name):
-    return re.sub(r'[<>:"/\\|?*]', '_', name)
+from action_support import (
+    TrackFields,
+    read_info_number,
+    read_scalar_tag,
+    sanitize_filename,
+)
 
 
 def process_album(target_dir, auto_apply):
@@ -120,14 +120,15 @@ def process_album(target_dir, auto_apply):
         print(f"   \033[34m~ {task['old_name']} -> {task['new_name']}\033[0m")
 
     if not auto_apply:
+        sys.stdout.write("\n\033[1;35mApply changes? [y/N]: \033[0m")
+        sys.stdout.flush()
         try:
-            sys.stdout.write("\n\033[1;35mApply changes? [y/N]: \033[0m")
-            sys.stdout.flush()
             with open("/dev/tty", "r") as tty:
                 ans = tty.readline().strip().lower()
-            if ans not in ("y", "yes"):
-                return True
-        except Exception:
+        except OSError as error:
+            print(f"\033[31mError: could not read /dev/tty: {error}\033[0m")
+            return False
+        if ans not in ("y", "yes"):
             return True
 
     staged = []

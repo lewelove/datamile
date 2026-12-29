@@ -1,63 +1,23 @@
-use std::time::Duration;
-
-use anyhow::{Context, Result};
-use reqwest::Client;
+use anyhow::Result;
+use libactions::musicbrainz::{MusicBrainzClient, MusicBrainzTarget};
 use serde_json::Value;
 
 use crate::models::{AlbumData, Track};
 
-pub enum MbTargetUrl {
-    Release(String),
-    ReleaseGroup(String),
-}
-
-#[must_use]
-pub fn parse_musicbrainz_url(opts: &str) -> Option<MbTargetUrl> {
-    let url = opts.trim();
-    if let Some(id_str) = url.split("musicbrainz.org/release-group/").nth(1) {
-        let id = extract_mbid(id_str)?;
-        return Some(MbTargetUrl::ReleaseGroup(id));
-    }
-    if let Some(id_str) = url.split("musicbrainz.org/release/").nth(1) {
-        let id = extract_mbid(id_str)?;
-        return Some(MbTargetUrl::Release(id));
-    }
-    None
-}
-
-fn extract_mbid(s: &str) -> Option<String> {
-    let clean = s
-        .split('/')
-        .next()
-        .unwrap_or(s)
-        .split('?')
-        .next()
-        .unwrap_or(s)
-        .split('#')
-        .next()
-        .unwrap_or(s)
-        .trim();
-    if clean.is_empty() {
-        None
-    } else {
-        Some(clean.to_string())
-    }
-}
+/// The collect program makes one `MusicBrainz` request per call.
+const RETRY_BUDGET: usize = 0;
 
 pub async fn execute_musicbrainz(
-    target: MbTargetUrl,
+    target: MusicBrainzTarget,
     data: &mut AlbumData,
 ) -> Result<()> {
-    let client = Client::builder()
-        .user_agent("Datamile/0.1.0 https://github.com/lewelove/datamile")
-        .build()
-        .context("Failed to build HTTP client")?;
+    let client = MusicBrainzClient::new()?;
 
     match target {
-        MbTargetUrl::Release(release_mbid) => {
+        MusicBrainzTarget::Release(release_mbid) => {
             fetch_and_fill_release(&client, &release_mbid, data).await?;
         }
-        MbTargetUrl::ReleaseGroup(rg_mbid) => {
+        MusicBrainzTarget::ReleaseGroup(rg_mbid) => {
             fetch_and_fill_release_group(&client, &rg_mbid, data).await?;
         }
     }
@@ -66,14 +26,11 @@ pub async fn execute_musicbrainz(
 }
 
 async fn fetch_and_fill_release(
-    client: &Client,
+    client: &MusicBrainzClient,
     release_mbid: &str,
     data: &mut AlbumData,
 ) -> Result<()> {
-    let release_url = format!(
-        "https://musicbrainz.org/ws/2/release/{release_mbid}?inc=recordings+artist-credits+labels+discids+isrcs+media+release-groups+genres+tags+ratings+aliases+annotation+url-rels&fmt=json"
-    );
-    let release_val = fetch_json(client, &release_url).await?;
+    let release_val = client.fetch_release(release_mbid, RETRY_BUDGET).await?;
 
     fill_from_mb_release(&release_val, data);
 
@@ -82,32 +39,21 @@ async fn fetch_and_fill_release(
             .get("release-group")
             .and_then(|rg| rg.get("id"))
             .and_then(Value::as_str)
+        && let Ok(rg_val) = client.fetch_release_group(rg_id, RETRY_BUDGET).await
+        && let Some(first_date) = rg_val.get("first-release-date").and_then(Value::as_str)
     {
-        tokio::time::sleep(Duration::from_millis(1050)).await;
-
-        let rg_url = format!(
-            "https://musicbrainz.org/ws/2/release-group/{rg_id}?inc=artists+ratings+genres+tags+aliases+annotation+url-rels&fmt=json"
-        );
-        if let Ok(rg_val) = fetch_json(client, &rg_url).await
-            && let Some(first_date) =
-                rg_val.get("first-release-date").and_then(Value::as_str)
-        {
-            data.date = first_date.to_string();
-        }
+        data.date = first_date.to_string();
     }
 
     Ok(())
 }
 
 async fn fetch_and_fill_release_group(
-    client: &Client,
+    client: &MusicBrainzClient,
     rg_mbid: &str,
     data: &mut AlbumData,
 ) -> Result<()> {
-    let rg_url = format!(
-        "https://musicbrainz.org/ws/2/release-group/{rg_mbid}?inc=artists+ratings+genres+tags+aliases+annotation+url-rels&fmt=json"
-    );
-    let rg_val = fetch_json(client, &rg_url).await?;
+    let rg_val = client.fetch_release_group(rg_mbid, RETRY_BUDGET).await?;
 
     data.album = rg_val
         .get("title")
@@ -122,9 +68,7 @@ async fn fetch_and_fill_release_group(
         .unwrap_or("")
         .to_string();
 
-    tokio::time::sleep(Duration::from_millis(1050)).await;
-
-    let all_releases = browse_all_releases(client, rg_mbid).await?;
+    let all_releases = client.browse_all_releases(rg_mbid, RETRY_BUDGET).await?;
 
     if let Some(releases_arr) = all_releases.as_array()
         && let Some(best_release) = select_best_release(releases_arr)
@@ -139,45 +83,6 @@ async fn fetch_and_fill_release_group(
     }
 
     Ok(())
-}
-
-async fn browse_all_releases(client: &Client, rg_mbid: &str) -> Result<Value> {
-    let mut all_releases = Vec::new();
-    let mut offset = 0;
-    let limit = 100;
-
-    loop {
-        let browse_url = format!(
-            "https://musicbrainz.org/ws/2/release?release-group={rg_mbid}&inc=media+recordings+artist-credits+labels+discids+isrcs+release-groups+genres+tags+ratings+aliases&limit={limit}&offset={offset}&fmt=json"
-        );
-
-        let page_val = fetch_json(client, &browse_url).await?;
-        let total_count = page_val
-            .get("release-count")
-            .and_then(Value::as_u64)
-            .and_then(|c| usize::try_from(c).ok())
-            .unwrap_or(0);
-
-        let Some(releases) = page_val.get("releases").and_then(Value::as_array) else {
-            break;
-        };
-
-        if releases.is_empty() {
-            break;
-        }
-
-        let page_len = releases.len();
-        all_releases.extend(releases.clone());
-        offset += page_len;
-
-        if offset >= total_count {
-            break;
-        }
-
-        tokio::time::sleep(Duration::from_millis(1050)).await;
-    }
-
-    Ok(Value::Array(all_releases))
 }
 
 fn select_best_release(releases: &[Value]) -> Option<&Value> {
@@ -292,20 +197,4 @@ pub fn format_mb_artist_credits(val: Option<&Value>) -> String {
         out.push_str(join);
     }
     out.trim().to_string()
-}
-
-async fn fetch_json(client: &Client, url: &str) -> Result<Value> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .context(format!("Failed request to {url}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        anyhow::bail!("MusicBrainz request to {url} returned status {status}");
-    }
-
-    let val = resp.json().await.context("Failed to parse JSON response")?;
-    Ok(val)
 }

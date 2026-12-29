@@ -17,7 +17,10 @@ setup and the `Change gate`.
   domain. It records the design range it covers, states the problem in the code
   that exists now, and gives the chosen move toward the design,
   change-specific decisions, test seams, and out of scope. It points at the
-  design sections it moves instead of copying the model.
+  design sections it moves instead of copying the model. A spec is not limited
+  to a design range change. A code or standards fix that needs no design
+  decision carries `design range: none`, states the problem in the current
+  code, and gives the chosen move without a design edit.
 - `tickets/` is a local Git-ignored folder holding the `/to-tickets` work set
   for one or more selected specs: one file per vertical slice, numbered from
   `01` in dependency order.
@@ -42,8 +45,10 @@ The normal flow moves in one direction:
    checks them.
 8. Landed code becomes the new starting point.
 
-Design is the target. The spec states the move from present code to the pinned
-design. Tickets drive code changes and review.
+Design is the target. A spec states the move from present code to the pinned
+design or from present code to an already settled design and standards target.
+Tickets drive code changes and review. A spec with `design range: none` covers
+a problem in current code that needs no design decision and no design edit.
 
 - Modeling the future: update the target design document under `design/` for
   the target state. Edit the design worktree directly.
@@ -52,14 +57,19 @@ design. Tickets drive code changes and review.
   changed fact names or touches. Blockers return to design. Notes feed the
   spec or code. After a blocker fix, a closure review checks the closed
   blockers and the fix diff only.
-- `/to-spec` synthesizes the pinned design range and the codebase in its present
-  state into `specs/<change>.md`. It does not interview. The pinned range runs
-  from the last design commit a spec covered to the pinned head. The spec
-  records that range as `design range: <base>..<head>`, is written once against
-  the present state, may name target terms the glossary lacks, and maps them to
-  the current terms. Every addition, change, and removal in the range belongs
-  to a spec. When a range yields more than one spec, they share the range and
-  each covers its own domain.
+- `/to-spec` synthesizes a design range and the codebase in its present state
+  into `specs/<change>.md`. It does not interview. The pinned range runs from
+  the last design commit a spec covered to the pinned head. The spec records
+  that range as `design range: <base>..<head>`, is written once against the
+  present state, may name target terms the glossary lacks, and maps them to the
+  current terms. Every addition, change, and removal in the range belongs to a
+  spec. When a range yields more than one spec, they share the range and each
+  covers its own domain.
+- `/to-spec` also writes a spec with `design range: none` when the change
+  repairs code against the existing design, ADRs, or `CODING_STANDARDS.md` and
+  needs no design decision. That spec describes the problem in the code that
+  exists now and the chosen move. It needs no design edit and no pinned design
+  range. Standards-only specs can sit beside specs that cover a design range.
 - A rule deleted by the design diff orders a removal inside the spec's scope. A
   value the design never stated does not order a change.
 - `/to-tickets`: the user selects one or more specs under `specs/` and runs

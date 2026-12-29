@@ -175,6 +175,10 @@ tests above do not see them.
 - Run `git worktree remove <name>` to drop a worktree and keep its branch.
 - A finding is not a spec. Put a durable design decision in `design/` or
   `docs/adr/`, and a change decision in its change spec.
+- A spec is not limited to a design range change. A code or standards fix that
+  needs no design decision uses `design range: none` in its spec. That spec
+  states the problem in the current code and the chosen move without a design
+  edit.
 
 ## Agent skills
 

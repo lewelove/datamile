@@ -1,6 +1,6 @@
 # Update pass
 
-Owns: Update pass scope, changed-only Logic evaluation, facet value hook pass, and atomic publish.
+Owns: Update pass scope, changed-only Logic evaluation, facet value hook pass, atomic publish, and the Update output.
 Code homes: crates/datamile-domain, crates/datamile-server
 
 An Update pass compiles dirty and new Entities, evaluates Logic for them, and
@@ -8,9 +8,12 @@ publishes one new Entity index. Only one Update pass runs at a time.
 
 ## Scope and evaluation
 
-Discovery from the Lua Media declarations defines the complete root set. A
-pass scope is one of three kinds: all roots, a set of Entity keys, or a
-removal scope over vanished and affected directories.
+Discovery from the Lua Media declarations defines the complete root set. The
+scope type is `UpdateScope`. A pass scope is one of three kinds:
+`UpdateScope::All`, `UpdateScope::Entities` over Entity keys, or
+`UpdateScope::Removal` over vanished directories. `ForceMode::Preserve`
+checks state entries and compiles only dirty roots. `ForceMode::Force`
+compiles every root.
 
 A pass runs Discovery and Compile for its requested scope. The pass evaluates
 Logic for every Entity root it compiled, that is, every dirty or new root.
@@ -71,14 +74,14 @@ the one **Update output** owner. It owns the `UpdateEvent` text and log
 level, the `UpdateSink` trait, the `LogSink` and `FanOutSink` types, and the
 `encode_line` function. The CLI and the daemon use these items directly. They
 provide only the destination adapters that move text or JSON lines out of
-the process.
+the process. The CLI decodes wire lines into the shared `UpdateEvent` type.
 
 ```rust
 pub trait UpdateSink: Send + Sync {
     fn event(&self, event: &UpdateEvent);
 }
 
-pub fn encode_line(event: &UpdateEvent) -> Option<String>;
+pub fn encode_line(event: &UpdateEvent) -> String;
 ```
 
 `UpdateSink` has one method. An **Update sink** is one receiver of Update
@@ -86,25 +89,41 @@ events, such as the daemon log, one control stream, one HTTP stream, or the
 CLI log. A sink handles a failed destination alone. It never fails the Update
 pass and never stops another sink.
 
-`LogSink` writes event text through the logger at the event level. `Failed`
-uses error, `Unchanged` uses debug, and every other event uses info. The text
-is the event `Display` text. For example:
+`LogSink` writes event text through the `log` facade at the event level.
+`Failed` uses error, `Unchanged` uses debug, and every other event uses info.
+The logger filter decides which lines appear. At the default info filter,
+`Unchanged` lines do not appear. The text is the event `Display` text:
+
+| Event | `Display` text |
+| --- | --- |
+| `Started` | `Verifying {discovered} roots ({dirty} dirty)...` |
+| `Added` | `Added {media_type} '{id}' ({dir})` |
+| `Updated` | `Updated {media_type} '{id}' ({dir})` |
+| `Unchanged` | `Unchanged {media_type} '{id}' ({dir})` |
+| `Removed` | `Removed {media_type} ({dir})` |
+| `Failed` with `dir` | `Failed {media_type} ({dir}): {error}` |
+| `Failed` without `dir` | `Failed {media_type}: {error}` |
+| `Finished` | `Finished: {discovered} discovered, {added} added, {updated} updated, {unchanged} unchanged, {removed} removed, {failed} failed.` |
+
+For example:
 
 ```text
 Verifying 12 roots (2 dirty)...
 Added album 'Aphex Twin - SAW 85-92' (/music/SAW 85-92)
-Finished: 12 discovered, 1 added, 0 updated, 11 unchanged, 0 removed, 0 failed.
+Failed album (/music/Broken): bad hook
+Finished: 12 discovered, 1 added, 0 updated, 10 unchanged, 0 removed, 1 failed.
 ```
 
-`encode_line` returns the JSON line text for the event object shape from
-`wire/system.md`. For example:
+A failure before a pass starts has `media_type` `-` and no `dir`, so its
+`Display` text is `Failed -: <error>`.
+
+`encode_line` returns the one JSON line text for the event object shape from
+`wire/system.md`. Every Update event produces exactly one line, and the line
+has no newline. For example:
 
 ```json
 {"event":"added","media_type":"album","id":"Aphex Twin - SAW 85-92","dir":"/music/SAW 85-92"}
 ```
-
-When `encode_line` returns none, that JSON-line sink drops only that event.
-Every other sink still receives it, and the pass continues.
 
 `FanOutSink` sends each event to every sink in its list in order. Each daemon
 pass uses one **Update output** with the daemon log sink and one stream sink
@@ -117,6 +136,9 @@ one `LogSink` line to the daemon log, one JSON line to each attached HTTP or
 control stream, and one `LogSink` line to the CLI log. Every path that emits
 Update events uses this owner, including failure events sent before a pass
 starts. No path formats or serializes an Update event on its own.
+
+Update progress and per-Entity compile failures are carried as Update
+events. A per-Entity compile failure is one `Failed` event for that Entity.
 
 ## Boundaries
 

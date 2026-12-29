@@ -119,8 +119,7 @@ Request body:
 
 The handler answers 200 with `Content-Type:
 application/x-ndjson; charset=utf-8` and streams one JSON event per line
-for the pass. The body is the update event stream described below. The wire
-carries Update event objects, not rendered log text.
+for the pass. The body is the update event stream described below.
 
 ### `POST /api/reload`
 
@@ -169,11 +168,9 @@ revision, sends `CONFIG_UPDATE` to every socket, and answers 200
 
 ## Update request stream
 
-Every Update event goes through the daemon Update output
-(`engine/update.md`). The daemon log receives every event. Each attached HTTP
-or control request is one Update sink and receives the same events as JSON
-lines. Each event line is the output of the shared `encode_line` function
-(`engine/update.md`), so every stream sees the same line text.
+The daemon Update output (`engine/update.md`) attaches one Update sink to
+each HTTP or control request stream. Each attached stream receives every
+Update event as one JSON line from `encode_line`.
 
 An update pass processes one request at a time in a single task. An HTTP
 request or a control-socket `update` request submits an all scope. The
@@ -205,15 +202,30 @@ Each event is one JSON line tagged by `event`:
 | `failed` | `media_type`, `dir` or null, `error` |
 | `finished` | `discovered`, `added`, `updated`, `unchanged`, `removed`, `failed` |
 
-- `finished` closes every pass, including a failure. A failed pass sends
-  a `failed` line then a `finished` line with counts and `failed: 1` for
-  every attached stream. A failure that happens before a pass starts sends
-  `{"event":"failed","media_type":"-","dir":null,"error":"<error>"}`
-  then a zero-count `finished` line with `failed: 1`.
+- A pass that starts sends `started` first. The stream sends events in pass
+  emission order. `finished` is last.
+- Each per-Entity failure emits one `failed` event with that Entity's
+  `media_type`. Its `dir` is the Entity dir when one exists, else null.
+- A failure that stops the pass before it produces a result emits one `failed`
+  event with `media_type: "-"`, `dir: null`, and the error. A failure before a
+  pass starts sends the same event.
+- `finished` closes every pass, including a failure. `finished.discovered`
+  equals `started.discovered` when a pass started, else zero.
+  `finished.added`, `updated`, `unchanged`, `removed`, and `failed` equal the
+  number of matching event lines in the stream.
 - A stream whose consumer stops reading is detached and ends.
 - A request whose integer `jobs` is out of range joins no pending request,
   changes no pending field, and starts no pass. Its stream receives the failure
-  lines above: `failed` then a zero-count `finished` with `failed: 1`.
+  lines above: `failed` then `finished` with all counts zero except `failed: 1`.
+
+For example, a pass with two failed Entities sends:
+
+```json
+{"event":"started","discovered":2,"dirty":2}
+{"event":"failed","media_type":"album","dir":"/music/A","error":"bad hook"}
+{"event":"failed","media_type":"album","dir":"/music/B","error":"bad hook"}
+{"event":"finished","discovered":2,"added":0,"updated":0,"unchanged":0,"removed":0,"failed":2}
+```
 
 When a pass changes the index or a Facet value list, the server advances
 the revision and publishes the socket update frames; see `wire/ws.md`.

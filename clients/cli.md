@@ -119,8 +119,10 @@ pass checks each root against its state entry and compiles only dirty roots.
   `config_path`, and the daemon fails naming both paths when it differs from
   its committed configuration path. Without the flag, the daemon uses its
   committed configuration. The command reads the NDJSON Update event stream
-  from the socket, decodes each line as an Update event, and passes the event
-  to its Update sink (`engine/update.md`).
+  from the socket and decodes each line with the shared `UpdateEvent` type
+  (`engine/update.md`). A line that is not a valid error object from
+  `wire/control.md` or a valid Update event fails the command. The command
+  reads no line after `finished`. It passes each event to its Update sink.
 - A daemon error object `{"ok": false, "error": "<error>"}` prints
   `Error: <error>` and exits 1. It starts no event stream and gets no
   missing-`finished` error.
@@ -136,10 +138,10 @@ A stream that ends without `finished` fails
 
 Offline and online passes use the same Update output owner
 (`engine/update.md`). Each event writes one `Display` line through the logger
-to stderr at its event level. `-v` adds `Unchanged` lines. `--silent` writes
-no event lines. The command writes no stdout for update. It runs to `finished`
-even when a log write fails. The command exits 0 when the pass reports no
-failure and 1 otherwise.
+to stderr at its event level. `-v` adds `Unchanged` lines. `--silent` turns
+off all logging, including event lines. The command writes no stdout for
+update. It runs to `finished` even when a log write fails. The command exits
+0 when the pass reports no failure and 1 otherwise.
 
 ## `datamile interface`
 

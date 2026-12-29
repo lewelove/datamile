@@ -9,7 +9,7 @@ script, or the CLI talks to it.
 | View | `/api/view` | [view.md](view.md) |
 | Actions | `/api/x` | [x.md](x.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
-| System | `/api/update`, `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
+| System | `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |
 
 Playback state arrives in the WebSocket `SESSIONS` frame, and playback changes
@@ -85,7 +85,6 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 - A time is seconds as a number.
 - A missing optional field is absent, not `null`, unless the page says
   otherwise.
-- An NDJSON stream sends one JSON object per line, each ending with `\n`.
 
 ## The Entity index
 

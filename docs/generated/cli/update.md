@@ -1,61 +1,35 @@
 # `datamile update`
 
 ```text
-datamile update [--force] [-j <N>]
+datamile update [--config <DIR>] [--force] [-j|--jobs <N>]
 ```
 
-Runs one Update pass: discovery, then an incremental Compile over every
-discovered root. It prints one line per event.
+Runs one Update pass over every discovered root. It writes one Update event
+line per event to standard error and writes no standard output.
 
 ## Arguments
 
 | Argument | Meaning |
 | --- | --- |
+| `--config <DIR>` | Configuration directory. With a live Daemon, the value must match the committed configuration path. |
 | `--force` | Recompile every root Entity, even a clean one. |
-| `-j <N>`, `--jobs <N>` | Number of compile workers. Default: `compiler.jobs`, or the available parallelism when that is unset. |
+| `-j <N>`, `--jobs <N>` | Number of compile workers. A present value overrides `compiler.jobs`. An omitted value uses `compiler.jobs`, else the available parallelism. |
 
-## Daemon or standalone
+A non-integer or out-of-range `--jobs` value fails with the job error from the
+configuration rules before the instance lock or the network request. Offline
+and online runs report the same error for the same value.
 
-The command tries the instance lock first.
+## Logging
 
-### A free lock
-
-No Daemon is running. The command takes the lock and runs the pass in its own
-process:
-
-1. Load the configuration and run discovery.
-2. Run the pass over the discovered root Entities.
-3. Print `Started`, an event line for each Compile that produces one, and
-   `Finished`.
-4. Release the lock.
-
-A discovery failure stops the command before the pass, with exit `1`.
-
-The command holds the lock for the whole pass, so a Daemon cannot start halfway
-through.
-
-### A held lock
-
-A Daemon is live. The command asks it for the pass:
-
-1. Load the configuration only. Discovery walks a library the Daemon already
-   knows.
-2. Compare the Daemon identity at `/api/identity`.
-3. Post the request to `/api/update`.
-4. Print every event of the stream, and take the counts from `Finished`.
-
-A stream that ends without `Finished` is an error. A dropped final event must
-never turn a failure into a success.
-
-A discovery failure through a Daemon becomes a `Failed` event, and the rest of
-the pass continues.
-
-## Output
+The command and the Daemon call one shared Update event logger. Each event has
+one text and one level on both paths. Each process logger filter decides which
+lines appear, so the CLI and the Daemon filter their own output.
 
 | Level | Lines |
 | --- | --- |
-| info | `Started`, `Added`, `Updated`, `Removed`, `Failed`, `Finished` |
+| info | `Started`, `Added`, `Updated`, `Removed`, `Finished` |
 | debug (`-v`) | the same, plus `Unchanged` |
+| error | `Failed` |
 
 ```text
 Verifying 12 roots (2 dirty)...
@@ -63,18 +37,55 @@ Added album 'Aphex Twin - SAW 85-92' (/music/SAW 85-92)
 Finished: 12 discovered, 1 added, 0 updated, 11 unchanged, 0 removed, 0 failed.
 ```
 
-`--silent` prints nothing. The exit code still reports the result.
+`-v` shows `Unchanged` lines. `--silent` turns off all logging, including
+Update event lines, and still reports the exit status. A logging write failure
+does not stop the pass.
+
+## Online and offline paths
+
+The command connects to the local control socket first.
+
+### Online
+
+When the control socket answers, the command sends one `update` request on a
+fresh control connection. The request carries the CLI version and the optional
+`--jobs` value. An explicit `--config` sends its resolved configuration path;
+the Daemon refuses a path that differs from its committed configuration path.
+
+The Daemon sends one Update event JSON line per event, ending with `finished`,
+then closes the connection. The CLI decodes each line as an error object or the
+shared Update event type and logs each event with the shared logger.
+
+- A Daemon error object prints `Error: <error>` and exits `1`. No event stream
+  starts.
+- An unreadable line, a line after `finished`, or a stream that ends without
+  `finished` fails the command.
+- A failure after the pass starts arrives through Update events and the exit
+  status.
+
+### Offline
+
+When the control socket cannot be reached and the instance lock is free, the
+command takes the lock, loads the configuration and discovery, and runs the
+pass in its own process. It calls the same Update event logger for every local
+event.
+
+A failure before the pass starts writes `Error: <error>` and exits `1`. A
+failure after the pass starts arrives through Update events and the exit
+status.
+
+When the instance lock is held and the control socket does not answer, the
+error names the instance lock and the control socket.
 
 ## Exit codes
 
 | Code | When |
 | --- | --- |
-| `0` | The pass finished and `failed` is `0`. |
-| `1` | The pass reported at least one failure, or the command failed. |
+| `0` | The pass reached `Finished` and its `failed` count is `0`. |
+| `1` | The `failed` count is greater than `0`, or the command failed before the pass started. |
 | `2` | The arguments did not parse. |
 
-The status comes from the `failed` count of the pass, never from the number of
-lines received. A failure exits `1` even under `--silent`.
+The status comes from the `failed` count of the pass.
 
 ## Dirty rules
 

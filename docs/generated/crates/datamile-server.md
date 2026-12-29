@@ -1,7 +1,7 @@
 # `datamile-server`
 
 The daemon: the HTTP and WebSocket API, the entity index, the Lua actor thread,
-the update queue, and the watcher. The crate depends on `datamile-fs`,
+the update pass slot, and the watcher. The crate depends on `datamile-fs`,
 `datamile-images`, `datamile-lock`, `datamile-logic`, `datamile-domain`, and
 `datamile-mpd`.
 
@@ -199,28 +199,19 @@ The stop signal every long-lived task listens to.
 
 The type implements `Default`, so a test can build one and never request a stop.
 
-## Update requests
+## Update passes
 
-```rust
-pub struct UpdateRequest {
-    pub force: bool,
-    pub jobs: Option<usize>,
-}
+The server owns one update pass slot. A waiting pass takes the slot in arrival
+order, and a pass holds the server commit gate read side for its life. Startup
+and watcher passes log every Update event through the shared domain logger. A
+control `update` request logs every event and forwards each encoded JSON line
+to its connection. A client that stops reading loses its connection while the
+pass continues and logs every event.
 
-impl UpdateRequest {
-    pub fn new(force: ForceMode, jobs: Option<usize>) -> Self;
-}
-```
-
-One update request, as the HTTP API and the CLI send it.
-
-- The body is closed: `force` and `jobs` are the only fields. An unknown
-  field fails 422 naming the field.
-- The request covers every discovered root.
-- `force` asks for a recompile of every root, even a clean one. Without it,
-  only dirty roots compile.
-- `jobs` overrides the configured worker count for the pass.
-- `new` builds one request and maps `force` to the wire boolean.
+The server indexes each pass result, emits one `Failed` event for every Entity
+failure and for a pass-stopping failure, and ends every started stream with
+`Finished`. A path conflict fails the whole pass and keeps the previous Entity
+index active.
 
 ## The action API
 
@@ -264,7 +255,6 @@ The crate re-exports the types a caller needs to drive it:
 | `XRequest`, `XResponse` | this crate's action API |
 | `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
 | `ShutdownSignal` | this crate's state |
-| `UpdateRequest` | this crate's update queue |
 
 A caller that builds a daemon needs only `datamile-server` and its re-exports.
 

@@ -105,6 +105,14 @@ Running each **Media root**'s selection rule over its **Init** directory to find
 A full **Discovery** followed by incremental **Compile** over **Dirty** **Entities**.
 _Avoid_: pass (unqualified), sync
 
+**Update event**:
+One typed progress record of an **Update pass**. It is `started`, `added`, `updated`, `unchanged`, `removed`, `failed`, or `finished`. It has one `Display` text and one JSON object line. The shared domain functions `log_event` and `encode_line` own its log text and wire line.
+_Avoid_: update frame, progress line
+
+**Update log**:
+The stderr log stream of **Update events**. `failed` writes at error level, `unchanged` at debug level, and every other event at info level. The CLI and the **Daemon** use the same text and level for each event, and each process logger filter selects the visible lines.
+_Avoid_: update output, update stdout
+
 **State entry**:
 Per-**Entity** cached file fingerprints used to detect whether an **Entity** is **Dirty** without recompiling it.
 
@@ -223,6 +231,7 @@ Trailing command arguments passed verbatim to an **Action** inside its **Action 
 - An **Image** compiles to an **Image master** named by its **Image address**; the **Daemon** serves **Derivatives** from that master
 - A **Logic manifest** defines **Filters**, **Facets**, **Orders**, and **Presets**
 - An **Update pass** checks **State entries** to find **Dirty** **Entities**, runs **Compile**, records **State entries**, and updates the **External index**
+- An **Update pass** sends its progress as **Update events** through one callback
 - The **Daemon** then ingests the changed **Locks** into the **Entity index** and broadcasts them
 - The **Daemon** builds a **Session** from the last MPD sample and the **Entity index**, and sends it in a `SESSIONS` or `SESSIONS_DELTA` frame
 - A **Playback Action** reads or changes the **Session** through `d.mpd`

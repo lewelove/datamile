@@ -247,14 +247,15 @@ impl DiscoveredStandalone {
     pub fn run_update(
         &self,
         force: ForceMode,
-        jobs: Option<usize>,
-        sink: &dyn UpdateSink,
+        jobs: Option<i64>,
+        on_event: &dyn Fn(&UpdateEvent),
     ) -> anyhow::Result<PassResult>;
 }
 ```
 
-Runs one local update pass over the discovered roots. It emits the closing
-`Finished` event too, so a CLI reads the counts from one place.
+Runs one local update pass over the discovered roots and calls the callback
+for every Update event. It emits the closing `Finished` event too, so a CLI
+reads the counts from one place.
 
 ## Compile
 
@@ -462,15 +463,6 @@ impl MediaEngine {
         indexed: &BTreeSet<EntityKey>,
         vm: &MediaVm,
     ) -> anyhow::Result<WatchOutcome>;
-    pub fn run_discovered(
-        &self,
-        state: &MediaState,
-        discovery: &Discovery,
-        scope: &UpdateScope,
-        force: ForceMode,
-        jobs: Option<usize>,
-        sink: &dyn UpdateSink,
-    ) -> anyhow::Result<PassOutcome>;
 }
 ```
 
@@ -500,9 +492,6 @@ evaluation pass.
 - `extra_watch_dirs` returns `(recursive, non-recursive)` extra targets: the
   parent directories of external dependencies. Nothing is recursive today.
 - `resolve_watch` turns one batch of filesystem events into a typed outcome.
-- `run_discovered` runs one synchronous pass. It compiles and records state,
-  and touches no entity index. It emits `Started` and leaves `Finished` to the
-  caller.
 
 ### `ConfigSnapshot`
 
@@ -630,12 +619,6 @@ pub enum ForceMode {
     Preserve,
 }
 
-pub enum RootChange {
-    Added,
-    Updated,
-    Unchanged,
-}
-
 pub enum UpdateScope {
     All,
     Removal { paths: HashSet<PathBuf> },
@@ -645,20 +628,9 @@ pub enum UpdateScope {
 
 - `ForceMode::Force` recompiles every root. `Preserve` compiles only dirty
   roots. `From<bool>` maps `true` to `Force`.
-- `RootChange` is how a pass classified one root.
 - `UpdateScope` is what a pass covers: every root, a removal scope over
-  vanished and affected directories, or explicit Entity keys.
-
-```rust
-impl UpdateScope {
-    pub fn merge(&mut self, other: Self);
-}
-```
-
-Coalesces a queued request into this one. The result is the narrowest scope
-that covers both. An all scope absorbs every other scope. Two removal scopes
-union their directories, and two Entity scopes union their keys. A removal
-scope mixed with an Entity scope widens to `All`.
+  vanished and affected directories, or explicit Entity keys. A removal scope
+  reports zero `discovered` and zero `dirty` roots.
 
 ```rust
 pub struct PassResult {
@@ -674,30 +646,54 @@ impl PassResult {
     pub const fn ok(&self) -> bool;
 }
 
+pub enum PassCompletion {
+    Complete,
+    Aborted,
+}
+
 pub struct PassOutcome {
     pub result: PassResult,
+    pub completion: PassCompletion,
     pub changed: BTreeSet<EntityKey>,
     pub removed: Vec<EntityKey>,
-    /* the compiled roots and the previously known keys are crate-private */
+    /* the compiled roots are crate-private */
 }
 ```
 
 `ok` is true when `failed` is zero. A command exit status comes from this field,
 never from counting received lines.
 
+`completion` is `Aborted` when a failure stopped the pass after it emitted
+`Started`. The caller emits `Finished` for the result counts and ingests
+nothing.
+
 `changed` holds the entities whose lock bytes changed or that are new. Only
 these are broadcast, so a re-verified root stays quiet for clients.
 
+### `run_update`
+
 ```rust
-impl PassOutcome {
-    pub fn compiled_keys(&self) -> impl Iterator<Item = EntityKey> + '_;
-    pub fn classification(&self, key: &EntityKey) -> RootChange;
-}
+pub fn run_update(
+    shared: &Arc<MediaShared>,
+    state: &MediaState,
+    discovery: &Discovery,
+    scope: &UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> anyhow::Result<PassOutcome>;
 ```
 
-`classification` reports `Added` for a key the pass did not know from the
-previous state entries, `Updated` when the lock bytes changed, and `Unchanged`
-otherwise.
+Runs one pass over an already discovered root set. The pass emits `Started`
+first, then one root outcome per root in scope in discovery order, including
+root failures, then `Removed` events ordered by Media type and Entity dir. The
+caller emits `Finished` after any Entity index ingest work.
+
+`started.discovered` is the number of roots in scope and `started.dirty` is the
+number selected to compile. A clean root emits `Unchanged`.
+
+A failure that stops the pass after `Started` emits one `Failed` event with
+media type `-`, no dir, and the error, then returns an aborted outcome.
 
 ### `run_local`
 
@@ -705,8 +701,8 @@ otherwise.
 pub fn run_local(
     shared: &Arc<MediaShared>,
     force: ForceMode,
-    jobs: Option<usize>,
-    sink: &dyn UpdateSink,
+    jobs: Option<i64>,
+    on_event: &dyn Fn(&UpdateEvent),
 ) -> anyhow::Result<PassResult>;
 ```
 
@@ -717,10 +713,9 @@ from `MediaEngine::shared`.
 The config was loaded moments ago and a load rejects any discovery failure, so
 the roots it found are the whole picture. The call reuses them, so `init.lua`
 runs once and the library is walked once. The pass covers every discovered
-root and emits `Started` and `Finished`, so a CLI reads the counts from the sink
-and from the return value.
+root and emits `Started` and `Finished`.
 
-### Events
+### Events and shared output functions
 
 ```rust
 pub enum UpdateEvent {
@@ -739,26 +734,29 @@ pub enum UpdateEvent {
         failed: usize,
     },
 }
+
+pub fn emit_finished(on_event: &dyn Fn(&UpdateEvent), result: &PassResult);
+pub fn emit_whole_pass_failure(
+    on_event: &dyn Fn(&UpdateEvent),
+    result: &mut PassResult,
+    error: &str,
+);
+
+pub fn log_event(event: &UpdateEvent);
+pub fn encode_line(event: &UpdateEvent) -> String;
 ```
 
 One typed line of a pass. The JSON form tags each event with `event` in snake
-case, so the HTTP stream and the CLI read the same shape.
+case, so the control stream and the CLI read the same shape.
 
 `Display` renders the human line, for example
 `Added album 'saw-85-92' (/music/.../saw-85-92)`.
 
-### Sinks
-
-```rust
-pub trait UpdateSink: Send + Sync {
-    fn event(&self, event: &UpdateEvent);
-}
-
-pub struct LogSink;
-```
-
-A sink receives every event of a pass. `LogSink` writes a failure at error
-level, an unchanged root at debug level, and everything else at info level.
+`log_event` writes the event through the `log` facade. `Failed` uses error,
+`Unchanged` uses debug, and every other event uses info. `encode_line` returns
+one JSON line without a trailing newline. `emit_finished` and
+`emit_whole_pass_failure` share the closing and whole-pass failure events
+between the CLI and the server.
 
 ## The watcher
 

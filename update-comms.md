@@ -1,6 +1,6 @@
 # update-comms
 
-design range: 7cb1a4f97f9994728bcac8a41e3e85f2e3a6261b..5dfaea348deb51e7dd24aaff8e3141959bbc03a6
+design range: 7cb1a4f97f9994728bcac8a41e3e85f2e3a6261b..0587ba3643f310cf6c7b55eae3d1a0dcfaba84ec
 Triage: ready-for-agent
 
 ## Problem Statement
@@ -78,19 +78,19 @@ Passes run one at a time and wait in arrival order. A pass emits one root outcom
 - The pass no longer emits events during parallel compile. It collects compile outcomes, restores discovery order, and emits the root outcome events in that order before state recording proceeds. The state record step emits removal and record failure events through the same callback.
 - The domain pass leaves `Finished` to the caller that owns index ingest. The server callback emits refused upsert events and then `Finished` with final counts. The offline CLI emits `Finished` from the local pass result.
 - The server keeps one update pass slot with arrival-order waiting. Replace the coalescing queue with one fair waiting mechanism. A waiting startup, watcher, or control request runs its own pass with its own scope, force mode, worker count, and callback; request scopes and streams never merge.
-- Startup and watcher passes use a callback that calls `log_event`. A control update request uses a callback that calls `log_event` and forwards `encode_line` over its control connection. The control callback never blocks on the client. If the client stops reading, the stream connection closes and the pass continues logging.
+- Startup and watcher passes use a callback that calls `log_event`. A control update request uses a callback that calls `log_event` and hands `encode_line` to the connection writer. The control callback never blocks on the client. The writer sends the events of one pass in emission order. Socket backpressure delays the writer and not the pass. The connection closes after the writer sends `finished`, on a write failure, on client close, or on daemon shutdown.
 - Startup failure before the pass starts logs `Startup auto-update error` with the error and startup continues. A failure after the pass starts is logged by the pass callback; startup adds no second line.
 - Every update pass takes the server commit gate read side for the pass life. A control update request waits for the pass slot, then takes the read side and checks the last reload error and `config_path` before starting its pass.
 - Remove the HTTP `/api/update` route, its request type, its handler, and its stream helpers. The control socket is the only daemon update trigger for external clients.
 - The control update request uses the configuration `jobs` rule: a present value overrides `compiler.jobs`, an absent value uses `compiler.jobs` or the available parallelism, and an invalid number answers one error object with the same job error as configuration load. The request starts no pass and closes.
 - A control update shape, type, `version`, `jobs`, reload error, or `config_path` error answers one error object and closes the connection. No failure event stream exists before a pass starts.
-- A valid control update streams `UpdateEvent` JSON lines from `encode_line`, one per line, ending with `finished`, then closes its connection.
+- A valid control update streams `UpdateEvent` JSON lines from `encode_line`, one per line, ending with `finished`. The connection closes after the writer sends `finished`.
 - The CLI online path decodes each control line as an error object or the shared `UpdateEvent` type. It calls `log_event` for each Update event, reads no line after `finished`, and fails on an unreadable line or a stream that ends without `finished`.
 - The CLI offline path calls the domain pass with a callback that calls `log_event`. Offline and online CLI share the same CLI logger filter. `-v` enables debug and shows `Unchanged`; `--silent` turns all logging off. Each process logger filter decides which lines appear; event text and level match across CLI and daemon.
 - The CLI update command writes no stdout. Remove the `OutputMode` print/silent split, the broken stdout pipe success rule, and the mutation of stdout in both update paths. A broken log write is only a logging failure.
 - A started pass failure in the CLI or daemon is reported through Update events and the exit status or control stream. Do not add a second `Error:` line for the same failure. A pre-pass failure is the ordinary `Error:` line or control error object.
 - Offline CLI validates `--jobs` before taking the instance lock. The local pass, compile subcommand, and configuration load keep their existing shared job validation rule.
-- The control update event stream still logs through the shared callback and encodes through the shared encoder. The daemon log receives every event even when a control stream closes early.
+- The control update event stream still logs through the shared callback and encodes through the shared encoder. The daemon log receives every event even when a control stream closes early or its writer is still draining.
 - Update tests that used the HTTP update route must trigger passes through the control socket or a server test seam. Keep the HTTP route absent and test that a request to it does not run an update.
 
 ## Testing Decisions
@@ -99,7 +99,7 @@ Passes run one at a time and wait in arrival order. A pass emits one root outcom
 - Test the domain update seam through the public pass callback and existing local-pass integration seam. Cover: started and finished brackets, discovery-order root outcomes, clean `Unchanged`, dirty-unchanged classification, removal order, scoped `discovered` and `dirty`, removal-scope zero counts, per-Entity failure events for Compile, Logic, state record, and upsert paths, whole-pass failure events, `Finished` count equality, and no failures before start.
 - Test `log_event` and `encode_line` as the shared event contract: every event variant has the exact Display text, level mapping, one-line JSON output, and no trailing newline. Use the existing domain update event tests as prior art.
 - Test the server update slot at the control socket and watcher seams: arrival-order waiting with a slow pass marker, no request merging, independent scopes and callbacks, commit gate release on failed checks, and startup logging rules. Replace existing queue merge and stream sink unit tests.
-- Test control update through the existing raw control socket integration seam: valid streams end with `finished` and close, malformed requests and job range errors return one error object and close, config path and reload errors start no pass, and no pre-pass failure events exist.
+- Test control update through the existing raw control socket integration seam: valid streams end with `finished` and close, a pass with more events than a small bounded queue streams every event and `finished`, malformed requests and job range errors return one error object and close, config path and reload errors start no pass, and no pre-pass failure events exist.
 - Test CLI update through the existing built-binary integration seam. Run the same forced pass offline and online and compare stderr log lines and exit status. Also compare daemon update log lines for an online pass with the CLI lines. Cover `-v`, `--silent`, no stdout, missing `finished`, unreadable lines, no line after `finished`, error objects, and equal `--jobs` errors offline and online.
 - Add daemon stderr capture to the CLI daemon fixture or use an equivalent existing process seam so the online parity test checks real daemon log output, not an internal callback mock alone.
 - Test the removed HTTP route at the existing HTTP route seam. Update existing integration suites that used `/api/update` to trigger passes through the control socket helper instead.

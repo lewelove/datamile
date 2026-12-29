@@ -12,6 +12,6 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
-  { path = "std::process::exit", reason = "return typed errors or ExitCode to the binary entrypoint instead of terminating the process mid-stack" },
+  { path = "std::process::exit", reason = "return typed errors or ExitCode from ordinary code; the shared lock guard stops the process on a panic under a lock" },
   { path = "std::boxed::Box::leak", reason = "avoid leaking heap allocations to fake 'static lifetimes; pass references or owned values" },
 ]

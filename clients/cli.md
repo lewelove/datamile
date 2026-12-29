@@ -122,7 +122,7 @@ pass checks each root against its state entry and compiles only dirty roots.
   from the socket and decodes each line with the shared `UpdateEvent` type
   (`engine/update.md`). A line that is not a valid error object from
   `wire/control.md` or a valid Update event fails the command. The command
-  reads no line after `finished`. It passes each event to its Update sink.
+  reads no line after `finished`. It calls `log_event` for each event.
 - A daemon error object `{"ok": false, "error": "<error>"}` prints
   `Error: <error>` and exits 1. It starts no event stream and gets no
   missing-`finished` error.
@@ -136,12 +136,14 @@ pass checks each root against its state entry and compiles only dirty roots.
 A stream that ends without `finished` fails
 `The update stream ended without a Finished event`.
 
-Offline and online passes use the same Update output owner
-(`engine/update.md`). Each event writes one `Display` line through the logger
-to stderr at its event level. `-v` adds `Unchanged` lines. `--silent` turns
-off all logging, including event lines. The command writes no stdout for
-update. It runs to `finished` even when a log write fails. The command exits
-0 when the pass reports no failure and 1 otherwise.
+The offline CLI and the online CLI call the same `log_event` function
+(`engine/update.md`). The daemon calls that function for the same events, so
+the CLI logs match the daemon update logs in both modes. Each event writes
+one `Display` line through the logger to stderr at its event level. `-v` adds
+`Unchanged` lines. `--silent` turns off all logging, including event lines.
+The command writes no stdout for update. It runs to `finished` even when a log
+write fails. The command exits 0 when the pass reports no failure and 1
+otherwise.
 
 ## `datamile interface`
 
@@ -273,7 +275,7 @@ datamile eval '1 + 2'
   resolution.
 - `library/discovery.md` owns the Entity roots that `compile` selects.
 - `wire/system.md` owns the instance lock, the server it guards, the system
-  HTTP routes, and the update request stream.
+  HTTP routes, and the update event stream.
 - `wire/control.md` owns the control socket, the configuration session
   lease, the configuration digest, and the control RPC methods.
 - `config/actions.md` owns Action targets, `/api/x`, target resolution, and
@@ -281,4 +283,4 @@ datamile eval '1 + 2'
 - `playback/playback.md` owns `d.mpd` and the session object.
 - `clients/interfaces.md` owns the interface declaration, context, and
   program contract.
-- `engine/update.md` owns the Update pass, its scope, and the Update output.
+- `engine/update.md` owns the Update pass, its scope, and Update logging.

@@ -1,6 +1,6 @@
 # Update pass
 
-Owns: Update pass scope, changed-only Logic evaluation, facet value hook pass, atomic publish, and the Update output.
+Owns: Update pass scope, changed-only Logic evaluation, facet value hook pass, atomic publish, Update event text, and Update logging.
 Code homes: crates/datamile-domain, crates/datamile-server
 
 An Update pass compiles dirty and new Entities, evaluates Logic for them, and
@@ -69,29 +69,28 @@ revision.
 ## Output
 
 An **Update event** is one typed progress record of an Update pass, with the
-fields in `wire/system.md`. The `datamile-domain` module `update::output` is
-the one **Update output** owner. It owns the `UpdateEvent` text and log
-level, the `UpdateSink` trait, the `LogSink` and `FanOutSink` types, and the
-`encode_line` function. The CLI and the daemon use these items directly. They
-provide only the destination adapters that move text or JSON lines out of
-the process. The CLI decodes wire lines into the shared `UpdateEvent` type.
+fields in `wire/system.md`. The pass takes one callback for Update events.
+The callback is the only delivery seam. The pass calls the callback once for
+each event in emission order.
+
+The `datamile-domain` module `update` owns `UpdateEvent`, the `log_event`
+function, and the `encode_line` function.
 
 ```rust
-pub trait UpdateSink: Send + Sync {
-    fn event(&self, event: &UpdateEvent);
-}
+pub fn log_event(event: &UpdateEvent);
 
 pub fn encode_line(event: &UpdateEvent) -> String;
 ```
 
-`UpdateSink` has one method. An **Update sink** is one receiver of Update
-events, such as the daemon log, one control stream, one HTTP stream, or the
-CLI log. A sink handles a failed destination alone. It never fails the Update
-pass and never stops another sink.
+The offline CLI passes a callback that calls `log_event`. The daemon passes
+a callback that calls `log_event` and, for a control `update` request, sends
+`encode_line` to the connection. The online CLI calls `log_event` for each
+event it reads. All three paths call the same function, so the update text
+and level match.
 
-`LogSink` writes event text through the `log` facade at the event level.
-`Failed` uses error, `Unchanged` uses debug, and every other event uses info.
-The logger filter decides which lines appear. At the default info filter,
+`log_event` writes through the `log` facade at the event level. `Failed`
+uses error, `Unchanged` uses debug, and every other event uses info. The
+logger filter decides which lines appear. At the default info filter,
 `Unchanged` lines do not appear. The text is the event `Display` text:
 
 | Event | `Display` text |
@@ -114,8 +113,10 @@ Failed album (/music/Broken): bad hook
 Finished: 12 discovered, 1 added, 0 updated, 10 unchanged, 0 removed, 1 failed.
 ```
 
-A failure before a pass starts has `media_type` `-` and no `dir`, so its
-`Display` text is `Failed -: <error>`.
+A failure that stops a started pass before it produces a result has
+`media_type` `-` and no `dir`, so its `Display` text is `Failed -: <error>`.
+A failure before a pass starts is an ordinary command or control error and
+emits no Update event.
 
 `encode_line` returns the one JSON line text for the event object shape from
 `wire/system.md`. Every Update event produces exactly one line, and the line
@@ -125,24 +126,17 @@ has no newline. For example:
 {"event":"added","media_type":"album","id":"Aphex Twin - SAW 85-92","dir":"/music/SAW 85-92"}
 ```
 
-`FanOutSink` sends each event to every sink in its list in order. Each daemon
-pass uses one **Update output** with the daemon log sink and one stream sink
-for each attached HTTP or control request. The CLI offline pass and the CLI
-online pass use the same `LogSink`. A stream sink whose receiver is full or
-closed detaches itself and ends its stream. The pass continues.
-
-One event has one value on every sink. For example, one `Added` event writes
-one `LogSink` line to the daemon log, one JSON line to each attached HTTP or
-control stream, and one `LogSink` line to the CLI log. Every path that emits
-Update events uses this owner, including failure events sent before a pass
-starts. No path formats or serializes an Update event on its own.
+`log_event` never fails the pass. A logger write failure is a logging
+failure. A control connection whose receiver stops reading closes. The pass
+continues and logs every event.
 
 Update progress and per-Entity compile failures are carried as Update
 events. A per-Entity compile failure is one `Failed` event for that Entity.
 
 ## Boundaries
 
-- This document owns pass ingest, Logic update rules, and the Update output.
+- This document owns pass ingest, Logic update rules, Update event text,
+  `log_event`, and `encode_line`.
 - The pass publishes one Entity index snapshot. A reader sees either the previous
   Entity index or the new one.
 - The pass returns changed ids and facet changes to the server layer. The server

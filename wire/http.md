@@ -48,7 +48,6 @@ state.
 | `POST /api/view` | `engine/view.md` | View query and Entity data read. |
 | `POST /api/x` | `config/actions.md` | Action execution. |
 | `GET /api/images/{file}` | `library/images.md` | Image derivative read. |
-| `POST /api/update` | `wire/system.md` | Runs an update pass and streams its events. |
 | `POST /api/reload` | `wire/system.md` | Reloads the configuration. |
 | `POST /api/reset` | `wire/system.md` | Rebuilds the Entity index from disk Locks. |
 

@@ -1,6 +1,6 @@
 # Server process and system routes
 
-Owns: startup and shutdown order, the instance lock, system HTTP routes, the update request stream, the request guard and CORS, and watcher classification.
+Owns: startup and shutdown order, the instance lock, system HTTP routes, the update event stream, the request guard and CORS, and watcher classification.
 Code homes: crates/datamile-server
 
 The daemon loads the configuration, indexes Entities, serves HTTP, `/ws`,
@@ -98,29 +98,6 @@ missing or non-JSON content type is 415, malformed JSON is 400, a wrong shape
 or missing field is 422. `POST /api/x` maps its JSON rejections differently;
 see `config/actions.md`.
 
-### `POST /api/update`
-
-Request body:
-
-```json
-{
-  "force": false,
-  "jobs": 4
-}
-```
-
-- The pass covers every discovered root.
-- `force` compiles every root when true. Without it, each root is checked
-  against its state entry and only dirty roots compile.
-- `jobs` overrides `compiler.jobs` for this pass and validates like the
-  configuration value.
-- An unknown body field is a wrong shape and fails 422 with
-  `{"error": "<message>"}` naming the field.
-
-The handler answers 200 with `Content-Type:
-application/x-ndjson; charset=utf-8` and streams one JSON event per line
-for the pass. The body is the update event stream described below.
-
 ### `POST /api/reload`
 
 Reloads the configuration. No request body is read.
@@ -142,12 +119,12 @@ A reload runs no update pass.
 
 One server commit gate orders Actions, control sessions, update passes, and
 reload commits. An Action, an open control session, and an update pass hold
-the read side for their whole life. A control `update` request waits in the
-update queue until its pass starts; the pass then holds the read side for its
-reload-error and `config_path` checks and its whole run. A reload holds the
-write side while it installs the new configuration, VM, Logic state, Entity
-index, and MPD service state, and while it builds the publish payload. An
-Action therefore sees one configuration and its matching MPD service from
+the read side for their whole life. A control `update` request waits for the
+update pass slot. When the slot is free, the request takes the read side for
+its reload-error and `config_path` checks and its whole run. A reload holds
+the write side while it installs the new configuration, VM, Logic state,
+Entity index, and MPD service state, and while it builds the publish payload.
+An Action therefore sees one configuration and its matching MPD service from
 start to end. An update pass checks reload error and `config_path` and runs on
 one configuration and VM from its start through its publish. A failed reload
 releases the gate with the previous state intact. Applying the MPD reconcile
@@ -166,29 +143,17 @@ revision, sends `CONFIG_UPDATE` to every socket, and answers 200
 `{"status": "ok"}`. No request body is read. A rebuild failure answers
 500.
 
-## Update request stream
+## Update event stream
 
-The daemon Update output (`engine/update.md`) attaches one Update sink to
-each HTTP or control request stream. Each attached stream receives every
-Update event as one JSON line from `encode_line`.
+One update pass runs at a time. A pass waits for the update slot and then
+runs with its scope, force mode, worker count, and one Update callback. The
+callback receives each Update event in emission order.
 
-An update pass processes one request at a time in a single task. An HTTP
-request or a control-socket `update` request submits an all scope. The
-watcher submits an Entity key scope for changed roots, or a removal scope
-carrying the vanished paths and the affected Entity directories. A request
-that arrives during a pass becomes one pending request:
-
-- Entity scopes union their keys.
-- Removal scopes union their directories.
-- An all scope absorbs every other scope.
-- A removal scope combined with an Entity scope widens to an all scope.
-- `force` is true when either request forces.
-- A present valid `jobs` replaces the pending value.
-- Streams attach to the pending pass.
-
-A queued HTTP request answers 200 immediately; its stream stays open until it
-runs. A queued control-socket `update` keeps its connection and event stream
-open until it runs.
+Startup and watcher passes use a callback that calls `log_event`. A control
+`update` request uses a callback that calls `log_event` and sends
+`encode_line` to the connection. A control request waits for the pass slot
+and then runs its own all-root pass. A pass never merges with another waiting
+request.
 
 Each event is one JSON line tagged by `event`:
 
@@ -202,21 +167,20 @@ Each event is one JSON line tagged by `event`:
 | `failed` | `media_type`, `dir` or null, `error` |
 | `finished` | `discovered`, `added`, `updated`, `unchanged`, `removed`, `failed` |
 
-- A pass that starts sends `started` first. The stream sends events in pass
-  emission order. `finished` is last.
+- A pass sends `started` first, then events in emission order, then `finished`
+  last.
 - Each per-Entity failure emits one `failed` event with that Entity's
   `media_type`. Its `dir` is the Entity dir when one exists, else null.
-- A failure that stops the pass before it produces a result emits one `failed`
-  event with `media_type: "-"`, `dir: null`, and the error. A failure before a
-  pass starts sends the same event.
+- A failure that stops a started pass before it produces a result emits one
+  `failed` event with `media_type: "-"`, `dir: null`, and the error.
 - `finished` closes every pass, including a failure. `finished.discovered`
-  equals `started.discovered` when a pass started, else zero.
-  `finished.added`, `updated`, `unchanged`, `removed`, and `failed` equal the
-  number of matching event lines in the stream.
-- A stream whose consumer stops reading is detached and ends.
-- A request whose integer `jobs` is out of range joins no pending request,
-  changes no pending field, and starts no pass. Its stream receives the failure
-  lines above: `failed` then `finished` with all counts zero except `failed: 1`.
+  equals `started.discovered`. `finished.added`, `updated`, `unchanged`,
+  `removed`, and `failed` equal the number of matching event lines in the
+  stream.
+- A failure before a pass starts is an error object on a control connection.
+  It starts no event stream and emits no `failed` or `finished` event.
+- A control stream whose receiver stops reading closes its connection. The
+  pass continues and logs every event.
 
 For example, a pass with two failed Entities sends:
 
@@ -271,8 +235,8 @@ A reload runs the same path as `POST /api/reload`. An update pass runs with
   `allowed_origins` and `server.host` inputs.
 - `wire/http.md` owns the read-route table, including `GET /api/init`.
 - `wire/ws.md` owns socket frames, the revision rule, and frame ordering.
-- `engine/update.md` owns pass scope, dirty selection, atomic publish, and
-  the Update output.
+- `engine/update.md` owns pass scope, dirty selection, atomic publish,
+  Update event text, `log_event`, and `encode_line`.
 - `library/compile.md` owns the state files and the dirty predicate.
 - `library/storage.md` owns atomic writes and the self-write set.
 - `clients/cli.md` owns the CLI commands.

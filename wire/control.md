@@ -227,9 +227,9 @@ request:
 - `version` is the `datamile` CLI crate version and equals the
   `datamile-server` daemon version.
 - `force` defaults to `false`.
-- `jobs` is optional. A non-integer `jobs` answers an error object naming
-  `jobs`. An integer below 1 or above available parallelism fails job
-  validation and produces the failure event lines from `wire/system.md`.
+- `jobs` is optional. A non-integer `jobs` or an integer below 1 or above
+  available parallelism fails validation with an error object naming `jobs`
+  and starts no pass.
 - `config_path` is an optional configuration path as defined in
   `config/config.md`. A present `config_path` that differs from the daemon's
   committed configuration path fails naming both paths and starts no pass.
@@ -237,15 +237,13 @@ request:
   `config_path`; an unknown field fails request shape naming the field and
   closes the connection.
 - Request checks run in order: request shape and field types, `version`, then
-  integer `jobs` range. A non-integer `jobs` or another shape, field type, or
-  `version` error answers one error object and closes the connection. An
-  integer `jobs` range failure answers the failure event stream and closes the
-  connection.
-- After the request checks pass, the request joins the update queue and waits
-  for its pass to start. When the pass starts, under the commit gate read side
-  it holds for its whole life, checks run in order: the last reload error, then
-  `config_path`. A failure answers one error object naming the failing
-  identifier or both paths, starts no pass, and closes the connection.
+  integer `jobs` range. A shape, field type, `version`, or `jobs` range error
+  answers one error object and closes the connection.
+- After the request checks pass, the request waits for the update pass slot.
+  When the slot is free, the request takes the commit gate read side for its
+  whole life and checks, in order: the last reload error, then `config_path`.
+  A failure answers one error object naming the failing identifier or both
+  paths, starts no pass, and closes the connection.
 - A valid pass answers the update event stream from `wire/system.md`, one
   event object per line, ending with `finished`. The connection closes after
   `finished`.

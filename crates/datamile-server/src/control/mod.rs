@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use datamile_domain::{
-    ActionTarget, MPD_COMMAND_METHOD, MpdCall, MpdHost, ResolvedActionTarget,
-    SessionObject, validate_jobs,
+    ActionTarget, MPD_COMMAND_METHOD, MpdCommand as MpdCmd, MpdHost,
+    ResolvedActionTarget, SessionObject, validate_jobs,
 };
 use datamile_lock::LockFile;
 use serde::de::DeserializeOwned;
@@ -680,7 +680,7 @@ async fn reply_mpd_session<W: AsyncWrite + Unpin>(
 
 async fn reply_mpd_command<W: AsyncWrite + Unpin>(
     state: &Arc<ServerState>,
-    call: MpdCall,
+    call: MpdCmd,
     writer: &mut W,
 ) -> bool {
     let host = Arc::clone(&state.mpd_host);
@@ -741,7 +741,7 @@ enum ControlRequest {
     Update(ControlUpdateRequest),
     ResolveTargets(ResolveTargetsRequest),
     MpdSession(MpdSessionRequest),
-    MpdCommand(MpdCall),
+    MpdCommand(MpdCmd),
 }
 
 #[derive(Deserialize)]
@@ -815,6 +815,12 @@ fn parse_request_body<T: DeserializeOwned>(text: &str) -> Result<T, RequestFailu
 }
 
 fn shape_error(path: &str, message: &str) -> String {
+    if let Some(rest) = message.strip_prefix('`')
+        && let Some((field, tail)) = rest.split_once("`: ")
+    {
+        return format!("{field}: {tail}");
+    }
+
     let identifier = if !path.is_empty() && path != "." {
         path.trim_start_matches('.').to_string()
     } else if let Some(field) = backtick_field(message) {

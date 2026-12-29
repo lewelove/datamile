@@ -37,6 +37,7 @@ pub use config::{
     ActionNames, AllowedOrigin, DEFAULT_PORT, DomainConfig, InterfaceDef, ServerConfig,
     available_threads, default_port, validate_jobs,
 };
+pub use datamile_mpd::{MPD_COMMAND_METHOD, MpdCommand};
 pub use digest::config_digest;
 pub use engine::{ConfigSnapshot, MediaEngine};
 pub use evaluate::{
@@ -49,8 +50,7 @@ pub use load::{
 };
 pub use lua_vm::MediaVm;
 pub use mpd_action::{
-    MPD_COMMAND_METHOD, MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdCall, MpdHost,
-    ServiceState, run_mpd_call,
+    MPD_CONNECTION_DOWN_ERROR, MPD_DISABLED_ERROR, MpdHost, ServiceState, run_mpd_call,
 };
 pub use resolve::resolve_config_path;
 pub use schema::{DiscoveredRoot, Discovery};

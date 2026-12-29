@@ -6,9 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use datamile_lock::{LockFile, Step};
 use datamile_logic::{BytecodeChunk, SortKey};
+use datamile_mpd::{MpdCommand, ReplayGainMode, SeekDirection, SingleMode};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -16,7 +18,7 @@ use crate::action::{ActionInput, ActionLock, ResolvedActionTarget};
 use crate::config::AllowedOrigin;
 use crate::evaluate::{EvaluationRequest, evaluate_in_parallel};
 use crate::lua_vm::MediaVm;
-use crate::mpd_action::{MpdCall, MpdHost, Switch};
+use crate::mpd_action::MpdHost;
 use crate::worker_pool::PoolCost;
 
 /// Reads a global from the isolated config environment.
@@ -2801,7 +2803,7 @@ fn preset_cycles_fail_the_load() {
 }
 
 struct RecordingHost {
-    calls: Mutex<Vec<MpdCall>>,
+    calls: Mutex<Vec<MpdCommand>>,
     fail: Option<String>,
     session: Option<crate::SessionObject>,
 }
@@ -2839,11 +2841,11 @@ impl MpdHost for RecordingHost {
             .unwrap_or_else(|| "MPD connection is down".to_string()))
     }
 
-    fn call(&self, call: MpdCall) -> Result<(), String> {
+    fn call(&self, command: MpdCommand) -> Result<(), String> {
         if let Some(error) = &self.fail {
             return Err(error.clone());
         }
-        self.calls.lock().expect("calls lock").push(call);
+        self.calls.lock().expect("calls lock").push(command);
         Ok(())
     }
 }
@@ -2903,34 +2905,31 @@ fn action_mpd_queue_commands_send_named_calls() {
     assert_queue_calls(&calls, &music);
 }
 
-fn assert_queue_calls(calls: &[MpdCall], music: &str) {
-    assert_eq!(calls.len(), 6);
-    assert_eq!(calls[0].function, "replace");
+fn assert_queue_calls(calls: &[MpdCommand], music: &str) {
     assert_eq!(
-        calls[0].paths,
-        Some(vec![
-            format!("{music}/A/01.flac"),
-            "https://remote/x.flac".to_string(),
-        ])
+        calls,
+        [
+            MpdCommand::Replace {
+                paths: vec![
+                    format!("{music}/A/01.flac"),
+                    "https://remote/x.flac".to_string(),
+                ],
+                start: 2,
+            },
+            MpdCommand::Add {
+                paths: vec![
+                    format!("{music}/A/02.flac"),
+                    format!("{music}/A/01.flac"),
+                    format!("{music}/A/02.flac"),
+                ],
+                at: Some(3),
+            },
+            MpdCommand::Remove { id: 7 },
+            MpdCommand::Move { id: 7, position: 4 },
+            MpdCommand::Clear,
+            MpdCommand::Shuffle,
+        ]
     );
-    assert_eq!(calls[0].start, Some(2));
-    assert_eq!(calls[1].function, "add");
-    assert_eq!(
-        calls[1].paths,
-        Some(vec![
-            format!("{music}/A/02.flac"),
-            format!("{music}/A/01.flac"),
-            format!("{music}/A/02.flac"),
-        ])
-    );
-    assert_eq!(calls[1].at, Some(3));
-    assert_eq!(calls[2].function, "remove");
-    assert_eq!(calls[2].id, Some(7));
-    assert_eq!(calls[3].function, "move");
-    assert_eq!(calls[3].id, Some(7));
-    assert_eq!(calls[3].position, Some(4));
-    assert_eq!(calls[4].function, "clear");
-    assert_eq!(calls[5].function, "shuffle");
 }
 
 /// Bad arguments fail before the host receives any call.
@@ -3141,54 +3140,46 @@ fn action_mpd_player_and_settings_commands() {
         .expect("action runs");
 
     let calls = host.calls.lock().expect("calls lock");
-    let names: Vec<&str> = calls.iter().map(|call| call.function.as_str()).collect();
     assert_eq!(
-        names,
+        *calls,
         [
-            "play",
-            "jump",
-            "pause",
-            "resume",
-            "stop",
-            "next",
-            "previous",
-            "seek",
-            "seek_by",
-            "seek_by",
-            "seek_id",
-            "set_volume",
-            "set_repeat",
-            "set_random",
-            "set_single",
-            "set_consume",
-            "set_crossfade",
-            "set_replay_gain",
+            MpdCommand::Play,
+            MpdCommand::Jump { id: 7 },
+            MpdCommand::Pause,
+            MpdCommand::Resume,
+            MpdCommand::Stop,
+            MpdCommand::Next,
+            MpdCommand::Previous,
+            MpdCommand::Seek {
+                absolute: Duration::from_secs_f64(5.5),
+            },
+            MpdCommand::SeekBy {
+                direction: SeekDirection::Forward,
+                amount: Duration::from_secs(2),
+            },
+            MpdCommand::SeekBy {
+                direction: SeekDirection::Backward,
+                amount: Duration::from_secs(3),
+            },
+            MpdCommand::SeekId {
+                id: 7,
+                absolute: Duration::from_secs(4),
+            },
+            MpdCommand::SetVolume { percent: 80 },
+            MpdCommand::SetRepeat { on: true },
+            MpdCommand::SetRandom { on: false },
+            MpdCommand::SetSingle {
+                mode: SingleMode::Oneshot,
+            },
+            MpdCommand::SetConsume { on: true },
+            MpdCommand::SetCrossfade {
+                duration: Duration::from_secs_f64(2.5),
+            },
+            MpdCommand::SetReplayGain {
+                mode: ReplayGainMode::Album,
+            },
         ]
     );
-    assert_all_mpd_player_calls(&calls);
-}
-
-fn assert_mpd_player_calls(calls: &[MpdCall]) {
-    assert_eq!(calls[1].id, Some(7));
-    assert_eq!(calls[7].seconds, Some(5.5));
-    assert_eq!(calls[8].seconds, Some(2.0));
-    assert_eq!(calls[9].seconds, Some(-3.0));
-    assert_eq!(calls[10].id, Some(7));
-    assert_eq!(calls[10].seconds, Some(4.0));
-}
-
-fn assert_mpd_setting_calls(calls: &[MpdCall]) {
-    assert_eq!(calls[11].percent, Some(80));
-    assert_eq!(calls[12].on, Some(Switch::On));
-    assert_eq!(calls[13].on, Some(Switch::Off));
-    assert_eq!(calls[14].mode.as_deref(), Some("oneshot"));
-    assert_eq!(calls[15].on, Some(Switch::On));
-    assert_eq!(calls[17].mode.as_deref(), Some("album"));
-}
-
-fn assert_all_mpd_player_calls(calls: &[MpdCall]) {
-    assert_mpd_player_calls(calls);
-    assert_mpd_setting_calls(calls);
 }
 
 /// `d.mpd.session()` returns the session object from the host at call time.

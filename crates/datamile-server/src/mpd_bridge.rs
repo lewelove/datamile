@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use datamile_domain::{
-    MpdCall, MpdHost, ServiceState, SessionObject, SessionView, build_session,
+    MpdCommand, MpdHost, ServiceState, SessionObject, SessionView, build_session,
     run_mpd_call,
 };
 use datamile_mpd::{MpdEngine, MpdEvent, MpdPrepared};
@@ -185,7 +185,7 @@ impl MpdHost for ServerMpdHost {
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn call(&self, call: MpdCall) -> std::result::Result<(), String> {
+    fn call(&self, command: MpdCommand) -> std::result::Result<(), String> {
         let view = self.service.view();
         let service = if view.enabled {
             ServiceState::On
@@ -193,7 +193,7 @@ impl MpdHost for ServerMpdHost {
             ServiceState::Off
         };
 
-        run_mpd_call(&call, service, &view.engine, view.base.as_deref())
+        run_mpd_call(command, service, &view.engine, view.base.as_deref())
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use datamile_domain::{MpdCall, MpdHost, SessionObject};
+use datamile_domain::{MpdCommand, MpdHost, SessionObject};
 
 use crate::control_client::ControlClient;
 
@@ -33,9 +33,9 @@ impl MpdHost for ControlMpdHost {
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn call(&self, call: MpdCall) -> Result<(), String> {
+    fn call(&self, command: MpdCommand) -> Result<(), String> {
         self.client()?
-            .mpd_command(&call)
+            .mpd_command(&command)
             .map_err(|error| format!("{error:#}"))
     }
 }

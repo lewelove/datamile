@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use datamile_domain::{ActionTarget, ActionTargets, MpdCall, SessionObject};
+use datamile_domain::{ActionTarget, ActionTargets, MpdCommand, SessionObject};
 use datamile_server::{
     ErrorResponse, MAX_CONTROL_LINE, MpdCommandResponse, MpdSessionRequest,
     MpdSessionResponse, OpenSessionRequest, OpenSessionResponse, ResolveTargetsRequest,
@@ -80,7 +80,7 @@ impl ControlClient {
     }
 
     /// Runs one MPD command through the open session.
-    pub(crate) fn mpd_command(&mut self, call: &MpdCall) -> Result<()> {
+    pub(crate) fn mpd_command(&mut self, call: &MpdCommand) -> Result<()> {
         self.send(call)?;
         self.read_response::<MpdCommandResponse>()?;
 

@@ -65,9 +65,9 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
 
 ## No-Go Rust Patterns
 
-1. **Single-implementation traits and dynamic dispatch (`trait`, `dyn Trait`, `Pin<Box<dyn Future>>`, `&dyn Fn`)**
-   - *Avoid:* Traits, trait objects, or boxed trait futures backed by a single production implementation.
-   - *Use instead:* Direct calls on concrete structs and functions, or `match` over a closed `enum`. Introduce a `trait` only when two or more real production implementations exist.
+1. **Single-implementation traits and owned type erasure (`trait`, `dyn Trait`, `Pin<Box<dyn Future>>`)**
+   - *Avoid:* A trait with one production implementation, a trait object stored in a struct or collection, or a boxed future that erases one concrete type. These add an indirection layer and hide ownership from a cold reader.
+   - *Use instead:* Direct calls on concrete types, concrete fields, or `match` over a closed `enum`. Introduce a trait only when multiple real implementations exist and a caller chooses between them at runtime.
 
 2. **Process termination (`std::process::exit`)**
    - *Avoid:* Calling `std::process::exit` anywhere in libraries or binary crates.
@@ -128,3 +128,7 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
 16. **Trait-machinery & micro-module bloat (manual `serde::Visitor`s, single-use `Iterator`s, tiny wrapper files)**
     - *Avoid:* Hand-writing `serde::de::Visitor` state machines to customize error strings, wrapping already-loaded slices in custom `Iterator` structs, splitting sub-30-line code into its own file, or re-wrapping already-encapsulated `pub(crate)` handles (`Sender`, actor handles, registries) in 1-line forwarding methods.
     - *Use instead:* Use `#[derive(Deserialize)]` when standard errors suffice or match directly on `mlua::Value`/tables, use plain loops over in-memory slices, keep small commands and DTOs co-located with their caller, and expose already-safe handles as `pub(crate)` within the crate.
+
+17. **Lossy handoff and hidden stream limits (`try_send` drops, close-on-full, unnamed timeouts)**
+    - *Avoid:* A required record stream that drops records or closes because a fixed queue is full, or that closes a live reader after an unnamed timeout constant. A slow consumer and a dead consumer are different states.
+    - *Use instead:* Put one ordered queue or dedicated writer between producer and consumer. The producer send path keeps every record and never waits on the consumer. The consumer owns backpressure and closes on a write failure, a closed receiver, or the named shutdown contract. A capacity limit or timeout that drops records or closes a live stream is valid only when the design names that limit.

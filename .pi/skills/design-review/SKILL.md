@@ -78,16 +78,44 @@ Classes:
 - **spec-note**: belongs in the change spec, trade-offs, or test seams.
 - **code-note**: belongs in implementation or tickets.
 
-Present each blocker to the user as a numbered item in this shape:
+Split the real blockers into two groups. Present both groups even when one is
+empty.
+
+### Which I can close with no decisions
+
+Use this group for blockers that have one correct fix from the design rules
+and the user's stated requirement. Do not add a concrete example. Present each
+blocker as a numbered item in this shape:
 
 | Finding | Why is it a real blocker |
 | --- | --- |
 | file:line and added, changed, or deleted. For a deleted rule, quote the deleted text from the range diff and name the file. | the blocker test from Rules that it meets. |
 
-Concrete example: a JSON, Lua, or wire example that shows the conflict or
-missing behavior and the differing results.
+Fix: the one concrete change that closes it.
 
-Fix: the concrete change that closes it.
+### Which require a decision from you
+
+Use this group for blockers where more than one fix is reasonable and the
+choice changes observable behavior, contracts, or ownership. Present each
+blocker as a numbered item in this shape:
+
+| Finding | Why it is a real blocker |
+| --- | --- |
+| file:line and added, changed, or deleted. For a deleted rule, quote the deleted text from the range diff and name the file. | the blocker test from Rules that it meets. |
+
+Options:
+
+- Option A - <short name>:
+  Code example: <concrete wire, CLI, config, or type example>.
+  Behavior example: <what the caller or user sees>.
+- Option B - <short name>:
+  Code example: <concrete wire, CLI, config, or type example>.
+  Behavior example: <what the caller or user sees>.
+
+Recommendation: <option> because <short reason>.
+
+Do not edit the design to close a decision blocker until the user picks an
+option. Wait for the user's choice.
 
 Report spec notes and code notes separately. They are not blockers.
 

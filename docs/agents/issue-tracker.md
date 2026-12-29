@@ -75,6 +75,12 @@ design. Tickets drive code changes and review.
 - `/code-review` checks the diff against the selected spec or specs, the
   design, and the coding standards. It does not read local tickets. Run it after each ticket.
   The final review checks the whole change before landing.
+- The review caller checks every smell-turned-blocker claim before acting on it. A smell
+  blocker must include the concrete fix and proof that the fix reduces production lines.
+  The caller reads the hunk and checks that proof itself. If the proof is false or missing,
+  the caller treats the smell as a note and does not change code for it. Documented
+  standard violations still block directly. Reviewers report only findings they can defend
+  from the diff, and an uncertain smell is a note.
 
 When implementation shows that the design is unclear, contradictory, or
 impractical, stop and discuss the conflict with the user. Do not edit `design/`

@@ -6,7 +6,7 @@
 //! the shutdown signal fires, so a test server leaves no `inotify` watch behind.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,17 +107,7 @@ fn normalized_path(path: &Path) -> PathBuf {
     {
         return parent.join(name);
     }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
+    datamile_fs::normalize_path(path)
 }
 
 /// Whether one event path is at or under the cache root.

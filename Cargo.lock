@@ -773,6 +773,7 @@ dependencies = [
  "image",
  "qoi",
  "serde",
+ "strum",
  "tempfile",
  "thiserror",
 ]
@@ -810,6 +811,7 @@ dependencies = [
  "mpd_client",
  "serde",
  "serde_json",
+ "strum",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -848,6 +850,7 @@ version = "0.1.0"
 dependencies = [
  "alphanumeric-sort",
  "anyhow",
+ "datamile-fs",
  "dirs",
  "dotenv-ng-core",
  "libc",
@@ -3305,6 +3308,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

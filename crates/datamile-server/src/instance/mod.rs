@@ -1,6 +1,5 @@
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions, TryLockError};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -74,22 +73,20 @@ impl InstanceLock {
             },
         )?;
 
-        // SAFETY: `flock` only touches the fd we own for the life of `file`.
-        let locked =
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if locked != 0 {
-            let source = std::io::Error::last_os_error();
-            if source.kind() != std::io::ErrorKind::WouldBlock {
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(InstanceError::Busy {
+                    holder: holder_description(path),
+                    path: path.to_path_buf(),
+                });
+            }
+            Err(TryLockError::Error(source)) => {
                 return Err(InstanceError::Io {
                     path: path.to_path_buf(),
                     source,
                 });
             }
-
-            return Err(InstanceError::Busy {
-                holder: holder_description(path),
-                path: path.to_path_buf(),
-            });
         }
 
         let mut lock = Self { file };

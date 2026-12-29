@@ -72,7 +72,7 @@ fn translate_path(path: &str, base: &Path) -> Result<String, String> {
         return Err(format!("path '{path}' is not absolute"));
     }
 
-    let normalized = lexical_normalize(target);
+    let normalized = datamile_fs::normalize_path(target);
     let relative = normalized
         .strip_prefix(base)
         .map_err(|_| outside_error(path, base))?;
@@ -81,25 +81,6 @@ fn translate_path(path: &str, base: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("path '{path}' is not UTF-8"))?;
 
     Ok(text.replace('\\', "/"))
-}
-
-fn lexical_normalize(path: &Path) -> std::path::PathBuf {
-    use std::path::Component;
-
-    let mut normalized = std::path::PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::Prefix(_) => {
-                normalized.push(component.as_os_str());
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    normalized
 }
 
 fn outside_error(path: &str, base: &Path) -> String {
@@ -294,16 +275,8 @@ fn expect_single_mode(value: Option<&Value>, function: &str) -> mlua::Result<Sin
     let mode =
         expect_choice(value, function, "mode", &["disabled", "enabled", "oneshot"])?;
 
-    match mode.as_str() {
-        "disabled" => Ok(SingleMode::Disabled),
-        "enabled" => Ok(SingleMode::Enabled),
-        "oneshot" => Ok(SingleMode::Oneshot),
-        _ => Err(arg_error(
-            function,
-            "mode",
-            "one of disabled, enabled, oneshot",
-        )),
-    }
+    mode.parse()
+        .map_err(|_| arg_error(function, "mode", "one of disabled, enabled, oneshot"))
 }
 
 fn expect_replay_gain_mode(
@@ -313,17 +286,8 @@ fn expect_replay_gain_mode(
     let mode =
         expect_choice(value, function, "mode", &["off", "track", "album", "auto"])?;
 
-    match mode.as_str() {
-        "off" => Ok(ReplayGainMode::Off),
-        "track" => Ok(ReplayGainMode::Track),
-        "album" => Ok(ReplayGainMode::Album),
-        "auto" => Ok(ReplayGainMode::Auto),
-        _ => Err(arg_error(
-            function,
-            "mode",
-            "one of off, track, album, auto",
-        )),
-    }
+    mode.parse()
+        .map_err(|_| arg_error(function, "mode", "one of off, track, album, auto"))
 }
 
 fn arg_error(function: &str, argument: &str, expected: &str) -> mlua::Error {

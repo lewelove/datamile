@@ -170,12 +170,9 @@ pub fn normalize_json_value(lua: &Lua, value: mlua::Value) -> mlua::Result<mlua:
 /// `"~"` becomes the home directory, `"~/music"` becomes `<home>/music`, and
 /// every other input is returned unchanged, including `"~user"`. A missing
 /// home directory leaves the input untouched.
-///
-/// The few lines are a deliberate copy, not an oversight: this crate must not
-/// depend on `datamile-fs`, so the helper stays private and self-contained.
 #[must_use]
 pub fn expand_path(raw: &str) -> PathBuf {
-    path_rule::expand_tilde(Path::new(raw))
+    datamile_fs::expand_path(raw)
 }
 
 /// Returns the VM execution working directory.

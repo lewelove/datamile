@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use alphanumeric_sort::compare_path;
 
@@ -15,6 +15,26 @@ pub fn expand_path(path_str: &str) -> PathBuf {
         }
     }
     PathBuf::from(path_str)
+}
+
+/// Collapses `.` and `..` segments without consulting the filesystem.
+#[must_use]
+pub fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+
+    normalized
 }
 
 #[must_use]

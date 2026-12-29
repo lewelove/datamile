@@ -3,7 +3,7 @@
 //! canonicalization.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Expands a leading `~` or `~/...` to the home directory.
 ///
@@ -15,17 +15,7 @@ pub(crate) fn expand_tilde(path: &Path) -> PathBuf {
         return path.to_path_buf();
     };
 
-    if raw == "~" {
-        return dirs::home_dir().unwrap_or_else(|| path.to_path_buf());
-    }
-
-    if let Some(rest) = raw.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
-    }
-
-    path.to_path_buf()
+    datamile_fs::expand_path(raw)
 }
 
 /// Whether a path argument is `nil`-like, empty, or whitespace only.
@@ -54,7 +44,7 @@ pub(crate) fn resolve_with_base(raw: &Path, base: &Path) -> PathBuf {
     } else {
         base.join(expanded)
     };
-    let normalized = normalize_lexically(&joined);
+    let normalized = datamile_fs::normalize_path(&joined);
 
     canonicalize_existing_prefix(&normalized)
 }
@@ -68,25 +58,6 @@ pub(crate) fn resolve_or_base(raw: &Path, base: &Path) -> PathBuf {
     }
 
     resolve_with_base(raw, base)
-}
-
-/// Collapses `.` and `..` without touching the filesystem.
-fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-
-    normalized
 }
 
 /// Canonicalizes the longest existing prefix and appends the missing suffix.

@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 alphanumeric-sort = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
+datamile-fs = { workspace = true }
 dotenv-ng-core = { workspace = true }
 libc = { workspace = true }
 mlua = { workspace = true }
@@ -23,4 +23,5 @@ wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 
 [dev-dependencies]
+dirs = { workspace = true }
 tempfile = { workspace = true }

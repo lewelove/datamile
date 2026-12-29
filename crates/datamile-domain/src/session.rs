@@ -234,7 +234,7 @@ fn read_item_path(
     } else {
         base.join(raw)
     };
-    let normalized = lexical_normalize(&candidate);
+    let normalized = datamile_fs::normalize_path(&candidate);
     if !normalized.starts_with(base) {
         return Ok((path_string(&normalized)?, Vec::new()));
     }
@@ -274,25 +274,6 @@ fn path_string(path: &Path) -> Result<String> {
     path.to_str()
         .map(str::to_string)
         .ok_or_else(|| anyhow!("MPD path is not valid UTF-8: '{}'", path.display()))
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::Prefix(_) => {
-                normalized.push(component.as_os_str());
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    normalized
 }
 
 fn session_elapsed(sample: &MpdSample, now: Instant) -> f64 {

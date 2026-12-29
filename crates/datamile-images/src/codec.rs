@@ -5,11 +5,13 @@ pub use fast_image_resize::FilterType;
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::ImageEncoder;
+use strum::{EnumString, IntoStaticStr};
 
 /// Hard upper bound for rendered and derivative image edges.
 pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum FitMode {
     Crop,
     Inside,
@@ -17,21 +19,14 @@ pub enum FitMode {
 
 impl FitMode {
     #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Crop => "crop",
-            Self::Inside => "inside",
-        }
+    pub(crate) fn as_str(self) -> &'static str {
+        self.into()
     }
 }
 
 #[must_use]
 pub fn parse_fit_mode(mode: &str) -> Option<FitMode> {
-    match mode.to_lowercase().as_str() {
-        "crop" => Some(FitMode::Crop),
-        "inside" => Some(FitMode::Inside),
-        _ => None,
-    }
+    mode.to_lowercase().parse().ok()
 }
 
 /// Encodes raw pixels as QOI and stores them atomically at `path`.

@@ -13,13 +13,17 @@ use mpd_client::protocol::command::{
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use strum::{EnumString, IntoStaticStr};
 
 /// The method name every `mpd_command` control request carries.
 pub const MPD_COMMAND_METHOD: &str = "mpd_command";
 
 /// The `single` modes exposed by `d.mpd.set_single`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, EnumString, IntoStaticStr,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub enum SingleMode {
     Disabled,
     Enabled,
@@ -37,7 +41,8 @@ impl From<SingleMode> for mpd_client::commands::SingleMode {
 }
 
 /// The replay gain modes exposed by `d.mpd.set_replay_gain`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum ReplayGainMode {
     Off,
     Track,
@@ -221,28 +226,15 @@ impl Serialize for MpdCommand {
                 map.serialize_entry("on", on)?;
             }
             Self::SetSingle { mode } => {
-                map.serialize_entry(
-                    "mode",
-                    match mode {
-                        SingleMode::Disabled => "disabled",
-                        SingleMode::Enabled => "enabled",
-                        SingleMode::Oneshot => "oneshot",
-                    },
-                )?;
+                let mode: &'static str = (*mode).into();
+                map.serialize_entry("mode", mode)?;
             }
             Self::SetCrossfade { duration } => {
                 map.serialize_entry("seconds", &duration.as_secs_f64())?;
             }
             Self::SetReplayGain { mode } => {
-                map.serialize_entry(
-                    "mode",
-                    match mode {
-                        ReplayGainMode::Off => "off",
-                        ReplayGainMode::Track => "track",
-                        ReplayGainMode::Album => "album",
-                        ReplayGainMode::Auto => "auto",
-                    },
-                )?;
+                let mode: &'static str = (*mode).into();
+                map.serialize_entry("mode", mode)?;
             }
         }
 
@@ -399,17 +391,10 @@ impl RawMpdCommand {
     fn set_single_command(self) -> Result<MpdCommand, String> {
         self.reject_unexpected("set_single", &["mode"])?;
         let mode = required(self.mode, "mode", "set_single")?;
-        let mode = match mode.as_str() {
-            "disabled" => SingleMode::Disabled,
-            "enabled" => SingleMode::Enabled,
-            "oneshot" => SingleMode::Oneshot,
-            _ => {
-                return Err(format!(
-                    "mode: expected disabled, enabled, or oneshot, got '{mode}'"
-                ));
-            }
-        };
-        Ok(MpdCommand::SetSingle { mode })
+        let parsed = mode.parse::<SingleMode>().map_err(|_| {
+            format!("mode: expected disabled, enabled, or oneshot, got '{mode}'")
+        })?;
+        Ok(MpdCommand::SetSingle { mode: parsed })
     }
 
     fn set_crossfade_command(self) -> Result<MpdCommand, String> {
@@ -421,18 +406,10 @@ impl RawMpdCommand {
     fn set_replay_gain_command(self) -> Result<MpdCommand, String> {
         self.reject_unexpected("set_replay_gain", &["mode"])?;
         let mode = required(self.mode, "mode", "set_replay_gain")?;
-        let mode = match mode.as_str() {
-            "off" => ReplayGainMode::Off,
-            "track" => ReplayGainMode::Track,
-            "album" => ReplayGainMode::Album,
-            "auto" => ReplayGainMode::Auto,
-            _ => {
-                return Err(format!(
-                    "mode: expected off, track, album, or auto, got '{mode}'"
-                ));
-            }
-        };
-        Ok(MpdCommand::SetReplayGain { mode })
+        let parsed = mode.parse::<ReplayGainMode>().map_err(|_| {
+            format!("mode: expected off, track, album, or auto, got '{mode}'")
+        })?;
+        Ok(MpdCommand::SetReplayGain { mode: parsed })
     }
 
     fn no_fields(

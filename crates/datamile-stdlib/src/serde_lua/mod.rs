@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result as AnyResult;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
+use serde::{Deserialize, Serialize};
 
 /// The marker key `helpers.lua` puts on the `empty_dict` metatable.
 const EMPTY_DICT_MARKER: &str = "__is_empty_dict";
@@ -30,7 +31,8 @@ pub(crate) type Writer = fn(&Value) -> AnyResult<String>;
 ///
 /// Object keys live in a `BTreeMap`, so every encoder writes them in the same
 /// sorted order without a second sorting pass.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
 pub(crate) enum Value {
     Null,
     Bool(bool),
@@ -257,109 +259,32 @@ fn object_to_lua(
 
 /// Parses JSON text into the tree.
 pub(crate) fn from_json(text: &str) -> AnyResult<Value> {
-    let json: serde_json::Value = serde_json::from_str(text)?;
-
-    from_json_value(json)
+    Ok(serde_json::from_str(text)?)
 }
 
 /// Converts a parsed JSON document into the tree.
 pub(crate) fn from_json_value(value: serde_json::Value) -> AnyResult<Value> {
-    match value {
-        serde_json::Value::Null => Ok(Value::Null),
-        serde_json::Value::Bool(flag) => Ok(Value::Bool(flag)),
-        serde_json::Value::Number(number) => json_number(&number),
-        serde_json::Value::String(text) => Ok(Value::String(text)),
-        serde_json::Value::Array(items) => array_from_json(items),
-        serde_json::Value::Object(map) => object_from_json(map),
-    }
-}
-
-/// Converts a JSON number into an integer when it fits, and a float otherwise.
-fn json_number(number: &serde_json::Number) -> AnyResult<Value> {
-    if let Some(integer) = number.as_i64() {
-        return Ok(Value::Integer(integer));
-    }
-
-    let Some(float) = number.as_f64() else {
-        anyhow::bail!("cannot read the number {number}");
-    };
-
-    Ok(Value::Float(float))
-}
-
-/// Converts a JSON array node.
-fn array_from_json(items: Vec<serde_json::Value>) -> AnyResult<Value> {
-    let mut out = Vec::with_capacity(items.len());
-
-    for item in items {
-        out.push(from_json_value(item)?);
-    }
-
-    Ok(Value::Array(out))
-}
-
-/// Converts a JSON object node.
-fn object_from_json(map: serde_json::Map<String, serde_json::Value>) -> AnyResult<Value> {
-    let mut out = BTreeMap::new();
-
-    for (key, item) in map {
-        out.insert(key, from_json_value(item)?);
-    }
-
-    Ok(Value::Object(out))
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Writes the tree as JSON text.
 ///
 /// A non-finite float is an error: JSON has no syntax for one.
 pub(crate) fn to_json(value: &Value) -> AnyResult<String> {
-    let json = json_from_value(value)?;
-
-    Ok(serde_json::to_string(&json)?)
-}
-
-/// Converts the tree into a JSON document.
-fn json_from_value(value: &Value) -> AnyResult<serde_json::Value> {
-    match value {
-        Value::Null => Ok(serde_json::Value::Null),
-        Value::Bool(flag) => Ok(serde_json::Value::Bool(*flag)),
-        Value::Integer(number) => Ok(serde_json::Value::Number((*number).into())),
-        Value::Float(number) => json_from_float(*number),
-        Value::String(text) => Ok(serde_json::Value::String(text.clone())),
-        Value::Array(items) => array_to_json(items),
-        Value::Object(map) => object_to_json(map),
-    }
-}
-
-/// Wraps a float as a JSON number, or fails for `NaN` and both infinities.
-fn json_from_float(number: f64) -> AnyResult<serde_json::Value> {
-    let Some(number) = serde_json::Number::from_f64(number) else {
+    if has_non_finite(value) {
         anyhow::bail!("cannot encode a non-finite number as JSON");
-    };
-
-    Ok(serde_json::Value::Number(number))
-}
-
-/// Converts an array node into a JSON array.
-fn array_to_json(items: &[Value]) -> AnyResult<serde_json::Value> {
-    let mut out = Vec::with_capacity(items.len());
-
-    for item in items {
-        out.push(json_from_value(item)?);
     }
 
-    Ok(serde_json::Value::Array(out))
+    Ok(serde_json::to_string(value)?)
 }
 
-/// Converts an object node into a JSON object.
-fn object_to_json(map: &BTreeMap<String, Value>) -> AnyResult<serde_json::Value> {
-    let mut out = serde_json::Map::new();
-
-    for (key, item) in map {
-        out.insert(key.clone(), json_from_value(item)?);
+fn has_non_finite(value: &Value) -> bool {
+    match value {
+        Value::Float(number) => !number.is_finite(),
+        Value::Array(items) => items.iter().any(has_non_finite),
+        Value::Object(map) => map.values().any(has_non_finite),
+        Value::Null | Value::Bool(_) | Value::Integer(_) | Value::String(_) => false,
     }
-
-    Ok(serde_json::Value::Object(out))
 }
 
 /// Parses TOML text into the tree.

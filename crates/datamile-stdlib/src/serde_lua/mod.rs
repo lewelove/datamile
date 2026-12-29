@@ -243,7 +243,11 @@ fn mark_empty_objects(
                 mark_empty_objects(item, &child, empty_dict_mt)?;
             }
         }
-        Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Float(_) | Value::String(_) => {}
+        Value::Null
+        | Value::Bool(_)
+        | Value::Integer(_)
+        | Value::Float(_)
+        | Value::String(_) => {}
     }
 
     Ok(())
@@ -283,32 +287,7 @@ fn has_non_finite(value: &Value) -> bool {
 pub(crate) fn from_toml(text: &str) -> AnyResult<Value> {
     let document: toml::Value = toml::from_str(text)?;
 
-    Ok(toml_to_value(document))
-}
-
-/// Converts a parsed TOML document into the tree.
-///
-/// A TOML datetime becomes a string, because Lua has no datetime type.
-fn toml_to_value(value: toml::Value) -> Value {
-    match value {
-        toml::Value::String(text) => Value::String(text),
-        toml::Value::Integer(number) => Value::Integer(number),
-        toml::Value::Float(number) => Value::Float(number),
-        toml::Value::Boolean(flag) => Value::Bool(flag),
-        toml::Value::Datetime(datetime) => Value::String(datetime.to_string()),
-        toml::Value::Array(items) => {
-            Value::Array(items.into_iter().map(toml_to_value).collect())
-        }
-        toml::Value::Table(table) => {
-            let mut out = BTreeMap::new();
-
-            for (key, item) in table {
-                out.insert(key, toml_to_value(item));
-            }
-
-            Value::Object(out)
-        }
-    }
+    Ok(Value::deserialize(document)?)
 }
 
 /// Writes the tree as TOML text.

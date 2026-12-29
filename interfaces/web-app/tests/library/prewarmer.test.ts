@@ -23,7 +23,7 @@ function imageTree(address: string, album?: string): ViewTree {
 }
 
 function thumbnail(address: string): string {
-  return collection.getThumbnailUrl(imageTree(address));
+  return collection.thumbnailUrl(imageTree(address));
 }
 
 async function resetViews() {

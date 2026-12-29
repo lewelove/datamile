@@ -92,7 +92,7 @@ function fitText(cCtx: CanvasRenderingContext2D, text: string, maxWidth: number)
   return text.substring(0, bestLen) + ellipsis;
 }
 
-function getTextCanvas(
+function textCanvas(
   album: AlbumCardItem,
   coverSize: number,
   textBlockHeight: number,
@@ -148,7 +148,7 @@ function getTextCanvas(
   return c;
 }
 
-function getEmptyCoverCanvas(size: number): ShadowCanvasCache {
+function emptyCoverCanvas(size: number): ShadowCanvasCache {
   if (emptyCoverCanvas && emptyCoverCanvas.size === size && emptyCoverCanvas.dpr === dpr) {
     return emptyCoverCanvas;
   }
@@ -232,7 +232,7 @@ function renderCanvas() {
   const lhArtist = Math.round(textConfig.albumartist.size * 1.2);
   const textBlockHeight = textConfig.enable ? lhTitle + textConfig.spacing.middle + lhArtist : 0;
 
-  const shadowTile = getEmptyCoverCanvas(coverSize);
+  const shadowTile = emptyCoverCanvas(coverSize);
 
   const scrollY = ctrl.scroll.currentY;
   const rows = ctrl.virtualRows;
@@ -264,7 +264,7 @@ function renderCanvas() {
         coverSize + shadowTile.pad * 2
       );
 
-      const url = collection.getThumbnailUrl(album);
+      const url = collection.thumbnailUrl(album);
       const bitmap = prewarmer.pinnedTextures.get(url);
 
       if (bitmap) {
@@ -284,7 +284,7 @@ function renderCanvas() {
 
         if (opacity > 0) {
           ctx.globalAlpha = opacity;
-          const tCanvas = getTextCanvas(album, coverSize, textBlockHeight, textConfig);
+          const tCanvas = textCanvas(album, coverSize, textBlockHeight, textConfig);
           if (tCanvas) {
             ctx.drawImage(
               tCanvas,
@@ -339,7 +339,7 @@ function handleVisibilityChange() {
   isTabVisible = !document.hidden;
 }
 
-function getAlbumAt(clientX: number, clientY: number): AlbumCardItem | null {
+function albumAt(clientX: number, clientY: number): AlbumCardItem | null {
   const { gapX, gapY, cardSize, rowHeight, gridWidth, cols, topOffset } = ctrl.layout;
   const w = ctrl.layout.containerWidth;
   const startX = Math.floor((w - gridWidth) / 2);
@@ -414,7 +414,7 @@ function handlePointerMove(e: PointerEvent) {
   const x = e.clientX - rect.left;
   const y = e.clientY - rect.top;
 
-  const hovered = getAlbumAt(x, y);
+  const hovered = albumAt(x, y);
   if (hovered !== hoveredAlbum) {
     hoveredAlbum = hovered;
     canvasEl.style.cursor = hovered ? "pointer" : "default";
@@ -436,7 +436,7 @@ function handleClick(e: MouseEvent) {
   const x = e.clientX - rect.left;
   const y = e.clientY - rect.top;
 
-  const clicked = getAlbumAt(x, y);
+  const clicked = albumAt(x, y);
   if (clicked) {
     onfocus(clicked);
   }

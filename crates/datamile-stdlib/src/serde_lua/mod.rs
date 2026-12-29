@@ -209,52 +209,44 @@ pub(crate) fn to_lua(
     value: &Value,
     empty_dict_mt: &Table,
 ) -> mlua::Result<LuaValue> {
+    let lua_value = lua.to_value_with(value, crate::serialize_options())?;
+    mark_empty_objects(value, &lua_value, empty_dict_mt)?;
+
+    Ok(lua_value)
+}
+
+fn mark_empty_objects(
+    value: &Value,
+    lua_value: &LuaValue,
+    empty_dict_mt: &Table,
+) -> mlua::Result<()> {
     match value {
-        Value::Null => Ok(LuaValue::Nil),
-        Value::Bool(flag) => Ok(LuaValue::Boolean(*flag)),
-        Value::Integer(number) => Ok(LuaValue::Integer(*number)),
-        Value::Float(number) => Ok(LuaValue::Number(*number)),
-        Value::String(text) => Ok(LuaValue::String(lua.create_string(text)?)),
-        Value::Array(items) => array_to_lua(lua, items, empty_dict_mt),
-        Value::Object(map) => object_to_lua(lua, map, empty_dict_mt),
-    }
-}
-
-/// Converts an array node into a 1-based Lua table.
-fn array_to_lua(
-    lua: &Lua,
-    items: &[Value],
-    empty_dict_mt: &Table,
-) -> mlua::Result<LuaValue> {
-    let tbl = lua.create_table_with_capacity(items.len(), 0)?;
-
-    for (index, item) in items.iter().enumerate() {
-        tbl.raw_set(index + 1, to_lua(lua, item, empty_dict_mt)?)?;
-    }
-    if items.is_empty() {
-        tbl.set_metatable(Some(lua.array_metatable()))?;
-    }
-
-    Ok(LuaValue::Table(tbl))
-}
-
-/// Converts an object node into a Lua table, marking an empty one as a map.
-fn object_to_lua(
-    lua: &Lua,
-    map: &BTreeMap<String, Value>,
-    empty_dict_mt: &Table,
-) -> mlua::Result<LuaValue> {
-    let tbl = lua.create_table_with_capacity(0, map.len())?;
-
-    if map.is_empty() {
-        tbl.set_metatable(Some(empty_dict_mt.clone()))?;
+        Value::Object(map) => {
+            let LuaValue::Table(table) = lua_value else {
+                return Ok(());
+            };
+            if map.is_empty() {
+                table.set_metatable(Some(empty_dict_mt.clone()))?;
+                return Ok(());
+            }
+            for (key, item) in map {
+                let child: LuaValue = table.raw_get(key.as_str())?;
+                mark_empty_objects(item, &child, empty_dict_mt)?;
+            }
+        }
+        Value::Array(items) => {
+            let LuaValue::Table(table) = lua_value else {
+                return Ok(());
+            };
+            for (index, item) in items.iter().enumerate() {
+                let child: LuaValue = table.raw_get(index + 1)?;
+                mark_empty_objects(item, &child, empty_dict_mt)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Float(_) | Value::String(_) => {}
     }
 
-    for (key, item) in map {
-        tbl.raw_set(key.as_str(), to_lua(lua, item, empty_dict_mt)?)?;
-    }
-
-    Ok(LuaValue::Table(tbl))
+    Ok(())
 }
 
 /// Parses JSON text into the tree.

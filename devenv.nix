@@ -139,6 +139,10 @@ in
       fail 'name getters after the value'
     fi
 
+    if rg -n -g '*.ts' -g '*.svelte' 'function get[A-Z]|^\s*get[A-Z][A-Za-z0-9_]*\s*\(' interfaces/web-app/src | rg -v 'getItem\('; then
+      fail 'name web getters after the value'
+    fi
+
     if rg -U -n --type rust 'allow\([^)]*clippy::(too_many_arguments|cognitive_complexity)' crates; then
       fail 'split the function; do not allow too_many_arguments or cognitive_complexity'
     fi

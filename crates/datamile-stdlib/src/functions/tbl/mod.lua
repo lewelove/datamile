@@ -94,12 +94,7 @@ local function contains_predicate(opts)
     end
 
     H.assert_table(opts, "opts")
-
-    for key in pairs(opts) do
-        if not CONTAINS_OPTS[key] then
-            error(string.format("opts: unknown key %q", tostring(key)))
-        end
-    end
+    H.assert_known_keys(opts, CONTAINS_OPTS)
 
     if opts.predicate ~= nil then
         H.assert_type(opts.predicate, "opts.predicate", "boolean")

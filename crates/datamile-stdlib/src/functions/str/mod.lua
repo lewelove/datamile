@@ -16,12 +16,7 @@ local function split_options(opts)
     end
 
     H.assert_table(opts, "opts")
-
-    for key in pairs(opts) do
-        if not SPLIT_OPTS[key] then
-            error(string.format("opts: unknown key %q", tostring(key)))
-        end
-    end
+    H.assert_known_keys(opts, SPLIT_OPTS)
 
     for key in pairs(SPLIT_OPTS) do
         if opts[key] ~= nil then

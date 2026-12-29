@@ -20,7 +20,7 @@ export class GridController {
       return [];
     }
 
-    const { start, end } = this.layout.getVisibleIndices(
+    const { start, end } = this.layout.visibleIndices(
       this.scroll.currentY,
       this.viewportHeight,
       this.allRows.length
@@ -33,7 +33,7 @@ export class GridController {
 
     return indicesToRender.map((i) => ({
       index: i,
-      y: this.layout.getRowY(i),
+      y: this.layout.rowY(i),
       data: this.allRows[i]
     }));
   });

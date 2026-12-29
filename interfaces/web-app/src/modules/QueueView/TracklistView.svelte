@@ -14,7 +14,7 @@ let {
   albumMeta?: ViewTree | null;
 } = $props();
 
-function getDiscDuration(discTracks: MappedQueueTrack[], discNumber: number) {
+function discDuration(discTracks: MappedQueueTrack[], discNumber: number) {
   const totalMs = discTracks
     .filter((t) => t.discNo === discNumber)
     .reduce((acc, t) => acc + t.durationMs, 0);
@@ -44,7 +44,7 @@ let isMultiDiscAlbum = $derived(
       <div class={["disc-header-row", { "first-disc": i === 0 }]}>
         <span class="disc-label">Disc {track.discNo}</span>
         <div class="disc-header-right">
-          <span class="v-mono disc-duration-label">{getDiscDuration(tracks, track.discNo)}</span>
+          <span class="v-mono disc-duration-label">{discDuration(tracks, track.discNo)}</span>
         </div>
       </div>
     {/if}

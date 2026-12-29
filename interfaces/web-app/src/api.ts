@@ -1,6 +1,6 @@
 import type { ActionTarget, SnapshotWire } from "./types.ts";
 
-export function getSocketUrl(): string {
+export function socketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const host = import.meta.env.VITE_DATAMILE_HOST || "127.0.0.1:8000";
   return `${protocol}//${host}/ws`;

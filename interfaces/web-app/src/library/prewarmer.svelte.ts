@@ -42,7 +42,7 @@ class Prewarmer {
       }
       seenTargets.push(key);
       const tree = view.entityTree(target.media, target.id);
-      const url = tree ? collection.getThumbnailUrl(tree) : "";
+      const url = tree ? collection.thumbnailUrl(tree) : "";
       if (url) {
         urls.push(url);
       }

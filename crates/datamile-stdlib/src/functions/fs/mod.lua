@@ -28,12 +28,7 @@ local function read_opts(opts, allowed)
     end
 
     H.assert_table(opts, "opts")
-
-    for key in pairs(opts) do
-        if not allowed[key] then
-            error(string.format("opts: unknown key %q", tostring(key)))
-        end
-    end
+    H.assert_known_keys(opts, allowed)
 
     return opts
 end

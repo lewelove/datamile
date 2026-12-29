@@ -76,7 +76,7 @@ function parseColorToOklch(colorStr) {
   return { L, C, H };
 }
 
-function getChroma(c) {
+function chroma(c) {
   const val = Array.isArray(c) ? c[0] : c.hex || c;
   return parseColorToOklch(val).C;
 }
@@ -93,7 +93,7 @@ function buildPaletteData(colors, order, equalize) {
   let palette = colors && colors.length > 0 ? [...colors] : ["#3d3d3d"];
 
   if (order !== "original") {
-    palette.sort((a, b) => getChroma(b) - getChroma(a));
+    palette.sort((a, b) => chroma(b) - chroma(a));
   }
 
   palette = palette.slice(0, PALETTE_SIZE_LIMIT);

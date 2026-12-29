@@ -87,9 +87,7 @@ end
 function M.filter(list, fn)
     assert_list(list, "list")
 
-    if type(fn) ~= "function" then
-        error(string.format("fn: expected function, got %s", type(fn)))
-    end
+    H.assert_type(fn, "fn", "function")
 
     local out = {}
 
@@ -107,9 +105,7 @@ end
 function M.map(list, fn)
     assert_list(list, "list")
 
-    if type(fn) ~= "function" then
-        error(string.format("fn: expected function, got %s", type(fn)))
-    end
+    H.assert_type(fn, "fn", "function")
 
     local out = {}
 
@@ -196,8 +192,8 @@ end
 function M.sum(list, fn)
     assert_list(list, "list")
 
-    if fn ~= nil and type(fn) ~= "function" then
-        error(string.format("fn: expected function, got %s", type(fn)))
+    if fn ~= nil then
+        H.assert_type(fn, "fn", "function")
     end
 
     local total = 0

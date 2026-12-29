@@ -63,6 +63,15 @@ function H.assert_type(value, name, expected)
     end
 end
 
+-- Fails loudly on an option key outside `allowed`.
+function H.assert_known_keys(tbl, allowed)
+    for key in pairs(tbl) do
+        if not allowed[key] then
+            error(string.format("opts: unknown key %q", tostring(key)))
+        end
+    end
+end
+
 -- Fails loudly when `v` is not a table.
 function H.assert_table(v, name)
     H.assert_type(v, name, "table")

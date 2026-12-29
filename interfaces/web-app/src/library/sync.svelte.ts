@@ -1,4 +1,4 @@
-import { getSocketUrl } from "../api.ts";
+import { socketUrl } from "../api.ts";
 
 class SyncEngine extends EventTarget {
   _ws: WebSocket | null = null;
@@ -18,7 +18,7 @@ class SyncEngine extends EventTarget {
       this._reconnectTimer = null;
     }
 
-    const socket = new WebSocket(getSocketUrl());
+    const socket = new WebSocket(socketUrl());
 
     socket.onopen = () => {
       this.isReady = false;

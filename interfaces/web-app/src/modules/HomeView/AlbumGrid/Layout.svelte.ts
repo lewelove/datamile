@@ -43,11 +43,11 @@ export class LayoutManager {
     return this.creaseHeight - this.gapY;
   }
 
-  getRowY(index: number): number {
+  rowY(index: number): number {
     return index * this.rowHeight + this.topOffset;
   }
 
-  getVisibleIndices(
+  visibleIndices(
     scrollY: number,
     viewportHeight: number,
     rowCount: number

@@ -17,6 +17,48 @@ use serde_json::{Map, Value};
 use crate::engine::LogicEngine;
 use crate::manifest::LogicManifest;
 
+/// One predicate wire field name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PredicateField {
+    Media,
+    Id,
+    Filter,
+    Facet,
+    Value,
+    Order,
+    And,
+    Or,
+    Not,
+}
+
+impl PredicateField {
+    const ALL: [Self; 9] = [
+        Self::Media,
+        Self::Id,
+        Self::Filter,
+        Self::Facet,
+        Self::Value,
+        Self::Order,
+        Self::And,
+        Self::Or,
+        Self::Not,
+    ];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Media => "media",
+            Self::Id => "id",
+            Self::Filter => "filter",
+            Self::Facet => "facet",
+            Self::Value => "value",
+            Self::Order => "order",
+            Self::And => "and",
+            Self::Or => "or",
+            Self::Not => "not",
+        }
+    }
+}
+
 /// One validated predicate expression.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PredicateExpr {
@@ -81,35 +123,39 @@ impl Serialize for PredicateExpr {
             Self::False => serializer.serialize_bool(false),
             Self::Media { media, id } => {
                 let mut map = serializer.serialize_map(None)?;
-                map.serialize_entry("media", media)?;
+                map.serialize_entry(PredicateField::Media.as_str(), media)?;
                 if let Some(id) = id {
-                    map.serialize_entry("id", id)?;
+                    map.serialize_entry(PredicateField::Id.as_str(), id)?;
                 }
                 map.end()
             }
             Self::Filter(name) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("filter", name)?;
+                map.serialize_entry(PredicateField::Filter.as_str(), name)?;
                 map.end()
             }
             Self::Facet { facet, value } => {
                 let mut map = serializer.serialize_map(None)?;
-                map.serialize_entry("facet", facet)?;
+                map.serialize_entry(PredicateField::Facet.as_str(), facet)?;
                 if let Some(value) = value {
-                    map.serialize_entry("value", value)?;
+                    map.serialize_entry(PredicateField::Value.as_str(), value)?;
                 }
                 map.end()
             }
             Self::Order(name) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("order", name)?;
+                map.serialize_entry(PredicateField::Order.as_str(), name)?;
                 map.end()
             }
-            Self::And(children) => serialize_children(serializer, "and", children),
-            Self::Or(children) => serialize_children(serializer, "or", children),
+            Self::And(children) => {
+                serialize_children(serializer, PredicateField::And, children)
+            }
+            Self::Or(children) => {
+                serialize_children(serializer, PredicateField::Or, children)
+            }
             Self::Not(child) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("not", child)?;
+                map.serialize_entry(PredicateField::Not.as_str(), child)?;
                 map.end()
             }
         }
@@ -118,11 +164,11 @@ impl Serialize for PredicateExpr {
 
 fn serialize_children<S: Serializer>(
     serializer: S,
-    field: &str,
+    field: PredicateField,
     children: &[PredicateExpr],
 ) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(Some(1))?;
-    map.serialize_entry(field, children)?;
+    map.serialize_entry(field.as_str(), children)?;
     map.end()
 }
 
@@ -292,10 +338,14 @@ impl PredicateContext<'_> {
                 self.validate_facet(facet, value.as_deref(), path)
             }
             PredicateExpr::Order(name) => self.validate_order(name, path),
-            PredicateExpr::And(children) => self.validate_children(children, "and", path),
-            PredicateExpr::Or(children) => self.validate_children(children, "or", path),
+            PredicateExpr::And(children) => {
+                self.validate_children(children, PredicateField::And, path)
+            }
+            PredicateExpr::Or(children) => {
+                self.validate_children(children, PredicateField::Or, path)
+            }
             PredicateExpr::Not(child) => {
-                self.validate_at(child, &field_path(path, "not"))
+                self.validate_at(child, &field_path(path, PredicateField::Not.as_str()))
             }
         }
     }
@@ -376,11 +426,11 @@ impl PredicateContext<'_> {
     fn validate_children(
         &self,
         children: &[PredicateExpr],
-        field: &str,
+        field: PredicateField,
         path: &str,
     ) -> Result<()> {
         for (index, child) in children.iter().enumerate() {
-            self.validate_at(child, &index_path(path, field, index))?;
+            self.validate_at(child, &index_path(path, field.as_str(), index))?;
         }
         Ok(())
     }
@@ -437,63 +487,91 @@ fn parse_predicate_object(map: &Map<String, Value>, path: &str) -> Result<Predic
         bail!("predicate at {label}: an object must carry one form");
     }
     for key in map.keys() {
-        if !matches!(
-            key.as_str(),
-            "media"
-                | "id"
-                | "filter"
-                | "facet"
-                | "value"
-                | "order"
-                | "and"
-                | "or"
-                | "not"
-        ) {
+        if !PredicateField::ALL
+            .iter()
+            .any(|field| field.as_str() == key)
+        {
             bail!("predicate at {label}: unknown field '{key}'");
         }
     }
 
-    if map.contains_key("media") {
-        ensure_only(map, &["media", "id"], "media", path)?;
-        let media = string_field(map, "media", path)?;
-        let id = optional_string_field(map, "id", path)?;
+    if map.contains_key(PredicateField::Media.as_str()) {
+        ensure_only(
+            map,
+            &[PredicateField::Media, PredicateField::Id],
+            PredicateField::Media,
+            path,
+        )?;
+        let media = string_field(map, PredicateField::Media, path)?;
+        let id = optional_string_field(map, PredicateField::Id, path)?;
         return Ok(PredicateExpr::Media { media, id });
     }
-    if map.contains_key("filter") {
-        ensure_only(map, &["filter"], "filter", path)?;
-        return Ok(PredicateExpr::Filter(string_field(map, "filter", path)?));
+    if map.contains_key(PredicateField::Filter.as_str()) {
+        ensure_only(map, &[PredicateField::Filter], PredicateField::Filter, path)?;
+        return Ok(PredicateExpr::Filter(string_field(
+            map,
+            PredicateField::Filter,
+            path,
+        )?));
     }
-    if map.contains_key("facet") {
-        ensure_only(map, &["facet", "value"], "facet", path)?;
-        let facet = string_field(map, "facet", path)?;
-        let value = optional_string_field(map, "value", path)?;
+    if map.contains_key(PredicateField::Facet.as_str()) {
+        ensure_only(
+            map,
+            &[PredicateField::Facet, PredicateField::Value],
+            PredicateField::Facet,
+            path,
+        )?;
+        let facet = string_field(map, PredicateField::Facet, path)?;
+        let value = optional_string_field(map, PredicateField::Value, path)?;
         return Ok(PredicateExpr::Facet { facet, value });
     }
-    if map.contains_key("order") {
-        ensure_only(map, &["order"], "order", path)?;
-        return Ok(PredicateExpr::Order(string_field(map, "order", path)?));
+    if map.contains_key(PredicateField::Order.as_str()) {
+        ensure_only(map, &[PredicateField::Order], PredicateField::Order, path)?;
+        return Ok(PredicateExpr::Order(string_field(
+            map,
+            PredicateField::Order,
+            path,
+        )?));
     }
-    if map.contains_key("and") {
-        ensure_only(map, &["and"], "and", path)?;
-        return Ok(PredicateExpr::And(list_field(map, "and", path)?));
+    if map.contains_key(PredicateField::And.as_str()) {
+        ensure_only(map, &[PredicateField::And], PredicateField::And, path)?;
+        return Ok(PredicateExpr::And(list_field(
+            map,
+            PredicateField::And,
+            path,
+        )?));
     }
-    if map.contains_key("or") {
-        ensure_only(map, &["or"], "or", path)?;
-        return Ok(PredicateExpr::Or(list_field(map, "or", path)?));
+    if map.contains_key(PredicateField::Or.as_str()) {
+        ensure_only(map, &[PredicateField::Or], PredicateField::Or, path)?;
+        return Ok(PredicateExpr::Or(list_field(
+            map,
+            PredicateField::Or,
+            path,
+        )?));
     }
-    if map.contains_key("not") {
-        ensure_only(map, &["not"], "not", path)?;
-        let child = map.get("not").expect("not key is present");
+    if map.contains_key(PredicateField::Not.as_str()) {
+        ensure_only(map, &[PredicateField::Not], PredicateField::Not, path)?;
+        let child = map
+            .get(PredicateField::Not.as_str())
+            .expect("not key is present");
         return Ok(PredicateExpr::Not(Box::new(parse_predicate(
             child,
-            &field_path(path, "not"),
+            &field_path(path, PredicateField::Not.as_str()),
         )?)));
     }
-    if map.contains_key("id") {
-        bail!("predicate at {label}: field 'id' requires 'media'");
+    if map.contains_key(PredicateField::Id.as_str()) {
+        bail!(
+            "predicate at {label}: field '{}' requires '{}'",
+            PredicateField::Id.as_str(),
+            PredicateField::Media.as_str()
+        );
     }
-    if map.contains_key("value") {
-        bail!("predicate at {label}: field 'value' requires 'facet'");
+    if map.contains_key(PredicateField::Value.as_str()) {
+        bail!(
+            "predicate at {label}: field '{}' requires '{}'",
+            PredicateField::Value.as_str(),
+            PredicateField::Facet.as_str()
+        );
     }
 
     bail!("predicate at {label}: an object must carry one form")
@@ -501,24 +579,29 @@ fn parse_predicate_object(map: &Map<String, Value>, path: &str) -> Result<Predic
 
 fn ensure_only(
     map: &Map<String, Value>,
-    allowed: &[&str],
-    form: &str,
+    allowed: &[PredicateField],
+    form: PredicateField,
     path: &str,
 ) -> Result<()> {
     for key in map.keys() {
-        if !allowed.contains(&key.as_str()) {
+        if !allowed.iter().any(|field| field.as_str() == key) {
             bail!(
-                "predicate at {}: field '{key}' is not allowed with '{form}'",
-                object_label(path)
+                "predicate at {}: field '{key}' is not allowed with '{}'",
+                object_label(path),
+                form.as_str()
             );
         }
     }
     Ok(())
 }
 
-fn string_field(map: &Map<String, Value>, field: &str, path: &str) -> Result<String> {
-    let value = map.get(field).expect("field is present");
-    let path = field_path(path, field);
+fn string_field(
+    map: &Map<String, Value>,
+    field: PredicateField,
+    path: &str,
+) -> Result<String> {
+    let value = map.get(field.as_str()).expect("field is present");
+    let path = field_path(path, field.as_str());
     match value {
         Value::String(text) => Ok(text.clone()),
         other => bail!(
@@ -530,10 +613,10 @@ fn string_field(map: &Map<String, Value>, field: &str, path: &str) -> Result<Str
 
 fn optional_string_field(
     map: &Map<String, Value>,
-    field: &str,
+    field: PredicateField,
     path: &str,
 ) -> Result<Option<String>> {
-    if !map.contains_key(field) {
+    if !map.contains_key(field.as_str()) {
         return Ok(None);
     }
 
@@ -542,21 +625,24 @@ fn optional_string_field(
 
 fn list_field(
     map: &Map<String, Value>,
-    field: &str,
+    field: PredicateField,
     path: &str,
 ) -> Result<Vec<PredicateExpr>> {
-    let value = map.get(field).expect("field is present");
+    let value = map.get(field.as_str()).expect("field is present");
     let Value::Array(items) = value else {
         bail!(
             "predicate at '{}': expected an array, got {}",
-            field_path(path, field),
+            field_path(path, field.as_str()),
             json_type(value)
         );
     };
 
     let mut expressions = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        expressions.push(parse_predicate(item, &index_path(path, field, index))?);
+        expressions.push(parse_predicate(
+            item,
+            &index_path(path, field.as_str(), index),
+        )?);
     }
     Ok(expressions)
 }

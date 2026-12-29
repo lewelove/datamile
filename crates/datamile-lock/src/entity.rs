@@ -200,13 +200,13 @@ impl TagValue {
     }
 }
 
-/// Whether one JSON value holds an empty tag value at any depth.
-fn tag_value_is_empty(value: &Value) -> bool {
+/// Whether one JSON value holds an empty tag or info value at any depth.
+fn value_is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
-        Value::Array(items) => items.is_empty() || items.iter().any(tag_value_is_empty),
-        Value::Object(map) => map.is_empty() || map.values().any(tag_value_is_empty),
+        Value::Array(items) => items.is_empty() || items.iter().any(value_is_empty),
+        Value::Object(map) => map.is_empty() || map.values().any(value_is_empty),
         Value::Bool(_) | Value::Number(_) => false,
     }
 }
@@ -214,7 +214,7 @@ fn tag_value_is_empty(value: &Value) -> bool {
 /// Returns the reason a tag value fails its rule, or `None` when it fits.
 #[must_use]
 pub fn tag_value_error(value: &Value) -> Option<TagValueError> {
-    if tag_value_is_empty(value) {
+    if value_is_empty(value) {
         return Some(TagValueError::Empty);
     }
 
@@ -234,7 +234,7 @@ pub fn tag_value_error(value: &Value) -> Option<TagValueError> {
 }
 
 fn tag_value_from_json(value: Value) -> Result<TagValue, TagValueError> {
-    if tag_value_is_empty(&value) {
+    if value_is_empty(&value) {
         return Err(TagValueError::Empty);
     }
 
@@ -308,7 +308,7 @@ pub(crate) enum InfoValue {
 
 impl InfoValue {
     fn try_from_value(value: Value) -> Result<Self, String> {
-        if info_is_empty(&value) {
+        if value_is_empty(&value) {
             return Err("info values must not be empty".to_string());
         }
 
@@ -424,16 +424,6 @@ fn number_to_info_scalar(number: &serde_json::Number) -> Result<InfoScalar, Stri
     }
 
     Ok(InfoScalar::Float(float))
-}
-
-fn info_is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::String(text) => text.is_empty(),
-        Value::Array(items) => items.is_empty() || items.iter().any(info_is_empty),
-        Value::Object(map) => map.is_empty() || map.values().any(info_is_empty),
-        Value::Bool(_) | Value::Number(_) => false,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

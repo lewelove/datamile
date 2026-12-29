@@ -109,7 +109,7 @@ beforeEach(() => {
   resetPlayer();
   resetCollection();
   resetSync();
-  sync._ws = fakeSocket();
+  sync.attachSocket(fakeSocket());
 });
 
 afterEach(() => {
@@ -123,7 +123,7 @@ describe("grid View lifecycle", () => {
   test("sends the composed grid request after INIT and none before", async () => {
     const view = new ViewState();
 
-    sync.send({ type: "EARLY" });
+    sync.send({ type: "VIEW_REQUEST", view: "early", predicate: false });
     expect(sent).toEqual([]);
 
     await view.handleMessage(initMessage());
@@ -992,13 +992,13 @@ describe("saved Preset state", () => {
 test("closes the socket on a session delta with the wrong base", async () => {
   const view = new ViewState();
   let closed = false;
-  sync._ws = {
+  sync.attachSocket({
     readyState: WebSocket.OPEN,
     send: () => {},
     close: () => {
       closed = true;
     }
-  } as unknown as WebSocket;
+  } as unknown as WebSocket);
   sync.isReady = true;
 
   await view.handleMessage({ type: "SESSIONS", revision: 1, mpd: session() });

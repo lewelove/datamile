@@ -401,4 +401,5 @@ export type WsMessage =
       buckets?: ViewBucket[];
     }
   | { type: "VIEW_ERROR"; view?: string; error: string }
-  | { type: "ERROR"; error: string };
+  | { type: "ERROR"; error: string }
+  | ({ type: "VIEW_REQUEST"; view: string } & ViewRequest);

@@ -34,7 +34,7 @@ async function resetViews() {
 
 beforeEach(async () => {
   await resetViews();
-  prewarmer.pinnedTextures = new Map();
+  prewarmer.reset();
 });
 
 describe("prewarmer order", () => {
@@ -96,7 +96,7 @@ describe("prewarmer order", () => {
 
     let closed = false;
     const stale = thumbnail("cover-c");
-    prewarmer.pinnedTextures = new Map([
+    prewarmer.reset([
       [
         stale,
         {
@@ -106,6 +106,7 @@ describe("prewarmer order", () => {
         } as unknown as ImageBitmap
       ]
     ]);
+    expect(prewarmer.texture(stale)).toBeDefined();
 
     await view.handleMessage({
       type: "VIEW_DELTA",
@@ -125,6 +126,6 @@ describe("prewarmer order", () => {
       thumbnail("cover-new-d")
     ]);
     expect(closed).toBe(true);
-    expect(prewarmer.pinnedTextures.has(stale)).toBe(false);
+    expect(prewarmer.texture(stale)).toBeUndefined();
   });
 });

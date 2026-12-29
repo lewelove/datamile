@@ -45,7 +45,7 @@ interface ShadowCanvasCache {
   dpr: number;
   pad: number;
 }
-let emptyCoverCanvas: ShadowCanvasCache | null = null;
+let emptyCoverCache: ShadowCanvasCache | null = null;
 let isTabVisible = true;
 
 interface TextConfig {
@@ -149,8 +149,8 @@ function textCanvas(
 }
 
 function emptyCoverCanvas(size: number): ShadowCanvasCache {
-  if (emptyCoverCanvas && emptyCoverCanvas.size === size && emptyCoverCanvas.dpr === dpr) {
-    return emptyCoverCanvas;
+  if (emptyCoverCache && emptyCoverCache.size === size && emptyCoverCache.dpr === dpr) {
+    return emptyCoverCache;
   }
 
   const pad = 24;
@@ -181,8 +181,8 @@ function emptyCoverCanvas(size: number): ShadowCanvasCache {
 
   cCtx.shadowColor = "transparent";
 
-  emptyCoverCanvas = { canvas: c, size, dpr, pad };
-  return emptyCoverCanvas;
+  emptyCoverCache = { canvas: c, size, dpr, pad };
+  return emptyCoverCache;
 }
 
 function renderCanvas() {
@@ -210,7 +210,7 @@ function renderCanvas() {
     dpr = currentDpr;
     canvasEl.width = Math.floor(w * dpr);
     canvasEl.height = Math.floor(h * dpr);
-    emptyCoverCanvas = null;
+    emptyCoverCache = null;
     clearTextCache();
   }
 
@@ -265,7 +265,7 @@ function renderCanvas() {
       );
 
       const url = collection.thumbnailUrl(album);
-      const bitmap = prewarmer.pinnedTextures.get(url);
+      const bitmap = prewarmer.texture(url);
 
       if (bitmap) {
         ctx.drawImage(bitmap, x, y, coverSize, coverSize);
@@ -476,7 +476,7 @@ $effect(() => {
   void canvasColors.title;
   void canvasColors.artist;
   clearTextCache();
-  emptyCoverCanvas = null;
+  emptyCoverCache = null;
 });
 
 onAnimationFrame(loop);

@@ -1,22 +1,20 @@
 import { socketUrl } from "../api.ts";
+import type { WsMessage } from "../types.ts";
 
 class SyncEngine extends EventTarget {
-  _ws: WebSocket | null = null;
+  private ws: WebSocket | null = null;
   isReady: boolean = $state(false);
-  private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   connect() {
     if (
-      this._ws &&
-      (this._ws.readyState === WebSocket.OPEN || this._ws.readyState === WebSocket.CONNECTING)
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
     ) {
       return;
     }
 
-    if (this._reconnectTimer) {
-      clearTimeout(this._reconnectTimer);
-      this._reconnectTimer = null;
-    }
+    this.reset();
 
     const socket = new WebSocket(socketUrl());
 
@@ -38,7 +36,7 @@ class SyncEngine extends EventTarget {
 
     socket.onclose = () => {
       this.isReady = false;
-      this._ws = null;
+      this.ws = null;
       this.dispatchEvent(new Event("close"));
       this.scheduleReconnect();
     };
@@ -47,31 +45,46 @@ class SyncEngine extends EventTarget {
       socket.close();
     };
 
-    this._ws = socket;
+    this.attachSocket(socket);
   }
 
   private scheduleReconnect() {
-    if (this._reconnectTimer) {
+    if (this.reconnectTimer) {
       return;
     }
-    this._reconnectTimer = setTimeout(() => {
-      this._reconnectTimer = null;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.connect();
     }, 2000);
   }
 
-  send(payload: unknown) {
+  send(message: WsMessage) {
     if (!this.isReady) {
       return;
     }
-    if (this._ws && this._ws.readyState === WebSocket.OPEN) {
-      this._ws.send(JSON.stringify(payload));
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(message));
     }
   }
 
   /** Closes the socket so the reconnect timer starts a fresh session. */
   close() {
-    this._ws?.close();
+    this.ws?.close();
+  }
+
+  /** Clears the socket state before a fresh connection starts. */
+  reset() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.ws = null;
+    this.isReady = false;
+  }
+
+  /** Attaches the socket this owner drives. */
+  attachSocket(socket: WebSocket | null) {
+    this.ws = socket;
   }
 }
 

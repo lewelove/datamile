@@ -7,12 +7,13 @@ import type { ViewTarget, WsMessage } from "../types.ts";
 const CONCURRENCY_LIMIT = 6;
 
 class Prewarmer {
-  pinnedTextures: Map<string, ImageBitmap> = new Map();
+  private pinnedTextures: Map<string, ImageBitmap> = new Map();
   private validUrls = new Set<string>();
   private inFlight = new Set<string>();
   private failedUrls = new Set<string>();
 
   constructor() {
+    this.reset();
     sync.addEventListener("message", (e: Event) => {
       const json = (e as CustomEvent<WsMessage>).detail;
       if (
@@ -76,6 +77,24 @@ class Prewarmer {
         this.pinnedTextures.delete(url);
       }
     });
+  }
+
+  /** The pinned bitmap for one URL, when it is warm. */
+  texture(url: string): ImageBitmap | undefined {
+    return this.pinnedTextures.get(url);
+  }
+
+  /** Clears the pinned textures and starts from the given entries. */
+  reset(textures: ReadonlyArray<readonly [string, ImageBitmap]> = []) {
+    for (const bitmap of this.pinnedTextures.values()) {
+      if (bitmap && typeof bitmap.close === "function") {
+        bitmap.close();
+      }
+    }
+    this.pinnedTextures = new Map(textures);
+    this.validUrls.clear();
+    this.inFlight.clear();
+    this.failedUrls.clear();
   }
 
   async loadNow(url: string) {

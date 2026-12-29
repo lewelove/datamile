@@ -3,8 +3,6 @@ import { sync } from "../../src/library/sync.svelte.ts";
 import { applySession } from "../../src/modules/player.svelte.ts";
 import { nav } from "../../src/navigation.svelte.ts";
 
-const originalSend = sync.send;
-
 export function resetNavigation() {
   nav.activeTab = "home";
 }
@@ -30,7 +28,5 @@ export function setCollectionActions(actions: string[]) {
 }
 
 export function resetSync() {
-  sync.isReady = false;
-  sync._ws = null;
-  sync.send = originalSend;
+  sync.reset();
 }

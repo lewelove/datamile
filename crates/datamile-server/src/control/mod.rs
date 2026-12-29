@@ -58,20 +58,15 @@ pub(crate) fn socket_path_under(home: &Path) -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenSessionRequest {
-    #[serde(default = "open_session_method")]
     pub method: String,
     pub version: String,
-}
-
-fn open_session_method() -> String {
-    OPEN_SESSION_METHOD.to_string()
 }
 
 impl OpenSessionRequest {
     #[must_use]
     pub fn new(version: &str) -> Self {
         Self {
-            method: open_session_method(),
+            method: OPEN_SESSION_METHOD.to_string(),
             version: version.to_string(),
         }
     }
@@ -98,19 +93,14 @@ pub struct ErrorResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MpdSessionRequest {
-    #[serde(default = "mpd_session_method")]
     pub method: String,
-}
-
-fn mpd_session_method() -> String {
-    MPD_SESSION_METHOD.to_string()
 }
 
 impl MpdSessionRequest {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            method: mpd_session_method(),
+            method: MPD_SESSION_METHOD.to_string(),
         }
     }
 }
@@ -140,21 +130,16 @@ pub struct MpdCommandResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolveTargetsRequest {
-    #[serde(default = "resolve_targets_method")]
     pub method: String,
     pub name: String,
     pub targets: Vec<ActionTarget>,
-}
-
-fn resolve_targets_method() -> String {
-    RESOLVE_TARGETS_METHOD.to_string()
 }
 
 impl ResolveTargetsRequest {
     #[must_use]
     pub fn new(name: &str, targets: Vec<ActionTarget>) -> Self {
         Self {
-            method: resolve_targets_method(),
+            method: RESOLVE_TARGETS_METHOD.to_string(),
             name: name.to_string(),
             targets,
         }
@@ -174,7 +159,6 @@ pub struct ResolveTargetsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlUpdateRequest {
-    #[serde(default = "update_method")]
     pub method: String,
     pub version: String,
     #[serde(default)]
@@ -183,10 +167,6 @@ pub struct ControlUpdateRequest {
     pub jobs: Option<i64>,
     #[serde(default)]
     pub config_path: Option<PathBuf>,
-}
-
-fn update_method() -> String {
-    UPDATE_METHOD.to_string()
 }
 
 /// The bound listener ready to accept one daemon's control clients.

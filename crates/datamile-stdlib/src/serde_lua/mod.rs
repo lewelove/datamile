@@ -300,50 +300,43 @@ pub(crate) fn to_toml(value: &Value) -> AnyResult<String> {
         anyhow::bail!("cannot encode a list or scalar as a TOML root");
     }
 
-    let document = toml_from_value(value)?;
-
-    Ok(toml::to_string_pretty(&document)?)
+    Ok(toml::to_string_pretty(&TomlValue(value))?)
 }
 
-/// Converts the tree into a TOML document.
-fn toml_from_value(value: &Value) -> AnyResult<toml::Value> {
-    match value {
-        Value::Null => anyhow::bail!("cannot encode null as TOML"),
-        Value::Bool(flag) => Ok(toml::Value::Boolean(*flag)),
-        Value::Integer(number) => Ok(toml::Value::Integer(*number)),
-        Value::Float(number) => Ok(toml::Value::Float(*number)),
-        Value::String(text) => Ok(toml::Value::String(text.clone())),
-        Value::Array(items) => array_to_toml(items),
-        Value::Object(map) => Ok(toml::Value::Table(object_to_toml(map)?)),
-    }
-}
+struct TomlValue<'a>(&'a Value);
 
-/// Converts an array node, refusing a `null` element.
-fn array_to_toml(items: &[Value]) -> AnyResult<toml::Value> {
-    let mut out = Vec::with_capacity(items.len());
+impl serde::Serialize for TomlValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
 
-    for item in items {
-        if item.is_null() {
-            anyhow::bail!("cannot encode null inside a TOML array");
+        match self.0 {
+            Value::Null => Err(serde::ser::Error::custom("cannot encode null as TOML")),
+            Value::Bool(flag) => serializer.serialize_bool(*flag),
+            Value::Integer(number) => serializer.serialize_i64(*number),
+            Value::Float(number) => serializer.serialize_f64(*number),
+            Value::String(text) => serializer.serialize_str(text),
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    if item.is_null() {
+                        return Err(serde::ser::Error::custom(
+                            "cannot encode null inside a TOML array",
+                        ));
+                    }
+                    seq.serialize_element(&TomlValue(item))?;
+                }
+                seq.end()
+            }
+            Value::Object(map) => {
+                let mut entries = serializer.serialize_map(Some(map.len()))?;
+                for (key, item) in map {
+                    if item.is_null() {
+                        continue;
+                    }
+                    entries.serialize_entry(key, &TomlValue(item))?;
+                }
+                entries.end()
+            }
         }
-
-        out.push(toml_from_value(item)?);
     }
-
-    Ok(toml::Value::Array(out))
-}
-
-/// Converts an object node, dropping `null` fields.
-fn object_to_toml(map: &BTreeMap<String, Value>) -> AnyResult<toml::Table> {
-    let mut table = toml::Table::new();
-
-    for (key, item) in map {
-        if item.is_null() {
-            continue;
-        }
-
-        table.insert(key.clone(), toml_from_value(item)?);
-    }
-
-    Ok(table)
 }

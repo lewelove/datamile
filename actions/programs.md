@@ -40,7 +40,7 @@ server address.
 | `lyrics` | Python | Fetch album lyrics from Genius into `Lyrics/*.txt`. |
 | `rename` | Python | Rename track files from lock metadata. |
 | `search_cover` | Python | Open a cover search page in the browser. |
-| `calculate_cover_metrics` | Rust | Measure the cover and write `Info/cover_metrics.json`. |
+| `calculate_cover_metrics` | Rust | Measure one image file and print chroma and entropy JSON. |
 | `collect` | Rust | Scrape album metadata from Discogs or MusicBrainz into TOML manifests. |
 | `embed` | Rust | Write tags and embedded covers into audio files. |
 | `musicbrainz_fetch` | Rust | Fetch raw MusicBrainz JSON. |
@@ -86,6 +86,8 @@ rename --path <album dir> [-y|--auto]
   duplicate destinations, and temp-name collisions. The temp name is
   `<old name>.tmp_rename_<index>`.
 - Prints the plan and asks for confirmation on `/dev/tty` unless `-y`.
+- A `/dev/tty` open or read failure prints an error and fails the run without
+  moving files.
 - Applies a two-phase rename: every file to its temp name, then every
   temp name to the final name. A failed move restores completed steps.
 - On success, the watcher picks up the changed paths. Nothing to rename or
@@ -107,20 +109,16 @@ search_cover [--artist <a>] [--album <b>] [--path <album dir>]
 ### `calculate_cover_metrics`
 
 ```
-calculate_cover_metrics --path <album dir> [--cover <file>] [--output <file>] [-f|--force]
+calculate_cover_metrics <image>
 ```
 
-- The cover is `--cover`, else the album image from `libactions` cover
-  resolution. The output defaults to `<album>/Info/cover_metrics.json`.
-- Without `--force`, an existing valid document whose recorded
-  `cover.path` still matches the file's mtime seconds and byte size
-  returns success without recomputing.
-- Writes pretty JSON with `cover.{path, mtime, byte_size, hash}`, `chroma`,
-  and `entropy`:
-  - `hash` is `blake3-<standard base64>` of the cover bytes.
-  - `chroma` combines mean and spread of the RG and YB differences.
-  - `entropy` is the byte length of the grayscale image encoded as PNG.
-- `cover.path` is relative to the `Info` directory when possible.
+- `<image>` is the image file to measure. A failed open fails the command
+  and names the path.
+- Writes one compact JSON object to stdout with fields `chroma` and
+  `entropy`:
+  - `chroma` combines the mean and spread of the RG and YB differences.
+  - `entropy` is the byte length of the grayscale image encoded as PNG. A
+    PNG encode failure fails the command.
 
 ### `collect`
 
@@ -206,9 +204,11 @@ theme [--cover <file>] [--path <album dir>] [--output <file>]
 - Algorithms: the default is `kmeansnv`; `kmeans`, `kmeansn`, `kmeansnh`,
   and `kmeansnd` select the other k-means variants; `msc` selects
   mean-shift in Oklab.
-- Writes `<album>.colors` with `background = ["#RRGGBB", ...]`, prints
-  `Created theme.toml at: <absolute path>`, and with `--open-with` runs
-  `sh -c "<program> \"<path>\""` detached with null stdio.
+- A failed output write or output path canonicalization fails the command.
+- Writes `[album.colors]` with `background = ["#RRGGBB", ...]` and prints
+  `Created theme.toml at: <absolute path>`. With `--open-with`, the command
+  runs `<program> <path>` with null stdio, waits for the child, and fails on a
+  spawn error or a non-zero exit status.
 
 ## Shared library `libactions`
 

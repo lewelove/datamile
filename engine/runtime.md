@@ -71,7 +71,7 @@ Worker VMs run `init.lua` once per worker thread. The runtime opens one VM per w
 
 On configuration reload, the Lua actor validates and reloads the configuration and discovery first. If configuration loading fails, the previous configuration, VM, and Entity index stay active.
 
-The `LogicEngine` write lock guards the swap of configuration path, Logic units, and evaluated results, so a View query or a concurrent Update pass sees either the previous state or the updated state. The swap covers Filter bitmaps, Facet value bitmaps, Order sequences, and Order keyed bitmaps together. A failed Reload keeps the previous sequences, bitmaps, and facet value lists active. A call that finds this lock poisoned returns the poison error to its caller. The server fatal rule is in `wire/system.md`.
+The `LogicEngine` lock guards reads and the swap of configuration path, Logic units, and evaluated results, so a View query or a concurrent Update pass sees either the previous state or the updated state. The swap covers Filter bitmaps, Facet value bitmaps, Order sequences, and Order keyed bitmaps together. A failed Reload keeps the previous sequences, bitmaps, and facet value lists active. A call that finds this lock poisoned returns the poison error to its caller. The server fatal rule is in `wire/system.md`.
 
 Worker VMs evaluate Logic only. The Lua actor owns action and interface state.
 

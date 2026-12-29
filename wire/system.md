@@ -48,10 +48,11 @@ $HOME/.local/state/datamile/instance.lock
 - The file is opened read/write/create with mode `0600` and taken with an
   exclusive non-blocking file lock.
 - On acquisition the file is truncated and holds the process id as decimal
-  text.
+  text. A failure to truncate, write, or flush the file fails acquisition
+  with the IO error and the lock path.
 - A busy lock reports `another datamile holds the instance lock (<path>):
-  <holder>`, where the holder is `pid <n>` or `an unknown process holding
-  <path>`.
+  <holder>`, where the holder is `pid <n>` for a readable PID file, else the
+  PID read or parse failure with the lock path.
 
 The instance lock is the one-daemon rule. The daemon opens the local control
 socket defined in `wire/control.md` after acquiring the lock, for local CLI
@@ -62,10 +63,11 @@ requests.
 The server ends on its shutdown signal or on a fatal lock error. A thread that
 finds a poisoned lock returns the poison error to its caller. The server treats
 any poison error from a lock inside the daemon process as fatal. It logs the
-failing lock and exits with status 1 without the graceful shutdown sequence.
-For example, a poisoned `LogicEngine` write lock (`engine/runtime.md`) or
-self-write set lock (`library/storage.md`) ends the daemon and leaves exit
-status 1.
+failing lock and exits with status 1 without the graceful shutdown sequence. A
+fatal lock error during startup logs the failing lock and fails the command
+with status 1. For example, a poisoned `LogicEngine` lock
+(`engine/runtime.md`) or self-write set lock (`library/storage.md`) ends the
+daemon and leaves exit status 1.
 
 Shutdown stops accepting new HTTP and
 control connections and stops the watcher. It closes every open control

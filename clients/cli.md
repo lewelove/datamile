@@ -37,6 +37,8 @@ command.
 ## Exit codes and errors
 
 - A failing command prints `Error: <error chain>` to stderr and exits 1.
+- A logger initialization failure prints `Error: <message>` to stderr and
+  exits 1.
 - An Action or Lua run error from `x` or `eval` prints
   `error: <error chain>` to stderr and exits 1.
 - A bad command line exits with the argument parser's own error code and
@@ -99,7 +101,8 @@ workers open one configuration-only VM per worker on demand and pull roots
 from a shared cursor. A broken stdout pipe ends the command successfully. A
 compile failure stops the output and exits 1.
 
-`compile` takes no instance lock and needs no daemon.
+`compile` takes no instance lock and needs no daemon. It runs its blocking
+load and compile work on the blocking pool.
 
 ## `datamile update`
 
@@ -163,8 +166,9 @@ Calls a declared interface. `NAME` defaults to `default`. Every `-` in
 It loads the selected configuration only, builds the interface context,
 calls the interface `run` function, and discards the return value. The
 interface program contract and the context fields are in
-`clients/interfaces.md`. There is no daemon requirement and no instance
-lock. Exit code is 0 on success.
+`clients/interfaces.md`. The command runs its configuration load and
+interface call on the blocking pool. There is no daemon requirement and no
+instance lock. Exit code is 0 on success.
 
 ## `datamile x`
 

@@ -201,8 +201,12 @@ query parsing.
 
 If the master file exists, the route uses it. Otherwise it takes a
 single-writer claim on the master path so concurrent requests render the
-master once. A request that does not hold the claim waits for the file
-and answers 404 if it still does not exist.
+master once. The claim owner marks success after it writes the master. A
+request that does not hold the claim waits for the owner.
+
+- A failed wait logs the image address and answers 500 `Image render task
+  failed`.
+- After a successful wait, a missing master answers 404.
 
 The claim owner looks up the Image address in the current Entity index
 and takes the first source whose file still exists:
@@ -217,8 +221,10 @@ and takes the first source whose file still exists:
 ### Serving a derivative
 
 - With `cache=true` and no file: the claim owner renders the derivative
-  and writes it atomically. A waiter then reads the file; if the file is
-  absent it answers 500 `The image render did not write the derivative`.
+  and writes it atomically, and marks success after the write. A waiter waits
+  for the owner. A failed wait logs the image address and answers 500 `Image
+  render task failed`. After a successful wait, a missing file answers 500
+  `The image render did not write the derivative`.
 - With `cache=false` and no file: a `GET` renders in memory and writes
   nothing; a `HEAD` answers headers only and renders nothing.
 - With an existing file: a `GET` reads and returns it; a `HEAD` returns
@@ -247,7 +253,7 @@ runs. A method other than `GET` or `HEAD` answers 405.
 | 400 | Bad path, bad extension, bad parameter value. |
 | 404 | No lookup entry, no surviving source, missing master. |
 | 405 | Method other than `GET` or `HEAD`. |
-| 500 | Cache unreadable or unwritable, source unreadable or undecodable, corrupt stored edit, render task failure. |
+| 500 | Cache unreadable or unwritable, source unreadable or undecodable, corrupt stored edit, render task failure, failed in-flight wait. |
 
 ## Boundaries
 

@@ -113,10 +113,12 @@ The cached compute contract:
 4. Otherwise compute the value. A compute error returns the error and
    writes no cache file.
 5. Serialize the value as JSON and write the cache file atomically. A
-   cache write failure is ignored and the computed value still returns.
+   serialize failure or cache write failure logs a warning with the cache
+   path and error, and the computed value still returns.
 
 A cache file that does not parse is treated as a miss and is removed. A
-cache read failure is a miss.
+failed removal logs a warning with the cache path and error, and the read
+still misses. A cache read failure is a miss.
 
 ### Object documents
 

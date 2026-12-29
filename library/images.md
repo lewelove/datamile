@@ -158,8 +158,8 @@ larger edge.
 
 `d.fs.read_image(path)` returns `{ width, height, format }` for an image
 file, or `nil` for an absent path, a non-file, or an undecodable source.
-The result uses the same per-VM cache slot as other object reads; see
-`config/stdlib.md`.
+A canonicalization failure on an existing path propagates. The result uses
+the same per-VM cache slot as other object reads; see `config/stdlib.md`.
 
 ## The `/api/images/{file}` route
 

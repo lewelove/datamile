@@ -74,7 +74,8 @@ path ownership. The daemon records every write outside that root in the
 self-write set. Each such write uses `write_atomic_declared`, which records
 the temp path and the target path before creating either file and forgets
 them when the write fails or the temp is removed. The watcher drops paths
-found in the set before classifying a filesystem event. See
+found in the set before classifying a filesystem event. A poisoned
+self-write set lock returns the poison error to its caller. See
 `wire/system.md`.
 
 ## Object cache
@@ -99,7 +100,10 @@ are not removed.
 
 The cached compute contract:
 
-1. Canonicalize the path; on failure use the path as given.
+1. Canonicalize the path. A missing path is a missing file, so step 2 fails
+   the read. Any other canonicalization failure fails the read with the path
+   and OS error and writes no cache entry. For example, a broken symlink fails
+   the read and never shares a cache entry with another path.
 2. Stat the path for its `FileStamp`. A missing file fails the read.
 3. If the cache file exists and holds the value, return the cached value.
 4. Otherwise compute the value. A compute error returns the error and
@@ -142,6 +146,7 @@ invalidated by the same stamp rule.
 | --- | --- |
 | Invalid extension | `Invalid file extension: Expected '<expected>' in <path>` |
 | IO | `IO Error: <os error>` |
+| Canonicalize | `IO Error: <os error>` naming the failed path |
 | JSON parse | `Parse Error: Failed to parse JSON in <path>: <parser message>` |
 | TOML parse | `Parse Error: Failed to parse TOML in <path>: <parser message>` |
 | JSON serialize | `Serialization Error: <serializer message>` |

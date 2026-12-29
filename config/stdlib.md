@@ -316,7 +316,7 @@ return `nil` for an absent path.
 For the object readers, an absent or blank path returns `nil`. A missing
 file returns `nil`. `on_read` runs first; then the memo; then the host
 `read_object` hook if set; otherwise the file is read and parsed. A parse
-error propagates. `read_json` and `read_toml` take only a path. A
+error propagates. A canonicalization failure on an existing path propagates. `read_json` and `read_toml` take only a path. A
 function that takes an option table rejects an unknown key or a wrong
 option type.
 

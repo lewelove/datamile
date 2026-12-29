@@ -66,8 +66,8 @@ datamile server [--config <DIR>]
 
 Runs the daemon. It acquires the instance lock, resolves and loads the
 selected configuration, and starts the server described in `wire/system.md`.
-A busy instance lock prints the busy error and exits 1. The command exits
-when the server ends gracefully.
+A busy instance lock prints the busy error and exits 1. The command exits 0
+when the server ends gracefully and 1 when it ends on a fatal lock error.
 
 ## `datamile compile`
 

@@ -59,7 +59,15 @@ requests.
 
 ## Shutdown
 
-The server ends on its shutdown signal. Shutdown stops accepting new HTTP and
+The server ends on its shutdown signal or on a fatal lock error. A thread that
+finds a poisoned lock returns the poison error to its caller. The server treats
+any poison error from a lock inside the daemon process as fatal. It logs the
+failing lock and exits with status 1 without the graceful shutdown sequence.
+For example, a poisoned `LogicEngine` write lock (`engine/runtime.md`) or
+self-write set lock (`library/storage.md`) ends the daemon and leaves exit
+status 1.
+
+Shutdown stops accepting new HTTP and
 control connections and stops the watcher. It closes every open control
 connection and waits for in-flight HTTP requests, control requests, Actions,
 reload, and update work to end. It then unlinks the control socket, stops the active MPD

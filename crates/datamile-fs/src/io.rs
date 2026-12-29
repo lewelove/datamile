@@ -110,8 +110,8 @@ pub(crate) fn write_atomic_with_temp(
         writes.record(path);
     }
 
-    // The guard also runs on unwind, so a panic after the records are made
-    // removes the temp file and un-records both names.
+    // The guard removes the temp file and un-records both names on a returned
+    // error or an unwind. A process stop under a lock can leave the temp file.
     let mut guard = WriteGuard {
         temp,
         target: path,
@@ -143,7 +143,7 @@ fn write_then_rename(temp: &Path, bytes: &[u8], path: &Path) -> io::Result<()> {
     std::fs::rename(temp, path)
 }
 
-/// Undoes a failed or panicked write: removes the temp file and drops the
+/// Undoes a failed or unwound write: removes the temp file and drops the
 /// self-write records, so a later user edit is not ignored.
 struct WriteGuard<'a> {
     temp: &'a Path,

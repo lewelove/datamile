@@ -1,3 +1,4 @@
+use std::io::{ErrorKind, Result as IoResult};
 use std::path::{Component, Path, PathBuf};
 
 use alphanumeric_sort::compare_path;
@@ -15,6 +16,33 @@ pub fn expand_path(path_str: &str) -> PathBuf {
         }
     }
     PathBuf::from(path_str)
+}
+
+/// Canonicalizes `path`, keeping a missing path a `NotFound` error.
+///
+/// A path that exists but cannot be resolved, such as a dangling symlink,
+/// returns an error whose kind is not `NotFound`. The message names `path`
+/// and the OS error, so a caller that maps `NotFound` to a missing file still
+/// reports the broken link.
+pub fn canonical_existing(path: &Path) -> IoResult<PathBuf> {
+    match path.canonicalize() {
+        Ok(canonical) => Ok(canonical),
+        Err(error) => Err(canonical_error(path, &error)),
+    }
+}
+
+fn canonical_error(path: &Path, error: &std::io::Error) -> std::io::Error {
+    let kind = if error.kind() == ErrorKind::NotFound {
+        match path.symlink_metadata() {
+            Ok(_) => ErrorKind::Other,
+            Err(meta_error) => meta_error.kind(),
+        }
+    } else {
+        error.kind()
+    };
+    let message = format!("{}: {error}", path.display());
+
+    std::io::Error::new(kind, message)
 }
 
 /// Collapses `.` and `..` segments without consulting the filesystem.

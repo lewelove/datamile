@@ -153,8 +153,9 @@ callback receives each Update event in emission order. Waiting passes take
 the slot in arrival order. A pass never merges with another waiting request.
 
 Startup and watcher passes use a callback that calls `log_event`. A control
-`update` request uses a callback that calls `log_event` and sends
-`encode_line` to the connection. A control request runs an all-root pass.
+`update` request uses a callback that calls `log_event` and hands
+`encode_line` to the connection writer. A control request runs an all-root
+pass.
 
 Each event is one JSON line tagged by `event`:
 
@@ -188,8 +189,12 @@ Each event is one JSON line tagged by `event`:
   stream.
 - A failure before a pass starts is an error object on a control connection.
   It starts no event stream and emits no `failed` or `finished` event.
-- A control stream whose receiver stops reading closes its connection. The
-  pass continues and logs every event.
+- A control event stream writes through a queue that never blocks the pass.
+  The writer sends the events of one pass in emission order. Socket
+  backpressure delays the writer and not the pass.
+- A control connection closes after the writer sends `finished`, on a write
+  failure, on client close, or on daemon shutdown. The pass continues and logs
+  every event.
 
 For example, a pass with two failed Entities sends:
 

@@ -133,8 +133,8 @@ has no newline. For example:
 ```
 
 `log_event` never fails the pass. A logger write failure is a logging
-failure. A control connection whose receiver stops reading closes. The pass
-continues and logs every event.
+failure. The server hands each encoded event to the connection writer without
+waiting for the client. The pass continues and logs every event.
 
 Update progress and per-Entity failures are carried as Update events. Every
 per-Entity failure emits one `Failed` event for that Entity. This covers

@@ -242,13 +242,18 @@ request:
   integer `jobs` range. A shape, field type, `version`, or `jobs` range error
   answers one error object and closes the connection.
 - After the request checks pass, the request waits for the update pass slot.
-  When the slot is free, the request takes the commit gate read side for its
-  whole life and checks, in order: the last reload error, then `config_path`.
-  A failure answers one error object naming the failing identifier or both
-  paths, starts no pass, and closes the connection.
+  When the slot is free, the request takes the commit gate read side for the
+  pass and checks, in order: the last reload error, then `config_path`. A
+  failure releases the slot and gate, answers one error object naming the
+  failing identifier or both paths, starts no pass, and closes the connection.
 - A valid pass answers the update event stream from `wire/system.md`, one
-  event object per line, ending with `finished`. The connection closes after
-  `finished`.
+  event object per line, ending with `finished`. The event writer runs apart
+  from the pass. Socket backpressure delays the writer and not the pass. The
+  connection closes after the writer sends `finished`, on a write failure, on
+  client close, or on daemon shutdown.
+- The pass releases the update slot and commit gate after it emits `finished`
+  and publishes its result. The connection writer can still drain queued lines
+  after that release. It holds no slot and no gate.
 
 ## Boundaries
 

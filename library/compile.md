@@ -5,8 +5,8 @@ Code homes: crates/datamile-domain
 
 Compile turns one discovered Entity root into a Lock, its bytecode
 chunks, and its external dependency list. A write-mode compile also
-writes the Lock and updates the Entity state entry. A preview compile
-returns the same value and writes nothing.
+writes the Lock. A preview compile returns the same value and writes
+nothing.
 
 ## Compile context
 
@@ -214,7 +214,9 @@ File walks follow symlinks, include regular files only, and skip
 from the set; any other metadata failure fails the walk.
 
 A state entry is written only when its content changes. The write is
-atomic, and one write covers all entries of a Media type.
+atomic, and one write covers all entries of a Media type. The Update pass
+writes the state entry after it accepts the pass; `engine/update.md` owns the
+commit rule.
 
 ## Self-writes
 
@@ -263,5 +265,5 @@ After a compile, the result enters the Entity index:
 - `library/storage.md` owns `FileStat` and `FileStamp`, path expansion and
   resolution, atomic writes, and the object cache.
 - `engine/runtime.md` owns the chunk handles and their evaluation.
-- `engine/update.md` owns when a pass runs, which roots it compiles, and
-  how the pass publishes the new index.
+- `engine/update.md` owns when a pass runs, which roots it compiles, how the
+  pass publishes the new index, and when the pass commits state entries.

@@ -43,10 +43,16 @@ publishes the copy only when every step succeeds:
 - The Facet `values` hook result.
 - The sequence and bitmap rebuild.
 
-A path conflict aborts the whole pass and keeps the previous Entity index
-active. An upsert that fails for another reason refuses that Entity: the pass
-drops its state entry, emits one `Failed` event for it, and continues with the
-rest.
+The pass commits state entries and removes vanished state entries only after
+the Entity index accepts the pass. A path conflict or another whole-pass
+failure aborts the pass and keeps the previous Entity index and previous state
+entries active, so the next preserving pass retries the same new, changed, and
+removed roots. An offline pass has no Entity index and commits state after
+compile.
+
+An upsert that fails for another reason refuses that Entity: the accepted
+pass drops its state entry, emits one `Failed` event for it, and continues
+with the rest.
 
 A hook error or a wrong hook return shape for one Entity fails only that
 Entity's evaluation. The pass emits one `Failed` event for it, and that Entity
@@ -75,8 +81,13 @@ fields in `wire/system.md`. The pass takes one callback for Update events.
 The callback is the only delivery seam. The pass calls the callback once for
 each event in emission order.
 
-The `datamile-domain` module `update` owns `UpdateEvent`, the pass entry
-`run_update`, the `log_event` function, and the `encode_line` function.
+The `datamile-domain` module `update` owns `UpdateEvent`, the compile entry
+`compile_update`, the state commit result `StateCommit`, the combined pass
+entry `run_update`, the `log_event` function, and the `encode_line` function.
+A caller that owns an Entity index calls `compile_update`, ingests and
+validates the outcome, then commits state through `MediaEngine::commit_pass`.
+An offline caller uses `run_update`, which compiles and commits state in one
+call.
 
 ```rust
 pub fn run_update(

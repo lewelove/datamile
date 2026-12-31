@@ -109,7 +109,8 @@ The daemon and CLI compute `config_digest` through one shared function,
 pub fn config_digest(dir: &Path) -> Result<String>
 ```
 
-The returned string is 64 lowercase hex characters.
+The returned string is opaque. The daemon and CLI compare it for equality; the
+digest algorithm and encoding stay in code.
 
 The daemon computes `config_digest` when configuration load begins, before it
 evaluates `init.lua`, and stores it with the committed generation. A candidate

@@ -11,8 +11,8 @@ built from a sample is defined in `playback/playback.md`.
 
 `d.config` declares MPD keys under `mpd`; keys and defaults are in
 `config/config.md`.
-`mpd.music_directory` is required and absolute when MPD is enabled; the path
-translation rule is in `playback/playback.md`.
+`mpd.music_directory` is required, absolute, and canonicalized when MPD is
+enabled; the path translation rule is in `playback/playback.md`.
 
 ## Service and runs
 
@@ -30,11 +30,12 @@ loop, one command channel, one last sample, one sample bridge, and one stop
 signal. Each run has a unique run id. At most one run is active. A retired run
 publishes nothing.
 
-The action host and the session builder read the current service on every
-call. A service view holds the active run id, the translation base, and the
-active sample. A control session's `mpd_session` and `mpd_command` requests
-read this service under the session's pinned generation
-(`wire/control.md`).
+The action host and the daemon session-frame layer read the current service
+on every call and pass its projected `SessionView` to `build_session`
+(`playback/playback.md`). A service view holds the active run id, the
+translation base, and the active sample. A control session's `mpd_session`
+and `mpd_command` requests read this service under the session's pinned
+generation (`wire/control.md`).
 
 ### Reconcile rule
 
@@ -137,7 +138,7 @@ Each item projects `SongInQueue`:
 | `path` | `SongInQueue.song.url: String`, translated |
 | `duration` | `SongInQueue.song.duration: Option<Duration>`: seconds or `null` |
 | `tags` | `SongInQueue.song.tags: HashMap<Tag, Vec<String>>`: tag name to string list |
-| `owners` | Entity index lookup of `path`; see `model/locations.md` |
+| `owners` | Derived owner targets for a canonical local `path` inside `mpd.music_directory`; otherwise `[]`. See `playback/playback.md` owner rules. |
 
 Tag names are MPD protocol names, such as `Title`, `Artist`, `Album`, `Disc`,
 and `Track`. A tag unknown to `mpd_client` stays under its raw name. The

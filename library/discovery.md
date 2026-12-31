@@ -4,7 +4,8 @@ Owns: Media root and Node schema validation, the `init` directory rule, `select`
 Code homes: crates/datamile-domain
 
 Discovery turns the declared Media roots into the directories that contain
-Entities. Configuration load runs it once; a Reload runs it again.
+Entities. A discovered configuration load runs it once; a Reload runs it
+again.
 
 ## Media and Node declarations
 
@@ -69,8 +70,8 @@ above have meaning.
 
 ## Schema check
 
-Configuration evaluation runs a schema check before any directory scan.
-The check fails the load with the field named:
+A discovered configuration load runs a schema check before any directory
+scan. The check fails the load with the field named:
 
 1. Each Media root name already passed the shared name rule at
    declaration, and is declared once: `d.media '<name>' is declared twice`.

@@ -27,6 +27,7 @@ otherwise `~/.config/datamile`; see `config/config.md`.
 
 `x` and `eval` accept no configuration option. They use the daemon's
 committed configuration path from their control session (`wire/control.md`).
+Both commands load configuration with a configuration-only load.
 
 `update` uses `--config` while a daemon runs only to check an explicitly
 selected configuration against the daemon's committed configuration path.
@@ -59,7 +60,8 @@ control socket at `$HOME/.local/state/datamile/control.sock`
 An `x` or `eval` session uses the control session and configuration digest
 rules in `wire/control.md`. A mismatch fails naming `config_path` before
 configuration evaluation or any Lua code runs; on a match the command loads
-configuration from `config_path`.
+configuration with a configuration-only load from `config_path`
+(`config/config.md`).
 
 `update` has its own connection rule below.
 
@@ -211,8 +213,9 @@ their argv position relative to each other, duplicates included:
 
 1. The command connects to the control socket and opens a session with the
    daemon (`wire/control.md`). It checks the returned `config_digest` against
-   the configuration directory, then loads configuration from the returned
-   `config_path`.
+   the configuration directory, then loads configuration with a
+   configuration-only load from the returned `config_path`
+   (`config/config.md`).
 2. The command reads the target flags and local Lock files, then sends
    `resolve_targets` with the Action name and targets. The daemon answers
    the resolved Locks and target coordinates; the shapes and error rules
@@ -238,8 +241,9 @@ option; its configuration is the daemon's committed configuration.
 
 1. The command connects to the control socket and opens a session with the
    daemon (`wire/control.md`). It checks the returned `config_digest` against
-   the configuration directory, then loads configuration from the returned
-   `config_path`.
+   the configuration directory, then loads configuration with a
+   configuration-only load from the returned `config_path`
+   (`config/config.md`).
 2. The command installs the daemon MPD host for `d.mpd` on the loaded
    configuration VM. Every `d.mpd` call goes to the daemon MPD service
    through the session (`playback/playback.md`). `d.fs`, `d.system`, the

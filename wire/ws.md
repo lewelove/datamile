@@ -56,11 +56,11 @@ carry the revision; all frames from one state publish that carry a revision
 carry the same value. `INIT` carries the revision at send time.
 
 A session change advances the revision and sends one session frame. A session
-change is a new sample, a lifecycle state change, a reload rebuild whose
-session differs outside elapsed, or a publish whose rebuilt item owners differ
-from the last published owners (`playback/playback.md`). A publish whose
-session stays equal sends its update frames and no session frame. A pass that
-changes nothing advances no revision and sends no frame.
+change is a new sample, a lifecycle state change, or a reload or index publish
+rebuild whose session differs from the last published session outside elapsed
+(`playback/playback.md`). A publish whose session stays equal sends its update
+frames and no session frame. A pass that changes nothing advances no revision
+and sends no frame.
 
 A `SESSIONS_DELTA` also carries `base`, the revision of the previous session
 frame sent on that socket. `base` can be less than `revision - 1` because a

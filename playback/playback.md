@@ -132,12 +132,14 @@ these checks in order:
 - On read, the daemon applies the remote URL rule first. For a local `file`
   value, it joins the value with the canonical `mpd.music_directory` and
   applies `normalize_path` from `library/storage.md`; an absolute value
-  replaces the base at the join. When the normalized path is outside the base, the item `path` is that
-  normalized absolute path, the item skips canonicalization, and `owners` is
-  `[]`. When the normalized path is inside the base, the session builder
-  canonicalizes it for the item `path` and owner lookup (`Session object`);
-  when canonicalization fails, the item `path` is the normalized absolute
-  path and `owners` is `[]`.
+  replaces the base at the join. When the normalized path is outside the
+  base, the item skips canonicalization; the item `path` is that normalized
+  absolute path and `owners` is `[]`. When the normalized path is inside the
+  base, the session builder canonicalizes it. When canonicalization succeeds,
+  the item `path` is the canonical absolute path. When that canonical path is
+  inside the base, the item gets the derived owner lookup entry for that path;
+  when it is outside the base, `owners` is `[]`. When canonicalization fails,
+  the item `path` is the normalized absolute path and `owners` is `[]`.
 
 ## Session object
 
@@ -210,18 +212,19 @@ An item:
 | --- | --- | --- |
 | `id` | integer | MPD `SongId`. Stable while the item stays in the queue. |
 | `position` | integer | 0-based queue position. |
-| `path` | string | Canonical absolute path inside `mpd.music_directory`, the normalized absolute path when outside the base or canonicalization fails, or a remote URL. |
+| `path` | string | Canonical absolute path when canonicalization succeeds, the normalized absolute path when the input is outside the base or canonicalization fails, or a remote URL. |
 | `duration` | seconds number or `null` | `null` when MPD reports no song duration. |
 | `tags` | object | MPD song tags: tag name to a list of string values. |
-| `owners` | array | Owner targets for `path` from the current Entity index. |
+| `owners` | array | Derived owner targets for a canonical local `path` inside `mpd.music_directory`; otherwise `[]`. |
 
 Owner rules:
 
 - For a local item, the item `path` and owner lookup key follow the read rule
   in "Paths and `music_directory`".
-- `owners` is the derived canonical owner lookup entry for `path` when the
-  item has a canonical contained path, sorted by Target identity. The owner
-  uniqueness rule makes the Media type unique inside one owner list.
+- `owners` is the derived canonical owner lookup entry for `path` when
+  canonicalization succeeded and the canonical path is inside
+  `mpd.music_directory`, sorted by Target identity. The owner uniqueness rule
+  makes the Media type unique inside one owner list.
 - An outside-base path, a failed canonicalization, an unindexed path, and a
   remote URL have `owners: []`.
 - A client joins a queue item or the current item to Entity data by its

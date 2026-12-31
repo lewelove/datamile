@@ -947,15 +947,26 @@ impl ServerState {
     }
 
     /// Writes one pass's compiled records into the index under the one write
-    /// lock, and reports every entity the index refused.
+    /// lock, commits the accepted pass state, then installs the new index.
     ///
     /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn ingest(&self, outcome: &PassOutcome) -> Result<IngestResult> {
+    pub(crate) fn ingest(
+        &self,
+        outcome: &PassOutcome,
+        on_event: &dyn Fn(&UpdateEvent),
+    ) -> Result<IngestResult> {
         let parsed = self.media.ingest(outcome)?;
         let actor = self.actor.clone();
         let mut logic = self.logic_write();
 
-        crate::update::ingest_outcome(&mut logic, &actor, outcome, parsed)
+        let prepared = crate::update::prepare_ingest(&logic, &actor, outcome, parsed)?;
+        let committed = self.media.commit_pass(outcome, on_event)?;
+        let mut result = prepared.result;
+        result.removed = committed.removed;
+        result.state_failed = committed.failed;
+        *logic = prepared.next;
+
+        Ok(result)
     }
 
     /// Runs discovery and one compile pass on the actor's VM.
@@ -971,7 +982,7 @@ impl ServerState {
         let (state, discovery) = self.actor.discover()?;
         let shared = self.media.shared();
 
-        datamile_domain::update::run_update(
+        datamile_domain::update::compile_update(
             &shared, &state, &discovery, scope, force, jobs, on_event,
         )
     }

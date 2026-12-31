@@ -24,7 +24,8 @@ mod tests;
 
 use compile::{CompiledRootOutcome, compile_roots};
 use plan::{Planned, RootWork, ScopedRoot, plan_work};
-use record::{Recorded, record_state};
+pub use record::StateCommit;
+pub(crate) use record::record_state;
 
 pub use crate::deps::UpdateScope;
 
@@ -365,6 +366,39 @@ pub fn run_update(
     jobs: Option<usize>,
     on_event: &dyn Fn(&UpdateEvent),
 ) -> Result<PassOutcome> {
+    let mut outcome =
+        compile_update(shared, state, discovery, scope, force, jobs, on_event)?;
+    let committed = match record_state(
+        shared,
+        state,
+        &outcome.compiled,
+        &outcome.removed,
+        on_event,
+    ) {
+        Ok(committed) => committed,
+        Err(error) => return Ok(aborted_outcome(outcome.result, &error, on_event)),
+    };
+    outcome.result.removed += committed.removed;
+    outcome.result.failed += committed.failed;
+
+    Ok(outcome)
+}
+
+/// Compiles the pass and returns the records the caller must ingest before
+/// the state commit writes their state entries.
+///
+/// A caller that owns an Entity index runs this first, ingests and validates
+/// the records, then records the pass state. A pass that fails ingest writes
+/// no state entry, so the next preserving pass compiles the root again.
+pub fn compile_update(
+    shared: &Arc<MediaShared>,
+    state: &MediaState,
+    discovery: &Discovery,
+    scope: &UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> Result<PassOutcome> {
     let Loaded { plans, failures } = load_plans(state, discovery);
     let Planned {
         scoped_roots,
@@ -431,14 +465,6 @@ pub fn run_update(
         }
     }
     debug_assert!(compile_outcomes.next().is_none());
-
-    let Recorded { removed, failed } =
-        match record_state(shared, state, &compiled_roots, &removals, on_event) {
-            Ok(recorded) => recorded,
-            Err(error) => return Ok(aborted_outcome(result, &error, on_event)),
-        };
-    result.removed += removed;
-    result.failed += failed;
 
     Ok(PassOutcome {
         result,

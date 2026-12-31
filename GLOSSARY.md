@@ -114,7 +114,7 @@ The stderr log stream of **Update events**. `failed` writes at error level, `unc
 _Avoid_: update output, update stdout
 
 **State entry**:
-Per-**Entity** cached file fingerprints used to detect whether an **Entity** is **Dirty** without recompiling it.
+Per-**Entity** cached file fingerprints used to detect whether an **Entity** is **Dirty** without recompiling it. An **Update pass** writes it only after the **Entity index** accepts the pass.
 
 **Dirty**:
 An **Entity** whose **State entry** no longer matches disk and must be recompiled during an **Update pass**.

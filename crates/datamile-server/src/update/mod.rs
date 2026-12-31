@@ -151,6 +151,17 @@ pub(crate) struct IngestResult {
     pub(crate) per_type: PerTypeUpdates,
     pub(crate) failures: Vec<EntityFailure>,
     pub(crate) logic_changed: bool,
+    pub(crate) removed: usize,
+    pub(crate) state_failed: usize,
+}
+
+/// One validated index update that has not swapped into the daemon yet.
+///
+/// The caller commits the pass state, then installs this Logic engine so the
+/// state file and the active index never disagree about an accepted pass.
+pub(crate) struct PreparedIngest {
+    pub(crate) next: LogicEngine,
+    pub(crate) result: IngestResult,
 }
 
 /// What indexing one parsed entity produced.
@@ -300,14 +311,19 @@ async fn run_locked_pass(
 
     if outcome.completion == PassCompletion::Complete {
         let state_for_ingest = Arc::clone(state);
+        let consumer_for_ingest = Arc::clone(&consumer);
         let ingested = tokio::task::spawn_blocking(move || {
-            let mut ingested = state_for_ingest.ingest(&outcome)?;
+            let mut ingested = state_for_ingest.ingest(&outcome, &|event| {
+                consumer_for_ingest.event(event);
+            })?;
             drop_failed_state_entries(&state_for_ingest, &mut ingested.failures);
             Ok::<_, anyhow::Error>(ingested)
         })
         .await;
         match ingested {
             Ok(Ok(ingested)) => {
+                result.removed += ingested.removed;
+                result.failed += ingested.state_failed;
                 report_failures(&ingested.failures, &consumer, &mut result);
                 logic_changed = ingested.logic_changed;
                 for (media_type, changes) in ingested.per_type {
@@ -394,18 +410,19 @@ pub(crate) fn spawn_control_update(
     });
 }
 
-/// Ingests the compiled locks and returns every Entity failure with the reason.
+/// Validates one pass on a copy of the Logic index and returns the prepared
+/// index with every Entity failure reason.
 ///
 /// A refused Entity never reaches the index, so the caller must report it and
 /// make the next pass compile it again. A path conflict fails the whole pass
-/// and keeps the previous index: the work runs on a clone and is swapped in
-/// only when every Entity is accepted.
-pub(crate) fn ingest_outcome(
-    logic: &mut LogicEngine,
+/// and keeps the previous index: the work runs on a clone and the caller swaps
+/// it in only after it accepts the prepared index.
+pub(crate) fn prepare_ingest(
+    logic: &LogicEngine,
     actor: &LuaActor,
     outcome: &PassOutcome,
     parsed: impl Iterator<Item = ParsedEntity>,
-) -> Result<IngestResult> {
+) -> Result<PreparedIngest> {
     let mut next = logic.clone();
     let mut per_type = PerTypeUpdates::new();
     let mut failures = Vec::new();
@@ -473,12 +490,16 @@ pub(crate) fn ingest_outcome(
         .iter()
         .any(|(name, def)| old_values.get(name) != Some(&def.values));
     next.build_cache();
-    *logic = next;
 
-    Ok(IngestResult {
-        per_type,
-        failures,
-        logic_changed,
+    Ok(PreparedIngest {
+        next,
+        result: IngestResult {
+            per_type,
+            failures,
+            logic_changed,
+            removed: 0,
+            state_failed: 0,
+        },
     })
 }
 

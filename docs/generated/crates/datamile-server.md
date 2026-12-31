@@ -210,7 +210,9 @@ pass continues and logs every event.
 The server indexes each pass result, emits one `Failed` event for every Entity
 failure and for a pass-stopping failure, and ends every started stream with
 `Finished`. A path conflict fails the whole pass and keeps the previous Entity
-index active.
+index active. The server commits the pass state only after the Entity index
+accepts the pass, so a failed pass leaves the affected roots dirty for the next
+preserving pass.
 
 ## The action API
 

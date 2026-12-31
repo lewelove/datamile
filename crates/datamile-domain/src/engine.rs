@@ -21,7 +21,7 @@ use crate::ingest::ParsedEntity;
 use crate::load::{DiscoveredStandalone, load_discovered};
 use crate::lua_vm::MediaVm;
 use crate::state::MediaState;
-use crate::update::PassOutcome;
+use crate::update::{PassOutcome, StateCommit};
 use crate::watcher::{WatchOutcome, resolve_watch};
 
 /// Everything one config load resolves, in one place.
@@ -164,6 +164,23 @@ impl MediaEngine {
             parse_compiled(&state, compiled)
                 .expect("the schema was checked before the iterator was built")
         }))
+    }
+
+    /// Records the state entries and external index changes of one accepted
+    /// pass. Call this only after the caller accepts the pass records.
+    pub fn commit_pass(
+        &self,
+        outcome: &PassOutcome,
+        on_event: &dyn Fn(&crate::update::UpdateEvent),
+    ) -> Result<StateCommit> {
+        let state = self.state()?;
+        crate::update::record_state(
+            &self.shared,
+            &state,
+            &outcome.compiled,
+            &outcome.removed,
+            on_event,
+        )
     }
 
     /// Drops the state entries of roots the index refused.

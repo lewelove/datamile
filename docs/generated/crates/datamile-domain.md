@@ -453,6 +453,11 @@ impl MediaEngine {
         &self,
         outcome: &'a PassOutcome,
     ) -> anyhow::Result<impl Iterator<Item = ParsedEntity> + 'a>;
+    pub fn commit_pass(
+        &self,
+        outcome: &PassOutcome,
+        on_event: &dyn Fn(&UpdateEvent),
+    ) -> anyhow::Result<StateCommit>;
     pub fn drop_state_entries(&self, media_type: &str, dirs: &[&Path]) -> anyhow::Result<()>;
     pub fn extra_watch_dirs(&self) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)>;
     pub fn resolve_watch(
@@ -489,6 +494,8 @@ evaluation pass.
 - `ingest` parses the locks one pass compiled. It checks every schema before it
   builds the iterator, so the entity index never takes half a pass and then
   stops.
+- `commit_pass` writes the state entries and external index changes of one
+  accepted pass. Call it only after the entity index accepts every record.
 - `drop_state_entries` forgets the state of roots the entity index refused. A
   kept entry is trusted as clean, so the next pass must compile them again.
 - `extra_watch_dirs` returns `(recursive, non-recursive)` extra targets: the
@@ -615,6 +622,11 @@ A root is dirty when any of these is true:
 - an external file changed or vanished,
 - the lock is missing or changed on disk.
 
+A pass writes state entries and deletes vanished entries only after the entity
+index accepts the pass. A failed ingest leaves the previous state entries in
+place, so the next preserving pass compiles and ingests the affected roots
+again.
+
 ## The update pass
 
 ```rust
@@ -662,6 +674,11 @@ pub struct PassOutcome {
     pub removed: Vec<EntityKey>,
     /* the compiled roots are crate-private */
 }
+
+pub struct StateCommit {
+    pub removed: usize,
+    pub failed: usize,
+}
 ```
 
 `ok` is true when `failed` is zero. A command exit status comes from this field,
@@ -673,6 +690,9 @@ nothing.
 
 `changed` holds the entities whose lock bytes changed or that are new. Only
 these are broadcast, so a re-verified root stays quiet for clients.
+
+`StateCommit` reports how many removed roots lost their state entry and how
+many state writes failed.
 
 ### `run_update`
 
@@ -686,12 +706,28 @@ pub fn run_update(
     jobs: Option<usize>,
     on_event: &dyn Fn(&UpdateEvent),
 ) -> anyhow::Result<PassOutcome>;
+
+pub fn compile_update(
+    shared: &Arc<MediaShared>,
+    state: &MediaState,
+    discovery: &Discovery,
+    scope: &UpdateScope,
+    force: ForceMode,
+    jobs: Option<usize>,
+    on_event: &dyn Fn(&UpdateEvent),
+) -> anyhow::Result<PassOutcome>;
 ```
 
-Runs one pass over an already discovered root set. The pass emits `Started`
-first, then one root outcome per root in scope in discovery order, including
-root failures, then `Removed` events ordered by Media type and Entity dir. The
-caller emits `Finished` after any Entity index ingest work.
+`run_update` runs one pass over an already discovered root set and records the
+state after compile. It emits `Started` first, then one root outcome per root in
+scope in discovery order, including root failures, then `Removed` events
+ordered by Media type and Entity dir. The caller emits `Finished` after any
+Entity index ingest work.
+
+`compile_update` stops after compile and returns the outcome. A caller that
+owns an Entity index ingests and validates the records, then calls
+`MediaEngine::commit_pass` to write the state. A failed ingest writes no state
+entry, so the next preserving pass retries the roots.
 
 `started.discovered` is the number of roots in scope and `started.dirty` is the
 number selected to compile. A clean root emits `Unchanged`.

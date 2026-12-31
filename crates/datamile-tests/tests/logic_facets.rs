@@ -259,6 +259,164 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
     server.shutdown().await
 }
 
+const GATED_FACET_CONFIG: &str = r#"
+d.config({
+    storage = { cache = "../cache" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+
+local album = d.media("album", {
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+album.tag("albumartist", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).albumartist
+end)
+album.tag("genre", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
+end)
+
+d.facet("genre", {
+    reads = "album.tags.genre",
+    select = function(genre) return genre end,
+    values = function(values)
+        local gate = d.str.trim(d.fs.read(
+            d.fs.joinpath(REGISTRY.config_dir, "../cache/facet_gate.txt")))
+        if gate == "deny" and #values > 1 then
+            return { values[1] }
+        end
+        return values
+    end,
+})
+"#;
+
+/// A new Entity missed by a failed facet values pass enters the index on the
+/// next preserving pass after the external condition becomes valid.
+/// This catches compile state that records a root before the index accepts it.
+#[tokio::test]
+async fn failed_pass_retries_a_new_entity_on_the_next_preserving_pass() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(GATED_FACET_CONFIG)?;
+    env.write("cache/facet_gate.txt", "deny")?;
+    add_genre_album(&env, "A", "A", "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+
+    add_genre_album(&env, "B", "B", "Jazz")?;
+    let failed = server.control_update(ControlUpdate::forcing()).await?;
+    assert!(
+        failed.iter().any(|event| event["event"] == json!("failed")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        1,
+        "the failed pass keeps the old index"
+    );
+
+    env.write("cache/facet_gate.txt", "allow")?;
+    let retried = server.control_update(ControlUpdate::preserving()).await?;
+    assert_eq!(
+        retried.last().expect("finished")["failed"],
+        json!(0),
+        "{retried:?}"
+    );
+    assert_eq!(
+        server
+            .view_targets(&json!({ "media": "album" }))
+            .await?
+            .len(),
+        2,
+        "the next preserving pass adds the missed Entity"
+    );
+
+    server.shutdown().await
+}
+
+/// A changed Entity missed by a failed facet values pass updates in the index
+/// on the next preserving pass after the external condition becomes valid.
+/// This catches compile state that records a tracked root before acceptance.
+#[tokio::test]
+async fn failed_pass_retries_an_updated_entity_on_the_next_preserving_pass() -> Result<()>
+{
+    let env = TestEnv::blank()?;
+    env.write_config(GATED_FACET_CONFIG)?;
+    env.write("cache/facet_gate.txt", "deny")?;
+    add_genre_album(&env, "A", "A", "Rock")?;
+    add_genre_album(&env, "B", "B1", "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - B1"]);
+
+    add_genre_album(&env, "B", "B2", "Jazz")?;
+    let failed = server.control_update(ControlUpdate::forcing()).await?;
+    assert!(
+        failed.iter().any(|event| event["event"] == json!("failed")),
+        "{failed:?}"
+    );
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - B1"]);
+
+    env.write("cache/facet_gate.txt", "allow")?;
+    let retried = server.control_update(ControlUpdate::preserving()).await?;
+    assert_eq!(
+        retried.last().expect("finished")["failed"],
+        json!(0),
+        "{retried:?}"
+    );
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - B2"]);
+
+    server.shutdown().await
+}
+
+async fn album_ids(server: &TestServer) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for target in server.view_targets(&json!({ "media": "album" })).await? {
+        ids.push(target["id"].as_str().expect("album id").to_string());
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// A failed pass retries both a new Entity and a removed Entity on the next
+/// preserving pass after the external condition becomes valid.
+/// This catches fix logic that records removals before the index accepts them.
+#[tokio::test]
+async fn failed_pass_retries_removals_on_the_next_preserving_pass() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(GATED_FACET_CONFIG)?;
+    env.write("cache/facet_gate.txt", "deny")?;
+    add_genre_album(&env, "A", "A", "Rock")?;
+    add_genre_album(&env, "C", "C", "Rock")?;
+    let mut server = TestServer::start(&env).await?;
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - C"]);
+
+    env.remove("library/C")?;
+    add_genre_album(&env, "B", "B", "Jazz")?;
+    let failed = server.control_update(ControlUpdate::forcing()).await?;
+    assert!(
+        failed.iter().any(|event| event["event"] == json!("failed")),
+        "{failed:?}"
+    );
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - C"]);
+
+    env.write("cache/facet_gate.txt", "allow")?;
+    let retried = server.control_update(ControlUpdate::preserving()).await?;
+    assert_eq!(
+        retried.last().expect("finished")["failed"],
+        json!(0),
+        "{retried:?}"
+    );
+    assert_eq!(album_ids(&server).await?, ["Artist - A", "Artist - B"]);
+
+    server.shutdown().await
+}
+
 const HOOK_FAIL_CONFIG: &str = r#"
 d.config({
     storage = { cache = "../cache" },

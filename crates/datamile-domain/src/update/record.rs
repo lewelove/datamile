@@ -14,8 +14,10 @@ use crate::state::MediaState;
 
 /// What the record step did: the entries it removed and the writes it failed.
 #[derive(Default)]
-pub(super) struct Recorded {
+pub struct StateCommit {
+    /// The number of removed roots whose state entry was deleted.
     pub removed: usize,
+    /// The number of roots whose state entry write failed.
     pub failed: usize,
 }
 
@@ -23,14 +25,14 @@ pub(super) struct Recorded {
 ///
 /// One write per media type, not one per root entity: a full pass over N roots
 /// would otherwise load and save an N-entry file N times.
-pub(super) fn record_state(
+pub(crate) fn record_state(
     shared: &Arc<MediaShared>,
     state: &MediaState,
     compiled: &[CompiledRoot],
     removals: &[EntityKey],
     on_event: &dyn Fn(&UpdateEvent),
-) -> Result<Recorded> {
-    let mut recorded = Recorded::default();
+) -> Result<StateCommit> {
+    let mut recorded = StateCommit::default();
 
     shared.index_compiled(compiled);
 

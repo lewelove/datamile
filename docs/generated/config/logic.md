@@ -87,18 +87,30 @@ An empty string, a non-string entry, a non-list table, or another type fails
 that Entity's evaluation with an error that names the unit, the locator, and
 the received type. One Entity adds each value once, even across several reads.
 
-`values` is optional. It orders the observed facet values for View buckets and
-the snapshot.
+`values` is optional. It defines a partial priority order over the observed
+facet values for View buckets and the snapshot.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `values` | natural order | A table of strings or a function over the observed values. |
+| `values` | natural order | A table of non-empty strings or a function over the observed values. |
 
 A function receives the observed facet values in natural string order and
-returns the ordered list. The result must contain every observed value exactly
-once. A missing value, extra value, duplicate, non-string, or non-list result
-fails the whole evaluation pass and keeps the previous index active. A
-`values` field of another type fails the configuration load.
+returns a priority list. The resolved order deduplicates the priority list by
+first appearance, keeps observed entries in that order, and appends the
+remaining observed values in natural string order. Unobserved entries are
+ignored. Missing observed values and repeated or unobserved priority entries
+are valid.
+
+A function result that is not a list, contains a non-string, or contains an
+empty string fails the whole evaluation pass and keeps the previous index
+active. A function that raises fails the same way. A `values` field that is not
+a table or a function, or a table entry that is not a non-empty string, fails
+the configuration load.
+
+For example, observed values `Bleak`, `Experimental`, `Standard`, and
+`Unsorted` with priority list `Monochrome`, `Bleak`, `Standard`, `Standard`,
+`Vivid`, `Saturated` resolve to `Bleak`, `Standard`, `Experimental`,
+`Unsorted`.
 
 ## `d.order`
 
@@ -206,7 +218,8 @@ read.
   evaluation. The daemon logs the error and the Entity contributes nothing to
   Filter, Facet, or Order results. The rest of the pass continues.
 - After all Entity evaluations, each Facet `values` hook runs once over the
-  observed facet values. A bad result fails the pass and keeps the previous
+  observed facet values. A function result that is not a list, contains a
+  non-string, or contains an empty string fails the pass and keeps the previous
   index active.
 - An Update pass re-evaluates changed and new Entities. Clean Entities keep
   their stored results. A configuration reload re-runs every hook against the
@@ -223,5 +236,5 @@ read.
 | no locator appears twice | the unit declares a duplicate read |
 | an Order has one read per Media type | the order takes one read per Media type |
 | required hook is a function | the unit is missing its hook function |
-| Facet `values` is a table of strings, a function, or omitted | the Facet and field are named |
+| Facet `values` is a table of non-empty strings, a function, or omitted | the Facet and field are named |
 | Preset identity, fields, references, cycles, and queries | the Preset and field are named |

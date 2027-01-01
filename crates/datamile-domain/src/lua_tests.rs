@@ -2129,7 +2129,7 @@ fn a_multi_read_facet_contributes_from_each_read() {
 fn facet_values_accepts_a_table_or_function() {
     for values in [
         r#"{ "A", "B" }"#,
-        r#"{ "" }"#,
+        r#"{ "A", "A", "Z" }"#,
         r"function(values) return values end",
     ] {
         let declaration = format!(
@@ -2150,7 +2150,14 @@ fn facet_values_accepts_a_table_or_function() {
 /// the configuration boundary.
 #[test]
 fn facet_values_rejects_other_types() {
-    for values in ["\"A\"", "1", "true", "{ \"A\", 1 }", "{ a = \"A\" }"] {
+    for values in [
+        "\"A\"",
+        "1",
+        "true",
+        "{ \"A\", 1 }",
+        "{ a = \"A\" }",
+        "{ \"\" }",
+    ] {
         let declaration = format!(
             r#"
             d.media("album", {{}})
@@ -2169,10 +2176,10 @@ fn facet_values_rejects_other_types() {
     }
 }
 
-/// A table or function orders the observed facet values, and an omitted field
-/// keeps the observed order.
-/// This catches a hook that ignores its input or an omitted field that reorders
-/// the values.
+/// A table or function supplies a partial priority list, duplicate and
+/// unobserved entries are ignored, missing values fall to the natural tail,
+/// and an omitted field keeps the natural observed order.
+/// This catches exact-permutation validation that fails on a partial list.
 #[test]
 fn facet_values_order_observed_names() {
     let (_dir, mut engine, path) = setup(
@@ -2181,12 +2188,19 @@ fn facet_values_order_observed_names() {
         datamile.facet("table", {
             reads = "album",
             select = function(value) return value end,
-            values = { "B", "A" },
+            values = { "Z", "B", "B" },
         })
         datamile.facet("function", {
             reads = "album",
             select = function(value) return value end,
-            values = function(values) return { values[2], values[1] } end,
+            values = function(values)
+                return { "Z", values[2], values[2] }
+            end,
+        })
+        datamile.facet("empty", {
+            reads = "album",
+            select = function(value) return value end,
+            values = function() return {} end,
         })
         datamile.facet("omitted", {
             reads = "album",
@@ -2203,6 +2217,7 @@ fn facet_values_order_observed_names() {
                 "function".to_string(),
                 vec!["A".to_string(), "B".to_string()],
             ),
+            ("empty".to_string(), vec!["A".to_string(), "B".to_string()]),
             (
                 "omitted".to_string(),
                 vec!["A".to_string(), "B".to_string()],
@@ -2212,19 +2227,18 @@ fn facet_values_order_observed_names() {
 
     assert_eq!(ordered["table"], vec!["B", "A"]);
     assert_eq!(ordered["function"], vec!["B", "A"]);
+    assert_eq!(ordered["empty"], vec!["A", "B"]);
     assert_eq!(ordered["omitted"], vec!["A", "B"]);
 }
 
 /// A wrong values result fails with the Facet name and the reason.
-/// This catches a missing, extra, duplicate, non-string, or non-list result that
+/// This catches a non-string, empty string, non-list, or raised result that
 /// would otherwise reach the wire.
 #[test]
 fn facet_values_reject_bad_results() {
     for (body, expected) in [
-        (r#"return { "A" }"#, "missing value 'B'"),
-        (r#"return { "A", "B", "C" }"#, "unknown value 'C'"),
-        (r#"return { "A", "A", "B" }"#, "duplicate value 'A'"),
         (r#"return { "A", "B", 3 }"#, "contains a number"),
+        (r#"return { "" }"#, "empty string"),
         (r#"return "A""#, "must be a list of strings"),
         (r#"return { a = "A" }"#, "must be a list of strings"),
         (r#"error("boom")"#, "boom"),
@@ -2256,25 +2270,6 @@ fn facet_values_reject_bad_results() {
             "expected '{expected}' in {message}"
         );
     }
-
-    let (_dir, mut engine, path) = setup(
-        r#"
-        d.media("album", {})
-        datamile.facet("g", {
-            reads = "album",
-            select = function(value) return value end,
-            values = { "A" },
-        })
-        "#,
-    );
-    engine.evaluate_config(&path).expect("evaluate config");
-    let err = engine
-        .evaluate_facet_values(&HashMap::from([(
-            "g".to_string(),
-            vec!["A".to_string(), "B".to_string()],
-        )]))
-        .expect_err("a table missing a value must fail");
-    assert!(format!("{err:#}").contains("missing value 'B'"));
 }
 
 /// A Facet `values` hook runs once per pass, not once per observed value.
@@ -2308,8 +2303,10 @@ fn facet_values_hook_runs_once_per_pass() {
     assert_eq!(calls, 1);
 }
 
-/// A values hook cannot shrink or grow the expected observed list.
-/// This catches validation against the mutated table the hook received.
+/// A values hook cannot remove observed values from the resolved list by
+/// mutating its input argument.
+/// This catches validation or tail selection that reads the mutated table the
+/// hook received.
 #[test]
 fn facet_values_hook_cannot_rewrite_the_observed_list() {
     let (_dir, mut engine, path) = setup(
@@ -2327,14 +2324,14 @@ fn facet_values_hook_cannot_rewrite_the_observed_list() {
     );
     engine.evaluate_config(&path).expect("evaluate config");
 
-    let err = engine
+    let ordered = engine
         .evaluate_facet_values(&HashMap::from([(
             "g".to_string(),
             vec!["A".to_string(), "B".to_string()],
         )]))
-        .expect_err("a hook that drops a value must fail");
+        .expect("order values");
 
-    assert!(format!("{err:#}").contains("missing value 'A'"));
+    assert_eq!(ordered["g"], vec!["B", "A"]);
 }
 
 /// A compile guard hides lock files from every reader and drops its hold when

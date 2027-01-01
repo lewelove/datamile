@@ -7,7 +7,7 @@ local ORDER_EXPECTED = "strings, finite numbers, or nil"
 local READS_ERROR =
     "%s: 'reads' must be a non-empty string or list of non-empty strings"
 local FACET_VALUES_ERROR =
-    "facet '%s': 'values' must be a table of strings or a function"
+    "facet '%s': 'values' must be a table of non-empty strings or a function"
 
 local UNIT_FIELDS = {
     filter = { reads = true, match = true },
@@ -73,7 +73,8 @@ local function unit_reads(kind, name, def)
     return reads
 end
 
--- A Facet `values` field is an ordered string table, a function, or omitted.
+-- A Facet `values` field is an ordered non-empty string table, a function,
+-- or omitted.
 local function validate_facet_values(name, def)
     local values = def.values
     if values == nil or type(values) == "function" then
@@ -83,7 +84,7 @@ local function validate_facet_values(name, def)
         error(string.format(FACET_VALUES_ERROR, name))
     end
     for _, entry in ipairs(values) do
-        if type(entry) ~= "string" then
+        if type(entry) ~= "string" or entry == "" then
             error(string.format(FACET_VALUES_ERROR, name))
         end
     end
@@ -286,22 +287,19 @@ local function ordered_facet_values(name, observed, result)
                 "facet '%s' values: result contains a %s, expected strings",
                 name, type(value)), 0)
         end
-        if seen[value] then
+        if value == "" then
             error(string.format(
-                "facet '%s' values: duplicate value '%s'", name, value), 0)
+                "facet '%s' values: result contains an empty string", name), 0)
         end
-        if not expected[value] then
-            error(string.format(
-                "facet '%s' values: unknown value '%s'", name, value), 0)
+        if expected[value] and not seen[value] then
+            seen[value] = true
+            table.insert(ordered, value)
         end
-        seen[value] = true
-        table.insert(ordered, value)
     end
 
     for _, value in ipairs(observed) do
         if not seen[value] then
-            error(string.format(
-                "facet '%s' values: missing value '%s'", name, value), 0)
+            table.insert(ordered, value)
         end
     end
 

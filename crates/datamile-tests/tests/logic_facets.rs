@@ -67,7 +67,7 @@ d.facet("genre", {
     select = function(genre) return genre end,
     values = function(values)
         if #values > 1 then
-            return { values[1] }
+            return { "" }
         end
         return values
     end,
@@ -259,6 +259,64 @@ async fn a_bad_facet_values_result_fails_the_pass_and_keeps_the_old_state() -> R
     server.shutdown().await
 }
 
+const PARTIAL_FACET_CONFIG: &str = r#"
+d.config({
+    storage = { cache = "../cache" },
+    server = { host = "127.0.0.1", port = 0 },
+    mpd = { enabled = false, music_directory = "../library" },
+})
+
+local album = d.media("album", {
+    init = d.fs.joinpath(REGISTRY.config_dir, "../library"),
+    select = function(dir) return d.fs.roots(dir, "album.toml") end,
+    id = function(ctx) return ctx.tags.albumartist .. " - " .. ctx.tags.album end,
+})
+album.tag("album", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).album
+end)
+album.tag("albumartist", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).albumartist
+end)
+album.tag("genre", function(ctx)
+    return d.fs.read_toml(d.fs.joinpath(ctx.path, "album.toml")).genre
+end)
+
+d.facet("genre", {
+    reads = "album.tags.genre",
+    select = function(genre) return genre end,
+    values = { "Zed", "Jazz", "Jazz" },
+})
+"#;
+
+/// A partial facet values priority list orders observed values, drops duplicate
+/// and unobserved entries, and puts the remaining observed values in natural
+/// tail order in the snapshot and View buckets.
+/// This catches exact-permutation validation and a wrong tail order.
+#[tokio::test]
+async fn a_partial_facet_values_order_keeps_the_natural_tail() -> Result<()> {
+    let env = TestEnv::blank()?;
+    env.write_config(PARTIAL_FACET_CONFIG)?;
+    add_genre_album(&env, "A", "A", "Rock")?;
+    add_genre_album(&env, "B", "B", "Jazz")?;
+    add_genre_album(&env, "C", "C", "Country")?;
+    let mut server = TestServer::start(&env).await?;
+
+    let snapshot: Value = server.get("/api/init").await?.json().await?;
+    assert_eq!(
+        snapshot["facets"]["genre"],
+        json!(["Jazz", "Country", "Rock"])
+    );
+
+    let split = server
+        .post_json("/api/view", &json!({ "split": [{ "facet": "genre" }] }))
+        .await?
+        .json()
+        .await?;
+    assert_eq!(bucket_values(&split), vec!["Jazz", "Country", "Rock"]);
+
+    server.shutdown().await
+}
+
 const GATED_FACET_CONFIG: &str = r#"
 d.config({
     storage = { cache = "../cache" },
@@ -288,7 +346,7 @@ d.facet("genre", {
         local gate = d.str.trim(d.fs.read(
             d.fs.joinpath(REGISTRY.config_dir, "../cache/facet_gate.txt")))
         if gate == "deny" and #values > 1 then
-            return { values[1] }
+            return { "" }
         end
         return values
     end,

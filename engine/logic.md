@@ -59,15 +59,24 @@ Rules:
 
 ## Facet values order
 
-A Facet has an optional `values` field. It is a table of strings or a function.
+A Facet has an optional `values` field. It is a table of non-empty strings or
+a function. It defines a partial priority order over the observed facet values.
 
 - Omitted `values` uses natural string order of the observed facet values.
-- A function receives the observed facet values in natural order and returns the ordered list.
-- A table is the ordered list.
-- The resolved list contains every observed facet value exactly once. Extra names, missing names, duplicates, and non-string entries are errors.
-- A bad `values` type fails configuration load. A bad result at evaluation time fails the whole evaluation pass and keeps the previous index state.
+- A function receives the observed facet values in natural order and returns a priority list.
+- A table is a priority list.
+- The resolved order is built from the observed facet values. First, deduplicate the priority list by first appearance and keep the entries that are observed. Then take those observed values in that list order. Append every other observed value in natural string order.
+- A priority list entry that is not observed is ignored.
+- A missing observed value, a repeated priority list entry, and an unobserved priority list entry are valid.
+- A `values` field that is not a table or a function fails configuration load. A table entry that is not a non-empty string fails configuration load.
+- A function result that is not a list, contains a non-string, or contains an empty string fails the whole evaluation pass and keeps the previous index state. A function that raises fails the same way.
 - The order is the facet value order used by the snapshot and by View bucket order.
 - A Facet's `select` deduplicates repeated facet values for one Entity in one run.
+
+For example, observed values `Bleak`, `Experimental`, `Standard`, and
+`Unsorted` with priority list `Monochrome`, `Bleak`, `Standard`, `Standard`,
+`Vivid`, `Saturated` resolve to `Bleak`, `Standard`, `Experimental`,
+`Unsorted`.
 
 ## Order sort keys
 
@@ -149,7 +158,7 @@ Presets carry the interface layer and are defined in `config/presets.md`. Interf
 - Every read parses as a lock-rooted locator, and its first step is a declared Media type.
 - Duplicate reads inside one unit fail the load.
 - An Order has exactly one read per Media type it covers.
-- A Facet's `values` is a table of strings, a function, or omitted.
+- A Facet's `values` is a table of non-empty strings, a function, or omitted.
 - Read steps are syntax-checked only. A well-formed read that lands nowhere gives `nil` at runtime.
 
 ## Examples

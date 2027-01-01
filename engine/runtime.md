@@ -27,11 +27,18 @@ The Media VM evaluates one Entity from its read bytecode chunks. For each read, 
 Applying results:
 
 - A Filter result contributes to its bitmap.
-- A Facet result contributes the Entity to zero or more facet value bitmaps. After all Entity results are collected, the actor VM runs each Facet `values` hook once over the observed facet values in natural string order. The hook returns the ordered facet value list, which must contain each observed facet value exactly once. A bad result fails the whole pass and keeps the previous state. Applying results stores
-the ordered facet value list and rebuilds Facet value bitmaps. The `values`
-hook runs once per pass that applies results, including a pass that compiles
-nothing. A changed ordered list sends `CONFIG_UPDATE` so clients fetch the
-current snapshot.
+- A Facet result contributes the Entity to zero or more facet value bitmaps.
+  After all Entity results are collected, the actor VM runs each Facet `values`
+  hook once over the observed facet values in natural string order. The hook
+  returns a partial priority list. The resolved facet value list takes the
+  observed entries in first-appearance priority order, then appends the
+  remaining observed values in natural string order. A function result that is
+  not a list, contains a non-string, or contains an empty string fails the
+  whole pass and keeps the previous state. Applying results stores the
+  resolved facet value list and rebuilds Facet value bitmaps. The `values`
+  hook runs once per pass that applies results, including a pass that compiles
+  nothing. A changed ordered list sends `CONFIG_UPDATE` so clients fetch the
+  current snapshot.
 - A Filter or Facet whose hook raises, or returns a wrong shape, fails only that Entity's evaluation. The rest of the pass continues.
 - An Order result records the hook tuple for every covered Entity. The tuple keeps its exact return length, including trailing `nil` slots. A keyed tuple has at least one non-null slot. Zero values or an all-`nil` tuple is keyless. An empty string is a valid string slot. Applying results rebuilds the Order sequence and the Order keyed bitmap together from the tuples.
 - The builtin identity sequence over `(media_type, id)` is owned by Rust.

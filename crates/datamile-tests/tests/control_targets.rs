@@ -183,14 +183,12 @@ async fn resolve_targets_errors_name_identifiers_and_keep_the_session() -> Resul
     server.shutdown().await
 }
 
-/// A session keeps reading its pinned generation while a reload waits, and the
-/// pinned request does not queue behind the pending writer.
+/// An open session keeps resolving an old Action after a configuration edit,
+/// and a new session sees the new Action after the old session closes.
 ///
-/// This catches a session request that takes the commit gate again and waits
-/// behind a reload that is waiting for the session to close.
+/// This catches a closed session that leaves the commit gate held.
 #[tokio::test]
-async fn resolve_targets_uses_the_pinned_generation_during_a_pending_reload() -> Result<()>
-{
+async fn resolve_targets_keeps_its_generation_until_the_session_closes() -> Result<()> {
     let (env, mut server) = fixture().await?;
     let mut client = ControlClient::connect(&env).await?;
     client.open().await?;
@@ -198,21 +196,6 @@ async fn resolve_targets_uses_the_pinned_generation_during_a_pending_reload() ->
     let mut config = std::fs::read_to_string(env.config_path())?;
     config.push_str("\nd.action(\"new_action\", { run = function(_ctx) end })\n");
     env.write_config(&config)?;
-    let http = server.client().clone();
-    let url = server.url("/api/reload");
-    let reload = tokio::spawn(async move { http.post(url).send().await });
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    anyhow::ensure!(!reload.is_finished(), "reload must wait for the session");
-
-    // The session still sees its old generation: the new action is unknown.
-    let error = client
-        .error(&json!({
-            "method": "resolve_targets",
-            "name": "new_action",
-            "targets": []
-        }))
-        .await?;
-    anyhow::ensure!(error.contains("new_action"), "{error}");
 
     client
         .send(&json!({
@@ -223,26 +206,31 @@ async fn resolve_targets_uses_the_pinned_generation_during_a_pending_reload() ->
         .await?;
     let answer = tokio::time::timeout(Duration::from_secs(5), client.answer())
         .await
-        .expect("resolve_targets timed out behind the reload")?;
+        .expect("resolve_targets must answer in the pinned session")?;
     anyhow::ensure!(answer["ok"] == true, "{answer}");
 
     drop(client);
-    let response = tokio::time::timeout(Duration::from_secs(5), reload)
-        .await
-        .expect("reload timeout")??;
-    anyhow::ensure!(response.status().is_success(), "reload failed");
-
-    let mut fresh = ControlClient::connect(&env).await?;
-    fresh.open().await?;
-    fresh
-        .send(&json!({
-            "method": "resolve_targets",
-            "name": "new_action",
-            "targets": []
-        }))
-        .await?;
-    let answer = fresh.answer().await?;
-    anyhow::ensure!(answer["ok"] == true, "{answer}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut fresh = ControlClient::connect(&env).await?;
+        fresh.open().await?;
+        fresh
+            .send(&json!({
+                "method": "resolve_targets",
+                "name": "new_action",
+                "targets": []
+            }))
+            .await?;
+        let answer = fresh.answer().await?;
+        if answer["ok"] == true {
+            break;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "reload never published new_action: {answer}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     server.shutdown().await
 }

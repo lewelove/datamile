@@ -2,11 +2,10 @@
 // The one entry point for the benchmark suite.
 
 import { runCompile } from "./compile";
-import { runServer } from "./server";
 import { runWs } from "./ws";
 import type { BenchOptions, Suite } from "./options";
 
-const SUITES: Suite[] = ["compile", "server", "ws"];
+const SUITES: Suite[] = ["compile", "ws"];
 
 function nextValue(argv: string[], index: number, flag: string): string {
   const value = argv[index];
@@ -30,7 +29,7 @@ function parseCount(
 
 function parseSuite(value: string): Suite {
   if (!SUITES.includes(value as Suite)) {
-    throw new Error(`unknown suite: ${value}. Use compile, server or ws.`);
+    throw new Error(`unknown suite: ${value}. Use compile or ws.`);
   }
   return value as Suite;
 }
@@ -91,21 +90,21 @@ function parseArgs(argv: string[]): { suite: Suite; options: BenchOptions } {
   }
 
   if (suite === null) {
-    throw new Error("name a suite: compile, server or ws");
+    throw new Error("name a suite: compile or ws");
   }
 
   return { suite, options };
 }
 
 function printHelp(): void {
-  console.log(`Usage: bench <compile|server|ws> [options]
+  console.log(`Usage: bench <compile|ws> [options]
 
 Runs one benchmark suite. Bun spawns hyperfine for the command benchmarks.
 
   --config <dir>   Configuration directory for compile. Default: ~/.config/datamile
   --path <path>    Media root for compile. Required for the compile suite.
   --jobs <N>       Extra compile worker count to compare.
-  --url <url>      Daemon URL for server and ws. Default: http://127.0.0.1:8000
+  --url <url>      Daemon URL for ws. Default: http://127.0.0.1:8000
   --host <name>    Host header for the guard when the URL uses another address.
   --runs <N>       Timed runs per command. Default: 10
   --warmup <N>     Warmup runs per command. Default: 3
@@ -113,7 +112,7 @@ Runs one benchmark suite. Bun spawns hyperfine for the command benchmarks.
 
 Examples:
   bench compile --path ~/library
-  bench server --url http://10.0.2.2:8000 --host 127.0.0.1:8000
+  bench ws --url http://10.0.2.2:8000 --host 127.0.0.1:8000
   bench ws --url http://127.0.0.1:8000`);
 }
 
@@ -122,8 +121,6 @@ async function main(): Promise<void> {
 
   if (suite === "compile") {
     await runCompile(options);
-  } else if (suite === "server") {
-    await runServer(options);
   } else {
     await runWs(options);
   }

@@ -17,8 +17,8 @@ use anyhow::{Context, Result};
 use datamile_domain::worker_pool::PoolCost;
 use datamile_domain::{
     ActionLock, ActionTarget, ActionTargets, ConfigSnapshot, ForceMode, MediaEngine,
-    ParsedEntity, PassOutcome, ResolvedActionTarget, SessionObject, SessionView,
-    UpdateEvent, UpdateScope, build_session,
+    PassOutcome, ResolvedActionTarget, SessionObject, SessionView, UpdateEvent,
+    UpdateScope, build_session,
 };
 use datamile_fs::{LockGuard, lock_mutex, lock_read, lock_write};
 use datamile_lock::{EntityKey, LockFile};
@@ -198,12 +198,6 @@ impl ShutdownSignal {
     pub async fn wait(&self) {
         self.token.cancelled().await;
     }
-}
-
-/// The result of rebuilding the index from the lock files on disk.
-pub(crate) struct Rescan {
-    pub(crate) count: usize,
-    pub(crate) manifest: LogicManifest,
 }
 
 /// The directories the external dependencies add to the watch set.
@@ -908,42 +902,6 @@ impl ServerState {
         let plan = plan_targets(declared, &logic, targets)?;
 
         Ok((plan, logic))
-    }
-
-    /// Rebuilds the whole entity index from the lock files on disk.
-    ///
-    /// Blocks the calling thread, so call it from a blocking task.
-    pub(crate) fn rebuild_index(&self) -> Result<Rescan> {
-        let state = self.media.state()?;
-        // The index must not change between the scan and the clear, or a
-        // concurrent update pass would be wiped. Hold the write lock for the
-        // whole rebuild.
-        let mut logic = self.logic_write();
-        let parsed: Vec<ParsedEntity> = self.actor.scan_locks()?;
-        let requests = crate::evaluate::requests_from_parsed(&parsed);
-        let evaluations = crate::evaluate::evaluate_requests(
-            &self.actor,
-            &state.config_path,
-            state.compiler_jobs(),
-            requests,
-            &self.logic_cost,
-        )?;
-        let mut next =
-            LogicEngine::new(state.config_path.clone(), logic.manifest.clone());
-        next.set_declared_media(state.media_types());
-        for (entity, evaluation) in parsed.into_iter().zip(evaluations) {
-            let indexed = crate::update::index_entity_with(&mut next, entity, evaluation);
-            if let Some(error) = indexed.error {
-                return Err(error);
-            }
-        }
-        self.actor.apply_facet_values(&mut next)?;
-        next.build_cache();
-        let count = next.entity_count();
-        let manifest = next.manifest.clone();
-        *logic = next;
-
-        Ok(Rescan { count, manifest })
     }
 
     /// Writes one pass's compiled records into the index under the one write

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 mod common;
 
-use common::{Daemon, free_port, stderr, write};
+use common::{Daemon, free_port, stderr, wait_for_reload_error, write};
 
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
@@ -364,16 +364,7 @@ async fn update_through_daemon_reports_reload_error() {
     let fixture = Fixture::new();
     let _daemon = fixture.start_daemon().await;
     write(&fixture.config_dir.join("init.lua"), "d.config({");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client");
-    let response = client
-        .post(format!("http://127.0.0.1:{}/api/reload", fixture.port))
-        .send()
-        .await
-        .expect("reload");
-    assert!(!response.status().is_success());
+    wait_for_reload_error(&fixture.home.join(".local/state/datamile/control.sock")).await;
 
     let output = run_update(&fixture, None, &["--silent", "--force"]).await;
     assert!(!output.status.success());

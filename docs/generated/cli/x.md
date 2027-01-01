@@ -40,7 +40,7 @@ directory that ran `datamile x`.
 2. Make sure that a Daemon holds the instance lock. Without one, the command
    refuses with `datamile daemon is not running; start it with 'datamile
    server'`.
-3. Compare the Daemon identity at `/api/identity`.
+3. Open a control session and compare the Daemon configuration.
 4. Build the target list from the flags.
 5. Ask the Daemon to resolve the targets with `POST /api/x` and
    `execute: false`.

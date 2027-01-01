@@ -17,7 +17,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 mod common;
 
-use common::{Daemon, free_port, stderr, write};
+use common::{Daemon, free_port, stderr, wait_for_reload_error, write};
 
 /// Integration tests run the built binary, not a library copy of it.
 const BIN: &str = env!("CARGO_BIN_EXE_datamile");
@@ -158,18 +158,6 @@ d.action("probe", {{ run = function(_ctx) end }})
             command.env(name, value);
         }
         command.output().await.expect("run datamile eval")
-    }
-
-    async fn reload(&self) -> reqwest::Response {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("client");
-        client
-            .post(format!("http://127.0.0.1:{}/api/reload", self.port))
-            .send()
-            .await
-            .expect("POST reload")
     }
 }
 
@@ -334,11 +322,7 @@ async fn open_session_reports_the_last_reload_error() {
     let fixture = Fixture::new();
     let _daemon = fixture.start_daemon().await;
     write(&fixture.config_dir.join("init.lua"), "d.config({");
-    let response = fixture.reload().await;
-    assert_eq!(
-        response.status(),
-        reqwest::StatusCode::INTERNAL_SERVER_ERROR
-    );
+    wait_for_reload_error(&fixture.socket_path()).await;
 
     let mut client = fixture.connect().await;
     client
@@ -608,8 +592,8 @@ async fn eval_without_a_daemon_names_the_start_command() {
     );
 }
 
-/// Killing a CLI process releases its control session and the commit gate,
-/// so a pending reload completes.
+/// Killing a CLI process releases its control session and the commit gate, so
+/// a configuration reload can publish the new action.
 ///
 /// This catches a session lease tied only to an explicit close message or to
 /// a task that never notices process death.
@@ -643,26 +627,44 @@ async fn killing_a_cli_session_releases_the_reload_gate() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
+    let config = std::fs::read_to_string(fixture.config_dir.join("init.lua"))
+        .expect("read config");
+    write(
+        &fixture.config_dir.join("init.lua"),
+        &format!(
+            "{config}\nd.action(\"reload_probe\", {{ run = function(_ctx) end }})\n"
+        ),
+    );
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !snapshot_actions(&fixture, "reload_probe").await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the reload never published the new action"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn snapshot_actions(fixture: &Fixture, action: &str) -> bool {
     let client = reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("client");
-    let url = format!("http://127.0.0.1:{}/api/reload", fixture.port);
-    let reload = tokio::spawn(async move { client.post(url).send().await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !reload.is_finished(),
-        "reload must wait for the CLI session"
-    );
-
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    let response = tokio::time::timeout(Duration::from_secs(5), reload)
+    let Ok(response) = client
+        .get(format!("http://127.0.0.1:{}/api/init", fixture.port))
+        .send()
         .await
-        .expect("reload timeout")
-        .expect("reload task")
-        .expect("reload response");
-    assert!(response.status().is_success(), "reload failed");
+    else {
+        return false;
+    };
+    let Ok(body) = response.json::<Value>().await else {
+        return false;
+    };
+    body["actions"]
+        .as_array()
+        .is_some_and(|actions| actions.contains(&serde_json::json!(action)))
 }
 
 struct FakeMpd {

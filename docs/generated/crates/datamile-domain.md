@@ -544,7 +544,7 @@ impl MediaState {
 Everything loaded from `init.lua` plus the discovered roots. The type is
 `Clone`, so a caller can hold a copy.
 
-- `config_path` is canonical once the engine loaded it. `GET /api/identity`
+- `config_path` is canonical once the engine loaded it. The control session
   reports this path and every CLI compares it.
 - `discover` runs `select` for every declared root on a caller-supplied VM.
 - `media_types` returns the declared media types in declaration order.

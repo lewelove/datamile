@@ -82,16 +82,6 @@ async fn graceful_reload_stop_exits_zero() {
 
     let new_port = free_port();
     let _ = write_server_config(&root, new_port);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client");
-    let response = client
-        .post(format!("http://127.0.0.1:{port}/api/reload"))
-        .send()
-        .await
-        .expect("reload request");
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
 
     let output = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
         .await

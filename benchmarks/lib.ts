@@ -21,20 +21,3 @@ export function prepareDaemonUrl(url: string): string {
   return baseUrl;
 }
 
-/// Fails early when no Daemon answers `/api/identity`.
-export async function assertDaemon(
-  baseUrl: string,
-  host: string | null,
-): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (host) {
-    headers.Host = host;
-  }
-
-  const response = await fetch(`${baseUrl}/api/identity`, { headers });
-  if (!response.ok) {
-    throw new Error(
-      `no Daemon answers at ${baseUrl}/api/identity (${response.status})`,
-    );
-  }
-}

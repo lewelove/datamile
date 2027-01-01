@@ -8,7 +8,7 @@ use anyhow::Result;
 use datamile_tests::{TestEnv, TestServer, media};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, ETAG};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// First two bytes of every BMP file.
 const BMP_MAGIC: [u8; 2] = *b"BM";
@@ -63,16 +63,21 @@ async fn corrupt_lock_edit_values_return_500_and_name_the_field() -> Result<()> 
     let original = env.read_lock("A", "album")?;
     let address = address(&original, "album", "main");
     let lock_path = env.path("library/A/album.lock.json");
+    let lock_text = std::fs::read_to_string(&lock_path)?;
+    let modified = std::fs::metadata(&lock_path)?.modified()?;
     std::fs::remove_dir_all(env.cache().join("images"))?;
+    server.shutdown().await?;
 
-    for (field, value) in [("fit", json!("bogus")), ("filter", json!("bogus"))] {
-        let mut lock = original.clone();
-        lock["album"]["images"]["main"][0]["edit"][field] = value;
-        std::fs::write(&lock_path, serde_json::to_string(&lock)?)?;
+    for (field, before, after) in [
+        ("fit", "\"crop\"", "\"xxxx\""),
+        ("filter", "\"lanczos\"", "\"bogusxx\""),
+    ] {
+        assert!(lock_text.contains(before), "the lock names {before}");
+        std::fs::write(&lock_path, lock_text.replacen(before, after, 1))?;
+        let file = std::fs::OpenOptions::new().write(true).open(&lock_path)?;
+        file.set_times(std::fs::FileTimes::new().set_modified(modified))?;
 
-        let reset = server.post_json("/api/reset", &json!({})).await?;
-        assert_eq!(reset.status(), StatusCode::OK);
-
+        let mut server = TestServer::start(&env).await?;
         let response = server.get(&format!("/api/images/{address}.png")).await?;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body: Value = response.json().await?;
@@ -81,9 +86,10 @@ async fn corrupt_lock_edit_values_return_500_and_name_the_field() -> Result<()> 
             error.contains(field),
             "the error must name the corrupt '{field}' field: {body}"
         );
+        server.shutdown().await?;
     }
 
-    server.shutdown().await
+    Ok(())
 }
 
 /// A master write failure returns `500` instead of a missing image.

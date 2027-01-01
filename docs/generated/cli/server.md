@@ -57,12 +57,11 @@ discovery failure, and a bind failure.
 Which routes and frames the WebSocket serves are documented in `../web/`. In
 short:
 
-- `/api/*` answers init, view, action, image, identity, reload, reset,
-  and update routes.
+- `/api/*` answers the init, view, action, and image routes.
 - `/ws` pushes the `INIT` snapshot, the `SESSIONS` or `SESSIONS_DELTA` playback
   frame, config and media updates, View frames, and errors.
-- `/api/identity` reports the configuration path, the version, and the last
-  reload error. Every delegating command compares it before it sends work.
+- The control socket serves session, Update, target resolution, and MPD
+  requests.
 
 ## Related configuration
 

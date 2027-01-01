@@ -100,14 +100,6 @@ class FrameStream {
     }
   }
 
-  discard(type: FrameType): void {
-    for (let index = this.queue.length - 1; index >= 0; index--) {
-      if (this.queue[index].type === type) {
-        this.queue.splice(index, 1);
-      }
-    }
-  }
-
   next(type: FrameType, timeoutMs = 60_000): Promise<WsMessage> {
     const queuedIndex = this.queue.findIndex((frame) => frame.type === type);
     if (queuedIndex >= 0) {
@@ -186,41 +178,6 @@ async function postJson(
   }
   await response.json();
   return performance.now() - startedAt;
-}
-
-async function postAndWait(
-  stream: FrameStream,
-  baseUrl: string,
-  path: string,
-  eventType: FrameType,
-  hostHeader: string | null,
-): Promise<number> {
-  stream.discard(eventType);
-
-  const headers: Record<string, string> = {};
-  if (hostHeader) {
-    headers.Host = hostHeader;
-  }
-
-  const startedAt = performance.now();
-  let arrivedAt = 0;
-  const eventPromise = stream.next(eventType).then((frame) => {
-    arrivedAt = performance.now();
-    return frame;
-  });
-  const responsePromise = fetch(`${baseUrl}${path}`, {
-    method: "POST",
-    headers,
-  }).then((response) => {
-    if (!response.ok) {
-      throw new Error(`${path} answered ${response.status}`);
-    }
-    return response;
-  });
-
-  await Promise.all([eventPromise, responsePromise]);
-
-  return arrivedAt - startedAt;
 }
 
 async function measure(
@@ -320,23 +277,6 @@ export async function runWs(options: BenchOptions): Promise<void> {
       options.warmup,
     ),
   ];
-
-  rows.push(
-    await measure(
-      "POST /api/reload",
-      () => postAndWait(stream, baseUrl, "/api/reload", "CONFIG_UPDATE", options.host),
-      options.runs,
-      options.warmup,
-    ),
-  );
-  rows.push(
-    await measure(
-      "POST /api/reset",
-      () => postAndWait(stream, baseUrl, "/api/reset", "CONFIG_UPDATE", options.host),
-      options.runs,
-      options.warmup,
-    ),
-  );
 
   socket.close();
   printTable(rows);

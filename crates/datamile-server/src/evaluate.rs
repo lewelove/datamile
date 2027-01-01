@@ -1,4 +1,4 @@
-//! The one logic evaluation path shared by reload, reset and startup.
+//! The one logic evaluation path shared by configuration reload and startup.
 
 use std::path::Path;
 use std::sync::Arc;

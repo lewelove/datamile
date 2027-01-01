@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use datamile_tests::{ControlUpdate, TestEnv, TestServer};
+use datamile_tests::{ControlUpdate, TestEnv, TestServer, WAIT};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -95,6 +95,18 @@ fn remove_optional_file(path: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+async fn snapshot_has_action(server: &TestServer, action: &str) -> bool {
+    let Ok(response) = server.get("/api/init").await else {
+        return false;
+    };
+    let Ok(body) = response.json::<Value>().await else {
+        return false;
+    };
+    body["actions"]
+        .as_array()
+        .is_some_and(|actions| actions.contains(&json!(action)))
 }
 
 /// A fresh connection runs one update pass, streams events ending with
@@ -219,11 +231,15 @@ async fn control_update_config_path_match_and_mismatch() -> Result<()> {
     assert!(error.contains(&other.display().to_string()), "{error}");
     mismatched.expect_closed().await?;
 
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert!(
-        response.status().is_success(),
-        "a failed control check must release the commit gate"
-    );
+    let config = std::fs::read_to_string(env.config_path())?;
+    env.write_config(&format!(
+        "{config}\nd.action(\"gate_probe\", {{ run = function(_ctx) end }})\n"
+    ))?;
+    server
+        .wait_until(WAIT, || async {
+            snapshot_has_action(&server, "gate_probe").await
+        })
+        .await?;
 
     let mut matched = RawClient::connect(&env).await?;
     matched
@@ -250,8 +266,7 @@ async fn control_update_reports_reload_error() -> Result<()> {
     let mut server = TestServer::start(&env).await?;
     let good = std::fs::read_to_string(env.config_path())?;
     env.write_config("d.config({")?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert!(!response.status().is_success());
+    server.wait_for_reload_error(WAIT).await?;
 
     let mut client = RawClient::connect(&env).await?;
     client.send_update(ControlUpdate::preserving()).await?;
@@ -260,8 +275,14 @@ async fn control_update_reports_reload_error() -> Result<()> {
     client.expect_closed().await?;
 
     env.write_config(&good)?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert!(response.status().is_success());
+    server
+        .wait_until(WAIT, || async {
+            server
+                .control_update(ControlUpdate::preserving())
+                .await
+                .is_ok()
+        })
+        .await?;
     server.shutdown().await
 }
 

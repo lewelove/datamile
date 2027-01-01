@@ -440,6 +440,44 @@ impl TestServer {
         }
     }
 
+    /// Polls the control socket until `open_session` rejects the last reload.
+    ///
+    /// An open session reports `reload_error` after a failed configuration
+    /// reload, so this waits for the watcher to finish its attempt.
+    pub async fn wait_for_reload_error(&self, timeout: Duration) -> Result<()> {
+        self.wait_until(timeout, || async {
+            self.control_session_error()
+                .await
+                .is_ok_and(|error| error.contains("reload_error"))
+        })
+        .await
+    }
+
+    async fn control_session_error(&self) -> Result<String> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let stream = tokio::net::UnixStream::connect(&self.control_socket).await?;
+        let mut reader = BufReader::new(stream);
+        let request = format!(
+            "{{\"method\":\"open_session\",\"version\":\"{}\"}}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        reader.get_mut().write_all(request.as_bytes()).await?;
+        reader.get_mut().flush().await?;
+
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).await?;
+        anyhow::ensure!(read > 0, "the control socket sent no open_session answer");
+        let answer: Value = serde_json::from_str(&line)?;
+        if answer["ok"] == true {
+            return Ok(String::new());
+        }
+        let error = answer["error"]
+            .as_str()
+            .context("open_session error answer has no error string")?;
+        Ok(error.to_string())
+    }
+
     /// Waits for the serve loop to stop on its own, for example after a reload
     /// that moved the bound address.
     pub async fn wait_stopped(&mut self, timeout: Duration) -> Result<()> {

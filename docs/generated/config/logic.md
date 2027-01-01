@@ -201,10 +201,12 @@ lists keep declaration order.
   list after an evaluation pass, or `[]` before a pass.
 - `presets` holds every Preset nested by role and name in natural name order.
 - `actions` lists declared Action names in natural name order.
-- `revision` increases on each committed server state publish.
+- `revision` increases on each state publish that changes state. Browser-local
+  UI state does not change it.
 
 `INIT` and `GET /api/init` carry this snapshot. `CONFIG_UPDATE` announces that
-the snapshot changed after a reload, reset, or facet value order change.
+the snapshot changed after a configuration reload or a facet value order
+change.
 
 ## Evaluation
 

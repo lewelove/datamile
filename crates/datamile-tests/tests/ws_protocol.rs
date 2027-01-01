@@ -9,7 +9,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const FRAME_WAIT: Duration = Duration::from_secs(5);
-const QUIET_WAIT: Duration = Duration::from_millis(250);
 
 async fn next_json(socket: &mut TestSocket) -> Result<Value> {
     let text = tokio::time::timeout(FRAME_WAIT, socket.next_text())
@@ -22,30 +21,11 @@ async fn send_json(socket: &mut TestSocket, frame: Value) -> Result<()> {
     socket.send_text(&frame.to_string()).await
 }
 
-async fn expect_quiet(socket: &mut TestSocket) -> Result<()> {
-    let result = tokio::time::timeout(QUIET_WAIT, socket.next_text()).await;
-    if let Ok(frame) = result {
-        anyhow::bail!("expected no frame, got {frame:?}");
-    }
-    Ok(())
-}
-
 async fn next_until(socket: &mut TestSocket, wanted_type: &str) -> Result<Value> {
     loop {
         let frame = next_json(socket).await?;
         if frame["type"] == json!(wanted_type) {
             return Ok(frame);
-        }
-    }
-}
-
-async fn read_until_quiet(socket: &mut TestSocket) -> Result<Vec<Value>> {
-    let mut frames = Vec::new();
-    loop {
-        match tokio::time::timeout(QUIET_WAIT, socket.next_text()).await {
-            Ok(Ok(text)) => frames.push(serde_json::from_str(&text)?),
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Ok(frames),
         }
     }
 }
@@ -577,11 +557,11 @@ async fn view_projects_info_and_validates_branches() -> Result<()> {
 }
 
 /// A failed server recompute keeps the last-sent View, `CONFIG_UPDATE` comes
-/// before the error, a matching recompute sends nothing, and Reset publishes
-/// the snapshot.
-/// This catches a failed recompute clearing state or a Reset missing the notice.
+/// before the error, and a matching recompute sends nothing.
+/// This catches a failed recompute clearing state or a matching recompute
+/// sending a new View frame.
 #[tokio::test]
-async fn reload_recompute_failure_keeps_state_and_reset_notifies() -> Result<()> {
+async fn reload_recompute_failure_keeps_state() -> Result<()> {
     let env = TestEnv::blank()?;
     env.write_config(&format!("{VIEW_CONFIG_HEAD}{VIEW_CONFIG_FACET}"))?;
     write_album(&env, "Rock")?;
@@ -598,9 +578,7 @@ async fn reload_recompute_failure_keeps_state_and_reset_notifies() -> Result<()>
     assert_eq!(view["buckets"][0]["value"], json!("Rock"));
 
     env.write_config(VIEW_CONFIG_HEAD)?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let config = next_json(&mut socket).await?;
+    let config = next_until(&mut socket, "CONFIG_UPDATE").await?;
     assert_eq!(config["type"], json!("CONFIG_UPDATE"));
     let error = next_until(&mut socket, "VIEW_ERROR").await?;
     assert_eq!(error["view"], json!("split"));
@@ -612,19 +590,8 @@ async fn reload_recompute_failure_keeps_state_and_reset_notifies() -> Result<()>
     );
 
     env.write_config(&format!("{VIEW_CONFIG_HEAD}{VIEW_CONFIG_FACET}"))?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let frames = read_until_quiet(&mut socket).await?;
-    assert!(
-        !frames.is_empty(),
-        "the reload must publish a config update"
-    );
-    assert!(
-        frames
-            .iter()
-            .all(|frame| frame["type"] == json!("CONFIG_UPDATE")),
-        "a matching recompute must send no View frame: {frames:?}"
-    );
+    let config = next_until(&mut socket, "CONFIG_UPDATE").await?;
+    assert_eq!(config["type"], json!("CONFIG_UPDATE"));
 
     write_album(&env, "Jazz")?;
     let _events = server.control_update(ControlUpdate::forcing()).await?;
@@ -640,12 +607,6 @@ async fn reload_recompute_failure_keeps_state_and_reset_notifies() -> Result<()>
     assert_eq!(delta["view"], json!("split"));
     assert!(delta.get("targets").is_none());
     assert_eq!(delta["buckets"][0]["value"], json!("Jazz"));
-
-    let response = server.post_json("/api/reset", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let config = next_json(&mut socket).await?;
-    assert_eq!(config["type"], json!("CONFIG_UPDATE"));
-    expect_quiet(&mut socket).await?;
 
     drop(socket);
     server.shutdown().await

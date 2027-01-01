@@ -9,8 +9,8 @@ script, or the CLI talks to it.
 | View | `/api/view` | [view.md](view.md) |
 | Actions | `/api/x` | [x.md](x.md) |
 | Images | `/api/images/{file}` (`GET` and `HEAD`) | [images.md](images.md) |
-| System | `/api/identity`, `/api/reload`, `/api/reset` | [system.md](system.md) |
 | WebSocket | `/ws` | [ws.md](ws.md) |
+| Daemon process | configuration reload, shutdown, and events | [system.md](system.md) |
 
 Playback state arrives in the WebSocket `SESSIONS` frame, and playback changes
 go through Actions at `POST /api/x`. See [playback.md](playback.md).
@@ -90,16 +90,16 @@ A `404` means "not in the Entity index". It never means "the Daemon is broken".
 
 The Daemon holds every compiled Entity in one Entity index. A route reads from
 that Entity index. A View with `branches: { "album": [] }` reads the stored Lock
-text from the index. `POST /api/reset` scans the Lock files on disk to rebuild the index.
+text from the index.
 
-The Entity index changes on three events:
+The Entity index changes in three places:
 
-- an Update pass compiles an Entity,
-- a config reload (`POST /api/reload` or a watched config edit) re-runs the logic hooks,
-- `POST /api/reset` rebuilds the Entity index from the Lock files on disk.
+- startup scans the Lock files on disk and builds the index,
+- a configuration reload re-runs the logic hooks over the indexed Locks,
+- an Update pass compiles changed Entities and updates the index.
 
-Each change broadcasts a frame on `/ws`, so a connected client stays current
-without polling.
+Each committed index change advances the revision and broadcasts a frame on
+`/ws`, so a connected client stays current without polling.
 
 ## Terms
 

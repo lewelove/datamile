@@ -133,7 +133,7 @@ dirty by itself.
 
 ## Hot reload
 
-The daemon watches every configuration dependency, every Init directory, and
+The Daemon watches every configuration dependency, every Init directory, and
 every external file a Compile read.
 
 - A change to a configuration dependency reloads the configuration and re-runs
@@ -143,7 +143,7 @@ every external file a Compile read.
 - `datamile update --force` recompiles every root Entity, which is what a
   compile-hook edit needs.
 
-A reload that changes `server.host` or `server.port` asks the daemon to stop.
+A reload that changes `server.host` or `server.port` asks the Daemon to stop.
 The next start binds the new address. A reload never moves a live socket.
 
 ## Pages

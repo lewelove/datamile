@@ -29,8 +29,8 @@ Views it needs.
 
 ## Shared revision
 
-The Daemon keeps one monotonic state revision. Every committed state change
-increases it. `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and
+The Daemon keeps one monotonic state revision. Every state publish that changes
+state increases it. Browser-local UI state never changes the revision. `INIT`, `CONFIG_UPDATE`, `MEDIA_UPDATE`, `SESSIONS`, and
 `SESSIONS_DELTA` carry the revision. All frames from one state publish carry
 the same revision. A `SESSIONS_DELTA` also carries `base`, the revision of the
 previous session frame on that socket. `base` can be less than `revision - 1`
@@ -84,8 +84,8 @@ to `"INIT"`.
 { "type": "CONFIG_UPDATE", "revision": 43 }
 ```
 
-The `/api/init` snapshot may have changed. Reload and Reset always send this
-frame, and an Update pass sends it when a Facet value order changed. This
+The `/api/init` snapshot may have changed. A configuration reload always sends
+this frame, and an Update pass sends it when a Facet value order changed. This
 covers declared Media types, filters, orders, facets or facet value order,
 Presets, and Actions. The client calls `GET /api/init`.
 
@@ -323,7 +323,7 @@ complete document sent to that client, and the base for the next delta.
 
 - On `VIEW_REQUEST`, the server evaluates the request against the current
   Entity index and Logic state and sends one full `VIEW`.
-- On an Entity index change, Logic change, Reload, or Reset, the server
+- On an Entity index change, Logic change, or configuration reload, the server
   re-evaluates every open View.
 - If the new document equals the last-sent document, the server sends nothing
   for that View.

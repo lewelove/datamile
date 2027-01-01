@@ -4,7 +4,7 @@ Logic evaluation and Actions need a fresh Lua value for each read of each Entity
 
 ## Considered Options
 
-- **Keep direct JSON-to-Lua on every pass:** this is ADR-0002 alone. It is simpler and has no bytecode cache to invalidate, but it repeats the decode and the Lua table build for every Entity on every reload, reset and startup pass.
+- **Keep direct JSON-to-Lua on every pass:** this is ADR-0002 alone. It is simpler and has no bytecode cache to invalidate, but it repeats the decode and the Lua table build for every Entity on every configuration reload and startup pass.
 - **Cache parsed typed Lock trees:** this avoids the decode but keeps more heap memory per Entity and needs a clone or a channel copy across threads.
 - **Write bytecode to disk:** this would survive a restart, but the bytes are tied to one LuaJIT build, GC64 mode and word size. A build change makes them invalid.
 

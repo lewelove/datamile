@@ -68,7 +68,5 @@ pub(crate) fn router(state: Arc<ServerState>) -> Router {
         // `get` answers `HEAD` too, and the handler keeps the bytes off the
         // wire for it.
         .route("/api/images/{file}", get(images::image))
-        .route("/api/reload", post(system::trigger_reload))
-        .route("/api/reset", post(system::trigger_reset))
         .with_state(state)
 }

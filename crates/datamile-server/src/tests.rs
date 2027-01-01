@@ -175,7 +175,7 @@ fn test_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
 ///
 /// `Deref` lets the tests pass it where a `&ServerState` is expected. The media
 /// engine is a dummy: these tests only read the logic index and the config.
-struct TestState {
+pub(crate) struct TestState {
     state: Arc<ServerState>,
     #[allow(dead_code, reason = "the temp dir keeps the config paths alive")]
     root: tempfile::TempDir,
@@ -208,6 +208,24 @@ fn test_state_with_config(logic: LogicEngine, config: &str) -> TestState {
 
 fn test_state(logic: LogicEngine) -> TestState {
     test_state_with_config(logic, TEST_CONFIG)
+}
+
+/// A minimal loaded server state for the control-session unit tests.
+pub(crate) fn empty_test_state() -> TestState {
+    test_state(empty_engine())
+}
+
+impl TestState {
+    pub(crate) fn server(&self) -> &Arc<ServerState> {
+        &self.state
+    }
+}
+
+/// Whether a future is pending on its first poll.
+fn first_poll_is_pending<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> bool {
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    future.poll(&mut context).is_pending()
 }
 
 /// A pass the pool cannot pay for runs on the actor, and a pass it can pay for
@@ -432,7 +450,6 @@ async fn load_returns_mpd_base_error_off_the_async_thread() {
     let Err(error) = crate::Server::load_under_home_with(config_path, &home, move |_mpd| {
         *lookup_observed.lock().expect("record thread") =
             Some(std::thread::current().id());
-        std::thread::sleep(Duration::from_millis(10));
         Err(anyhow::anyhow!(
             "mpd.music_directory '/missing' cannot be resolved: No such file or directory"
         ))
@@ -569,31 +586,10 @@ fn a_reload_that_moves_the_bound_address_is_reported() {
     }
 }
 
-/// A reload commit waits for an active Action read on the commit gate.
-/// This catches a reload that swaps the VM or MPD service under a running
-/// Action.
-#[tokio::test]
-async fn commit_gate_orders_action_and_reload() {
-    let state = test_state_with_config(engine_with(&[]), TEST_CONFIG);
-    let guard = state.commit_read().await;
-    let reload_state = Arc::clone(&state.state);
-    let reload = tokio::spawn(async move { reload_state.reload_config().await });
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(
-        !reload.is_finished(),
-        "a reload must wait for the Action read"
-    );
-
-    drop(guard);
-    drop(reload.await.expect("reload task joins"));
-}
-
-/// A failed reload that Facet value ordering catches keeps all old state active.
-/// This catches a reload that swaps the VM or media state before every
-/// fallible step finishes.
-#[tokio::test]
-async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
+/// Builds a `ServerState` from a real temp configuration that can reload.
+async fn reload_test_state(
+    config: &str,
+) -> (tempfile::TempDir, PathBuf, Arc<ServerState>) {
     let root = tempfile::TempDir::new().expect("temp dir");
     let config_dir = root.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -601,7 +597,7 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
         std::fs::create_dir_all(root.path().join(dir)).expect("storage dir");
     }
     let config_path = config_dir.join("init.lua");
-    std::fs::write(&config_path, OLD_RELOAD_CONFIG).expect("write old config");
+    std::fs::write(&config_path, config).expect("write test config");
 
     let media = Arc::new(MediaEngine::new(config_path.clone()));
     let actor = crate::lua_actor::LuaActor::start(Arc::clone(&media)).expect("actor");
@@ -609,7 +605,7 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
     let snapshot = tokio::task::spawn_blocking(move || load_actor.reload())
         .await
         .expect("join load task")
-        .expect("load old config");
+        .expect("load test config");
     let mut logic = LogicEngine::new(
         snapshot.state.config_path.clone(),
         snapshot.manifest.clone(),
@@ -623,6 +619,92 @@ async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
         crate::ShutdownSignal::default(),
         Arc::new(PoolCost::new()),
     ));
+
+    (root, config_path, state)
+}
+
+/// A reload commit waits for a commit gate read side held by an Action or an
+/// open control session.
+/// This catches a reload that swaps the VM or MPD service under a running
+/// Action or open control session.
+#[tokio::test]
+async fn commit_gate_orders_action_and_reload() {
+    let (_root, _config_path, state) = reload_test_state(OLD_RELOAD_CONFIG).await;
+    let guard = state.commit_read().await;
+    let mut reload = Box::pin(state.reload_config());
+
+    assert!(
+        first_poll_is_pending(reload.as_mut()),
+        "a reload must wait for the commit gate reader"
+    );
+
+    drop(guard);
+    drop(reload.await.expect("the reload must succeed"));
+}
+
+/// A session resolver keeps the old configuration generation while a reload
+/// waits for the commit gate, and sees the new generation after the reload.
+/// This catches a resolver that reacquires the commit gate, blocks behind the
+/// waiting reload, or reads the new configuration before the committed swap.
+#[tokio::test]
+async fn pinned_generation_resolves_while_reload_waits() {
+    let (_root, config_path, state) = reload_test_state(OLD_RELOAD_CONFIG).await;
+    let new_config = format!(
+        "{OLD_RELOAD_CONFIG}\nd.action(\"new_action\", {{ run = function(_ctx) end }})\n"
+    );
+    std::fs::write(&config_path, new_config).expect("write new config");
+
+    let guard = state.commit_read().await;
+    let mut reload = Box::pin(state.reload_config());
+
+    assert!(
+        first_poll_is_pending(reload.as_mut()),
+        "a reload must wait for the commit gate reader"
+    );
+
+    let old_ok = tokio::task::spawn_blocking({
+        let state = Arc::clone(&state);
+        move || state.resolve_named_locks("open_folder", &[]).is_ok()
+    })
+    .await
+    .expect("old action task joins");
+    assert!(
+        old_ok,
+        "the pinned generation must still resolve an old Action"
+    );
+
+    let missing = tokio::task::spawn_blocking({
+        let state = Arc::clone(&state);
+        move || {
+            state
+                .resolve_named_locks("new_action", &[])
+                .map_err(|error| error.message())
+        }
+    })
+    .await
+    .expect("new action task joins")
+    .expect_err("the new Action must wait for the committed reload");
+    assert!(missing.contains("new_action"));
+
+    drop(guard);
+    let snapshot = reload.await.expect("the reload must succeed");
+    assert!(snapshot.actions.contains("new_action"));
+
+    let new_ok = tokio::task::spawn_blocking({
+        let state = Arc::clone(&state);
+        move || state.resolve_named_locks("new_action", &[]).is_ok()
+    })
+    .await
+    .expect("new generation task joins");
+    assert!(new_ok, "the new generation must resolve the new Action");
+}
+
+/// A failed reload that Facet value ordering catches keeps all old state active.
+/// This catches a reload that swaps the VM or media state before every
+/// fallible step finishes.
+#[tokio::test]
+async fn a_failed_reload_keeps_the_old_vm_media_state_logic_and_config() {
+    let (_root, config_path, state) = reload_test_state(OLD_RELOAD_CONFIG).await;
 
     std::fs::write(&config_path, NEW_RELOAD_CONFIG).expect("write new config");
     assert!(state.reload_config().await.is_err(), "the reload must fail");

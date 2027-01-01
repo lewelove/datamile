@@ -96,8 +96,6 @@ async fn snapshot_presets_wire_and_reload() -> Result<()> {
     let init_revision = init["revision"].as_u64().expect("revision");
 
     env.write_config(&format!("{base}{NEXT_PRESETS}"))?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert!(response.status().is_success());
 
     let event: Value = serde_json::from_str(&socket.next_text().await?)?;
     assert_eq!(event["type"], json!("CONFIG_UPDATE"));

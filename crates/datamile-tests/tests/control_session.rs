@@ -40,33 +40,41 @@ async fn open_session(env: &TestEnv) -> Result<BufReader<UnixStream>> {
     Ok(reader)
 }
 
-/// An open session holds the commit gate, so a reload waits until the
-/// connection closes, and then completes.
+async fn snapshot_has_action(server: &TestServer, action: &str) -> bool {
+    let Ok(response) = server.get("/api/init").await else {
+        return false;
+    };
+    let Ok(body) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    body["actions"]
+        .as_array()
+        .is_some_and(|actions| actions.contains(&serde_json::json!(action)))
+}
+
+/// A watcher reload commits the new action after an open control session
+/// closes.
 ///
-/// This catches a session that does not pin the generation or a reload that
-/// commits over an open session.
+/// This catches a closed session that leaves the commit gate held.
 #[tokio::test]
-async fn reload_waits_for_an_open_session_to_close() -> Result<()> {
+async fn reload_commits_after_an_open_session_closes() -> Result<()> {
     let env = TestEnv::blank()?;
     env.write_config(config())?;
     let mut server = TestServer::start(&env).await?;
     let session = open_session(&env).await?;
 
-    let client = server.client().clone();
-    let url = server.url("/api/reload");
-    let reload = tokio::spawn(async move { client.post(url).send().await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    anyhow::ensure!(
-        !reload.is_finished(),
-        "reload must wait for the open session"
+    let next = format!(
+        "{}\nd.action(\"reload_probe\", {{ run = function(_ctx) end }})\n",
+        config()
     );
+    env.write_config(&next)?;
 
     drop(session);
-    let response = tokio::time::timeout(WAIT, reload)
-        .await
-        .expect("reload timeout")?
-        .expect("reload response");
-    anyhow::ensure!(response.status().is_success(), "reload failed");
+    server
+        .wait_until(WAIT, || async {
+            snapshot_has_action(&server, "reload_probe").await
+        })
+        .await?;
 
     server.shutdown().await
 }

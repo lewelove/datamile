@@ -8,13 +8,14 @@ use std::os::unix::fs::symlink;
 use std::time::Duration;
 
 use anyhow::Result;
-use datamile_tests::{ControlUpdate, TestEnv, TestHandshake, TestServer, TestSocket};
-use reqwest::StatusCode;
+use datamile_tests::{
+    ControlUpdate, TestEnv, TestHandshake, TestServer, TestSocket, WAIT,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-const QUIET_WAIT: Duration = Duration::from_millis(300);
+const FRAME_WAIT: Duration = Duration::from_secs(5);
 
 fn unused_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe");
@@ -42,13 +43,20 @@ fn album_config(env: &TestEnv, mpd: &str) -> String {
     format!("{}\n{ALBUM_MEDIA}", config(env, mpd))
 }
 
-async fn read_until_quiet(socket: &mut TestSocket) -> Result<Vec<Value>> {
+async fn read_until_frame(
+    socket: &mut TestSocket,
+    mut done: impl FnMut(&Value) -> bool,
+) -> Result<Vec<Value>> {
     let mut frames = Vec::new();
     loop {
-        match tokio::time::timeout(QUIET_WAIT, socket.next_text()).await {
-            Ok(Ok(text)) => frames.push(serde_json::from_str(&text)?),
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Ok(frames),
+        let text = tokio::time::timeout(FRAME_WAIT, socket.next_text())
+            .await
+            .expect("socket frame timeout")?;
+        let frame: Value = serde_json::from_str(&text)?;
+        let finished = done(&frame);
+        frames.push(frame);
+        if finished {
+            return Ok(frames);
         }
     }
 }
@@ -68,7 +76,20 @@ async fn update_sends_no_session_frame(env: &TestEnv) -> Result<()> {
     )?;
     let _events = server.control_update(ControlUpdate::forcing()).await?;
 
-    let frames = read_until_quiet(&mut socket).await?;
+    env.write(
+        "library/A/album.toml",
+        "album = \"A3\"\nalbumartist = \"Artist\"\n",
+    )?;
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
+    let frames = read_until_frame(&mut socket, |frame| {
+        frame["type"] == json!("MEDIA_UPDATE")
+            && frame["changed"].as_array().is_some_and(|changed| {
+                changed
+                    .iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.contains("A3")))
+            })
+    })
+    .await?;
     assert!(!frames.is_empty(), "the update must publish frames");
     assert!(
         frames.iter().all(|frame| {
@@ -278,6 +299,26 @@ async fn wait_for_session_frame(
     anyhow::bail!("timed out waiting for session state {state}")
 }
 
+/// Waits for one session frame whose text contains `needle`.
+async fn wait_for_session_path(socket: &mut TestSocket, needle: &str) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), socket.next_text()).await {
+            Ok(Ok(text)) => {
+                let frame: Value = serde_json::from_str(&text)?;
+                if matches!(frame["type"].as_str(), Some("SESSIONS" | "SESSIONS_DELTA"))
+                    && text.contains(needle)
+                {
+                    return Ok(());
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    anyhow::bail!("timed out waiting for a session frame with {needle}")
+}
+
 /// An index publish with changed item owners sends one session frame after
 /// the update frames with the same revision and stores the new owners. This
 /// catches a publish that compares item count instead of owner lists or sends
@@ -314,13 +355,29 @@ async fn index_publish_with_changed_owners_sends_one_session_frame() -> Result<(
     env.remove("library/A")?;
     let _events = server.control_update(ControlUpdate::forcing()).await?;
 
-    let frames = read_until_quiet(&mut socket).await?;
+    env.add_album("B", &["01.flac"])?;
+    let _events = server.control_update(ControlUpdate::forcing()).await?;
+    let frames = read_until_frame(&mut socket, |frame| {
+        frame["type"] == json!("MEDIA_UPDATE")
+            && frame["changed"].as_array().is_some_and(|changed| {
+                changed
+                    .iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.contains('B')))
+            })
+    })
+    .await?;
+    let is_session = |frame: &Value| {
+        frame["type"] == json!("SESSIONS") || frame["type"] == json!("SESSIONS_DELTA")
+    };
+    let session_count = frames.iter().filter(|frame| is_session(frame)).count();
+    assert_eq!(
+        session_count, 1,
+        "one owner change sends one session frame: {frames:?}"
+    );
     let session_at = frames
         .iter()
-        .position(|frame| {
-            frame["type"] == json!("SESSIONS") || frame["type"] == json!("SESSIONS_DELTA")
-        })
-        .expect("changed owners must send a session frame");
+        .position(is_session)
+        .expect("session frame position");
     let session = &frames[session_at];
     assert_eq!(session["mpd"]["items"][0]["owners"], json!([]));
     let update_at = frames[..session_at]
@@ -445,22 +502,23 @@ async fn reload_enabling_mpd_connects_and_samples() -> Result<()> {
     env.add_album("A", &["01.flac"])?;
     let (port, fake, sampled) = fake_mpd_server().await;
     let mut server = TestServer::start(&env).await?;
-
-    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
     let TestHandshake {
         mut socket,
         sessions,
         ..
     } = TestSocket::connect_with_frames(&server).await?;
     assert_eq!(sessions["mpd"], json!({ "state": "disabled" }));
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
+
+    write_album_basic_mpd(&env, &enabled_mpd(port, &env))?;
     tokio::time::timeout(Duration::from_secs(5), sampled)
         .await
         .expect("MPD actor did not connect after reload")
         .expect("fake MPD sample signal");
 
-    let frames = read_until_quiet(&mut socket).await?;
+    let frames = read_until_frame(&mut socket, |frame| {
+        frame["type"] == json!("SESSIONS") && frame["mpd"]["state"] == json!("playing")
+    })
+    .await?;
     let states: Vec<Value> = frames
         .iter()
         .filter(|frame| frame["type"] == json!("SESSIONS"))
@@ -503,13 +561,7 @@ async fn reload_disabling_mpd_closes_the_connection() -> Result<()> {
     assert_eq!(sessions["mpd"]["volume"], json!(80));
 
     write_album_basic_mpd(&env, "enabled = false")?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let frames = read_until_quiet(&mut socket).await?;
-    let disabled = frames
-        .iter()
-        .find(|frame| frame["type"] == json!("SESSIONS"))
-        .expect("disabled session frame");
+    let disabled = wait_for_session_frame(&mut socket, "disabled", None).await?;
     assert_eq!(disabled["mpd"], json!({ "state": "disabled" }));
     tokio::time::timeout(Duration::from_secs(5), fake)
         .await
@@ -538,8 +590,6 @@ async fn reload_changing_mpd_address_switches_connection() -> Result<()> {
         .expect("old fake MPD sample");
 
     write_album_basic_mpd(&env, &enabled_mpd(port_b, &env))?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
     tokio::time::timeout(Duration::from_secs(5), sampled_b)
         .await
         .expect("new MPD actor did not connect")
@@ -571,13 +621,6 @@ async fn reload_changing_music_directory_keeps_connection_and_sample() -> Result
         .expect("MPD sample timeout")
         .expect("fake MPD sample signal");
 
-    write_album_basic_mpd(
-        &env,
-        &format!(
-            "enabled = true, host = \"127.0.0.1\", port = {port}, music_directory = \"{}\"",
-            env.path("other").display()
-        ),
-    )?;
     let TestHandshake {
         mut socket,
         sessions,
@@ -592,20 +635,9 @@ async fn reload_changing_music_directory_keeps_connection_and_sample() -> Result
             env.path("other").display()
         ),
     )?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!fake.is_finished(), "the connection must stay open");
-
-    let frames = read_until_quiet(&mut socket).await?;
     let new_path = env.path("other/A/01.flac").display().to_string();
-    assert!(
-        frames.iter().any(|frame| {
-            matches!(frame["type"].as_str(), Some("SESSIONS" | "SESSIONS_DELTA"))
-                && frame.to_string().contains(&new_path)
-        }),
-        "the base change must publish the new translated path: {frames:?}"
-    );
+    wait_for_session_path(&mut socket, &new_path).await?;
+    assert!(!fake.is_finished(), "the connection must stay open");
 
     drop(socket);
     server.shutdown().await?;
@@ -714,9 +746,7 @@ async fn failed_reload_keeps_mpd_run_and_sample() -> Result<()> {
         .expect("fake MPD sample signal");
 
     env.write_config("d.config({")?;
-    let response = server.post_json("/api/reload", &json!({})).await?;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    server.wait_for_reload_error(WAIT).await?;
     assert!(!fake.is_finished(), "the old connection must stay open");
 
     let TestHandshake {

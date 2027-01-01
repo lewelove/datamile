@@ -59,6 +59,7 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
 
 - **Never write tests for negative space:** When a route, function, file, helper, frame, or field is removed, delete its tests in the same change. Do not add tests that prove the removed thing is absent, such as a removed route answering `404`, a removed helper having no callers, or a removed frame never being sent. Tests describe the current model and its required behavior.
 - **Separate unit tests from fixture and E2E tests:** Keep in-crate unit tests (`#[cfg(test)]`) fast, pure, and self-contained—no shared binary fixtures, no relative cross-crate fixture paths, and no mocking of upper-layer state. Place multi-crate integration tests, binary E2E tests, and shared fixtures in dedicated test crates that exercise real public entrypoints.
+- **Event-based test waits:** Synchronize a test on an observable contract event, frame, reply, process exit, or explicit test gate. A deadline can bound a positive wait, and a poll interval can live inside one bounded wait helper. Do not use a sleep, quiet period, or timeout to prove absence, ordering, or that work is pending. To prove those claims, wait for a later sentinel event or an explicit gate, then assert the order.
 - **Dedicated test files:** Keep Rust tests in files or modules dedicated to them (`tests.rs` or `tests/`) rather than mixing test code into production source files.
 - **Test-first bug fixes:** If a bug is found while you are working, or the prompt itself indicates that a bug is being fixed, don't write the fix right away. First write the test, observe it failing, then write the fix, and then observe the test passing.
 - **Behavior over structural mirrors:** Pure file moves, module splits, and dead-code deletions rely on existing integration/E2E suites instead of adding synthetic tests for CLI flags, derive macros, or pass-through wrappers.
@@ -97,9 +98,9 @@ Treat ADRs as coding standard overrides. Read `docs/adr/` before you reject a vi
    - *Avoid:* Dropping fallible results with `let _ =`, `.ok()`, or `.unwrap_or_default()`, substituting silent defaults for missing required fields, or indexing untyped string maps.
    - *Use instead:* Validate required inputs at the boundary and fail fast with contextual `Result` errors naming the failing input or path. Reserve `let _ =` strictly for channel `send` (where receiver drop is expected) and cleanup inside `Drop`.
 
-9. **Dual conventions and copy-paste accretion**
-   - *Avoid:* Keeping parallel helpers, duplicate parsers, or copy-pasted logic across modules or crates (including `crates/` vs `actions/`).
-   - *Use instead:* Unify behind one canonical owner and delete the obsolete code, types, tests, and Cargo dependencies in the same change.
+9. **Two owners for one behavior**
+   - *Avoid:* Implementing the same behavior in two places where both copies must change together, such as a protocol field name, validation check, path rule, or lookup policy. Also avoid adding a second copy beside the existing owner instead of replacing it.
+   - *Use instead:* Keep one canonical owner for that behavior. Put the change there and delete the obsolete code, types, tests, and Cargo dependencies in the same change.
 
 10. **Blocking I/O and heavy sync work inside `async fn`**
     - *Avoid:* Calling `std::fs` (`exists`, `canonicalize`, `read`, `WalkDir`), synchronous Lua evaluation, or CPU-heavy image/audio work directly on the async executor—especially while holding an async lock.

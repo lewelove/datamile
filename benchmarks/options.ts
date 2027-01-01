@@ -1,6 +1,6 @@
 // The one option shape every benchmark runner takes.
 
-export type Suite = "compile" | "server" | "ws";
+export type Suite = "compile" | "ws";
 
 export interface BenchOptions {
   config: string;

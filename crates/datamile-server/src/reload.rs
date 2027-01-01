@@ -1,4 +1,4 @@
-//! The config reload step shared by the watcher and `POST /api/reload`.
+//! The config reload step the watcher starts for a configuration file change.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

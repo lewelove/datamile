@@ -139,8 +139,8 @@ impl Server {
         let actor = LuaActor::start(Arc::clone(&media))?;
 
         let startup_actor = actor.clone();
-        // The cost of a logic pass outlives startup: later reloads and resets
-        // reuse the measurement to choose between the actor and the pool.
+        // The cost of a logic pass outlives startup: later reloads reuse the
+        // measurement to choose between the actor and the pool.
         let logic_cost = Arc::new(PoolCost::new());
         let startup_cost = Arc::clone(&logic_cost);
         let startup = tokio::task::spawn_blocking(move || {

@@ -112,8 +112,8 @@ the file exists only for the error message.
 
 `x` always needs a Daemon, because only the Daemon owns the Entity index.
 
-Before either command talks to a Daemon, it compares the Daemon identity at
-`/api/identity`. The comparison has three parts:
+Before either command talks to a Daemon, it opens a control session and compares
+the Daemon configuration. The comparison has three parts:
 
 1. The canonical configuration path must match.
 2. The version must match exactly.
@@ -122,12 +122,8 @@ Before either command talks to a Daemon, it compares the Daemon identity at
 A mismatch refuses the delegation. The message names the cause: another
 configuration, another version, or a failed reload.
 
-A lock that is held but does not answer `/api/identity` is treated as another
-command, a starting Daemon, or a hung Daemon. The probe gives up after 500
-milliseconds.
-
-The client ignores a proxy from the environment. A call reaches the address the
-configuration names, never a proxy.
+A lock that is held but does not answer the control socket is treated as
+another command, a starting Daemon, or a hung Daemon.
 
 ## Pages
 

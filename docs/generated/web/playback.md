@@ -165,8 +165,8 @@ A new MPD sample from a `Player`, `Queue`, or `Options` change sends one
 session frame. A successful `d.mpd` command sends one session frame. Connection
 loss clears the sample and sends a lifecycle session frame with `unavailable`.
 A reconnect sample sends a full `SESSIONS` frame. An index publish (Update
-pass, Reload, or Reset) rebuilds the item owners from the last raw sample and
-sends one session frame when the rebuilt session differs outside elapsed. An
+pass or configuration reload) rebuilds the item owners from the last raw sample
+and sends one session frame when the rebuilt session differs outside elapsed. An
 unchanged session sends no session frame and still advances the revision. A
 new socket receives `INIT` and then one full `SESSIONS` frame with the current
 state. Later player changes use `SESSIONS_DELTA` when that frame is smaller

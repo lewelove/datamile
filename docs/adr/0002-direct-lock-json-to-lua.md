@@ -15,7 +15,8 @@ without a JSON value tree.
 
 ## Context
 
-A full-index reload, reset, and startup pass evaluates logic for every Entity.
+A full-index configuration reload and a startup pass evaluate logic for every
+Entity.
 The typed path does the JSON work twice: once into Rust structs, then once into
 Lua tables. The bytecode path walks the stored text once and produces immutable
 chunks that every worker VM can load.

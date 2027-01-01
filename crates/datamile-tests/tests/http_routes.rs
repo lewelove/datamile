@@ -1,8 +1,8 @@
-//! HTTP routes against a real daemon: the init snapshot, reset, and the
+//! HTTP routes against a real daemon: the init snapshot and the
 //! `Host`/`Origin`/CORS guard.
 
 use anyhow::Result;
-use datamile_tests::{TestEnv, TestServer, TestSocket};
+use datamile_tests::{TestEnv, TestServer};
 use serde_json::{Value, json};
 
 /// `GET /api/init` returns the same snapshot fields as the socket bootstrap.
@@ -29,28 +29,6 @@ async fn init_route_returns_the_snapshot() -> Result<()> {
     server.shutdown().await
 }
 
-/// `POST /api/reset` rebuilds the index from the stored Locks.
-/// This catches a reset that leaves the old index serving.
-#[tokio::test]
-async fn reset_rebuilds_the_index() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-
-    let response = server.post_json("/api/reset", &json!({})).await?;
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-
-    assert_eq!(
-        server
-            .view_targets(&json!({ "media": "album" }))
-            .await?
-            .len(),
-        1
-    );
-
-    server.shutdown().await
-}
-
 /// The guard rejects a `Host` that could only come from DNS rebinding.
 #[tokio::test]
 async fn mutating_routes_require_an_allowed_host() -> Result<()> {
@@ -59,16 +37,18 @@ async fn mutating_routes_require_an_allowed_host() -> Result<()> {
 
     let evil = server
         .client()
-        .post(server.url("/api/reset"))
+        .post(server.url("/api/view"))
         .header("host", "evil.com:8000")
+        .json(&json!({}))
         .send()
         .await?;
     assert_eq!(evil.status(), reqwest::StatusCode::FORBIDDEN);
 
     let allowed = server
         .client()
-        .post(server.url("/api/reset"))
+        .post(server.url("/api/view"))
         .header("host", "localhost:8000")
+        .json(&json!({}))
         .send()
         .await?;
     assert_eq!(allowed.status(), reqwest::StatusCode::OK);
@@ -84,9 +64,10 @@ async fn configured_origins_reach_the_guard_and_the_cors_policy() -> Result<()> 
 
     let response = server
         .client()
-        .post(server.url("/api/reset"))
+        .post(server.url("/api/view"))
         .header("host", "box.lan:8000")
         .header("origin", "https://box.lan:5173")
+        .json(&json!({}))
         .send()
         .await?;
 
@@ -117,8 +98,9 @@ async fn bare_address_literals_reach_the_guard_and_the_cors_policy() -> Result<(
     for host in ["10.0.0.5:8000", "[fd00::1]:8000"] {
         let response = server
             .client()
-            .post(server.url("/api/reset"))
+            .post(server.url("/api/view"))
             .header("host", host)
+            .json(&json!({}))
             .send()
             .await?;
         assert_eq!(response.status(), reqwest::StatusCode::OK, "host {host}");
@@ -126,9 +108,10 @@ async fn bare_address_literals_reach_the_guard_and_the_cors_policy() -> Result<(
 
     let response = server
         .client()
-        .post(server.url("/api/reset"))
+        .post(server.url("/api/view"))
         .header("host", "10.0.0.5:8000")
         .header("origin", "http://10.0.0.5:5173")
+        .json(&json!({}))
         .send()
         .await?;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -152,8 +135,9 @@ async fn mutating_routes_require_an_allowed_origin() -> Result<()> {
     for origin in ["null", "https://example.com"] {
         let response = server
             .client()
-            .post(server.url("/api/reset"))
+            .post(server.url("/api/view"))
             .header("origin", origin)
+            .json(&json!({}))
             .send()
             .await?;
         assert_eq!(
@@ -193,46 +177,5 @@ async fn same_id_resolves_per_media_type() -> Result<()> {
         .await?;
     assert_eq!(book["trees"]["book"]["Dune"]["book"]["id"], json!("Dune"));
 
-    server.shutdown().await
-}
-
-/// `POST /api/reset` broadcasts a `CONFIG_UPDATE` with a higher revision, so
-/// an open client knows to refresh its snapshot and actions.
-/// This catches a reset that does not publish the snapshot or revision.
-#[tokio::test]
-async fn reset_broadcasts_the_snapshot_actions() -> Result<()> {
-    let env = TestEnv::new("album_basic")?;
-    env.add_album("A", &["01.flac"])?;
-    let mut server = TestServer::start(&env).await?;
-    let mut socket = TestSocket::connect(&server).await?;
-
-    let init: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(init["type"], json!("INIT"));
-    let sessions: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(sessions["type"], json!("SESSIONS"));
-    assert!(
-        init["actions"]
-            .as_array()
-            .expect("actions")
-            .contains(&json!("open_folder"))
-    );
-    let revision = init["revision"].as_u64().expect("revision");
-
-    let response = server.post_json("/api/reset", &json!({})).await?;
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-
-    let event: Value = serde_json::from_str(&socket.next_text().await?)?;
-    assert_eq!(event["type"], json!("CONFIG_UPDATE"));
-    assert!(event["revision"].as_u64().expect("revision") > revision);
-    let snapshot: Value = server.get("/api/init").await?.json().await?;
-    assert!(
-        snapshot["actions"]
-            .as_array()
-            .expect("actions")
-            .contains(&json!("open_album"))
-    );
-    assert!(snapshot.get("logic").is_none());
-
-    drop(socket);
     server.shutdown().await
 }

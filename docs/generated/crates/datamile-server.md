@@ -78,8 +78,8 @@ The pipeline publishes one session frame in these cases:
   object. A reconnect sample publishes a full player frame.
 - A reload rebuilds the session from the active service view and current
   owners. It publishes when the rebuilt session differs outside elapsed.
-- An index publish (Update pass, Reload, or Reset) rebuilds the item owners
-  from the last raw sample and publishes when the rebuilt session differs
+- An index publish (Update pass or configuration reload) rebuilds the item
+  owners from the last raw sample and publishes when the rebuilt session differs
   outside elapsed. An equal session sends no session frame and still advances
   the revision.
 - A new socket connects. The socket gets `INIT` and then a full `SESSIONS`
@@ -145,39 +145,28 @@ pub enum InstanceError {
 `Busy` carries a description of the holder, such as `pid 4242`. `Io` covers a
 lock path that cannot be created, opened, or locked.
 
-## Identity
+## Control session
 
 ```rust
-pub struct Identity {
-    pub config_path: String,
+pub struct OpenSessionRequest {
+    pub method: String,
     pub version: String,
-    pub reload_error: Option<String>,
 }
 
-impl Identity {
-    pub fn check(&self, config_path: &Path, version: &str) -> Result<(), IdentityMismatch>;
+pub struct OpenSessionResponse {
+    pub ok: bool,
+    pub config_path: String,
+    pub config_digest: String,
 }
 ```
 
-What a daemon says about itself at `GET /api/identity`. A CLI compares it before
-it delegates work.
+`open_session` opens a control session and pins one configuration generation
+for its life. The Daemon answers with the canonical `config_path` and the
+`config_digest` of the committed configuration.
 
-`check` canonicalizes the given config path and compares three things:
-
-1. The canonical config path must equal `self.config_path`.
-2. `version` must equal `self.version` exactly.
-3. `reload_error` must be `None`.
-
-The error type is `IdentityMismatch`. It is not exported by name, so a caller
-matches on the `Display` text or uses the `Err` value as is.
-
-A mismatch has one of three causes:
-
-| Variant | Meaning |
-| --- | --- |
-| `Config(String)` | the daemon serves another config |
-| `Version { running, mine }` | the daemon runs another version |
-| `Reload(String)` | the daemon failed its last config reload |
+The request fails when `version` differs from the Daemon version or when the
+last configuration reload failed. A failed reload sends the error text
+`reload_error: <message>`.
 
 ## Shutdown
 
@@ -254,7 +243,8 @@ The crate re-exports the types a caller needs to drive it:
 | `EntityKey`, `Step` | `datamile-lock` |
 | `ActionInput`, `ActionLock`, `ActionNames`, `ActionTarget`, `ActionTargets`, `ConfigSnapshot`, `ForceMode`, `MediaEngine`, `ResolvedActionTarget`, `UpdateScope`, `default_port` | `datamile-domain` |
 | `XRequest`, `XResponse` | this crate's action API |
-| `Identity`, `InstanceError`, `InstanceLock` | this crate's instance lock |
+| `InstanceError`, `InstanceLock` | this crate's instance lock |
+| `ControlUpdateRequest`, `ErrorResponse`, `MAX_CONTROL_LINE`, `MpdCommandResponse`, `MpdSessionRequest`, `MpdSessionResponse`, `OpenSessionRequest`, `OpenSessionResponse`, `ResolveTargetsRequest`, `ResolveTargetsResponse` | this crate's control protocol |
 | `ShutdownSignal` | this crate's state |
 
 A caller that builds a daemon needs only `datamile-server` and its re-exports.

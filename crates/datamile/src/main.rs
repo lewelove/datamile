@@ -10,7 +10,7 @@ mod update;
 mod x;
 
 #[cfg(test)]
-mod cli_tests;
+mod tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

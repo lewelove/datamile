@@ -12,6 +12,10 @@
     reason = "`_fixture` holds a TempDir guard that tests are meant to read through"
 )]
 
+mod digest;
+mod lua;
+mod session;
+
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

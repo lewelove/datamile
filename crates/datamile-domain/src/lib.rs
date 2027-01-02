@@ -24,9 +24,6 @@ mod watcher;
 pub mod worker_pool;
 
 #[cfg(test)]
-mod lua_tests;
-
-#[cfg(test)]
 mod tests;
 
 pub use action::{
@@ -57,11 +54,6 @@ pub use schema::{DiscoveredRoot, Discovery};
 pub use session::{
     PlayerSession, SessionCurrent, SessionItem, SessionObject, SessionView, build_session,
 };
-
-#[cfg(test)]
-mod digest_tests;
-#[cfg(test)]
-mod session_tests;
 pub use stat::{FileStat, RootState, RootStates, load_state, save_state};
 pub use state::MediaState;
 pub use update::{

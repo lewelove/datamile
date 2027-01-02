@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).with_name("main.py")
+SCRIPT = Path(__file__).resolve().parent.parent / "main.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main as rename_main
 from action_support import sanitize_filename
 MISSING = object()

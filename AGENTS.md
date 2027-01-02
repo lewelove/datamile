@@ -77,6 +77,22 @@ default.
 - Python action: from the changed action directory, run
   `devenv shell -- python3 -m unittest discover -p 'test_*.py'`
 
+### Test layout
+
+Every test file, test helper, and test fixture lives under a directory named
+`tests`. This rule lets a tool select all tests with `**/tests/**` and all
+production code with `!**/tests/**`.
+
+- Rust unit tests: `src/foo/tests/mod.rs`, declared by `#[cfg(test)] mod tests;`
+  in `foo.rs` or `foo/mod.rs`.
+- Rust integration tests: `crates/<crate>/tests/<name>.rs`.
+- Web tests: `interfaces/web-app/tests/**` mirror `src/**`.
+- Python tests: `actions/python/<action>/tests/test_*.py`.
+- `crates/datamile-tests/` is the test harness crate. Its whole tree is test
+  code.
+- A production file holds at most the `#[cfg(test)] mod tests;` declaration.
+  Test bodies and fixtures live in the `tests` directory.
+
 ### Type check
 
 Run the fast type checks with the CLI:

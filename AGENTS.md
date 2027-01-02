@@ -111,46 +111,46 @@ checks.
   and `typescript`. Bun 1.5 has no production-ready replacement for Svelte
   build, HMR, lint, and component type checks.
 
-## Design, specs, notes, and exp
+## Specs, notes, and exp
 
-Current code shows what exists. Design shows the target. Specs show the move.
-Notes and experiments record dated findings and how to rerun a measurement.
+Current code shows what exists. Specs show the chosen move. Notes and
+experiments record dated findings and how to rerun a measurement.
 
 Change workflow and spec/ticket rules: `docs/agents/issue-tracker.md`.
 
-`design/`, `specs/`, `notes/`, and `exp/` are four branches with no shared
-history with the code branches. They hold documents and experiment code, never
-product code. Each one is a git worktree inside the repo root: the folder on
-disk is the branch, and a path in the branch is the same path inside that
-folder.
+`specs/`, `notes/`, and `exp/` are three branches with no shared history with
+the code branches. They hold documents and experiment code, never product code.
+Each one is a git worktree inside the repo root: the folder on disk is the
+branch, and a path in the branch is the same path inside that folder.
 
-The code branch ignores all four folders (see `.gitignore`). Each worktree
+The code branch ignores all three folders (see `.gitignore`). Each worktree
 keeps the full branch history, and you push it to `origin` like any other
 branch.
 
-`design` and `exp` are orphan branches. `design` was created with `git worktree add --orphan -b design design`, and `exp` with the same command. Neither has a parent commit, so there is nothing to merge. After the first push each behaves like the other two.
+`exp` is an orphan branch created with `git worktree add --orphan -b exp exp`.
+It has no parent commit, so there is nothing to merge. After the first push it
+behaves like the other two.
 
 ### Set up the worktrees on a fresh clone
 
 1. Clone the repo and go to its root.
 2. Run `git fetch origin`.
-3. Run `git worktree add --track -b design design origin/design`.
-4. Run `git worktree add --track -b specs specs origin/specs`.
-5. Run `git worktree add --track -b notes notes origin/notes`.
-6. Run `git worktree add --track -b exp exp origin/exp`.
-7. Run `git worktree list` and make sure that five entries appear.
+3. Run `git worktree add --track -b specs specs origin/specs`.
+4. Run `git worktree add --track -b notes notes origin/notes`.
+5. Run `git worktree add --track -b exp exp origin/exp`.
+6. Run `git worktree list` and make sure that four entries appear.
 
-Steps 3 to 6 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
+Steps 3 to 5 need the folder to be absent. If a plain copy of the files is already there, delete the folder first. Without `--track -b`, git leaves the worktree on a detached HEAD and you cannot commit to the branch.
 
 ### Work in a worktree
 
 `git status` in the repo root does not show these folders. Run git inside the folder that owns the branch:
 
 ```fish
-cd design
+cd specs
 git add path/to/file.md
-git commit -m "docs(design): ..."
-git push origin design
+git commit -m "docs(specs): ..."
+git push origin specs
 ```
 
 Run the same git commands inside any other worktree folder.
@@ -169,16 +169,14 @@ tests above do not see them.
 
 - Commit a document on the branch that owns its folder. Never commit a document
   or harness to a code branch.
-- Do not merge `design`, `specs`, `notes`, or `exp` into a code branch.
-- Keep the `.gitignore` lines that name `design/`, `specs/`, `notes/`, and
-  `exp/`. They keep the code branch clean.
+- Do not merge `specs`, `notes`, or `exp` into a code branch.
+- Keep the `.gitignore` lines that name `specs/`, `notes/`, and `exp/`. They
+  keep the code branch clean.
 - Run `git worktree remove <name>` to drop a worktree and keep its branch.
-- A finding is not a spec. Put a durable design decision in `design/` or
-  `docs/adr/`, and a change decision in its change spec.
-- A spec is not limited to a design range change. A code or standards fix that
-  needs no design decision uses `design range: none` in its spec. That spec
-  states the problem in the current code and the chosen move without a design
-  edit.
+- Put a durable decision in `docs/adr/`, and a change decision in its change
+  spec.
+- A spec states the problem in the current code, the chosen move, and the
+  boundaries. A code or standards fix uses the same spec form.
 
 ## Agent skills
 

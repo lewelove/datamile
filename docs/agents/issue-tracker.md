@@ -7,20 +7,12 @@ setup and the `Change gate`.
 
 ## Layers
 
-- `design/` on the design branch holds the target model of the whole codebase,
-  including the crates, `interfaces/`, and `actions/`. Documents are grouped by
-  area, for example `design/clients/web-app/view.md`. It has no status, no ticket
-  links, and no current-code snapshots. Only a design change edits it.
 - Code branches are the present: the codebase, its tests, `GLOSSARY.md`, user
   docs, and ADRs as they exist now.
-- `specs/<change>.md` is the path from the present to the target for one
-  domain. It records the design range it covers, states the problem in the code
-  that exists now, and gives the chosen move toward the design,
-  change-specific decisions, test seams, and out of scope. It points at the
-  design sections it moves instead of copying the model. A spec is not limited
-  to a design range change. A code or standards fix that needs no design
-  decision carries `design range: none`, states the problem in the current
-  code, and gives the chosen move without a design edit.
+- `specs/<change>.md` is the contract for one change. It states the problem in
+  the code that exists now, the chosen move, change-specific decisions, test
+  seams, and out of scope. It is written once against the present state and
+  may name terms the glossary lacks, mapped to the current terms.
 - `tickets/` is a local Git-ignored folder holding the `/to-tickets` work set
   for one or more selected specs: one file per vertical slice, numbered from
   `01` in dependency order.
@@ -28,50 +20,28 @@ setup and the `Change gate`.
 The spec stays on the `specs` branch as the review reference until the user asks
 to remove it; Git history keeps it after removal. Local ticket files are deleted
 only after the change has landed and passed review. Do not create an
-`implement.md`; the detailed agent-implementable model lives in `design/`.
+`implement.md`.
 
 ## The flow and the skills
 
 The normal flow moves in one direction:
 
 1. Current code is the starting point.
-2. A design session edits the target under `design/`.
-3. The user pins a design head after design review.
-4. `/to-spec` writes `specs/<change>.md` for that pinned range.
-5. The user selects one or more specs.
-6. `/to-tickets` writes local tickets for the selected specs. Several specs
+2. `/to-spec` writes `specs/<change>.md` for the chosen change.
+3. The user selects one or more specs.
+4. `/to-tickets` writes local tickets for the selected specs. Several specs
    can share one ticket set when their changes have dependencies.
-7. `/implement` lands code commits on a code branch, and `/code-review`
+5. `/implement` lands code commits on a code branch, and `/code-review`
    checks them.
-8. Landed code becomes the new starting point.
+6. Landed code becomes the new starting point.
 
-Design is the target. A spec states the move from present code to the pinned
-design or from present code to an already settled design and standards target.
-Tickets drive code changes and review. A spec with `design range: none` covers
-a problem in current code that needs no design decision and no design edit.
+Tickets drive code changes and review.
 
-- Modeling the future: update the target design document under `design/` for
-  the target state. Edit the design worktree directly.
-- Design review (`.pi/skills/design-review/SKILL.md`) checks the pinned design
-  range for contradictions, missing contracts, stale names, and debt that a
-  changed fact names or touches. Blockers return to design. Notes feed the
-  spec or code. After a blocker fix, a closure review checks the closed
-  blockers and the fix diff only.
-- `/to-spec` synthesizes a design range and the codebase in its present state
-  into `specs/<change>.md`. It does not interview. The pinned range runs from
-  the last design commit a spec covered to the pinned head. The spec records
-  that range as `design range: <base>..<head>`, is written once against the
-  present state, may name target terms the glossary lacks, and maps them to the
-  current terms. Every addition, change, and removal in the range belongs to a
-  spec. When a range yields more than one spec, they share the range and each
+- `/to-spec` synthesizes the current conversation and the codebase in its
+  present state into `specs/<change>.md`. It does not interview. The spec is
+  written once against the present code and may name terms the glossary lacks,
+  mapped to the current terms. When one change yields more than one spec, each
   covers its own domain.
-- `/to-spec` also writes a spec with `design range: none` when the change
-  repairs code against the existing design, ADRs, or `CODING_STANDARDS.md` and
-  needs no design decision. That spec describes the problem in the code that
-  exists now and the chosen move. It needs no design edit and no pinned design
-  range. Standards-only specs can sit beside specs that cover a design range.
-- A rule deleted by the design diff orders a removal inside the spec's scope. A
-  value the design never stated does not order a change.
 - `/to-tickets`: the user selects one or more specs under `specs/` and runs
   the skill. The skill quizzes the user, then writes one local file per
   vertical slice in dependency order: `tickets/01-<slug>.md` through
@@ -82,8 +52,8 @@ a problem in current code that needs no design decision and no design edit.
   Every ticket follows `CODING_STANDARDS.md`, writes failing tests first, and
   closes with `/code-review`. `/implement-spec` may work the full ticket
   frontier when requested.
-- `/code-review` checks the diff against the selected spec or specs, the
-  design, and the coding standards. It does not read local tickets. Run it after each ticket.
+- `/code-review` checks the diff against the selected spec or specs and the
+  coding standards. It does not read local tickets. Run it after each ticket.
   The final review checks the whole change before landing.
 - The review caller checks every smell-turned-blocker claim before acting on it. A smell
   blocker must include the concrete fix and proof that the fix reduces production lines.
@@ -92,19 +62,16 @@ a problem in current code that needs no design decision and no design edit.
   standard violations still block directly. Reviewers report only findings they can defend
   from the diff, and an uncertain smell is a note.
 
-When implementation shows that the design is unclear, contradictory, or
-impractical, stop and discuss the conflict with the user. Do not edit `design/`
-to match the code. After the user decides, update `design/` on the design branch
-before any spec change, then update the spec. When the target changes, return to
-design, pin the new head, and update the spec after the design change. Code
-updates follow the ticket flow. Code must not silently diverge from `design/`.
+When implementation shows that the spec is unclear, contradictory, or
+impractical, stop and discuss the conflict with the user. After the user
+decides, update the spec before the next code change. Code updates follow the
+ticket flow. Code must not silently diverge from the selected spec.
 
 ## When a skill says "fetch the relevant ticket"
 
 For `tickets/<NN>-<slug>.md`:
 
-1. Read the selected `specs/<change>.md` or specs and the `design/` sections
-   they reference.
+1. Read the selected `specs/<change>.md` or specs.
 2. Read the local ticket file.
 3. Check that every `Blocked by:` dependency is done before starting.
 
